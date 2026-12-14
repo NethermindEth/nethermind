@@ -124,6 +124,31 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Restoring_a_nested_clear_reenables_journalling_of_the_original_slot()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        provider.Commit(Osaka.Instance);
+        Snapshot start = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Get(cell, out _);
+        int before = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.ClearStorage(ctx.Address1);
+        Assert.That(provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(before + 1));
+        provider.Restore(start);
+        provider.Get(cell, out _);
+        before = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.ClearStorage(ctx.Address1);
+        Assert.That(provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(before + 2));
+    }
+
+    [Test]
     public void Repeated_clear_of_zero_reads_journals_only_the_clear_marker()
     {
         using Context ctx = new(useFlat, setInitialState: false);
