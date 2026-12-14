@@ -827,9 +827,22 @@ public partial class EthRpcModule(
     private static bool IsNodeState(AcceptTxResult rejection) =>
         rejection.Equals(AcceptTxResult.Syncing) || rejection.Equals(AcceptTxResult.FrameSimulationDeferred);
 
-    public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default) =>
-        ExecuteWithFrameGas(new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider),
-            transactionCall, blockParameter, stateOverride, cancellationToken, blockOverride);
+    private CallTxExecutor? _idleCallExecutor;
+
+    public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default)
+    {
+        CallTxExecutor executor = Interlocked.Exchange(ref _idleCallExecutor, null)
+            ?? new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider);
+        try
+        {
+            return ExecuteWithFrameGas(executor, transactionCall, blockParameter, stateOverride, cancellationToken, blockOverride);
+        }
+        finally
+        {
+            executor.ClearRequest();
+            Volatile.Write(ref _idleCallExecutor, executor);
+        }
+    }
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> eth_simulateV1(SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, CancellationToken cancellationToken = default) =>
         new SimulateTxExecutor<SimulateCallResult>(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider, new SimulateBlockMutatorTracerFactory(), secondsPerSlot: _secondsPerSlot)
