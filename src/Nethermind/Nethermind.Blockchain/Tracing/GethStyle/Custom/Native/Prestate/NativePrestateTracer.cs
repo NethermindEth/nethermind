@@ -148,11 +148,17 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     /// <summary>Records the state an EIP-8141 transaction touches outside the VM, before anything reports it.</summary>
     /// <remarks>A frame transaction creates no contract. The payer, always a frame target, is charged at approval,
     /// which default code performs without entering the VM; approval also consumes EIP-8250 keyed nonces through
-    /// <c>NONCE_MANAGER</c> storage, so every frame target and consumed nonce slot is read up front.</remarks>
+    /// <c>NONCE_MANAGER</c> storage, so every frame target and consumed nonce slot is read up front. A frame enters
+    /// its target without a CALL, so an EIP-7702 delegate is resolved here too; no frame can install a designation, as
+    /// the transaction has no authorization list and EIP-8298's SETCODEFROM rejects 0xEF-prefixed code.</remarks>
     private void LookupFrameTxState(Address sender, Transaction transaction)
     {
         foreach (TxFrame frame in transaction.Frames!)
-            LookupAccount(frame.Target ?? sender);
+        {
+            Address target = frame.Target ?? sender;
+            LookupAccount(target);
+            LookupDelegation(target, duringExecution: false);
+        }
 
         if (transaction.NonceKeys is { } nonceKeys && KeyedNonceManager.UsesKeyedDomain(nonceKeys))
         {
