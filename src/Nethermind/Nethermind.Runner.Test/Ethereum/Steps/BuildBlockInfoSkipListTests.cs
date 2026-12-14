@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Init.Steps;
 using Nethermind.Logging;
@@ -25,12 +26,13 @@ public class BuildBlockInfoSkipListTests
     [TestCase(true, ExpectedResult = 1)]
     public async Task<int> Builds_an_entry_for_every_main_chain_block_only_when_the_database_is_empty(bool hasEntry)
     {
-        BlockTree blockTree = Core.Test.Builders.Build.A.BlockTree().OfChainLength(Length + 1).TestObject;
+        BlockTreeBuilder builder = Core.Test.Builders.Build.A.BlockTree().OfChainLength(Length + 1);
+        BlockTree blockTree = builder.TestObject;
         MemDb db = new();
         if (hasEntry) db.Set(blockTree.Head!.Hash!.Bytes, [1]);
 
         BlockInfoSkipList blockInfoSkipList = new(db, blockTree, new CumulativeTotalDifficultyStrategy(new SyncConfig()), MainnetSpecProvider.Instance);
-        await using BuildBlockInfoSkipList step = new(db, blockTree, blockInfoSkipList, LimboLogs.Instance);
+        await using BuildBlockInfoSkipList step = new(db, blockTree, builder.HeaderStore, blockInfoSkipList, LimboLogs.Instance);
         await step.Execute(CancellationToken.None);
         await step.Completion;
 

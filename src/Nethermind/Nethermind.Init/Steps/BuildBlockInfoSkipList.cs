@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -32,6 +33,7 @@ namespace Nethermind.Init.Steps;
 public sealed class BuildBlockInfoSkipList(
     [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
     IBlockTree blockTree,
+    IHeaderStore headerStore,
     IBlockInfoSkipList blockInfoSkipList,
     ILogManager logManager) : IStep, IAsyncDisposable
 {
@@ -62,8 +64,8 @@ public sealed class BuildBlockInfoSkipList(
             ulong firstNumber = Math.Max(1, blockTree.LowestInsertedHeader?.Number ?? 1);
             if (headNumber < firstNumber) return;
 
-            if (_logger.IsInfo) _logger.Info($"Building the block info skip list, blocks {firstNumber} to {headNumber}.");
-            using (ProgressReporter progress = new("Skip list", logManager, headNumber - firstNumber + 1))
+            if (_logger.IsInfo) _logger.Info($"Generating the block info skip list, blocks {firstNumber} to {headNumber}.");
+            using (ProgressReporter progress = new("Generating block info skip list", logManager, headNumber - firstNumber + 1))
             {
                 ulong builtBlocks = 0;
                 ParallelOptions options = new() { CancellationToken = cancellationToken, MaxDegreeOfParallelism = Environment.ProcessorCount };
@@ -79,7 +81,7 @@ public sealed class BuildBlockInfoSkipList(
             // Connects the chunks: an entry whose skip length is above ChunkLength spans more than its chunk, so the
             // chunks left it. Only a chunk's last block has one, and its entry sums the entries the chunks stored. That is
             // about 3,200 entries for 26 million blocks, so a single thread at 10k IOPS on an NVMe SSD takes about a second.
-            using (ProgressReporter progress = new("Skip list connect", logManager, headNumber / ChunkLength))
+            using (ProgressReporter progress = new("Connecting block info skip list", logManager, headNumber / ChunkLength))
             {
                 for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
                 {
@@ -93,41 +95,30 @@ public sealed class BuildBlockInfoSkipList(
                 }
             }
 
-            if (_logger.IsInfo) _logger.Info("Built the block info skip list.");
+            if (_logger.IsInfo) _logger.Info("Generated the block info skip list.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error("Building the block info skip list failed; lookups build the remaining entries when they need them.", e);
+            if (_logger.IsError) _logger.Error("Generating the block info skip list failed; lookups build the remaining entries when they need them.", e);
         }
     }
 
-    /// <summary>Builds the entries of the main chain blocks <paramref name="start"/> to <paramref name="end"/>, split into runs of stored headers that form a chain.</summary>
+    /// <summary>Builds the entries of the main chain blocks <paramref name="start"/> to <paramref name="end"/>.</summary>
     private void BuildChunk(ulong start, ulong end)
     {
-        using ArrayPoolList<BlockHeader> headers = new((int)(end - start + 1));
-        for (ulong number = start; number <= end; number++)
-        {
-            BlockHeader? header = FindHeader(number);
+        if (FindHeader(end)?.Hash is not { } endHash) return;
 
-            // A missing header, or one that is not the child of the one before it as the main chain can change under a
-            // running node, ends the run. The skip list need not be complete, so the entries spanning the break are
-            // left out, to be built by a lookup that needs them.
-            if (header is null || (headers.Count > 0 && header.ParentHash != headers[headers.Count - 1].Hash))
-            {
-                blockInfoSkipList.BuildPartialEntries(headers);
-                headers.Clear();
-            }
-
-            if (header is not null) headers.Add(header);
-        }
-
+        // The headers are read in one pass and walked back from the chunk's last block through parent hashes, so they
+        // form a chain even if the main chain changes meanwhile. The walk stops at a missing header, dropping the ones
+        // below it: the skip list need not be complete, so their entries are left to a lookup that needs them.
+        using IOwnedReadOnlyList<BlockHeader> headers = headerStore.FindReversedHeaders(end, endHash, (int)(end - start + 1));
         blockInfoSkipList.BuildPartialEntries(headers);
     }
 
-    private BlockHeader? FindHeader(ulong number) => blockTree.FindHeader(number, BlockTreeLookupOptions.RequireCanonical);
+    private BlockHeader? FindHeader(ulong number) => blockTree.FindHeader(number, BlockTreeLookupOptions.None);
 
     public async ValueTask DisposeAsync()
     {
