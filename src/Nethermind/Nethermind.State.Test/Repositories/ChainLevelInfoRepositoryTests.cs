@@ -377,8 +377,12 @@ public class ChainLevelInfoRepositoryTests
                     catch (Exception ex) { failure = ex; }
                 }) { IsBackground = true };
                 reader.Start();
-                Assert.That(reader.Join(TimeSpan.FromSeconds(5)), Is.True);
-                Assert.That(failure, Is.Null);
+                bool joined = reader.Join(TimeSpan.FromSeconds(5));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(joined, Is.True);
+                    Assert.That(failure, Is.Null);
+                }
             }
             else
             {
@@ -502,9 +506,12 @@ public class ChainLevelInfoRepositoryTests
             Assert.That(reader.Join(timeout), Is.True);
         }
 
-        Assert.That(failure, Is.Null);
-        Assert.That(observed, Is.Not.Null);
-        Assert.That(repository.LoadLevel(1), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure, Is.Null);
+            Assert.That(observed, Is.Not.Null);
+            Assert.That(repository.LoadLevel(1), Is.Null);
+        }
     }
 
     [Test]
