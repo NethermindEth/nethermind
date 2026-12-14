@@ -11,6 +11,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.Logging;
@@ -365,6 +366,37 @@ public class StateRequestLimiterTests
             "a truncated state must not be served as a complete 200");
     }
 
+    /// <summary>
+    /// The deadline's callbacks run on the timer thread while the handler resumes on another, so a handler that returns normally
+    /// at the deadline can finish the request before the limiter's abort callback runs; the server would then end the cut-off
+    /// response as a complete one. The test holds the callbacks until the request completes, so the handler always wins.
+    /// </summary>
+    [Test]
+    public async Task A_handler_that_returns_normally_at_the_deadline_still_has_its_response_aborted()
+    {
+        using StateRequestLimiter limiter = new(new BeaconApiConfig { StateDownloadsPerMinutePerClient = 0, StateResponseTimeoutSeconds = 1 });
+        DefaultHttpContext request = StateRequest(Download, "192.0.2.7");
+        AbortRecorder lifetime = new();
+        request.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+        TaskCompletionSource<bool> abortedWhenDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task invocation = limiter.InvokeAsync(request, async c =>
+        {
+            // Newer than the limiter's abort callback, so it runs before it; never disposed, as disposing would wait for it.
+            _ = c.RequestAborted.Register(() => abortedWhenDone.Task.Wait(Wait));
+            try
+            {
+                await Task.Delay(Timeout.Infinite, c.RequestAborted);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+        _ = invocation.ContinueWith(_ => abortedWhenDone.SetResult(lifetime.Aborted), TaskContinuationOptions.ExecuteSynchronously);
+
+        Assert.That(await abortedWhenDone.Task.WaitAsync(Wait), Is.True, "the response must be aborted before the request completes");
+    }
+
     [Test]
     public async Task A_client_abort_reaches_the_host_instead_of_being_taken_for_the_deadline()
     {
@@ -564,6 +596,13 @@ public class StateRequestLimiterTests
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    private sealed class AbortRecorder : IHttpRequestLifetimeFeature
+    {
+        public CancellationToken RequestAborted { get; set; }
+        public bool Aborted { get; private set; }
+        public void Abort() => Aborted = true;
     }
 
     private static DefaultHttpContext StateRequest(string path, string client)
