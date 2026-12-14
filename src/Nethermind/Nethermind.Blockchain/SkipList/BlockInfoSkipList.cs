@@ -197,6 +197,7 @@ public sealed class BlockInfoSkipList(
 
         BlockInfoSkipListEntry built = new(header.ParentHash.ValueHash256, header.Difficulty, sum.SkipHash, header.Difficulty + sum.SkipDifficulty);
         Store(db, header, built);
+        _cache.Set(header.Hash!.ValueHash256, built);
         return built;
     }
 
@@ -300,6 +301,5 @@ public sealed class BlockInfoSkipList(
         Span<byte> value = stackalloc byte[entry.GetLength()];
         entry.Encode(value);
         store.PutSpan(key, value, WriteFlags.DisableWAL);
-        _cache.Set(header.Hash.ValueHash256, entry);
     }
 }
