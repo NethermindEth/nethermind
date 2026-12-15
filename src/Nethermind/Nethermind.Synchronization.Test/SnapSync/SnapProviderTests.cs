@@ -95,6 +95,39 @@ public partial class SnapProviderTests
     }
 
     [Test]
+    public void AddStorageRange_EmptySlotDoesNotWriteFlatStorage([Values(0, 1, 6)] int index, [Values] bool reconstructProofNodes)
+    {
+        using TestRawTrieStore store = new(new MemDb());
+        (_, StorageTree storageTree, _) = TestItem.Tree.GetTrees(store);
+        PathWithAccount account = new(TestItem.Tree.AccountAddress0,
+            new Account(UInt256.Zero).WithChangedStorageRoot(storageTree.RootHash).ToStruct());
+        PathWithStorageSlot[] validSlots = TestItem.Tree.SlotsWithPaths;
+        ValueHash256 path = index == 0 ? validSlots[0].Path.DecrementPath() : validSlots[index - 1].Path.IncrementPath();
+        PathWithStorageSlot[] slots = [.. validSlots[..index], new(path, []), .. validSlots[index..]];
+
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        FlatSnapTrieFactory factory = CreateFlatSnapTrieFactory(db, new TestSyncConfig());
+
+        AddRangeResult rejected = AddRange(slots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rejected, Is.EqualTo(AddRangeResult.InvalidProof));
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll(), Is.Empty);
+        }
+
+        AddRangeResult accepted = AddRange(validSlots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.EqualTo(AddRangeResult.OK));
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll().Count(), Is.EqualTo(validSlots.Length));
+        }
+
+        AddRangeResult AddRange(PathWithStorageSlot[] range) => reconstructProofNodes
+            ? SnapProviderHelper.ReconstructStorageProofNodes(factory, account, range, Keccak.Zero, Keccak.MaxValue, EmptyByteArrayList.Instance)
+            : SnapProviderHelper.AddStorageRange(factory, account, range, Keccak.Zero, Keccak.Zero, Keccak.MaxValue).result;
+    }
+
+    [Test]
     public void AddAccountRange_ResponseHasEmptyListOfAccountsAndAnInvalidProof_ReturnsInvalidProof()
     {
         using IContainer container = CreateContainer();
@@ -201,10 +234,10 @@ public partial class SnapProviderTests
         };
         List<PathWithStorageSlot> slots =
         [
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000004"), []),
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000003"), []),
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000002"), []),
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000001"), []),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000004"), [0x01]),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000003"), [0x01]),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000002"), [0x01]),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000001"), [0x01]),
         ];
 
 #pragma warning disable NUnit2045 // Keep the state-changing response or range admission separate from dependent state checks.
