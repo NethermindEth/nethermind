@@ -65,18 +65,11 @@ public class BlockValidator(
     /// <param name="parent">Parent of the block</param>
     /// <param name="errorMessage">Message detailing a validation failure.</param>
     /// <param name="validateHashes">
-    /// <c>false</c> to skip hash verification for uncle headers and these four values: the header hash, which binds <see cref="BlockHeader.Hash"/> to the header
-    /// contents, and the uncles hash, transactions root and withdrawals root, which bind the body to the header.
-    /// Everything else still runs, the EIP-4895 withdrawals presence rules included. Validators overriding
-    /// <see cref="ValidateWithdrawals(Block, IReleaseSpec, bool, ref string)"/> (a chain-specific validator does) apply their own
-    /// withdrawals rules regardless of this flag.
-    /// <para>
-    /// Only pass <c>false</c> after checking uncle hashes, deriving those three roots from the body and verifying the header
-    /// hash against the header contents (see <see cref="HeaderValidator.ValidateHash(BlockHeader)"/>). A payload
-    /// type that takes the roots off the wire instead - Taiko's is one - hashes consistently while leaving them
-    /// unchecked, so the skip is unsound for it. Without the hash check, a block whose hash does not match its
-    /// contents is accepted, and that hash is what the block tree and the consensus layer see.
-    /// </para>
+    /// Pass <c>false</c> only when the caller has verified the header hash, each stored uncle
+    /// hash and the body's uncles hash, transactions root and withdrawals root. This skips those
+    /// comparisons in the block validator. The uncles validator still validates each uncle header.
+    /// Withdrawal presence and chain-specific withdrawal rules still apply. A payload that supplies
+    /// roots directly, such as a Taiko payload, still needs the comparisons against the body.
     /// </param>
     /// <returns>
     /// <c>true</c> if the <paramref name="block"/> is valid; otherwise, <c>false</c>.

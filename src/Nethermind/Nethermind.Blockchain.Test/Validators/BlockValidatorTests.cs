@@ -48,14 +48,14 @@ public class BlockValidatorTests
 
 
     [Test]
-    public void Body_validation_checks_each_uncle_header_hash()
+    public void Body_validation_checks_each_uncle_header_hash([Values(0, 1)] int index)
     {
         BlockHeader first = Build.A.BlockHeader.WithNumber(1).TestObject;
         BlockHeader second = Build.A.BlockHeader.WithNumber(2).TestObject;
         Block block = Build.A.Block.WithUncles(first, second).TestObject;
         Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body), Is.True);
 
-        second.Hash = Keccak.Zero;
+        block.Uncles[index].Hash = Keccak.Zero;
 
         using (Assert.EnterMultipleScope())
         {
@@ -67,7 +67,7 @@ public class BlockValidatorTests
     }
 
     [Test]
-    public void Suggested_block_checks_uncle_hashes_only_when_requested([Values] bool validateHashes)
+    public void Suggested_block_checks_stored_uncle_hashes_only_when_requested([Values] bool validateHashes)
     {
         BlockValidator validator = new(Always.Valid, Always.Valid, Always.Valid,
             new TestSingleReleaseSpecProvider(Byzantium.Instance), LimboLogs.Instance);
