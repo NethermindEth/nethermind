@@ -83,8 +83,16 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
             simulateRequestState.BlobBaseFeeOverride = BlockchainBridge.GetBlobBaseFeeOverride(transaction, blockBlobBaseFeeOverride);
         }
 
-        TransactionResult result = transactionProcessor.Process(transaction, txTracer, mode | ExecutionOptions.SkipRollupFees);
-        simulateRequestState.BlobBaseFeeOverride = blockBlobBaseFeeOverride;
+        TransactionResult result;
+        try
+        {
+            result = transactionProcessor.Process(transaction, txTracer, mode | ExecutionOptions.SkipRollupFees);
+        }
+        finally
+        {
+            simulateRequestState.BlobBaseFeeOverride = blockBlobBaseFeeOverride;
+        }
+
         if (result.Error == TransactionResult.ErrorType.GasLimitBelowIntrinsicGas)
         {
             // Like geth's applyMessageWithEVM, whose wrapped error eth_simulateV1 returns as is.
