@@ -71,6 +71,9 @@ public interface IBlocksConfig : IConfig
     [ConfigItem(Description = "Stop speculative mempool pre-warming this many milliseconds before the next slot boundary (parent timestamp + `SecondsPerSlot`), so the cores are idle when the next payload arrives. Negative values never stop it early.", DefaultValue = "-1", HiddenFromDocs = true)]
     int MempoolPreWarmStopBeforeSlotMs { get; set; }
 
+    [ConfigItem(Description = "Take the sender of a block's transaction from the transaction pool's copy instead of recovering it from the signature.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool SendersFromTxPool { get; set; }
+
     [ConfigItem(Description = "Read the code of the contracts a block access list names on background threads ahead of execution. Requires PreWarming.", DefaultValue = "false", HiddenFromDocs = true)]
     bool PrefetchBlockAccessListCode { get; set; }
 

@@ -71,6 +71,7 @@ namespace Nethermind.Config
 
         public int MempoolPreWarmConcurrency { get; set; } = 0;
         public int MempoolPreWarmStopBeforeSlotMs { get; set; } = -1;
+        public bool SendersFromTxPool { get; set; } = false;
 
         // Off: with parallel execution, reading code ahead has not beaten reading it on demand.
         public bool PrefetchBlockAccessListCode { get; set; }

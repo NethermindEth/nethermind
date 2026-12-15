@@ -28,6 +28,8 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.Config;
+using Nethermind.TxPool;
 using Autofac;
 
 namespace Nethermind.Consensus.Test;
@@ -69,6 +71,48 @@ public class RecoverSignaturesTest
             Assert.That(tx.SenderAddress, Is.EqualTo(signer.Address));
             Assert.That(tx.AuthorizationList.First().Authority, Is.EqualTo(authority.Address));
         }
+    }
+
+    [TestCase(true, ExpectedResult = true)]
+    [TestCase(false, ExpectedResult = false)]
+    public bool RecoverData_takes_the_sender_of_a_pooled_copy_only_when_enabled(bool sendersFromTxPool)
+    {
+        Transaction tx = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).WithSenderAddress(null).TestObject;
+        // The pool reports a sender the signature does not give, so the result shows which source was used.
+        Transaction pooled = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).WithSenderAddress(TestItem.AddressC).TestObject;
+        ValueHash256 hash = tx.Hash!.ValueHash256;
+        ITxPool txPool = Substitute.For<ITxPool>();
+        txPool.TryGetPendingTransaction(Arg.Is<ValueHash256>(h => h == hash), out Arg.Any<MempoolTransaction>())
+            .Returns(x =>
+            {
+                x[1] = new MempoolTransaction(pooled, null);
+                return true;
+            });
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        RecoverSignatures sut = new(_ecdsa, specProvider, LimboLogs.Instance, new Lazy<ITxPool>(() => txPool),
+            new BlocksConfig { SendersFromTxPool = sendersFromTxPool });
+
+        sut.RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
+
+        Assert.That(tx.SenderAddress, Is.EqualTo(sendersFromTxPool ? TestItem.AddressC : TestItem.PrivateKeyA.Address));
+        return tx.SenderAddress == TestItem.AddressC;
+    }
+
+    [Test]
+    public void RecoverData_recovers_a_sender_the_pool_does_not_hold()
+    {
+        Transaction tx = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).WithSenderAddress(null).TestObject;
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        RecoverSignatures sut = new(_ecdsa, specProvider, LimboLogs.Instance, new Lazy<ITxPool>(() => Substitute.For<ITxPool>()),
+            new BlocksConfig { SendersFromTxPool = true });
+
+        sut.RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
+
+        Assert.That(tx.SenderAddress, Is.EqualTo(TestItem.PrivateKeyA.Address));
     }
 
     [TestCase(0, 0)]

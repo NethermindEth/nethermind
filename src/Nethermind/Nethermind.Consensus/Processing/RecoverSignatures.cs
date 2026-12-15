@@ -5,6 +5,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
+using Nethermind.Config;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -17,6 +18,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.Processing
 {
@@ -26,7 +28,7 @@ namespace Nethermind.Consensus.Processing
     /// <param name="ecdsa">Needed to recover an address from a signature.</param>
     /// <param name="specProvider">Spec Provider</param>
     /// <param name="logManager">Logging</param>
-    public class RecoverSignatures(IEthereumEcdsa? ecdsa, ISpecProvider? specProvider, ILogManager? logManager) : IBlockPreprocessorStep, ISenderRecoveryTracker
+    public class RecoverSignatures(IEthereumEcdsa? ecdsa, ISpecProvider? specProvider, ILogManager? logManager, Lazy<ITxPool>? txPool = null, IBlocksConfig? blocksConfig = null) : IBlockPreprocessorStep, ISenderRecoveryTracker
     {
         /// <summary>
         /// Publications of progress each recovery worker makes over its share of a block: the batch between two is
@@ -37,6 +39,9 @@ namespace Nethermind.Consensus.Processing
 
         private readonly IEthereumEcdsa _ecdsa = ecdsa ?? throw new ArgumentNullException(nameof(ecdsa));
         private readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
+        // Resolved on first use: the pool is not needed until a block is recovered, and resolving it here would tie this
+        // preprocessing step's construction to the pool's.
+        private readonly Lazy<ITxPool>? _txPool = blocksConfig?.SendersFromTxPool == true ? txPool : null;
         private readonly ILogger _logger = logManager?.GetClassLogger<RecoverSignatures>() ?? throw new ArgumentNullException(nameof(logManager));
 
         private Recovery? _current;
@@ -293,10 +298,25 @@ namespace Nethermind.Consensus.Processing
         private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
         {
             _ = tx.Hash;
-            tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
+            tx.SenderAddress ??= PooledSender(tx) ?? _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
             if (tx.SupportsFrames) FrameTxSignatureValidator.RecoverSigners(tx, _ecdsa, p256Precompile, releaseSpec);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
+        }
+
+        /// <summary>
+        /// The sender of the pool's copy of <paramref name="tx"/>: the pool checked its signature on arrival, and the same
+        /// hash is the same signed transaction, so the sender is taken instead of recovered again.
+        /// </summary>
+        private Address? PooledSender(Transaction tx)
+        {
+            if (_txPool is null || tx.Hash is not Hash256 hash
+                || !_txPool.Value.TryGetPendingTransaction(hash, out MempoolTransaction? pooled)
+                || pooled.Transaction.SenderAddress is not Address sender)
+                return null;
+
+            Interlocked.Increment(ref Blockchain.Metrics.SendersFromTxPool);
+            return sender;
         }
 
         private void RecoverAuthorities(Transaction tx, IReleaseSpec releaseSpec)
