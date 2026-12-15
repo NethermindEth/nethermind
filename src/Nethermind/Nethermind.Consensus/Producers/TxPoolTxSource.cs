@@ -102,9 +102,9 @@ namespace Nethermind.Consensus.Producers
                     && _txFilterPipeline.Execute(tx, in filterContext) && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, orderingBlobFee);
 
                 IEnumerable<MempoolTransaction> blobTransactions = GetOrderedBlobTransactions(
-                    pendingBlobTransactionsEquivalences, comparer, BlobFilter, maxBlobCount, spec);
+                    pendingBlobTransactionsEquivalences, comparer, BlobFilter, maxBlobCount, spec, includedNonces);
                 fullBlobTxs = SelectBlobTransactions(blobTransactions, spec, baseFee, feePerBlobGas,
-                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, includedNonces, pendingBlobTransactionsEquivalences, watermark);
+                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, pendingBlobTransactionsEquivalences, watermark);
             }
 
             int selectedBlobIndex = 0;
@@ -170,7 +170,6 @@ namespace Nethermind.Consensus.Producers
             ulong maxBlobs,
             bool validateForkSensitiveState,
             bool checkBlobFeeAfterOrdering,
-            HashSet<(AddressAsKey, ulong)>? includedNonces,
             IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> buckets,
             BlockMarginalWatermark? watermark)
         {
@@ -186,12 +185,6 @@ namespace Nethermind.Consensus.Producers
 
             ArrayPoolList<MempoolTransaction>? candidates = null;
             HashSet<AddressAsKey>? declined = null;
-
-            void DeclineUnlessIncluded(Transaction tx)
-            {
-                if (includedNonces is null || tx.SenderAddress is not { } sender || !includedNonces.Contains((sender, tx.Nonce)))
-                    Decline(tx);
-            }
 
             void Decline(Transaction tx)
             {
@@ -219,7 +212,7 @@ namespace Nethermind.Consensus.Producers
                     if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
                         || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas)))
                     {
-                        DeclineUnlessIncluded(blobTx);
+                        Decline(blobTx);
                         continue;
                     }
 
@@ -251,7 +244,7 @@ namespace Nethermind.Consensus.Producers
                         {
                             rejectedBlobCount += txBlobCount;
                             if (rejectedBlobCount > maxRejectedBlobsToConsider) break;
-                            DeclineUnlessIncluded(blobTx);
+                            Decline(blobTx);
                             continue;
                         }
 
@@ -515,8 +508,8 @@ namespace Nethermind.Consensus.Producers
         protected virtual IEnumerable<MempoolTransaction> GetOrderedTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong gasLimit, IReleaseSpec spec) =>
             Order(pendingTransactions, comparer, filter, gasLimit, spec);
 
-        private static IEnumerable<MempoolTransaction> GetOrderedBlobTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong maxBlobs, IReleaseSpec spec) =>
-            OrderCore<MempoolTransaction, BlobOrdering>(pendingTransactions, comparer, filter, maxBlobs, spec);
+        private static IEnumerable<MempoolTransaction> GetOrderedBlobTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong maxBlobs, IReleaseSpec spec, HashSet<(AddressAsKey, ulong)>? includedNonces) =>
+            OrderCore<MempoolTransaction, BlobOrdering>(pendingTransactions, comparer, filter, maxBlobs, spec, includedNonces);
 
         protected virtual IComparer<MempoolTransaction> GetComparer(BlockHeader parent, BlockPreparationContext blockPreparationContext)
             => _transactionComparerProvider.GetDefaultProducerComparer(blockPreparationContext);
@@ -604,22 +597,45 @@ namespace Nethermind.Consensus.Producers
 
         private static IEnumerable<TResult> OrderCore<TResult, TOrdering>(
             IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer,
-            Func<Transaction, bool> filter, ulong resourceLimit, IReleaseSpec spec)
+            Func<Transaction, bool> filter, ulong resourceLimit, IReleaseSpec spec, HashSet<(AddressAsKey, ulong)>? includedNonces = null)
             where TOrdering : struct, IOrdering<TResult> =>
             comparer is ProducerComparer producer
-                ? OrderCore<TResult, TOrdering, FeeHeapComparer>(pendingTransactions, new(producer), filter, resourceLimit, spec)
-                : OrderCore<TResult, TOrdering, CustomHeapComparer>(pendingTransactions, new(comparer), filter, resourceLimit, spec);
+                ? OrderCore<TResult, TOrdering, FeeHeapComparer>(pendingTransactions, new(producer), filter, resourceLimit, spec, includedNonces)
+                : OrderCore<TResult, TOrdering, CustomHeapComparer>(pendingTransactions, new(comparer), filter, resourceLimit, spec, includedNonces);
 
         private static IEnumerable<TResult> OrderCore<TResult, TOrdering, TComparer>(
             IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, TComparer comparer,
-            Func<Transaction, bool> filter, ulong resourceLimit, IReleaseSpec spec)
+            Func<Transaction, bool> filter, ulong resourceLimit, IReleaseSpec spec, HashSet<(AddressAsKey, ulong)>? includedNonces)
             where TOrdering : struct, IOrdering<TResult>
             where TComparer : struct, IHeapComparer
         {
+            // Rank a sender by its first remaining transaction. An admitted nonce has
+            // already been paid for and does not reserve any of the pool's blob budget.
+            int SkipCovered(MempoolTransaction[] bucket, int index)
+            {
+                if (!TOrdering.EnforceSequentialNonces || includedNonces is null) return index;
+                while (index < bucket.Length)
+                {
+                    MempoolTransaction tx = bucket[index];
+                    if (tx.NonceKeys is { Length: > 0 } || tx.SenderAddress is not { } sender
+                        || !includedNonces.Contains((sender, tx.Nonce))) break;
+
+                    index++;
+                    if (index < bucket.Length && (tx.Nonce == ulong.MaxValue || bucket[index].Nonce != tx.Nonce + 1))
+                        return bucket.Length;
+                }
+
+                return index;
+            }
+
             using ArrayPoolList<HeapEntry> entries = new(pendingTransactions.Count);
             foreach (MempoolTransaction[] bucket in pendingTransactions.Values)
             {
-                if (bucket.Length > 0) entries.Add(new(bucket, entries.Count, comparer.GetPrice(bucket[0])));
+                int first = SkipCovered(bucket, 0);
+                if (first < bucket.Length)
+                {
+                    entries.Add(new HeapEntry(bucket, entries.Count, comparer.GetPrice(bucket[first])) { Index = first });
+                }
             }
 
             // Heap slots store indices into stationary sender entries; sifting moves no managed references.
@@ -637,7 +653,8 @@ namespace Nethermind.Consensus.Producers
                 if (accepted && nextIndex < entry.Bucket.Length
                     && (!TOrdering.EnforceSequentialNonces
                         || candidateTx.Nonce != ulong.MaxValue
-                        && entry.Bucket[nextIndex].Nonce == candidateTx.Nonce + 1))
+                        && entry.Bucket[nextIndex].Nonce == candidateTx.Nonce + 1)
+                    && (nextIndex = SkipCovered(entry.Bucket, nextIndex)) < entry.Bucket.Length)
                 {
                     ref HeapEntry next = ref entries.AsSpan()[entryIndex];
                     next.Index = nextIndex;
