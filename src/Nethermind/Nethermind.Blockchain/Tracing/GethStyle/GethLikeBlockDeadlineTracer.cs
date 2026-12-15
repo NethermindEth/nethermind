@@ -38,7 +38,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
             || !streaming && !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
         GethTraceDeadlineScope scope = new();
         GethLikeBlockDeadlineTracer tracer = new(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
-        scope.BeforeEmission = tracer.CompleteExecution;
+        if (streaming) scope.BeforeEmission = tracer.CompleteExecution;
         return tracer;
     }
 

@@ -566,10 +566,11 @@ public class GethStyleTracerTests
         {
             scope = effective.DeadlineScope;
             return inner;
-        }, options, external.Token, streaming: true))
+        }, options, external.Token, streaming: beforeEmission))
         {
             using ITxTracer transaction = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
             Assert.That(scope, Is.Not.Null);
+            Assert.That(scope!.BeforeEmission is not null, Is.EqualTo(beforeEmission));
             if (!cancelDuringRelease) external.Cancel();
             failure = Assert.Throws<OperationCanceledException>(() =>
             {
