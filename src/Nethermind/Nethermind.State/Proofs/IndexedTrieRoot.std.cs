@@ -268,7 +268,7 @@ internal static partial class IndexedTrieRoot
                 {
                     for (int position = start; position < end; position++)
                     {
-                        if (leafEncoder.GetEncodedValue(inputs[GetIndex(position, count)]).Length <= MaxSingleBlockValueLength) continue;
+                        if (leafEncoder.GetEncodedValue(inputs[GetIndex(position, count)]).Length is <= MaxSingleBlockValueLength or > MaxMultiBlockValueLength) continue;
                         calculator.CalculateMultiBlockLeafBatch(start, end, references.AsSpan());
                         return;
                     }
