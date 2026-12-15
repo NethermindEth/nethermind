@@ -742,9 +742,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void TestAccountAndSlotAfterCommit()
+    public void TestAccountAndSlotAfterCommit(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         FlatWorldStateScope scope = ctx.Scope;
 
         Address testAddress = TestItem.AddressA;
@@ -774,7 +775,11 @@ public class FlatWorldStateScopeProviderTests
         }
 
         ctx.LastCommittedSnapshot!.TryGetStorage((testAddress, slotIndex), out UInt256? committedSlot);
-        Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+            Assert.That(ctx.LastCommittedSnapshot!.StorageNodes, Is.Not.Empty, "the state trie pins the buffer before the batch writes storage nodes");
+        }
     }
 
     [Test]

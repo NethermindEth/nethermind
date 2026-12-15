@@ -82,6 +82,24 @@ public class OverlayNodeRecordBufferTests
     }
 
     [Test]
+    public void A_read_only_overlay_allocates_less_than_a_private_buffer()
+    {
+        using ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
+        ulong pointer = Append(global, BeforePinLeaf);
+        ValueHash256 root = ValueKeccak.Compute(BeforePinLeaf);
+
+        long readOnlyOverlay = AllocationWindows.AllocatedBytes(() =>
+        {
+            using OverlayNodeRecordBuffer overlay = new(global);
+            overlay.TryLocate(pointer, out _);
+            overlay.FindRoot(null, root, ulong.MaxValue);
+        });
+        long privateBuffer = AllocationWindows.MinAllocatedBytes(static () => new PrivateNodeRecordBuffer(128 * 1024).Dispose());
+
+        Assert.That(readOnlyOverlay, Is.LessThan(privateBuffer));
+    }
+
+    [Test]
     public void A_pin_taken_before_the_first_write_keeps_later_writes_past_dispose()
     {
         using ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
