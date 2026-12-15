@@ -138,7 +138,8 @@ env:
   FRAMES_VERSION: ${{ inputs.frames_version || 'tests-bogota-devnet@v2.0.0' }}
   # Minimum cases the pinned release ships across the frame lanes, set to the exact counts it holds.
   # Asserted so a scope resolving to nothing, or to fewer cases, fails rather than reporting a clean run.
-  FRAME_MIN_CASES: '1391'
+  # The block lanes skip the 273 eip8298_setcodefrom cases of the 1391 the release holds.
+  FRAME_MIN_CASES: '1118'
   # The same floor for the frame transaction-test lane, whose subtree is a much smaller fixture set.
   FRAME_TX_MIN_CASES: '94'
   FRAME_EXCLUDED_CASES: '172'
@@ -608,7 +609,12 @@ jobs:
               find "$FIXTURE_DIR" -maxdepth 3 -type d | head -30
               exit 1
             fi
-            FIXTURE_DIR="$SCOPED_DIR"
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            FRAMES_DIR="$RUNNER_TMP/nethtest-frames-scope"
+            rm -rf "$FRAMES_DIR"
+            mkdir -p "$FRAMES_DIR"
+            find "$SCOPED_DIR" -mindepth 1 -maxdepth 1 ! -name 'eip8298_setcodefrom' -exec ln -s {} "$FRAMES_DIR/" \;
+            FIXTURE_DIR="$FRAMES_DIR"
             # This archive's fixtures declare fork "Bogota" meaning the bogota-devnet-2 fork, which is
             # BogotaDevnet2 here; the FOCIL archive gives the same name a different meaning.
             echo "fork_alias=Bogota=BogotaDevnet2" >> "$GITHUB_OUTPUT"
@@ -772,6 +778,10 @@ jobs:
               'test_gas_limit_cap_counts_keyed_nonce_access_transaction\[fork_Bogota-transaction_test-at_cap-floor\]::Bogota'
               'test_gas_limit_cap_from_calldata_floor_transaction\[fork_Bogota-transaction_test-below_cap\]::Bogota'
             )
+          fi
+          if [ "$SCOPE" = "frames" ]; then
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            KNOWN_FAILURES+=('test_adopted_code_replaces_delegation\[')
           fi
           if [ "${#KNOWN_FAILURES[@]}" -gt 0 ]; then
             EXCLUSIONS="$(IFS='|'; echo "${KNOWN_FAILURES[*]}")"

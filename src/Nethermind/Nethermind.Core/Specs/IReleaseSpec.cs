@@ -572,6 +572,13 @@ namespace Nethermind.Core.Specs
         public bool IsEip4758Enabled => false;
 
         /// <summary>
+        /// EIP-7851: code-controlled EOA delegation, the <c>SETSELFDELEGATE</c> opcode and the <c>0xef0101</c>
+        /// ECDSA-disabled delegation indicator.
+        /// </summary>
+        /// <remarks>Requires EIP-7702, whose delegation indicator it extends.</remarks>
+        public bool IsEip7851Enabled { get; }
+
+        /// <summary>
         /// Precomputed gas cost and refund constants derived from this spec.
         /// Values are cached per spec instance (singletons per fork) to avoid
         /// repeated interface dispatch on the EVM opcode hot path.
