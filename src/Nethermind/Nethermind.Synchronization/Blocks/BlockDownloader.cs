@@ -316,7 +316,7 @@ namespace Nethermind.Synchronization.Blocks
                 foreach (BlockHeader header in headers.AsSpan())
                 {
                     if (!roots.AreBoundTo(header)) continue;
-                    if (_downloadRequests.TryGetValue(header.Hash!, out BlockEntry? entry)) RejectInvalidBody(header, entry);
+                    if (_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry)) RejectInvalidBody(header, entry);
                     break;
                 }
             }
@@ -352,7 +352,19 @@ namespace Nethermind.Synchronization.Blocks
             List<byte[]> values = [];
             while (items.HasNext)
             {
-                values.Add(items.IsNextSequence ? items.ReadEncodedItem().ToArray() : items.ReadBytes().ToArray());
+                if (items.IsNextSequence)
+                {
+                    values.Add(items.ReadEncodedItem().ToArray());
+                    continue;
+                }
+
+                ReadOnlySpan<byte> envelope = items.ReadBytes();
+                if (envelope.IsEmpty || envelope[0] >= Rlp.EmptyListByte)
+                {
+                    throw new RlpReaderException("A string item must not hold what a list item encodes");
+                }
+
+                values.Add(envelope.ToArray());
             }
 
             return values.Count == 0 ? Keccak.EmptyTreeHash : TxTrie.CalculateRoot(values.ToArray());
@@ -662,8 +674,8 @@ namespace Nethermind.Synchronization.Blocks
                     bodies = response.OwnedBodies?.Bodies;
                 }
                 // Any decode failure comes from the bytes the peer sent, so it is the peer's fault, unless the downloader
-                // records invalid blocks and each body that fails holds a legacy v too wide to decode, which makes its block
-                // invalid as it makes engine_newPayload answer invalid.
+                // records invalid blocks and each body that fails holds a legacy v too wide to decode, or a body that fails is
+                // bound to its header by every body root; either makes its block invalid as it makes engine_newPayload answer invalid.
                 catch (Exception e)
                 {
                     bodies = e is RlpReaderException && RecordsInvalidBlockBodies ? response.OwnedBodies!.DecodeEachAlone(out wideVBodies) : null;

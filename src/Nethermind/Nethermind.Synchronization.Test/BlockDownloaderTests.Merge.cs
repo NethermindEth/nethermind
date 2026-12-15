@@ -717,6 +717,7 @@ public partial class BlockDownloaderTests
     [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], true, TestName = "Committed body with a legacy nonce above 64 bits marks its block invalid")]
     [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, new byte[0], true, TestName = "Committed body with a malformed frame transaction marks its block invalid")]
     [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[] { 0xc1, 0x80 }, false, TestName = "Undecodable body with items its header does not bind leaves its block unmarked")]
+    [TestCase(new byte[] { 0x8a, 0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], false, TestName = "Valid legacy transaction wrapped in a string leaves its block unmarked")]
     public async Task Records_block_whose_committed_body_does_not_decode(byte[] encodedTx, byte[] extraItems, bool tracked)
     {
         byte[] leaf = encodedTx[0] >= Rlp.EmptyListByte ? encodedTx : encodedTx[1..];
@@ -741,6 +742,34 @@ public partial class BlockDownloaderTests
             Assert.That(retry is null, Is.EqualTo(tracked), "a rejected body must not be requested again");
         }
         ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    [Test]
+    public async Task Valid_withdrawal_wrapped_in_a_string_leaves_its_block_unmarked()
+    {
+        byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] withdrawal = [0xd8, 0x80, 0x80, 0x94, .. new byte[Address.Size], 0x80];
+        byte[] withdrawals = [(byte)(Rlp.EmptyListByte + 1 + withdrawal.Length), (byte)(Rlp.EmptyByteArrayByte + withdrawal.Length), .. withdrawal];
+        byte[] content = [0xca, .. tx, Rlp.EmptyListByte, .. withdrawals];
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(blockValidator, TxTrie.CalculateRoot([tx]), TxTrie.CalculateRoot([withdrawal]));
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        request.OwnedBodies = EncodedBodies([(byte)(Rlp.EmptyListByte + content.Length), .. content]);
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
+        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
+            Assert.That(retry, Is.Not.Null);
+        }
     }
 
     [Test]
@@ -775,7 +804,7 @@ public partial class BlockDownloaderTests
         }
     }
 
-    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(IBlockValidator blockValidator, Hash256 txRoot)
+    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(IBlockValidator blockValidator, Hash256 txRoot, Hash256? withdrawalsRoot = null)
     {
         IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
         TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 0 };
@@ -787,7 +816,7 @@ public partial class BlockDownloaderTests
 
         BlockHeader genesis = ctx.BlockTree.Genesis!;
         BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithTransactionsRoot(txRoot)
-            .WithUnclesHash(Keccak.OfAnEmptySequenceRlp).WithWithdrawalsRoot(null).TestObject;
+            .WithUnclesHash(Keccak.OfAnEmptySequenceRlp).WithWithdrawalsRoot(withdrawalsRoot).TestObject;
         BlockHeader?[] chain = [genesis, child];
         headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
