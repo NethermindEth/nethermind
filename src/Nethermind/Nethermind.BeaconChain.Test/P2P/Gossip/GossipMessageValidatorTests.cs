@@ -163,6 +163,30 @@ public class GossipMessageValidatorTests
         }
     }
 
+    [Test]
+    public void Metrics_subnet_topic_labels_use_the_canonical_subnet([Values("beacon_attestation_5", "beacon_attestation_63", "sync_committee_3")] string canonicalName, [Values("0", "000000")] string zeros, [Values] bool digestInEffect)
+    {
+        (GossipMessageValidator validator, _, _) = Create();
+        string name = canonicalName.Insert(canonicalName.LastIndexOf('_') + 1, zeros);
+        StringLabel canonical = new(canonicalName);
+        StringLabel supplied = new(name);
+        GossipRejectKey canonicalDrop = new(canonicalName, GossipDropReason.UnknownTopic);
+        GossipRejectKey suppliedDrop = new(name, GossipDropReason.UnknownTopic);
+        long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical);
+        long suppliedBefore = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied);
+        long dropsBefore = Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(canonicalDrop);
+        long suppliedDropsBefore = Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(suppliedDrop);
+
+        // A digest outside the transition window is dropped by the validator itself, under the label it counted the message with.
+        validator.Validate(Message(Topic(digestInEffect ? FuluDigest : ForkDigest.Compute(Sepolia, 0), name), []), GossipVerdict.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical), Is.EqualTo(before + 1));
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied), Is.EqualTo(suppliedBefore));
+        Assert.That(Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(canonicalDrop), Is.EqualTo(dropsBefore + (digestInEffect ? 0 : 1)));
+        Assert.That(Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(suppliedDrop), Is.EqualTo(suppliedDropsBefore));
+    }
+
     // altair p2p "Transitioning the gossip": a digest is handled from one epoch before it takes effect until two epochs after its last epoch.
     [TestCase(-1, true, MessageValidity.Rejected, GossipDropReason.InvalidSnappy, TestName = "next-fork digest one epoch before it takes effect")]
     [TestCase(-2, true, MessageValidity.Ignored, GossipDropReason.UnknownTopic, TestName = "next-fork digest two epochs before it takes effect")]
