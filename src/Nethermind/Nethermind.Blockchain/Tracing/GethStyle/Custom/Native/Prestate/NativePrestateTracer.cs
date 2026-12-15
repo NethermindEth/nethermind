@@ -389,12 +389,13 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     /// Only the authorization list sets a delegation, and it is applied after this tracer is created but before execution,
     /// so during execution each account is checked once, reusing the code its prestate read unless the transaction
     /// authorizes it; reading the code on every call into a contract dominated the trace. EIP-8298's SETCODEFROM can
-    /// change code during execution, as can EIP-7851's SETSELFDELEGATE, so both keep the per-call check.
+    /// change code during execution, so it keeps the per-call check. EIP-7851's SETSELFDELEGATE writes only when a
+    /// top-level frame completes, so only frame transactions, whose later frames see earlier frames' writes, keep it.
     /// </remarks>
     private void LookupDelegation(Address address, bool duringExecution)
     {
         if (!_isEip7702Enabled) return;
-        bool once = duringExecution && !_isEip8298Enabled && !_isEip7851Enabled;
+        bool once = duringExecution && !_isEip8298Enabled && !(_isFrameTx && _isEip7851Enabled);
         if (once && !(_delegationsChecked ??= []).Add(address)) return;
 
         ReadOnlyMemory<byte> code = once && _authorities?.Contains(address) != true
