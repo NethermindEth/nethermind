@@ -66,13 +66,20 @@ public partial class RangeSyncTests
             ++requests == 3 ? throw new PeerRequestBudgetExhaustedException("over limit") : ServeRange(chain, startSlot, count));
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
-        List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => target, token));
+        int flushes = 0;
+
+        List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => target, token, beforeRetry: _ =>
+        {
+            flushes++;
+            return Task.CompletedTask;
+        }));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(imported.Select(b => b.Slot), Is.EqualTo(new ulong[] { 11, target }));
         // Neither rewound to slot 12, after the last block, nor shrunk: the refused batch is asked again as it was.
         Assert.That(peer.RequestedRanges, Is.EqualTo(new (ulong, ulong)[] { (11, 16), (12, 16), (28, 16), (28, 16), (44, 16), (60, 1) }));
         Assert.That(peer.Failures, Is.Zero);
+        Assert.That(flushes, Is.EqualTo(1), "yielded blocks are flushed before waiting out the refusal");
     }
 
     [Test]

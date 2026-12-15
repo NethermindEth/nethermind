@@ -153,6 +153,10 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
             {
                 // Our own pacing says nothing about the peer or the chain, so the position, failure count and batch size stay.
                 if (_logger.IsDebug) _logger.Debug($"Blocks [{from}, {from + count}) by range not requested: {e.Message}; retrying");
+                if (beforeRetry is not null)
+                {
+                    await beforeRetry(token);
+                }
                 await Task.Delay(RetryDelay, token);
                 continue;
             }

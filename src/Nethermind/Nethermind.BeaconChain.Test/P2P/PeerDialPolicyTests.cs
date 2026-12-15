@@ -403,8 +403,7 @@ public class PeerDialPolicyTests
             Task<bool> holdsSlot = manager.TryAddPeerAsync(LoopbackAddress(hangingRemote.P2P), token);
             await hanging.Entered.WaitAsync(token);
             Task<bool> waitsForSlot = manager.TryAddPeerAsync(queuedAddress, token);
-            // Lets the second dial pass its up-front checks and queue for the slot; were it slower, those checks would refuse it alike.
-            await Task.Delay(500, token);
+            Assert.That(waitsForSlot.IsCompleted, Is.False);
             manager.OnGoodbyeReceived(queuedRemote.P2P.LocalPeerId!, GoodbyeReason.TooManyPeers);
             hanging.Release();
 
