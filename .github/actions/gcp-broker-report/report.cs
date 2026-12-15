@@ -16,7 +16,14 @@ JsonObject record;
 var state = "";
 while (true)
 {
-    var result = await ScriptProcess.Run("gcloud", ["storage", "cat", uri], cancellation.Token);
+    using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+    call.CancelAfter(TimeSpan.FromSeconds(60));
+    (int Code, string Output, string Error) result;
+    try { result = await ScriptProcess.Run("gcloud", ["storage", "cat", uri], call.Token); }
+    catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+    {
+        result = (-1, "", "gcloud storage cat did not answer within 60s");
+    }
     if (result.Code == 0)
     {
         var parsed = ParseRecord(result.Output);
