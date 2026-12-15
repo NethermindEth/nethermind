@@ -83,6 +83,7 @@ internal static class LeanSphincsTests
         changed[31] ^= 1;
         Check.True(!LeanSphincs.Verify(publicKey, changed, signature), "changed message");
         Check.True(!LeanSphincs.Verify(other.PublicKey, message, signature), "wrong key");
+        Check.True(!LeanSphincs.Verify([.. publicKey.AsSpan(16), .. publicKey.AsSpan(0, 16)], message, signature), "public key with the root before the seed");
         byte[] wrongSeed = (byte[])publicKey.Clone();
         wrongSeed[0] ^= 0x80;
         Check.True(!LeanSphincs.Verify(wrongSeed, message, signature), "changed PK.seed");
@@ -125,9 +126,13 @@ internal static class LeanSphincsTests
         Check.True(!LeanSphincs.Verify(publicKey, message, [.. signature, 0]), "long signature");
         Check.True(!LeanSphincs.Verify(publicKey, message, []), "empty signature");
         Check.True(!LeanSphincs.Verify(publicKey.AsSpan(0, 31), message, signature), "short public key");
-        Check.True(!LeanSphincs.Verify([.. publicKey, 0], message, signature), "long public key");
         Check.True(!LeanSphincs.Verify(publicKey, message.AsSpan(0, 31), signature), "short message");
-        Check.True(!LeanSphincs.Verify(publicKey, [.. message, 0], signature), "long message");
+        foreach (int length in new[] { 33, 36 })
+        {
+            byte[] suffix = new byte[length - 32];
+            Check.True(!LeanSphincs.Verify([.. publicKey, .. suffix], message, signature), $"{length}-byte public key");
+            Check.True(!LeanSphincs.Verify(publicKey, [.. message, .. suffix], signature), $"{length}-byte message");
+        }
         Check.True(!LeanSphincsReference.Verify(publicKey, message, signature[..^1]), "short signature, reference");
         Check.Throws<ArgumentException>(() => key.Sign(new byte[31], new byte[LeanSphincs.SignatureSize]), "sign a short message");
         Check.Throws<ArgumentException>(() => key.Sign(new byte[33], new byte[LeanSphincs.SignatureSize]), "sign a long message");

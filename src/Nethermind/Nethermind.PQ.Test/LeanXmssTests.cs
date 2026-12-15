@@ -52,7 +52,12 @@ internal static class LeanXmssTests
         Check.True(!LeanXmss.Verify(expectedKey, message, signature.AsSpan(0, signature.Length - 1)), "short signature");
         Check.True(!LeanXmss.Verify(expectedKey, message, new byte[signature.Length + 1]), "long signature");
         Check.Throws<ArgumentException>(() => LeanXmss.Verify(new byte[31], message, signature), "short public key");
-        Check.Throws<ArgumentException>(() => LeanXmss.Verify(expectedKey, new byte[33], signature), "long message");
+        foreach (int length in new[] { 33, 36 })
+        {
+            byte[] suffix = new byte[length - 32];
+            Check.Throws<ArgumentException>(() => LeanXmss.Verify([.. expectedKey, .. suffix], message, signature), $"{length}-byte public key");
+            Check.Throws<ArgumentException>(() => LeanXmss.Verify(expectedKey, [.. message, .. suffix], signature), $"{length}-byte message");
+        }
 
         // Keys and signatures of the Rust reference implementation (leanVM, crates/lean_xmss at commit 324c10bd,
         // the last one with two layers), written by benchmarks/native/leanxmss_bench.rs: the first index, an index

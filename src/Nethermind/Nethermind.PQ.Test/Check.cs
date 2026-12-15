@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 
 /// <summary>The checks that every test file uses. A failed check stops the run with the place of the failure.</summary>
 internal static class Check
@@ -41,6 +42,13 @@ internal static class Check
 
     /// <summary>The path of a file in the Data folder of the tests, which is copied next to the program.</summary>
     internal static string DataFile(string name) => Path.Combine(AppContext.BaseDirectory, "Data", name);
+
+    internal static byte[] ReadVerifiedData(string name, string sha256)
+    {
+        byte[] content = File.ReadAllBytes(DataFile(name));
+        Equal(sha256, Convert.ToHexStringLower(SHA256.HashData(content)), $"SHA-256 of {name}");
+        return content;
+    }
 
     /// <summary>Reads a file of lines "name = value" from the Data folder.</summary>
     internal static Dictionary<string, string> DataFields(string name) =>
