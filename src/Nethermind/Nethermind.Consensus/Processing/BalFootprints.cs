@@ -27,6 +27,9 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     private readonly int _indices = block.Transactions.Length + 2;
     private int[]? _changesAt;
 
+    [ThreadStatic] private static Dictionary<AddressAsKey, AccountChange>? _accounts;
+    [ThreadStatic] private static HashSet<StorageCell>? _changedSlots;
+
     public int Count
     {
         get
@@ -55,7 +58,8 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     /// there.
     /// </summary>
     /// <param name="preState">The state before the transaction, below any recording of accesses.</param>
-    /// <param name="detail">What did not hold, for a log line; null when the run holds.</param>
+    /// <param name="describe">Whether to build <paramref name="detail"/>; it costs an allocation per rejected run.</param>
+    /// <param name="detail">What did not hold, for a log line; null when the run holds or <paramref name="describe"/> is false.</param>
     /// <returns>A reason from a closed set, fit for a metric label.</returns>
     /// <remarks>
     /// Only runs that change balances, nonces and storage slots are taken: their changes follow from the starting values
@@ -63,13 +67,14 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     /// hold may have read slots execution does not. A value or slot the list does not declare throws, as execution would;
     /// the caller treats any throw as the run not holding.
     /// </remarks>
-    public string? Reject(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, out string? detail)
+    public string? Reject(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, bool describe, out string? detail)
     {
         detail = null;
+        IUncoveredStorageReader uncovered = preState;
         if (balIndex == 0 || balIndex >= _indices) return "index";
         if (NonReplayableEffect(footprint) is { } kind)
         {
-            detail = $"effect {kind}";
+            if (describe) detail = $"effect {kind}";
             return "effect";
         }
 
@@ -77,27 +82,23 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
         {
             if (!account.IsMet(preState))
             {
-                detail = DescribeAccountMismatch(in account, preState);
+                if (describe) detail = DescribeAccountMismatch(in account, preState);
                 return "account";
             }
         }
 
         foreach (ref readonly SlotPrecondition slot in footprint.Slots)
         {
-            preState.GetUncovered(in slot.Cell, out UInt256 value);
+            uncovered.GetUncovered(in slot.Cell, out UInt256 value);
             if (value != slot.Value)
             {
-                detail = $"slot {slot.Cell}: read {slot.Value}, state {value}";
+                if (describe) detail = $"slot {slot.Cell}: read {slot.Value}, state {value}";
                 return "slot";
             }
         }
 
-        return ChangesMismatch(footprint, preState, balIndex, out detail);
+        return ChangesMismatch(footprint, preState, uncovered, balIndex, describe, out detail);
     }
-
-    /// <summary>Whether <paramref name="footprint"/> is the execution of the transaction at <paramref name="balIndex"/>.</summary>
-    public bool Holds(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex) =>
-        Reject(footprint, preState, balIndex, out _) is null;
 
     // The sender's nonce is set, not incremented: the processor writes it together with the deferred gas debit.
     internal static EffectKind? NonReplayableEffect(TransactionFootprint footprint)
@@ -140,26 +141,30 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     // The changes the run makes, as the generated access list would hold them: a balance, nonce or slot ends at a value
     // other than the one it started at. Each is compared with the suggested list at the index, and their number with the
     // changes the list records there, so a change only the list records is caught too.
-    private string? ChangesMismatch(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, out string? detail)
+    private string? ChangesMismatch(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, IUncoveredStorageReader uncovered,
+        uint balIndex, bool describe, out string? detail)
     {
         detail = null;
-        Dictionary<AddressAsKey, AccountChange> accounts = [];
+        // Reused per worker thread: the check runs for each transaction of a block on the parallel path.
+        Dictionary<AddressAsKey, AccountChange> accounts = _accounts ??= [];
+        accounts.Clear();
         // A run records each write, so a slot written twice is one change.
-        HashSet<StorageCell>? changedSlots = null;
+        HashSet<StorageCell> changedSlots = _changedSlots ??= [];
+        changedSlots.Clear();
         int changes = 0;
         foreach (ref readonly StateEffect effect in footprint.Effects)
         {
             if (effect.Kind == EffectKind.SetStorage)
             {
-                preState.GetUncovered(in effect.Cell, out UInt256 before);
+                uncovered.GetUncovered(in effect.Cell, out UInt256 before);
                 if (effect.Value == before) continue;
                 if (!StorageChangedTo(effect.Address, in effect.Cell.Index, balIndex, in effect.Value))
                 {
-                    detail = $"storage {effect.Cell}: run {before} -> {effect.Value}, not in the list at {balIndex}";
+                    if (describe) detail = $"storage {effect.Cell}: run {before} -> {effect.Value}, not in the list at {balIndex}";
                     return "change";
                 }
 
-                if ((changedSlots ??= []).Add(effect.Cell)) changes++;
+                if (changedSlots.Add(effect.Cell)) changes++;
                 continue;
             }
 
@@ -173,10 +178,10 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             switch (effect.Kind)
             {
                 case EffectKind.AddToBalance or EffectKind.AddToBalanceAndCreateIfNotExists:
-                    if (UInt256.AddOverflow(account.Balance, effect.Value, out account.Balance)) return Overflow(effect, out detail);
+                    if (UInt256.AddOverflow(account.Balance, effect.Value, out account.Balance)) return Overflow(effect, describe, out detail);
                     break;
                 case EffectKind.SubtractFromBalance:
-                    if (account.Balance < effect.Value) return Overflow(effect, out detail);
+                    if (account.Balance < effect.Value) return Overflow(effect, describe, out detail);
                     account.Balance -= effect.Value;
                     break;
                 case EffectKind.SetNonce:
@@ -192,7 +197,7 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
         {
             if (_blockAccessList.GetAccountChanges(address) is not { } declared)
             {
-                detail = $"account {address.Value} not in the list";
+                if (describe) detail = $"account {address.Value} not in the list";
                 return "change";
             }
 
@@ -200,7 +205,7 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             {
                 if (declared.BalanceChangeAtIndex(balIndex) is not { } balance || balance.Value != account.Balance)
                 {
-                    detail = $"balance {address.Value}: run {account.BalanceBefore} -> {account.Balance}, list {declared.BalanceChangeAtIndex(balIndex)?.Value.ToString() ?? "none"}";
+                    if (describe) detail = $"balance {address.Value}: run {account.BalanceBefore} -> {account.Balance}, list {declared.BalanceChangeAtIndex(balIndex)?.Value.ToString() ?? "none"}";
                     return "change";
                 }
 
@@ -211,7 +216,7 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             {
                 if (declared.NonceChangeAtIndex(balIndex) is not { } nonce || nonce.Value != account.Nonce)
                 {
-                    detail = $"nonce {address.Value}: run {account.NonceBefore} -> {account.Nonce}, list {declared.NonceChangeAtIndex(balIndex)?.Value.ToString() ?? "none"}";
+                    if (describe) detail = $"nonce {address.Value}: run {account.NonceBefore} -> {account.Nonce}, list {declared.NonceChangeAtIndex(balIndex)?.Value.ToString() ?? "none"}";
                     return "change";
                 }
 
@@ -221,12 +226,12 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
 
         int listed = ChangesAt(balIndex);
         if (changes == listed) return null;
-        detail = $"changes: run {changes}, list {listed}";
+        if (describe) detail = $"changes: run {changes}, list {listed}";
         return "count";
 
-        static string Overflow(in StateEffect effect, out string? detail)
+        static string Overflow(in StateEffect effect, bool describe, out string? detail)
         {
-            detail = $"balance {effect.Address}: {effect.Kind} {effect.Value} over- or underflows";
+            detail = !describe ? null : $"balance {effect.Address}: {effect.Kind} {effect.Value} over- or underflows";
             return "change";
         }
     }

@@ -158,7 +158,7 @@ internal sealed class BalFootprintTransactionProcessor(
         try
         {
             if (preState.GetCodeHash(sender) != Keccak.OfAnEmptyString.ValueHash256) return "sender-code";
-            return blockFootprints.Reject(footprint, preState, balIndex, out detail);
+            return blockFootprints.Reject(footprint, preState, balIndex, _logger.IsDebug, out detail);
         }
         catch (Exception ex)
         {

@@ -84,7 +84,7 @@ public interface IBlocksConfig : IConfig
     /// pre-warm run instead of executing it.
     /// </summary>
     /// <remarks>
-    /// Off by default. Requires <see cref="PreWarming"/> with the mempool, <see cref="PreWarmHandoff"/> and
+    /// Requires <see cref="PreWarming"/> with the mempool, <see cref="PreWarmHandoff"/> and
     /// <see cref="ParallelExecution"/>. A run is taken over only where every value it read is the one the parent state and
     /// the access list leave before the transaction, and every change it makes is the one the access list records for it.
     /// </remarks>

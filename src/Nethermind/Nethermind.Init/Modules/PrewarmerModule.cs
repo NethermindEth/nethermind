@@ -92,7 +92,7 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
             {
                 // On the factory, as parallel execution builds its processors from it, each on its own world state. Scoped over
                 // the container's factory rather than decorating it: a decorator of a singleton resolves from the root, which has no
-                // pre-warmer.
+                // pre-warmer. This wraps the root factory, so a factory a plugin registers in the main processing scope is replaced.
                 builder.AddScoped<ITransactionProcessorFactory>(ctx =>
                     ctx.Resolve<IPrewarmerState>().IsPrewarmer || ctx.Resolve<IBlockCachePreWarmer>() is not BlockCachePreWarmer preWarmer
                         ? transactionProcessorFactory.Value
