@@ -73,69 +73,62 @@ internal class XdcTransactionProcessorTests
     [TestCase(false, false)]
     [TestCase(true, false)]
     [TestCase(true, true)]
-    public void PayFees_IsTipTrc21FeeEnabled_ShouldPayFeesToTheCorrectAddress(
+    public void Execute_IsTipTrc21FeeEnabled_ShouldPayFeesToTheCorrectAddress(
         bool tipTrc21FeeEnabled,
         bool isEip1559Enabled)
     {
-        _spec.IsTipTrc21FeeEnabled.Returns(tipTrc21FeeEnabled);
-        _spec.IsEip1559Enabled.Returns(isEip1559Enabled);
+        XdcReleaseSpec spec = UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = tipTrc21FeeEnabled, IsEip1559Enabled = isEip1559Enabled });
 
         ulong spentGas = 21000;
         UInt256 premiumPerGas = 9;
-        UInt256 blobBaseFee = 0;
         Address beneficiaryAddress = TestItem.AddressB;
         Address ownerAddress = TestItem.AddressD;
 
         _stateProvider!.CreateAccount(beneficiaryAddress, AccountBalance);
         _stateProvider.CreateAccount(ownerAddress, UInt256.Zero);
+        _stateProvider.Commit(spec);
 
         _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiaryAddress)
             .Returns(ownerAddress);
 
         Transaction tx = Build.A.Transaction
+            .WithTo(TestItem.AddressE)
             .WithMaxFeePerGas(10)
             .WithMaxPriorityFeePerGas(9)
-            .WithGasLimit(21000)
+            .WithGasLimit(spentGas)
             .WithType(isEip1559Enabled ? TxType.EIP1559 : TxType.Legacy)
+            .WithSenderAddress(TestItem.AddressA)
             .TestObject;
 
-        XdcBlockHeader header = Build.A.XdcBlockHeader()
+        XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader()
             .WithNumber(1)
-            .WithBaseFee(1)
+            .WithBaseFee(isEip1559Enabled ? UInt256.One : UInt256.Zero)
+            .WithGasLimit(30_000_000)
             .TestObject;
         header.Beneficiary = beneficiaryAddress;
 
-        TransactionSubstate substate = default;
-
         _transactionProcessor!.SetBlockExecutionContext(header);
 
-        FeesTracer tracer = new();
         UInt256 initialBeneficiaryBalance = _stateProvider.GetBalance(beneficiaryAddress);
         UInt256 initialOwnerBalance = _stateProvider.GetBalance(ownerAddress);
 
-        _transactionProcessor!.TestPayFees(tx, header, _spec, tracer, substate, spentGas, premiumPerGas, tx.CalculateEffectiveGasPrice(_spec.IsEip1559Enabled, header.BaseFeePerGas), blobBaseFee, StatusCode.Success);
+        TransactionResult result = _transactionProcessor.Execute(tx, NullTxTracer.Instance);
 
-        UInt256 finalBeneficiaryBalance = _stateProvider.GetBalance(beneficiaryAddress);
-        UInt256 finalOwnerBalance = _stateProvider.GetBalance(ownerAddress);
-        UInt256 beneficiaryReceivedFees = finalBeneficiaryBalance - initialBeneficiaryBalance;
-        UInt256 ownerReceivedFees = finalOwnerBalance - initialOwnerBalance;
+        UInt256 beneficiaryReceivedFees = _stateProvider.GetBalance(beneficiaryAddress) - initialBeneficiaryBalance;
+        UInt256 ownerReceivedFees = _stateProvider.GetBalance(ownerAddress) - initialOwnerBalance;
 
-        if (tipTrc21FeeEnabled)
+        using (Assert.EnterMultipleScope())
         {
-            UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(_spec.IsEip1559Enabled, header.BaseFeePerGas);
-            UInt256 expectedFees = effectiveGasPrice * spentGas;
-            using (Assert.EnterMultipleScope())
+            Assert.That(result, Is.EqualTo(TransactionResult.Ok));
+            if (tipTrc21FeeEnabled)
             {
+                UInt256 expectedFees = tx.CalculateEffectiveGasPrice(isEip1559Enabled, header.BaseFeePerGas) * spentGas;
                 Assert.That(ownerReceivedFees, Is.EqualTo(expectedFees));
                 Assert.That(beneficiaryReceivedFees, Is.EqualTo(UInt256.Zero));
             }
-        }
-        else
-        {
-            UInt256 expectedFees = premiumPerGas * spentGas;
-            using (Assert.EnterMultipleScope())
+            else
             {
-                Assert.That(beneficiaryReceivedFees, Is.EqualTo(expectedFees));
+                Assert.That(beneficiaryReceivedFees, Is.EqualTo(premiumPerGas * spentGas));
                 Assert.That(ownerReceivedFees, Is.EqualTo(UInt256.Zero));
             }
         }
@@ -374,7 +367,8 @@ internal class XdcTransactionProcessorTests
     }
 
     [TestCase(ExecutionOptions.Commit, false)]
-    [TestCase(ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp, true)]
+    [TestCase(ExecutionOptions.CommitAndRestore, true)]
+    [TestCase(ExecutionOptions.SkipValidationAndCommit, true)]
     public void Execute_SignTransactionWithStaleNonce_IsRejectedOnlyWhenValidating(ExecutionOptions opts, bool accepted)
     {
         UseRealSpec(new XdcReleaseSpec { BlockSignerContract = TestItem.AddressF });
@@ -448,11 +442,8 @@ internal class XdcTransactionProcessorTests
             in UInt256 premiumPerGas,
             in UInt256 effectiveGasPrice,
             in UInt256 blobBaseFee,
-            int statusCode)
-        {
-            ReadCoinbaseOwner(header, (IXdcReleaseSpec)spec);
+            int statusCode) =>
             PayFees(tx, header, spec, tracer, substate, spentGas, premiumPerGas, in effectiveGasPrice, blobBaseFee, statusCode);
-        }
     }
 }
 

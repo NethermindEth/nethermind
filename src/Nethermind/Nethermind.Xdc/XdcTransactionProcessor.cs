@@ -125,7 +125,7 @@ internal class XdcTransactionProcessor(
     /// transaction that changes it, such as a <c>propose</c> of a resigned candidate by another account, still pays
     /// the previous owner.
     /// </remarks>
-    private protected void ReadCoinbaseOwner(BlockHeader header, IXdcReleaseSpec spec) =>
+    private void ReadCoinbaseOwner(BlockHeader header, IXdcReleaseSpec spec) =>
         _coinbaseOwner = spec.IsTipTrc21FeeEnabled
             ? _masternodeVotingContract.GetCandidateOwner(WorldState, header.GasBeneficiary!)
             : null;
@@ -137,10 +137,9 @@ internal class XdcTransactionProcessor(
         {
             if (tx.IsSignTransaction(xdcSpec))
             {
-                ulong nonce = WorldState.GetNonce(tx.SenderAddress);
-
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation))
                 {
+                    ulong nonce = WorldState.GetNonce(tx.SenderAddress);
                     if (nonce < tx.Nonce)
                     {
                         return TransactionResult.TransactionNonceTooHigh;
