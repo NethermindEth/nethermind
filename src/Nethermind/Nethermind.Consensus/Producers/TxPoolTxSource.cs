@@ -93,9 +93,8 @@ namespace Nethermind.Consensus.Producers
             Dictionary<Hash256, MempoolTransaction>? fullBlobTxs = null;
             if (pendingBlobTransactionsEquivalences.Count > 0 && TryUpdateFeePerBlobGas(parent, spec, out UInt256 feePerBlobGas))
             {
-                // An inclusion-list transaction can consume the underpriced nonce before the pool is picked.
-                // Keyed nonces can also share a sender bucket with an independent account nonce.
-                bool checkBlobFeeAfterOrdering = spec.IsEip8250Enabled || includedNonces is not null;
+                // Keyed nonces can share a sender bucket with an independent account nonce.
+                bool checkBlobFeeAfterOrdering = spec.IsEip8250Enabled;
                 UInt256 orderingBlobFee = checkBlobFeeAfterOrdering ? UInt256.Zero : feePerBlobGas;
                 bool BlobFilter(Transaction tx) => !(orderingBlobFee > tx.MaxFeePerBlobGas)
                     && tx is LightTransaction { BlobCellMask.IsFull: true } light && light.ProofVersion == spec.BlobProofVersion

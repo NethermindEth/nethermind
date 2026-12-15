@@ -1169,7 +1169,7 @@ public class TxPoolSourceTests
         Assert.That(result, Is.EqualTo(keyedHead ? new[] { next.Transaction } : Array.Empty<Transaction>()).UsingTransactionComparer());
         if (!keyedHead)
         {
-            if (!unrelated) txFilterPipeline.DidNotReceiveWithAnyArgs().Execute(default!, default);
+            txFilterPipeline.DidNotReceiveWithAnyArgs().Execute(default!, default);
             txPool.DidNotReceiveWithAnyArgs().TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out _);
         }
     }
