@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
@@ -30,10 +29,11 @@ public sealed class ExecutionPayloadEnvelopesByRootProtocol(BeaconChainSpec spec
 
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
         RequestTiming? timing = exchange.Timing;
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        await WriteRequestAndEofAsync(downChannel, stream, ExecutionPayloadEnvelopeRoots.Encode(new ExecutionPayloadEnvelopeRoots { Roots = request }), RespTimeout);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
+        await WriteRequestAndEofAsync(downChannel, stream, ExecutionPayloadEnvelopeRoots.Encode(new ExecutionPayloadEnvelopeRoots { Roots = request }), RespTimeout, invocation);
 
-        IReadOnlyList<SignedExecutionPayloadEnvelope> envelopes = await ReadEnvelopeChunksAsync(stream, request.Length, Id, timing: timing);
+        IReadOnlyList<SignedExecutionPayloadEnvelope> envelopes = await ReadEnvelopeChunksAsync(stream, request.Length, Id, timing: timing, invocation: invocation);
         HashSet<Hash256> requestedRoots = [.. request];
         foreach (SignedExecutionPayloadEnvelope envelope in envelopes)
         {
@@ -49,16 +49,17 @@ public sealed class ExecutionPayloadEnvelopesByRootProtocol(BeaconChainSpec spec
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream stream = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inboundSlot = TryEnterInbound(context, Id);
         if (inboundSlot is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(stream, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxEnvelopesResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxEnvelopesResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -90,7 +91,7 @@ public sealed class ExecutionPayloadEnvelopesByRootProtocol(BeaconChainSpec spec
         }
         catch (OperationCanceledException)
         {
-            RecordFailure(Id, ReqRespFailureReason.Timeout);
+            if (!invocation.IsCancellationRequested) RecordFailure(Id, ReqRespFailureReason.Timeout);
         }
     }
 }

@@ -24,6 +24,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.ChainSpecStyle.Json;
@@ -303,7 +304,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That(metadataWrapper.Proofs, Is.SameAs(fullWrapper.Proofs));
             }
 
-            Assert.That(blobTxStorage.TryGet(blobTx.Hash, blobTx.SenderAddress!, blobTx.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+            Assert.That(blobTxStorage.TryGet(blobTx.Hash, blobTx.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
             if (isPersistentStorage)
             {
                 Assert.That(blobTxFromDb, Is.EqualTo(blobTxAdded).UsingMempoolTransactionComparer());
@@ -327,7 +328,8 @@ namespace Nethermind.TxPool.Test
                 BlobsSupport = BlobsSupportMode.Storage,
                 PersistentBlobStorageSize = 1
             };
-            _txPool = CreatePool(txPoolConfig, provider);
+            CountingBlobTxStorage storage = new();
+            _txPool = CreatePool(txPoolConfig, provider, txStorage: storage);
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
             MempoolTransaction transaction = Build.A.Transaction
@@ -338,16 +340,23 @@ namespace Nethermind.TxPool.Test
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
                 .MempoolTestObject;
+            transaction.Timestamp = 42;
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
 
+            storage.ResetTryGetCount();
             await AddEmptyBlock();
             Assert.That(() => _txPool.IsRevalidatedFor(_blockTree.BestSuggestedHeader), Is.True.After(Timeout, 10));
 
-            Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(storage.LastTryGetManyFound, Is.EqualTo(1));
+                Assert.That(storage.TryGetCount, Is.Zero);
+                Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+            }
         }
 
         [Test]
@@ -385,7 +394,7 @@ namespace Nethermind.TxPool.Test
 
             MempoolTransaction cacheEvictor = CreateBlobTx(TestItem.PrivateKeyB, releaseSpec: Osaka.Instance);
             Assert.That(_txPool.SubmitTx(cacheEvictor, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-            storage.DeletePersistedTransaction(transaction.Transaction);
+            storage.DeletePersistedTransaction(transaction);
 
             await AddEmptyBlock();
             Assert.That(() => _txPool.IsRevalidatedFor(_blockTree.BestSuggestedHeader), Is.True.After(Timeout, 10));
@@ -1472,7 +1481,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
             Assert.That(_txPool.TryGetPendingTransaction(oldTx.Hash!, out MempoolTransaction blobTxReturned), Is.True);
             Assert.That(blobTxReturned, Is.EqualTo(oldTx).UsingMempoolTransactionComparer());
-            Assert.That(blobTxStorage.TryGet(oldTx.Hash, oldTx.Transaction.SenderAddress!, oldTx.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.True);
+            Assert.That(blobTxStorage.TryGet(oldTx.Hash, oldTx.Transaction.SenderAddress!, oldTx.Timestamp, out MempoolTransaction blobTxFromDb), Is.True);
             Assert.That(blobTxFromDb, Is.EqualTo(oldTx).UsingMempoolTransactionComparer());
 
             Assert.That(_txPool.SubmitTx(newTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
@@ -2754,7 +2763,7 @@ namespace Nethermind.TxPool.Test
                     Assert.That(wrapper.ProofCount, Is.EqualTo(isOsakaActivated ? Ckzg.CellsPerExtBlob : 1));
                     Assert.That(wrapper.Version, Is.EqualTo(hasTxCellProofs ? ProofVersion.V1 : ProofVersion.V0));
 
-                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
                     if (isPersistentStorage)
                     {
                         Assert.That(blobTxFromDb, Is.EqualTo(blobTxAdded).UsingMempoolTransactionComparer());
@@ -2817,7 +2826,7 @@ namespace Nethermind.TxPool.Test
                         Assert.That(blobTxReturned.GetLength(), Is.GreaterThan(lengthBeforeTranslation));
                     }
 
-                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
                     if (isPersistentStorage)
                     {
                         Assert.That(blobTxFromDb, Is.EqualTo(blobTxReturned).UsingMempoolTransactionComparer());
@@ -2873,7 +2882,7 @@ namespace Nethermind.TxPool.Test
                     Assert.That(IBlobProofsManager.For(ProofVersion.V0).ValidateProofs(wrapper), Is.True);
                     Assert.That(blobTxReturned.GetLength(), Is.LessThan(lengthBeforeTranslation));
 
-                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Transaction.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
+                    Assert.That(blobTxStorage.TryGet(blobTxAdded.Hash, blobTxAdded.Transaction.SenderAddress!, blobTxAdded.Timestamp, out MempoolTransaction blobTxFromDb), Is.EqualTo(isPersistentStorage)); // additional check for persistent db
                     if (isPersistentStorage)
                     {
                         Assert.That(blobTxFromDb, Is.EqualTo(blobTxReturned).UsingMempoolTransactionComparer());
@@ -3274,7 +3283,8 @@ namespace Nethermind.TxPool.Test
                 .WithNonce(nonce)
                 .SignedAndResolved(_ethereumEcdsa, sender).MempoolTestObject;
 
-        private static LightTransaction ForBlobPool(MempoolTransaction blobTx) => new(blobTx) { PendingInsert = blobTx };
+        private static MempoolTransaction ForBlobPool(MempoolTransaction blobTx) =>
+            blobTx with { Transaction = new LightTransaction(blobTx) { PendingInsert = blobTx }, NetworkWrapper = null };
 
         private static Transaction[] Canonical(MempoolTransaction[] txs) => Array.ConvertAll(txs, static tx => tx.Transaction);
 
@@ -4968,7 +4978,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep output variables in the enclosing scope for subsequent checks and actions.
             Assert.That(await firstUpdate, Is.EqualTo(BlobCellMergeResult.Accepted));
 #pragma warning restore NUnit2045
-            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Transaction.Timestamp, out MempoolTransaction storedTx), Is.True);
+            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Timestamp, out MempoolTransaction storedTx), Is.True);
             ShardBlobNetworkWrapper storedWrapper = storedTx.NetworkWrapper!;
             Assert.That(storedWrapper.CellMask, Is.EqualTo(initialMask | firstUpdateMask | secondUpdateMask));
         }
@@ -5071,7 +5081,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(storage.WaitForSuccessfulUpdate(TimeSpan.FromSeconds(1)), Is.True);
 #pragma warning restore NUnit2045
 
-            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Transaction.Timestamp, out MempoolTransaction storedTx), Is.True);
+            Assert.That(storage.TryGet(fullBlobTx.Hash!.ValueHash256, fullBlobTx.Transaction.SenderAddress!, fullBlobTx.Timestamp, out MempoolTransaction storedTx), Is.True);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(
@@ -5928,6 +5938,7 @@ namespace Nethermind.TxPool.Test
             public CountingBlobTxStorage() => _inner = new BlobTxStorage(_columnsDb);
 
             public int LastTryGetManyCount { get; private set; }
+            public int LastTryGetManyFound { get; private set; }
             public int TryGetCount { get; private set; }
 
             public void ResetTryGetCount() => TryGetCount = 0;
@@ -5968,7 +5979,7 @@ namespace Nethermind.TxPool.Test
             public int TryGetMany(TxLookupKey[] keys, int count, MempoolTransaction[] results)
             {
                 LastTryGetManyCount = count;
-                return _inner.TryGetMany(keys, count, results);
+                return LastTryGetManyFound = _inner.TryGetMany(keys, count, results);
             }
 
             public IEnumerable<MempoolTransaction> GetAll() => _inner.GetAll();
@@ -6108,7 +6119,7 @@ namespace Nethermind.TxPool.Test
                 _inner.Add(transaction);
             }
 
-            public void DeletePersistedTransaction(Transaction transaction) =>
+            public void DeletePersistedTransaction(MempoolTransaction transaction) =>
                 _inner.Delete(transaction.Hash!, transaction.Timestamp);
 
             public void Delete(in ValueHash256 hash, in UInt256 timestamp)
@@ -6690,6 +6701,72 @@ namespace Nethermind.TxPool.Test
 
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(0),
                 "an expired blob-carrying frame tx must be evicted from the blob pool on a new head");
+        }
+
+        [Test]
+        public async Task Local_blob_carrying_frame_tx_is_rebroadcast_only_when_payable([Values] bool budgetShort,
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode blobsSupport)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = blobsSupport }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            tx.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(tx.Transaction.Frames);
+            tx.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(tx.Transaction, GetBogotaSpecProvider().GenesisSpec, out _, out _, out ulong maxGas);
+            tx.Transaction.MaxFee = (UInt256)(budgetShort ? (ulong)tx.GasLimit + 1_000 : maxGas) * 1.GWei + tx.Transaction.GetBlobGas();
+            tx.Transaction.Hash = tx.Transaction.CalculateHash();
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(1.GWei).TestObject);
+
+            Assert.That(peer.Sent, Has.Exactly(budgetShort ? 1 : 2).Matches<Transaction>(sent => sent.Hash == tx.Transaction.Hash));
+        }
+
+        [Test]
+        public async Task Local_blob_rebroadcast_priority_follows_pool_repricing([Values] bool frame,
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode blobsSupport)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = blobsSupport, PeerNotificationThreshold = 5 }, GetBogotaSpecProvider());
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction BuildLocalBlob(PrivateKey sender, UInt256 cap, UInt256 tip)
+            {
+                EnsureSenderBalance(sender.Address, UInt256.MaxValue);
+                if (!frame)
+                {
+                    return Build.A.Transaction.WithShardBlobTxTypeAndFields(spec: Eip8141Prototype.Instance)
+                        .WithMaxFeePerGas(cap).WithMaxPriorityFeePerGas(tip)
+                        .SignedAndResolved(_ethereumEcdsa, sender).MempoolTestObject;
+                }
+
+                MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, sender: sender);
+                tx.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(tx.Transaction.Frames);
+                tx.Transaction.GasPrice = tip;
+                tx.Transaction.DecodedMaxFeePerGas = cap;
+                tx.Transaction.MaxFee = (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob) * cap;
+                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                return tx;
+            }
+
+            MempoolTransaction first = BuildLocalBlob(TestItem.PrivateKeyA, 4.GWei, 4.GWei);
+            MempoolTransaction second = BuildLocalBlob(TestItem.PrivateKeyB, 10.GWei, 2.GWei);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(first, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(second, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(3.GWei).TestObject);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(peer.Sent, Has.Exactly(1).Matches<Transaction>(sent => sent.Hash == first.Hash));
+                Assert.That(peer.Sent, Has.Exactly(2).Matches<Transaction>(sent => sent.Hash == second.Hash));
+            }
         }
 
         /// <summary>Head timestamp the expiry cases below are stated against, so each deadline names its own
