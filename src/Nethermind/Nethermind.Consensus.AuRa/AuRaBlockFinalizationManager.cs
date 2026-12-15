@@ -344,8 +344,10 @@ namespace Nethermind.Consensus.AuRa
                 if (!checkedCanonical && _blockTree.IsMainChain(cursor))
                 {
                     checkedCanonical = true;
-                    ulong? canonical = GetFinalizationLevel(level);
-                    if (_blockTree.IsMainChain(cursor))
+                    ulong? canonical = GetFinalizationLevel(level, out Hash256? finalizingHash);
+                    if (canonical is { } number && finalizingHash is not null && cursor.Hash is { } cursorHash
+                        && (number == cursor.Number ? finalizingHash == cursorHash
+                            : _chainLevelInfoRepository.AreBothCanonical(number, finalizingHash, cursor.Number, cursorHash)))
                     {
                         if (canonical <= cursor.Number) return canonical;
                         if (path is null) return null;
@@ -373,8 +375,12 @@ namespace Nethermind.Consensus.AuRa
             return null;
         }
 
-        public ulong? GetFinalizationLevel(ulong level)
+        public ulong? GetFinalizationLevel(ulong level) => GetFinalizationLevel(level, out _);
+
+        private ulong? GetFinalizationLevel(ulong level, out Hash256? finalizingHash)
         {
+            // Height-only callers can use an estimate. Replay needs a connected chain of headers.
+            finalizingHash = null;
             BlockHeader? block = _blockTree.FindHeader(level, BlockTreeLookupOptions.None);
 
             // Before the pivot there are no headers to count. Recheck the estimated quorum
@@ -396,6 +402,7 @@ namespace Nethermind.Consensus.AuRa
                 && ReferenceEquals(history, cached.History)
                 && _blockTree.FindHeader(cached.Number, BlockTreeLookupOptions.RequireCanonical)?.Hash == cached.Hash)
             {
+                finalizingHash = cached.Hash;
                 return cached.Number;
             }
 
@@ -407,7 +414,10 @@ namespace Nethermind.Consensus.AuRa
                 if ((ulong)validators.Count >= GetMinSealersForFinalization(block.Number))
                 {
                     if (connected && block.Hash is { } hash)
+                    {
+                        finalizingHash = hash;
                         _finalizationLevels.Set(level, (block.Number, hash, history));
+                    }
                     return block.Number;
                 }
 

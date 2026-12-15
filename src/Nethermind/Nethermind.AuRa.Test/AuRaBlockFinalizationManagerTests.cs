@@ -258,6 +258,56 @@ namespace Nethermind.AuRa.Test
             return manager.GetFinalizationLevel(10);
         }
 
+        [TestCase(10)]
+        [TestCase(11)]
+        [TestCase(0)]
+        public void Replay_follows_parent_hashes_when_height_lookups_are_missing_or_disconnected(int missingHeight)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader other = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, next, tip })
+            {
+                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+                tree.IsMainChain(header).Returns(true);
+            }
+
+            tree.BestKnownNumber.Returns(12UL);
+            if (missingHeight != 10) tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(missingHeight == 0 ? other : start);
+            if (missingHeight != 11) tree.FindHeader(11, BlockTreeLookupOptions.None).Returns(next);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(missingHeight == 11 ? (ulong?)null : 11UL));
+                Assert.That(manager.GetFinalizationLevel(10, next.Hash), Is.Null);
+                Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(12UL));
+            }
+        }
+
+        [Test]
+        public void Replay_does_not_combine_a_replaced_prefix_with_the_previous_head()
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader sibling = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, next, tip })
+                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+            tree.IsMainChain(tip).Returns(true);
+            tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(start);
+            tree.FindHeader(11, BlockTreeLookupOptions.None).Returns(sibling);
+            IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+            using AuRaBlockFinalizationManager manager = new(tree, levels, _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(12UL));
+            levels.Received().AreBothCanonical(11, sibling.Hash!, 12, tip.Hash!);
+        }
+
         [Test]
         public void Replay_counts_only_the_sealers_on_the_requested_branch([Values] bool warmCache)
         {
