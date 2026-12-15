@@ -32,8 +32,10 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
     private readonly ILogger _logger = loggerFactory.CreateLogger<NodeHealthTracker<TKey, TNode, TKadKey>>();
 
-    private readonly ConcurrentDictionary<TKadKey, bool> _isRefreshing = new();
-    private readonly ConcurrentDictionary<TKadKey, Task> _refreshTasks = new();
+    // Each refresh owns an id, so a refresh that outlives its entry cannot end a later refresh of the same node.
+    private readonly ConcurrentDictionary<TKadKey, long> _isRefreshing = new();
+    private readonly ConcurrentDictionary<long, Task> _refreshTasks = new();
+    private long _lastRefreshId;
     private readonly PeerFailureCache _peerFailures = new(1024);
     private readonly TKadKey _currentNodeIdAsHash = nodeHashProvider.GetHash(config.CurrentNodeId);
     private readonly TimeSpan _refreshPingTimeout = config.RefreshPingTimeout;
@@ -50,27 +52,33 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     private void TryRefresh(TNode toRefresh)
     {
         TKadKey nodeHash = nodeHashProvider.GetHash(toRefresh);
-        if (_isRefreshing.TryAdd(nodeHash, true))
+        long refreshId = Interlocked.Increment(ref _lastRefreshId);
+        if (_isRefreshing.TryAdd(nodeHash, refreshId))
         {
+            KeyValuePair<TKadKey, long> refresh = new(nodeHash, refreshId);
             if (Volatile.Read(ref _disposed) != 0)
             {
-                _isRefreshing.TryRemove(nodeHash, out _);
+                _isRefreshing.TryRemove(refresh);
                 return;
             }
 
-            _refreshTasks[nodeHash] = RefreshAsync(toRefresh, nodeHash, _refreshCancellation.Token);
+            Task refreshTask = RefreshAsync(toRefresh, refresh, _refreshCancellation.Token);
+            _refreshTasks[refreshId] = refreshTask;
+            // A refresh that completed before it was stored cannot remove itself.
+            if (refreshTask.IsCompleted) _refreshTasks.TryRemove(refreshId, out _);
         }
     }
 
-    private async Task RefreshAsync(TNode toRefresh, TKadKey nodeHash, CancellationToken token)
+    private async Task RefreshAsync(TNode toRefresh, KeyValuePair<TKadKey, long> refresh, CancellationToken token)
     {
+        TKadKey nodeHash = refresh.Key;
         try
         {
             for (int attempt = 0; attempt < RefreshPingAttempts; attempt++)
             {
                 // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
                 await Task.Delay(_refreshPingDelay, token);
-                if (!_isRefreshing.ContainsKey(nodeHash))
+                if (!_isRefreshing.TryGetValue(nodeHash, out long currentRefreshId) || currentRefreshId != refresh.Value)
                 {
                     return;
                 }
@@ -86,7 +94,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 catch (Exception e) when (e is TimeoutException or OperationCanceledException)
                 {
                     // The ping did not complete, for example it was not sent, so it says nothing about the node.
-                    _isRefreshing.TryRemove(nodeHash, out _);
+                    _isRefreshing.TryRemove(refresh);
                     if (e is TimeoutException && _logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Refresh ping to {toRefresh} did not complete: {e.Message}");
                     return;
                 }
@@ -98,18 +106,18 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 }
             }
 
-            if (_isRefreshing.TryRemove(nodeHash, out _))
+            if (_isRefreshing.TryRemove(refresh))
             {
                 routingTable.Remove(nodeHash);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            _isRefreshing.TryRemove(nodeHash, out _);
+            _isRefreshing.TryRemove(refresh);
         }
         finally
         {
-            _refreshTasks.TryRemove(nodeHash, out _);
+            _refreshTasks.TryRemove(refresh.Value, out _);
         }
     }
 
