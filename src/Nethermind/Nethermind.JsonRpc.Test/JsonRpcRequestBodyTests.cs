@@ -66,6 +66,42 @@ public class JsonRpcRequestBodyTests
         }
     }
 
+    [TestCase(4096, 8192L, 8192)]
+    [TestCase(4096, 16777216L, 16 * 1024)]
+    [TestCase(256 * 1024, 524288L, 524288)]
+    [TestCase(256 * 1024, 16777216L, 1024 * 1024)]
+    [TestCase(64 * 1024, 16777216L, 256 * 1024)]
+    [TestCase(1024 * 1024, 16777216L, 4 * 1024 * 1024)]
+    [TestCase(4096, null, 8192)]
+    [TestCase(4096, 4096L, 8192)]
+    [CancelAfter(10_000)]
+    public async Task ReadAsync_grows_on_demand_within_the_declared_length(
+        int firstRead, long? contentLength, int expectedCapacity, CancellationToken cancellationToken)
+    {
+        Pipe pipe = new(new PipeOptions(pauseWriterThreshold: 0));
+        DefaultHttpContext context = new();
+        context.Features.Set<IRequestBodyPipeFeature>(new BodyPipeFeature(pipe.Reader));
+        using JsonRpcRequestBody body = new();
+
+        byte[] prefix = new byte[firstRead];
+        prefix[^1] = 1;
+        await pipe.Writer.WriteAsync(prefix, cancellationToken);
+        Task reading = body.ReadAsync(context, contentLength, maxRequestBodySize: null, cancellationToken).AsTask();
+        Assert.That(body.Capacity, Is.EqualTo(firstRead));
+
+        await pipe.Writer.WriteAsync(new byte[] { 2 }, cancellationToken);
+        await pipe.Writer.CompleteAsync();
+        await reading;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(body.Capacity, Is.EqualTo(expectedCapacity));
+            Assert.That(body.BytesRead, Is.EqualTo(firstRead + 1));
+            Assert.That(body.Memory.Span[^2], Is.EqualTo(1));
+            Assert.That(body.Memory.Span[^1], Is.EqualTo(2));
+        }
+    }
+
     private sealed class BodyPipeFeature(PipeReader reader) : IRequestBodyPipeFeature
     {
         public PipeReader Reader { get; } = reader;
