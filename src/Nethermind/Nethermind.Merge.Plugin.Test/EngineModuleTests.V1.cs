@@ -530,14 +530,66 @@ public partial class EngineModuleTests
         payload.BlockHash = hash!;
 
         ResultWrapper<PayloadStatusV1> newPayloadResult = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<PayloadStatusV1> repeated = await rpc.engine_newPayloadV1(payload);
         ResultWrapper<ForkchoiceUpdatedV1Result> forkchoiceResult = await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(hash!, Keccak.Zero, Keccak.Zero));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(newPayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
             Assert.That(newPayloadResult.Data.ValidationError, Does.Contain("block number 0 is reserved for genesis"));
+            Assert.That(newPayloadResult.Data.LatestValidHash, Is.Null);
+            Assert.That(repeated.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(repeated.Data.LatestValidHash, Is.Null);
+            Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll().Single().Hash, Is.EqualTo(hash));
+            Assert.That(forkchoiceResult.Data.PayloadStatus.LatestValidHash, Is.Null);
             Assert.That(forkchoiceResult.ErrorCode, Is.EqualTo(ErrorCodes.None));
             Assert.That(forkchoiceResult.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+        }
+    }
+
+    [Test]
+    public async Task executePayloadV1_stored_genesis_is_not_a_foreign_zero_height_payload()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(configurer: builder => builder.WithGenesisPostProcessor((block, _) =>
+        {
+            block.Header.Difficulty = UInt256.Zero;
+            block.Header.Nonce = 0;
+        }));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Block genesis = chain.BlockTree.Head!;
+        await ProduceBranchV1(rpc, chain, 1, CreateParentBlockRequestOnHead(chain.BlockTree), setHead: true);
+
+        ExecutionPayload payload = ExecutionPayload.Create(genesis);
+        TryCalculateHash(payload, out Hash256? hash);
+        Assert.That(hash, Is.EqualTo(genesis.Hash));
+
+        ResultWrapper<PayloadStatusV1> result = await rpc.engine_newPayloadV1(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(genesis.Number, Is.Zero);
+            Assert.That(result.Data.ValidationError ?? string.Empty, Does.Not.Contain("block number 0 is reserved for genesis"));
+            Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task forkchoiceUpdatedV1_foreign_genesis_does_not_start_header_sync()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IBlockCacheService cache = chain.Container.Resolve<IBlockCacheService>();
+        Block foreign = Build.A.Block.WithNumber(0).WithParentHash(TestItem.KeccakF).TestObject;
+        Hash256? before = cache.HeadBlockHash;
+        Assert.That(cache.TryAddBlock(foreign), Is.True);
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await chain.EngineRpcModule.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(foreign.Hash!, Keccak.Zero, Keccak.Zero));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(result.Data.PayloadStatus.LatestValidHash, Is.Null);
+            Assert.That(cache.HeadBlockHash, Is.EqualTo(before));
         }
     }
 

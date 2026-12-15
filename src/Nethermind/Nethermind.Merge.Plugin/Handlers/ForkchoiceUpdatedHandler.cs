@@ -169,6 +169,11 @@ public class ForkchoiceUpdatedHandler(
 
             if (headBlockHeader is not null)
             {
+                if (headBlockHeader.IsGenesis && forkchoiceState.HeadBlockHash != _blockTree.Genesis?.Hash)
+                {
+                    return ForkchoiceUpdatedV1Result.Invalid(null);
+                }
+
                 StartNewBeaconHeaderSync(forkchoiceState, headBlockHeader, simpleRequestStr);
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
