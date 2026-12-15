@@ -661,7 +661,7 @@ public partial class GethStyleTracer(
                     ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(effective, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult, effective.DeadlineScope)
                     : new GethLikeBlockEnvelopeStreamingTracer(options with { DeadlineScope = effective.DeadlineScope }, writer, pipeWriter, cancellationToken, destroyRefund),
             options with { TxHash = keptTxHash ?? options.TxHash }, cancellationToken,
-            enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null);
+            enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null, streaming: writer is not null);
 
         try
         {

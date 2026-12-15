@@ -2232,7 +2232,7 @@ public partial class DebugRpcModuleTests
         string script = "{fault:function(){},setup:function(){throw " + thrown + ";},result:function(){return {};}}";
         Dictionary<string, object> options = new() { ["tracer"] = mux ? "muxTracer" : script, ["timeout"] = timeout };
         if (mux) options["tracerConfig"] = new Dictionary<string, object> { [script] = new { }, [script + " "] = new { } };
-        IDebugRpcModule module = method == "debug_traceBlock" ? context.DebugRpcModule : WithDeadlineClock(context.DebugRpcModule, clock);
+        IDebugRpcModule module = WithDeadlineClock(context.DebugRpcModule, clock);
         string response = await RpcTest.TestSerializedRequest(module, method, selector, options);
         JToken json = JToken.Parse(response);
         if (mux)
