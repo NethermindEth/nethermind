@@ -32,6 +32,8 @@ namespace Nethermind.Synchronization.ParallelSync;
 /// the loop thread without taking a slot. A dispatch frees its peer once the download finishes
 /// but holds its in-flight slot until its response is handled, so transient response memory is
 /// capped at roughly the in-flight bound × max response size.
+/// When limited by peers only, there is no in-flight bound: a dispatch instead keeps its peer
+/// until its response has a processing slot, so the peers available bound the requests in flight.
 /// <see cref="Run"/> returns only after every
 /// in-flight dispatch has completed — including when cancelled — because callers treat that
 /// return as the sole barrier before resetting or finalizing feed state.
@@ -41,6 +43,7 @@ public class SimpleDispatcher<T>(
     ISyncDownloader<T> downloader,
     IPeerAllocationStrategyFactory<T> strategyFactory,
     AllocationContexts contexts,
+    bool limitedByPeersOnly,
     ISyncPeerPool peerPool,
     ISyncConfig syncConfig,
     ILogManager logManager) where T : class
@@ -63,7 +66,7 @@ public class SimpleDispatcher<T>(
         int maxThreads = syncConfig.MaxProcessingThreads == 0
             ? Environment.ProcessorCount
             : syncConfig.MaxProcessingThreads;
-        int maxInFlight = InFlightRequestsPerProcessingThread * maxThreads;
+        int maxInFlight = limitedByPeersOnly ? int.MaxValue : InFlightRequestsPerProcessingThread * maxThreads;
         using SemaphoreSlim processingSemaphore = new(maxThreads, maxThreads);
         using SemaphoreSlim inFlightSemaphore = new(maxInFlight, maxInFlight);
 
@@ -166,7 +169,7 @@ public class SimpleDispatcher<T>(
         CancellationToken token)
     {
         long dispatchTime = Stopwatch.GetTimestamp();
-        using (allocation)
+        try
         {
             try
             {
@@ -190,11 +193,17 @@ public class SimpleDispatcher<T>(
             }
             Metrics.SyncDispatcherDispatchTimeMicros.Observe(
                 Stopwatch.GetElapsedTime(dispatchTime).TotalMicroseconds, new StringLabel(_feedName));
+
+            if (!limitedByPeersOnly) allocation.Dispose();
+            if (token.IsCancellationRequested) return;
+
+            await processingSemaphore.WaitAsync(CancellationToken.None);
+        }
+        finally
+        {
+            allocation.Dispose();
         }
 
-        if (token.IsCancellationRequested) return;
-
-        await processingSemaphore.WaitAsync(CancellationToken.None);
         try
         {
             if (!token.IsCancellationRequested) HandleResponse(request, peer);

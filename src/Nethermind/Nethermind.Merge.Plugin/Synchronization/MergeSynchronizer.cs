@@ -17,7 +17,7 @@ using Nethermind.Synchronization.ParallelSync;
 namespace Nethermind.Merge.Plugin.Synchronization;
 
 public class MergeSynchronizer(
-    [KeyFilter(nameof(BeaconHeadersSyncFeed))] SyncFeedComponent<HeadersSyncBatch> beaconHeaderComponent,
+    [KeyFilter(nameof(BeaconHeadersSyncRunner))] IHeadersSyncRunner beaconHeadersSyncRunner,
     ISyncConfig syncConfig,
     Synchronizer baseSynchronizer,
     ILogManager logManager)
@@ -35,7 +35,6 @@ public class MergeSynchronizer(
 
         baseSynchronizer.Start();
         StartBeaconHeadersComponents();
-        WireMultiSyncModeSelector();
     }
 
     public ValueTask DisposeAsync()
@@ -44,7 +43,7 @@ public class MergeSynchronizer(
         return ValueTask.CompletedTask;
     }
 
-    private void StartBeaconHeadersComponents() => beaconHeaderComponent.Dispatcher.Start(_syncCancellation!.Token).ContinueWith(t =>
+    private void StartBeaconHeadersComponents() => beaconHeadersSyncRunner.Run(_syncCancellation!.Token).ContinueWith(t =>
     {
         if (t.IsFaulted)
         {
@@ -55,8 +54,6 @@ public class MergeSynchronizer(
             if (_logger.IsInfo) _logger.Info("Beacon headers task completed.");
         }
     });
-
-    private void WireMultiSyncModeSelector() => baseSynchronizer.WireFeedWithModeSelector(beaconHeaderComponent.Feed);
 
     // May crash `dotnet format` if declared before any other use of `baseSynchronizer`.
     // Seems like a bug in dotnet formatter or analyzer somewhere
@@ -75,8 +72,9 @@ public class MergeSynchronizerModule : Module
             .AddSingleton<BlockDownloader, MergeBlockDownloader>()
             .AddSingleton<IForwardHeaderProvider, PosForwardHeaderProvider>()
 
-            .RegisterNamedComponentInItsOwnLifetime<SyncFeedComponent<HeadersSyncBatch>>(nameof(BeaconHeadersSyncFeed), ConfigureBeaconHeader);
-
-    private void ConfigureBeaconHeader(ContainerBuilder scopeConfig) => scopeConfig.AddScoped<ISyncFeed<HeadersSyncBatch?>, BeaconHeadersSyncFeed>()
-            .AddScoped<ISyncDownloader<HeadersSyncBatch>, BeaconHeadersSyncDownloader>();
+            .RegisterNamedComponentInItsOwnLifetime<IHeadersSyncRunner>(nameof(BeaconHeadersSyncRunner), static scopeConfig => scopeConfig
+                .AddScoped<BeaconHeadersSyncFeed>()
+                .Bind<ISimpleSyncFeed<HeadersSyncBatch>, BeaconHeadersSyncFeed>()
+                .AddScoped<ISyncDownloader<HeadersSyncBatch>, BeaconHeadersSyncDownloader>()
+                .AddScoped<IHeadersSyncRunner, BeaconHeadersSyncRunner>());
 }
