@@ -54,8 +54,7 @@ public sealed class BeaconHeadersSyncFeed(
         get => _blockTree.LowestInsertedBeaconHeader;
         set
         {
-            // LowestInsertedBeaconHeader is set in blocktree when BeaconHeaderInsert is set.
-            // TODO: Probably should move that logic here so that `LowestInsertedBeaconHeader` is set only once per batch.
+            // LowestInsertedBeaconHeader is set in blocktree when BeaconHeaderInsert is set, once per batch after the levels are stored.
         }
     }
 
