@@ -10,7 +10,7 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 [Parallelizable(ParallelScope.Self)]
-public class Push32MultiplyAddTests : VirtualMachineTestsBase
+public class MultiplyFusionTests : VirtualMachineTestsBase
 {
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.CancunBlockTimestamp;
@@ -84,7 +84,8 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         BigInteger source = (BigInteger.One << 255) + (BigInteger.One << 129) + 5;
         BigInteger factor = (BigInteger.One << 254) + (BigInteger.One << 65) + 3;
         byte[] code = Prepare.EvmCode.PushData(source.ToByteArray(isUnsigned: true, isBigEndian: true))
-            .PushData(7).PushData(factor.ToByteArray(isUnsigned: true, isBigEndian: true))
+            .PushData(7).PushData(1).Op(Instruction.MUL)
+            .PushData(factor.ToByteArray(isUnsigned: true, isBigEndian: true))
             .Op(Instruction.DUP3).Op(Instruction.MUL).Op(Instruction.ADD)
             .Op(Instruction.PUSH0).Op(Instruction.SSTORE)
             .PushData(1).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
@@ -145,9 +146,10 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Reuses_the_original_word_after_a_discarded_product()
+    public void Reuses_the_original_word_after_consecutive_discarded_products()
     {
         byte[] code = DiscardedProduct()
+            .PushData(new UInt256(3).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL).Op(Instruction.POP)
             .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL).Op(Instruction.ADD)
             .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
 
@@ -155,8 +157,8 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             AssertStorage(0, new BigInteger(42));
-            AssertGas(result, 43132UL);
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(12));
+            AssertGas(result, 43145UL);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(16));
         }
     }
 

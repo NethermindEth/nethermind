@@ -69,21 +69,21 @@ public static partial class EvmInstructions
         while (true)
         {
             byte consumer = Add(ref stack.Code, pc);
-            if (consumer == (byte)Instruction.POP && gas >= GasCostOf.Base)
+            if (consumer == (byte)Instruction.POP && gas >= BaseGasCost.GasCost)
             {
                 stack.Head--;
-                gas -= GasCostOf.Base;
+                gas -= BaseGasCost.GasCost;
                 pc++;
                 opCodeCount++;
             }
             else
             {
                 UInt256.Multiply(in source, in factor, out UInt256 product);
-                if (consumer == (byte)Instruction.ADD && stack.Head >= 2 && gas >= GasCostOf.VeryLow)
+                if (consumer == (byte)Instruction.ADD && stack.Head >= 2 && gas >= GasCost<OpAdd>())
                 {
                     ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
                     UInt256.Add(in accumulator, in product, out accumulator);
-                    gas -= GasCostOf.VeryLow;
+                    gas -= GasCost<OpAdd>();
                     pc++;
                     opCodeCount++;
                 }
@@ -94,27 +94,29 @@ public static partial class EvmInstructions
             }
 
             // MUL freed a slot. A subsequent DUP still needs a second free slot.
-            if (Add(ref stack.Code, pc) != (byte)Instruction.PUSH32 || gas < GasCostOf.VeryLow) return;
+            if (Add(ref stack.Code, pc) != (byte)Instruction.PUSH32 || gas < VeryLowGasCost.GasCost) return;
 
             _ = Op32.Push<OffFlag, OffFlag, OffFlag>(ref stack, pc + 1);
-            gas -= GasCostOf.VeryLow;
+            gas -= VeryLowGasCost.GasCost;
             pc += 1 + Op32.Count;
             opCodeCount++;
 
             // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
             const int dup1Mul = (byte)Instruction.DUP1 | (byte)Instruction.MUL << 8;
             int offset = ReadUnaligned<ushort>(ref Add(ref stack.Code, pc)) - dup1Mul;
-            const ulong cost = GasCostOf.VeryLow + GasCostOf.Low;
-            if (offset is < 1 or > 15 || stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost)
+            ulong dupMulCost = VeryLowGasCost.GasCost + GasCost<OpMul>();
+            if (offset is < 1 or > 15 || stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < dupMulCost)
                 return;
 
             slot = ref stack.PeekBytesByRefUnchecked();
             factor = ref As<byte, UInt256>(ref slot);
             source = ref Subtract(ref factor, offset);
-            gas -= cost;
+            gas -= dupMulCost;
             pc += 2;
             opCodeCount += 2;
         }
+
+        static ulong GasCost<TOp>() where TOp : struct, IGasCost => TOp.GasCost;
     }
 
     /// <summary>Gas-free body of <see cref="InstructionMath2Param{TGasPolicy, TOpMath, TTracingInst}"/>.</summary>
