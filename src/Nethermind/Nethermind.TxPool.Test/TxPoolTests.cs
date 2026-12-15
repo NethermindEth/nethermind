@@ -5401,7 +5401,8 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(null, KeyedNonceSpecProvider());
             Address payableSender = TestItem.PrivateKeyA.Address;
             Address unpayableSender = TestItem.PrivateKeyB.Address;
-            foreach (Address sender in new[] { payableSender, unpayableSender })
+            Address budgetShortSender = TestItem.PrivateKeyC.Address;
+            foreach (Address sender in new[] { payableSender, unpayableSender, budgetShortSender })
             {
                 EnsureSenderBalance(sender, UInt256.MaxValue);
                 _stateProvider.CreateAccount(sender, UInt256.MaxValue, AccountNonceAheadOfKeyedSequences);
@@ -5410,11 +5411,13 @@ namespace Nethermind.TxPool.Test
             // Sequence 0 is what an untouched NONCE_MANAGER slot reads, so both are current in their own domain.
             Transaction payable = BuildKeyedFrameTx(payableSender, nonceKey: 1, seq: 0, value: UInt256.Zero, maxFee: 1.GWei);
             Transaction unpayable = BuildKeyedFrameTx(unpayableSender, nonceKey: 1, seq: 0, value: UInt256.Zero, maxFee: baseFee - 1);
+            Transaction budgetShort = BuildBudgetShortKeyedFrameTx(budgetShortSender, baseFee);
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(payable, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
-#pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(unpayable, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+            Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
 
             IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> ready = forProduction
                 ? _txPool.GetPendingForProduction(_blockTree.Head!.Header, filterToReadyTx: true, baseFee).Transactions
@@ -5428,6 +5431,41 @@ namespace Nethermind.TxPool.Test
                 Assert.That(ready.TryGetValue(payableSender, out MempoolTransaction[] readyForSender), Is.True, "a current, payable keyed sequence is includable");
                 Assert.That(readyForSender.Select(static tx => tx.Transaction), Does.Contain(payable));
                 Assert.That(ready.ContainsKey(unpayableSender), Is.False, "a keyed sequence that cannot pay the base fee is not includable");
+                Assert.That(budgetShort.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
+                Assert.That(ready.ContainsKey(budgetShortSender), Is.False, "a max_fee short of required_max_fee is not includable");
+            }
+        }
+
+        [Test]
+        public void Production_readiness_prices_multi_entry_bucket_with_target_spec()
+        {
+            Eip8141Prototype headSpec = new() { IsEip7623Enabled = false };
+            TestSpecProvider specProvider = new(headSpec)
+            {
+                NextForkSpec = Eip8141Prototype.Instance,
+                ForkOnBlockNumber = _blockTree.Head!.Number + 1,
+            };
+            _txPool = CreatePool(new TxPoolConfig { GasLimit = 10_000_000 }, specProvider);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            for (ulong nonce = 0; nonce < 2; nonce++)
+            {
+                Transaction tx = BuildKeyedFrameTx(TestItem.AddressA, nonceKey: 1, seq: nonce, value: UInt256.Zero, maxFee: 1.GWei);
+                tx.NonceKeys = null;
+                tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+                tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
+                tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+                FrameTxValidation.TryCalculateGasBudget(tx, headSpec, out _, out _, out ulong maxGas);
+                tx.MaxFee = (UInt256)maxGas * 1.GWei;
+                tx.Hash = tx.CalculateHash();
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            BlockHeader target = Build.A.BlockHeader.WithNumber(_blockTree.Head.Number + 1).TestObject;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.GetPendingForProduction(_blockTree.Head.Header, true, 1.GWei).Transactions[TestItem.AddressA], Has.Length.EqualTo(2));
+                Assert.That(_txPool.GetPendingForProduction(target, true, 1.GWei).Transactions, Is.Empty);
+                Assert.That(_txPool.GetPendingForProduction(target, false, 1.GWei).Transactions[TestItem.AddressA], Has.Length.EqualTo(2));
             }
         }
 
@@ -7923,6 +7961,18 @@ namespace Nethermind.TxPool.Test
                 DecodedMaxFeePerGas = maxFee,
                 MaxFee = (UInt256)KeyedFrameTxGasLimit * maxFee,
             };
+            tx.Hash = tx.CalculateHash();
+            return tx;
+        }
+
+        /// <summary>A keyed frame tx whose per-gas view clears <paramref name="baseFee"/> while its <c>max_fee</c> is one
+        /// wei short of <c>required_max_fee</c> at it, which also prices intrinsic gas.</summary>
+        private Transaction BuildBudgetShortKeyedFrameTx(Address sender, UInt256 baseFee)
+        {
+            Transaction tx = BuildKeyedFrameTx(sender, nonceKey: 1, seq: 0, value: UInt256.Zero, maxFee: baseFee);
+            tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+            FrameTxValidation.TryCalculateGasBudget(tx, KeyedNonceSpecProvider().GenesisSpec, out _, out _, out ulong maxGas);
+            tx.MaxFee = (UInt256)maxGas * baseFee - 1;
             tx.Hash = tx.CalculateHash();
             return tx;
         }

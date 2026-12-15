@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
@@ -15,6 +14,7 @@ using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Dto;
 using NSubstitute;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.BeaconChain.Test.P2P.ReqResp;
 
@@ -413,13 +413,14 @@ public class InboundRequestWatchTests
         IChannel held = Substitute.For<IChannel>();
         held.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
             .Returns(call => inner.ReadAsync(call.ArgAt<int>(0), call.ArgAt<ReadBlockingMode>(1), call.ArgAt<CancellationToken>(2)));
-        held.WriteAsync(Arg.Any<ReadOnlySequence<byte>>(), Arg.Any<CancellationToken>())
-            .Returns(call => HeldWriteAsync(call.Arg<ReadOnlySequence<byte>>(), call.Arg<CancellationToken>()));
+        held.WriteAsync(Arg.Any<PooledBuffer>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => HeldWriteAsync(call.Arg<PooledBuffer>(), call.ArgAt<int>(1), call.ArgAt<int>(2), call.Arg<CancellationToken>()));
         held.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(call => inner.WriteEofAsync(call.Arg<CancellationToken>()));
         return held;
 
-        async ValueTask<IOResult> HeldWriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token)
+        async ValueTask<IOResult> HeldWriteAsync(PooledBuffer buffer, int length, int offset, CancellationToken token)
         {
+            using PooledBuffer.Slice bytes = buffer[offset..(offset + length)];
             if (Interlocked.Increment(ref writes) == 2)
             {
                 entered.TrySetResult();

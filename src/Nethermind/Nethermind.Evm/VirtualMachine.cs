@@ -554,7 +554,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
-                    if (!callResult.ShouldRevert) WritePendingDelegations(_currentState);
+                    if (SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert) WritePendingDelegations(_currentState);
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult);
                     if (IsTracingActions)
@@ -2065,7 +2065,7 @@ public partial class VirtualMachine<TGasPolicy>(
             vmState.InitializeExecutionStacks<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
 
-        if (_useCallDestinations)
+        if (SpecFlags.UsesCallDestinations(_useCallDestinations))
         {
             stack.UseCallDestinations();
         }
