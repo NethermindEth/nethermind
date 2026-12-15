@@ -681,13 +681,14 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddDecorator<ISyncConfig>((_, config) =>
             {
                 config.VerifyTrieOnStateSyncFinished = false;
+                config.SnapSync = true;
                 return config;
             })
             .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
             {
                 verified.Add(pivot);
                 return !failVerification;
-            })), useFlatDb: true);
+            }));
         IStateSyncRunner runner = container.Resolve<IStateSyncRunner>();
 
         InvalidOperationException? failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
