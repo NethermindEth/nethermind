@@ -35,6 +35,7 @@ public class ExecutionPayloadV4Tests
         Hash256 hash = Keccak.Compute(encoded);
         PayloadBlockAccessList commitment = new(encoded, hash, local.ItemCount);
         Assert.That(ExecutionPayloadV4.TryDecodeBlockAccessList(encoded, out ReadOnlyBlockAccessList? prepared, out _), Is.True);
+        commitment.TryClaimPreparation();
         commitment.Publish(prepared!);
         byte[] wire = (byte[])encoded.Clone();
         // The response buffer can be modified after the producer captures its commitment.
@@ -53,6 +54,10 @@ public class ExecutionPayloadV4Tests
         Assert.That(overLimit, Is.EqualTo(!enoughGas));
         Assert.That(transactionWorkStarts, Is.EqualTo(enoughGas ? 1 : 0));
         Assert.That(commitment.TakeDecoded(), match && enoughGas ? Is.Null : Is.SameAs(prepared));
+        // A background decode that finishes after the list was taken must not keep a copy alive.
+        commitment.Publish(prepared!);
+        Assert.That(commitment.IsDecoded, Is.False);
+        Assert.That(commitment.TryClaimPreparation(), Is.False);
         if (!valid) return;
         Assert.That(decoded, match ? Is.SameAs(prepared) : Is.Not.SameAs(prepared));
         Assert.That(decoded!.WireHash, Is.EqualTo(Keccak.Compute(wire)));

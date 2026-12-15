@@ -68,6 +68,13 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
         if (Environment.ProcessorCount == 1 || list.Encoded.Length < BlockAccessListDecoder.MinParallelPayloadBytes ||
             Interlocked.CompareExchange(ref _preparingAccessList, 1, 0) != 0) return;
 
+        // Claimed only once the job can run, so a list skipped while another decodes is tried again on a later request.
+        if (!list.TryClaimPreparation())
+        {
+            Volatile.Write(ref _preparingAccessList, 0);
+            return;
+        }
+
         // Only the served candidate can come back through newPayload. Never delay either request for a hint.
         ThreadPool.UnsafeQueueUserWorkItem(static state =>
         {
@@ -557,9 +564,8 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
                 BlockProductionSnapshot best = blockContext.Best;
                 if (best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions })
                 {
-                    bool firstRetrieval = !ReferenceEquals(GetCommittedTransactions(hash), transactions);
                     _lastRetrieved = new(hash, new(transactions));
-                    if (firstRetrieval && transactions.AccessList is { } list) PrepareAccessList(list);
+                    if (transactions.AccessList is { } list) PrepareAccessList(list);
                 }
                 else
                 {
