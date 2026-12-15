@@ -185,6 +185,7 @@ public class FastHeadersSyncTests
         using HeadersSyncBatch batch1 = (await feed.TryPrepareRequest())!;
         FulfillBatch(batch1);
 
+        feed.ClearQueues();
         feed.InitializeFeed();
 
         await feed.TryPrepareRequest();
@@ -338,38 +339,53 @@ public class FastHeadersSyncTests
         Assert.That(overrunBatch, Is.Null);
     }
 
-    [Test]
-    public async Task Finishes_when_all_downloaded()
+    [TestCase(true, 1000UL)]
+    [TestCase(false, 0UL)]
+    public async Task Runner_drops_leftover_batches_and_reports_completion_only_when_finished(bool finishes, ulong expectedProgress)
     {
+        using CancellationTokenSource cancellation = new();
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.CanAcceptNewBlocks.Returns(true);
-        blockTree.LowestInsertedHeader.Returns(Build.A.BlockHeader.WithNumber(1000).TestObject);
+        blockTree.LowestInsertedHeader.Returns((BlockHeader?)null);
         blockTree.SyncPivot = (1000, Keccak.Zero);
-
-        ISyncReport report = new NullSyncReport();
-        HeadersSyncFeed feed = new(
-            blockTree,
-            Substitute.For<ISyncPeerPool>(),
-            new TestSyncConfig
+        ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
+        syncPeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(_ =>
             {
-                FastSync = true,
-                PivotNumber = 1000,
-                PivotHash = Keccak.Zero.ToString(),
-                PivotTotalDifficulty = "1000"
-            },
-            report,
-            Substitute.For<IPoSSwitcher>(),
-            LimboLogs.Instance,
-            Substitute.For<IChainLevelInfoRepository>(),
-            Substitute.For<IHeaderStore>());
-        await feed.TryPrepareRequest();
-        blockTree.LowestInsertedHeader.Returns(Build.A.BlockHeader.WithNumber(1).TestObject);
-        using HeadersSyncBatch? result = await feed.PrepareRequest();
+                if (finishes) blockTree.LowestInsertedHeader.Returns(Build.A.BlockHeader.WithNumber(1).TestObject);
+                else cancellation.Cancel();
+                return Task.FromResult<int?>(null);
+            });
+        TestSyncConfig syncConfig = new()
+        {
+            FastSync = true,
+            PivotNumber = 1000,
+            PivotHash = Keccak.Zero.ToString(),
+            PivotTotalDifficulty = "1000"
+        };
+        ISyncReport report = new NullSyncReport();
+        using TestableHeadersSyncFeed feed = new(blockTree, syncPeerPool, syncConfig, report, LimboLogs.Instance);
+        Dependencies(feed)[500] = new HeadersSyncBatch { StartNumber = 500, RequestSize = 1 };
+        HeadersSyncRunner runner = new(
+            feed,
+            new SimpleDispatcher<HeadersSyncBatch>(
+                feed,
+                Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
+                Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
+                AllocationContexts.Headers,
+                limitedByPeersOnly: true,
+                syncPeerPool,
+                syncConfig,
+                LimboLogs.Instance),
+            new StaticSelector(SyncMode.FastHeaders));
+
+        await runner.Run(cancellation.Token).WaitAsync(TimeSpan.FromSeconds(10));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.Null);
-            Assert.That(report.FastBlocksHeaders.HasEnded, Is.True);
+            Assert.That(Dependencies(feed), Is.Empty);
+            Assert.That(feed.Pending, Is.Empty);
+            Assert.That(report.FastBlocksHeaders.CurrentValue, Is.EqualTo(expectedProgress));
         }
     }
 
@@ -1107,6 +1123,7 @@ public class FastHeadersSyncTests
             switch (reinitialization)
             {
                 case Reinitialization.InitializeFeed:
+                    feed.ClearQueues();
                     feed.InitializeFeed();
                     break;
                 case Reinitialization.Restart:
@@ -1569,8 +1586,8 @@ public class FastHeadersSyncTests
         feed.ExpectsThePivot = false;
         if (reinitialize)
         {
+            feed.ClearQueues();
             await Task.Run(feed.InitializeFeed).WaitAsync(timeout.Token);
-            Assert.That(Dependencies(feed).Count, Is.Zero, "the reset drops the dependency");
             using HeadersSyncBatch again = (await feed.TryPrepareRequest())!;
             Assert.That(again.EndNumber, Is.EqualTo(pivot.Number - 1));
             AnswerFrom(remote, again, peer);
@@ -1934,10 +1951,9 @@ public class FastHeadersSyncTests
             Assert.That(await feed.TryPrepareRequest(), Is.Null);
             if (path is not (HeaderInsertionPath.Dependency or HeaderInsertionPath.Persisted))
                 Assert.DoesNotThrow(() => { response!.AsSpan(); });
-            if (path is HeaderInsertionPath.Reset or HeaderInsertionPath.Dispose)
+            if (path == HeaderInsertionPath.Dispose)
             {
-                if (path == HeaderInsertionPath.Reset) feed.InitializeFeed();
-                else feed.Dispose();
+                feed.Dispose();
                 Assert.Throws<ObjectDisposedException>(() => { response!.AsSpan(); });
                 return;
             }
@@ -1994,7 +2010,6 @@ public class FastHeadersSyncTests
         Response,
         Dependency,
         Persisted,
-        Reset,
         Dispose,
         ReplayFailure
     }

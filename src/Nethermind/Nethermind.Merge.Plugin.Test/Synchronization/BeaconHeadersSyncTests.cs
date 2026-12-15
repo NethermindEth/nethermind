@@ -186,16 +186,14 @@ public class BeaconHeadersSyncTests
         Assert.That(result, Is.Null);
     }
 
-    [Test]
-    public async Task Finishes_when_all_downloaded()
+    [TestCase(true, 999UL)]
+    [TestCase(false, 0UL)]
+    public async Task Runner_drops_leftover_batches_and_reports_completion_only_when_finished(bool finishes, ulong expectedProgress)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.CanAcceptNewBlocks.Returns(true);
-        blockTree.LowestInsertedBeaconHeader.Returns(Build.A.BlockHeader.WithNumber(2000).TestObject);
+        blockTree.LowestInsertedBeaconHeader.Returns((BlockHeader?)null);
         blockTree.SyncPivot.Returns((1000UL, Keccak.Zero));
-        ISyncReport report = Substitute.For<ISyncReport>();
-        ProgressLogger progressLogger = new("", LimboLogs.Instance);
-        report.BeaconHeaders.Returns(progressLogger);
         ISyncConfig syncConfig = new SyncConfig
         {
             FastSync = true,
@@ -203,28 +201,51 @@ public class BeaconHeadersSyncTests
             PivotHash = Keccak.Zero.ToString(),
             PivotTotalDifficulty = "1000"
         };
-
-        Context ctx = new()
-        {
-            BlockTree = blockTree,
-            Report = report,
-            SyncConfig = syncConfig,
-            MergeConfig = { }
-        };
+        Context ctx = new() { BlockTree = blockTree, SyncConfig = syncConfig };
         ctx.BeaconPivot = PreparePivot(2000, syncConfig, blockTree);
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+        SyncMode currentMode = SyncMode.BeaconHeaders;
+        syncModeSelector.Current.Returns(_ => currentMode);
+        syncModeSelector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.Arg<Func<SyncMode, bool>>()(currentMode) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>()));
+        ctx.PeerPool.EstimateRequestLimit(PeerRequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                if (finishes)
+                {
+                    blockTree.LowestInsertedBeaconHeader.Returns(Build.A.BlockHeader.WithNumber(1001).TestObject);
+                }
+                else
+                {
+                    currentMode = SyncMode.Full;
+                    await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                }
+                return (int?)null;
+            });
         BeaconHeadersSyncFeed feed = ctx.Feed;
-        feed.InitializeFeed();
-        for (int i = 0; i < 6; i++)
-        {
-            await feed.TryPrepareRequest();
-        }
-        blockTree.LowestInsertedBeaconHeader.Returns(Build.A.BlockHeader.WithNumber(1001).TestObject);
-        using HeadersSyncBatch? result = await feed.PrepareRequestUntilFinished();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result, Is.Null);
-            Assert.That(progressLogger.CurrentValue, Is.EqualTo(999));
-        }
+        Dependencies(feed)[1500] = new HeadersSyncBatch { StartNumber = 1500, RequestSize = 1 };
+        BeaconHeadersSyncRunner runner = new(
+            feed,
+            new SimpleDispatcher<HeadersSyncBatch>(
+                feed,
+                Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
+                Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
+                AllocationContexts.Headers,
+                limitedByPeersOnly: true,
+                ctx.PeerPool,
+                syncConfig,
+                LimboLogs.Instance),
+            syncModeSelector,
+            LimboLogs.Instance);
+
+        using CancellationTokenSource cancellation = new();
+        Task run = runner.Run(cancellation.Token);
+
+        Assert.That(() => Dependencies(feed).Count, Is.Zero.After(10_000, 10));
+        Assert.That(ctx.Report.BeaconHeaders.CurrentValue, Is.EqualTo(expectedProgress));
+
+        await cancellation.CancelAsync();
+        Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
     }
 
     [Test]

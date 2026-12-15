@@ -47,6 +47,8 @@ public sealed class BeaconHeadersSyncRunner(
                 {
                     await passCancellation.CancelAsync();
                     await restartWatch;
+                    if (feed.IsFinished) feed.ReportFinished();
+                    feed.ClearQueues();
                 }
             }
 
