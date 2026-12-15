@@ -23,8 +23,11 @@ public class MergeSynchronizer(
     ILogManager logManager)
     : ISynchronizer
 {
+    private static readonly TimeSpan BeaconHeadersTerminationTimeout = TimeSpan.FromSeconds(10);
+
     private readonly CancellationTokenSource? _syncCancellation = new();
     private readonly ILogger _logger = logManager.GetClassLogger<Synchronizer>();
+    private Task _beaconHeadersTask = Task.CompletedTask;
 
     public void Start()
     {
@@ -37,13 +40,17 @@ public class MergeSynchronizer(
         StartBeaconHeadersComponents();
     }
 
-    public ValueTask DisposeAsync()
+    /// <remarks>Waits for the beacon headers sync, as the databases it writes to are disposed right after this returns.</remarks>
+    public async ValueTask DisposeAsync()
     {
         _syncCancellation?.Cancel();
-        return ValueTask.CompletedTask;
+        if (await Task.WhenAny(_beaconHeadersTask, Task.Delay(BeaconHeadersTerminationTimeout)) != _beaconHeadersTask && _logger.IsWarn)
+        {
+            _logger.Warn("Beacon headers sync dispose timeout");
+        }
     }
 
-    private void StartBeaconHeadersComponents() => beaconHeadersSyncRunner.Run(_syncCancellation!.Token).ContinueWith(t =>
+    private void StartBeaconHeadersComponents() => _beaconHeadersTask = beaconHeadersSyncRunner.Run(_syncCancellation!.Token).ContinueWith(t =>
     {
         if (t.IsFaulted)
         {

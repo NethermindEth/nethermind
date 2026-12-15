@@ -8,18 +8,22 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.State;
 using Nethermind.State.Repositories;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Handlers;
@@ -32,6 +36,7 @@ using Nethermind.Stats.Model;
 using Nethermind.Stats.SyncLimits;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
@@ -241,13 +246,7 @@ public class BeaconHeadersSyncTests
         Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
         ctx.SetupRemoteBlockTreeOfLength(111);
         ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(firstPivot));
-        ctx.PeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(_ =>
-            {
-                SyncPeerAllocation allocation = new(AllocationContexts.Headers);
-                allocation.AllocatePeer(new PeerInfo(Substitute.For<ISyncPeer>()));
-                return Task.FromResult(allocation);
-            });
+        AllocatePeers(ctx);
         ConcurrentQueue<ulong> requestedEnds = new();
         ISyncDownloader<HeadersSyncBatch> downloader = Substitute.For<ISyncDownloader<HeadersSyncBatch>>();
         downloader.Dispatch(Arg.Any<PeerInfo>(), Arg.Any<HeadersSyncBatch>(), Arg.Any<CancellationToken>())
@@ -277,6 +276,90 @@ public class BeaconHeadersSyncTests
         await cancellation.CancelAsync();
         Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
     }
+
+    [Test]
+    public async Task Runner_restarts_when_the_mode_returns_before_the_stopped_pass_drained()
+    {
+        const ulong pivot = 50;
+        Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
+        ctx.SetupRemoteBlockTreeOfLength(111);
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(pivot));
+        AllocatePeers(ctx);
+        TaskCompletionSource<CancellationToken> firstDispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseFirstDispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ISyncDownloader<HeadersSyncBatch> downloader = Substitute.For<ISyncDownloader<HeadersSyncBatch>>();
+        downloader.Dispatch(Arg.Any<PeerInfo>(), Arg.Any<HeadersSyncBatch>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                HeadersSyncBatch batch = call.Arg<HeadersSyncBatch>();
+                if (firstDispatch.TrySetResult(call.Arg<CancellationToken>())) await releaseFirstDispatch.Task;
+                BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            });
+        SyncMode currentMode = SyncMode.BeaconHeaders;
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, () => currentMode, downloader, onPassStarting: static () => { });
+
+        using CancellationTokenSource cancellation = new();
+        Task run = runner.Run(cancellation.Token);
+        CancellationToken firstPassToken = await firstDispatch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        currentMode = SyncMode.Full;
+        Assert.That(() => firstPassToken.IsCancellationRequested, Is.True.After(10_000, 10));
+        currentMode = SyncMode.BeaconHeaders;
+        releaseFirstDispatch.SetResult();
+
+        Assert.That(() => ctx.Feed.IsFinished, Is.True.After(10_000, 10), "the next pass downloads the headers");
+
+        await cancellation.CancelAsync();
+        Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task Synchronizer_dispose_waits_for_the_beacon_headers_runner(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken runnerToken = default;
+        IHeadersSyncRunner runner = Substitute.For<IHeadersSyncRunner>();
+        runner.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            runnerToken = call.Arg<CancellationToken>();
+            return runnerGate.Task;
+        });
+        SyncConfig syncConfig = new() { FastSync = true, SnapSync = true };
+        ContainerBuilder builder = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new ConfigProvider(syncConfig)))
+            .AddModule(new SynchronizerModule(syncConfig))
+            .AddModule(new TestMergeModule())
+            .AddSingleton(Substitute.For<IStateSyncRunner>())
+            .AddSingleton(Substitute.For<IWorldStateManager>());
+        builder.RegisterInstance(runner).Named<IHeadersSyncRunner>(nameof(BeaconHeadersSyncRunner));
+        await using IContainer container = builder.Build();
+        ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
+        synchronizer.Start();
+
+        Task dispose = synchronizer.DisposeAsync().AsTask();
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(runnerToken.IsCancellationRequested, Is.True);
+                Assert.That(dispose.IsCompleted, Is.False);
+            }
+        }
+        finally
+        {
+            runnerGate.SetResult();
+        }
+        await dispose.WaitAsync(cancellationToken);
+    }
+
+    private static void AllocatePeers(Context ctx) =>
+        ctx.PeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                SyncPeerAllocation allocation = new(AllocationContexts.Headers);
+                allocation.AllocatePeer(new PeerInfo(Substitute.For<ISyncPeer>()));
+                return Task.FromResult(allocation);
+            });
 
     /// <param name="onPassStarting">Called each time the runner waits for the mode, which it does once per pass.</param>
     private static BeaconHeadersSyncRunner CreateRunner(
