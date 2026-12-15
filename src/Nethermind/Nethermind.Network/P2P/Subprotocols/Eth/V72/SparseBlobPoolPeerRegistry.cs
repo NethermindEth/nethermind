@@ -1285,6 +1285,13 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
                     return false;
                 }
 
+                if (mergeResult == BlobCellMergeResult.RecoveryFailed)
+                {
+                    // The cells verified. Do not retry them or penalize their source.
+                    TryRemoveState(hash, state);
+                    return false;
+                }
+
                 if (invalidProofTuple)
                 {
                     quarantineCellValidation = RecordAmbiguousFailure(state, invalidCellSource);

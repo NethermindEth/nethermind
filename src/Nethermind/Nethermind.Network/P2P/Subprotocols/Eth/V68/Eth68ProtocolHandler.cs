@@ -120,17 +120,6 @@ public class Eth68ProtocolHandler(ISession session,
     {
         using NewPooledTransactionHashesMessage68 message = msg;
 
-        if (message.Hashes.Count != message.Types.Count || message.Hashes.Count != message.Sizes.Count)
-        {
-            string errorMessage = $"Wrong format of {nameof(NewPooledTransactionHashesMessage68)} message. " +
-                                  $"Hashes count: {message.Hashes.Count} " +
-                                  $"Types count: {message.Types.Count} " +
-                                  $"Sizes count: {message.Sizes.Count}";
-            if (Logger.IsTrace) Logger.Trace(errorMessage);
-
-            throw new SubprotocolException(errorMessage);
-        }
-
         TxPool.Metrics.PendingTransactionsHashesReceived += message.Hashes.Count;
 
         foreach (ref readonly ValueHash256 hash in message.Hashes.AsSpan())

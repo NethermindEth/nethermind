@@ -212,6 +212,45 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [Test]
+    public async Task Simulate_selects_tx_type_per_fee_fields_and_fork()
+    {
+        const string from = "0xc000000000000000000000000000000000000000";
+        const string to = "0xc100000000000000000000000000000000000000";
+        const string funded = "\"stateOverrides\":{\"" + from + "\":{\"balance\":\"0xde0b6b3a7640000\"}}";
+
+        using TestRpcBlockchain london = await EthRpcSimulateTestsBase.CreateChain();
+        string accessListOnly = await london.TestEthRpc("eth_simulateV1", ParseJson(
+            "{\"returnFullTransactions\":true,\"blockStateCalls\":[{" + funded +
+            ",\"calls\":[{\"from\":\"" + from + "\",\"to\":\"" + to + "\",\"accessList\":[]}]}]}"), "latest");
+        string gasPriceAccessList = await london.TestEthRpc("eth_simulateV1", ParseJson(
+            "{\"returnFullTransactions\":true,\"blockStateCalls\":[{" + funded +
+            ",\"calls\":[{\"from\":\"" + from + "\",\"to\":\"" + to + "\",\"gasPrice\":\"0x0\",\"accessList\":[]}]}]}"), "latest");
+
+        using TestRpcBlockchain berlin = await EthRpcSimulateTestsBase.CreateChain(Berlin.Instance);
+        string defaultBeforeLondon = await berlin.TestEthRpc("eth_simulateV1", ParseJson(
+            "{\"returnFullTransactions\":true,\"blockStateCalls\":[{" + funded +
+            ",\"calls\":[{\"from\":\"" + from + "\",\"to\":\"" + to + "\"}]}]}"), "latest");
+        string accessListBeforeLondon = await berlin.TestEthRpc("eth_simulateV1", ParseJson(
+            "{\"returnFullTransactions\":true,\"blockStateCalls\":[{" + funded +
+            ",\"calls\":[{\"from\":\"" + from + "\",\"to\":\"" + to + "\",\"accessList\":[]}]}]}"), "latest");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(TxTypeOf(accessListOnly), Is.EqualTo("0x2"), accessListOnly);
+            Assert.That(TxTypeOf(gasPriceAccessList), Is.EqualTo("0x1"), gasPriceAccessList);
+            Assert.That(TxTypeOf(defaultBeforeLondon), Is.EqualTo("0x0"), defaultBeforeLondon);
+            Assert.That(TxTypeOf(accessListBeforeLondon), Is.EqualTo("0x1"), accessListBeforeLondon);
+        }
+
+        static string TxTypeOf(string response)
+        {
+            using JsonDocument document = JsonDocument.Parse(response);
+            Assert.That(ErrorCode(response), Is.Null, response);
+            return document.RootElement.GetProperty("result")[0].GetProperty("transactions")[0].GetProperty("type").GetString()!;
+        }
+    }
+
     private const string ConflictingStorage = "\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"state\":{},\"stateDiff\":{}}}";
     private const string MixedFeeCalls = "\"calls\":[{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\",\"gasPrice\":\"0x1\",\"maxFeePerGas\":\"0x2\"}]";
 
@@ -540,6 +579,42 @@ public class EthSimulateTestsBlocksAndTransactions
             Assert.That((bool)result.Result, Is.False);
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InvalidParams));
             Assert.That(result.Result.Error, Is.EqualTo(expectedError));
+        }
+    }
+
+    [Test]
+    public async Task Simulate_uses_the_default_zero_address_for_an_omitted_withdrawal_address()
+    {
+        const string PayloadJson = """{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{"index":"0x0","validatorIndex":"0x0","amount":"0x1"}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(PayloadJson)
+            ?? throw new AssertionException("Expected a simulate payload.");
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
+        Withdrawal withdrawal = result.Data.Single().Withdrawals?.Single() ?? throw new AssertionException("Expected a withdrawal.");
+        Assert.That(withdrawal.Address, Is.EqualTo(Address.Zero));
+    }
+
+    [Test]
+    public async Task Simulate_rejects_null_withdrawals(
+        [Values("null", """{"index":"0x0","validatorIndex":"0x0","address":null,"amount":"0x1"}""",
+            """{"index":"0x0","validatorIndex":"0x0","address":"0x00000000000000000000000000000000000000aa","amount":"0x1"},null""")] string withdrawal,
+        [Values] bool cancun)
+    {
+        string payloadJson = $$"""{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{{withdrawal}}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(payloadJson)!;
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(cancun ? Cancun.Instance : London.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.NullWithdrawal));
         }
     }
 

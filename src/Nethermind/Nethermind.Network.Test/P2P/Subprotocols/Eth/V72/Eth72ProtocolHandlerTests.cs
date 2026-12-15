@@ -462,7 +462,6 @@ public class Eth72ProtocolHandlerTests
         // The elided network-encoding size is not present in legacy entries.
         MempoolTransaction tx = BuildBlobTransaction(fullProvider: true);
         LightTransaction legacyLightTx = new(
-            timestamp: tx.Timestamp,
             sender: tx.SenderAddress!,
             nonce: (ulong)tx.Nonce,
             hash: tx.Hash!,
@@ -3227,8 +3226,9 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.Received(1).MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>());
     }
 
-    [Test]
-    public void should_re_request_ambiguous_buffered_tuple_when_blob_tx_becomes_pending()
+    [TestCase(BlobCellMergeResult.InvalidCells)]
+    [TestCase(BlobCellMergeResult.RecoveryFailed)]
+    public void should_retry_only_ambiguous_buffered_cells_when_blob_tx_becomes_pending(BlobCellMergeResult result)
     {
         RecreateHandler();
         HandleIncomingStatusMessage();
@@ -3247,7 +3247,7 @@ public class Eth72ProtocolHandlerTests
 
         _transactionPool.NotifyAboutTx(tx.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
             .Returns(AnnounceResult.RequestRequired);
-        _transactionPool.MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>()).Returns(BlobCellMergeResult.InvalidCells);
+        _transactionPool.MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>()).Returns(result);
 
         using NewPooledTransactionHashesMessage72 announcement = new(
             [(byte)TxType.Blob],
@@ -3266,7 +3266,7 @@ public class Eth72ProtocolHandlerTests
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
         _sparseBlobPoolPeerRegistry.AddPeer(otherPeer);
         _sparseBlobPoolPeerRegistry.RecordAnnouncement(otherPeer, tx.Hash!, cellMask);
-        using CellsMessage72 message = new(GetLastGetCellsRequestId(tx.Hash!, cellMask), [tx.Hash!], [invalidCells], cellMask.ToBytes());
+        using CellsMessage72 message = new(GetLastGetCellsRequestId(tx.Hash!, cellMask), [tx.Hash!], [result == BlobCellMergeResult.InvalidCells ? invalidCells : cells], cellMask.ToBytes());
         HandleZeroMessage(message, Eth72MessageCode.Cells);
 
         txAvailable = true;
@@ -3274,6 +3274,12 @@ public class Eth72ProtocolHandlerTests
 
         _transactionPool.Received(1).MergeBlobCells(tx.Hash!, cellMask, Arg.Any<byte[][]>());
         _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        if (result == BlobCellMergeResult.RecoveryFailed)
+        {
+            Assert.That(otherPeer.CellRequests, Is.Empty);
+            return;
+        }
+
         Assert.That(otherPeer.CellRequests, Has.Count.EqualTo(1));
         Assert.That(otherPeer.CellRequests[0], Is.EqualTo((tx.Hash!, cellMask)));
     }

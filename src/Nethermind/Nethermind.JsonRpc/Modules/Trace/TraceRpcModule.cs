@@ -381,6 +381,12 @@ namespace Nethermind.JsonRpc.Modules.Trace
             }
 
             Block block = blockSearch.Object!;
+            int txIndex = FindReplayIndex(block, txHash, parityTypes);
+            if (txIndex < 0)
+            {
+                return ResultWrapper<ParityTxTraceFromReplay?>.Success(null);
+            }
+
             SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash));
             if (parentSearch.IsError)
             {
@@ -400,11 +406,11 @@ namespace Nethermind.JsonRpc.Modules.Trace
                     using StreamingParityLikeBlockTracer streamingTracer = new(
                         txHash, parityTypes, ParityTraceStreamMode.Replay, includeTxHash: true,
                         writer, pipeWriter, ct, specProvider: specProvider);
-                    ExecuteBlockStreaming(parentHeader, block, streamingTracer, ct, transactionHash: txHash);
+                    ExecuteBlockStreaming(parentHeader, block, streamingTracer, ct, transactionIndex: txIndex);
                 },
                 runBuffered: () =>
                 {
-                    IReadOnlyCollection<ParityLikeTxTrace> txTrace = ExecuteBlock(parentHeader, block, new ParityLikeBlockTracer(txHash, parityTypes, specProvider), transactionHash: txHash);
+                    IReadOnlyCollection<ParityLikeTxTrace> txTrace = ExecuteBlock(parentHeader, block, new ParityLikeBlockTracer(txHash, parityTypes, specProvider), transactionIndex: txIndex);
                     return new ParityTxTraceFromReplay(txTrace, includeTransactionHash: true);
                 });
         }
@@ -739,6 +745,12 @@ namespace Nethermind.JsonRpc.Modules.Trace
             }
 
             Block block = blockSearch.Object!;
+            int txIndex = FindReplayIndex(block, txHash, ParityTraceTypes.Trace);
+            if (txIndex < 0)
+            {
+                return ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>.Success(null);
+            }
+
             SearchResult<BlockHeader> parentSearch = blockFinder.SearchForHeader(new BlockParameter(block.Header.ParentHash));
             if (parentSearch.IsError)
             {
@@ -758,11 +770,11 @@ namespace Nethermind.JsonRpc.Modules.Trace
                     using StreamingParityLikeBlockTracer streamingTracer = new(
                         txHash, ParityTraceTypes.Trace, ParityTraceStreamMode.Store, includeTxHash: false,
                         writer, pipeWriter, ct, specProvider: specProvider);
-                    ExecuteBlockStreaming(parentHeader, block, streamingTracer, ct, transactionHash: txHash);
+                    ExecuteBlockStreaming(parentHeader, block, streamingTracer, ct, transactionIndex: txIndex);
                 },
                 runBuffered: () =>
                 {
-                    IReadOnlyCollection<ParityLikeTxTrace> txTrace = ExecuteBlock(parentHeader, block, new(txHash, ParityTraceTypes.Trace, specProvider), transactionHash: txHash);
+                    IReadOnlyCollection<ParityLikeTxTrace> txTrace = ExecuteBlock(parentHeader, block, new(txHash, ParityTraceTypes.Trace, specProvider), transactionIndex: txIndex);
                     return ParityTxTraceFromStore.FromTxTrace(txTrace);
                 });
         }
@@ -846,7 +858,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 : ExecuteBlock(parent, block, new ParityLikeBlockTracer(types, specProvider), cancellationToken: token);
         }
 
-        private IReadOnlyCollection<ParityLikeTxTrace> ExecuteBlock(BlockHeader baseBlock, Block block, ParityLikeBlockTracer tracer, IReleaseSpec? specOverride = null, Hash256? transactionHash = null, CancellationToken cancellationToken = default)
+        private IReadOnlyCollection<ParityLikeTxTrace> ExecuteBlock(BlockHeader baseBlock, Block block, ParityLikeBlockTracer tracer, IReleaseSpec? specOverride = null, int transactionIndex = -1, CancellationToken cancellationToken = default)
         {
             Block blockToExecute = block;
             if (specOverride is not null)
@@ -861,7 +873,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
             using RentedTimeout timeout = cancellationToken.CanBeCanceled ? default : jsonRpcConfig.RentTimeout();
             CancellationToken token = cancellationToken.CanBeCanceled ? cancellationToken : timeout.Token;
             token.ThrowIfCancellationRequested();
-            tracer2.Execute(blockToExecute, WithTransactionBoundary(tracer.WithCancellation(token), blockToExecute, transactionHash, specOverride));
+            tracer2.Execute(blockToExecute, WithTransactionBoundary(tracer.WithCancellation(token), blockToExecute, transactionIndex, specOverride));
             return tracer.BuildResult();
         }
 
@@ -990,7 +1002,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
             TraceConstructedBlock(env.Component, block, tracer.WithCancellation(ct), isSigned: false);
         }
 
-        private void ExecuteBlockStreaming(BlockHeader baseHeader, Block block, ParityLikeBlockTracer tracer, CancellationToken ct, IReleaseSpec? specOverride = null, Hash256? transactionHash = null)
+        private void ExecuteBlockStreaming(BlockHeader baseHeader, Block block, ParityLikeBlockTracer tracer, CancellationToken ct, IReleaseSpec? specOverride = null, int transactionIndex = -1)
         {
             Block blockToExecute = block;
             if (specOverride is not null)
@@ -998,15 +1010,27 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 blockToExecute = block.WithReplacedHeader(AdjustHeaderForSpec(block.Header, baseHeader, specOverride));
             }
             using Scope<ITracer> env = tracerEnv.BuildAndOverrideAtTarget(blockToExecute.Header, specOverride: specOverride);
-            env.Component.Execute(blockToExecute, WithTransactionBoundary(tracer.WithCancellation(ct), blockToExecute, transactionHash, specOverride));
+            env.Component.Execute(blockToExecute, WithTransactionBoundary(tracer.WithCancellation(ct), blockToExecute, transactionIndex, specOverride));
         }
 
-        private IBlockTracer WithTransactionBoundary(IBlockTracer tracer, Block block, Hash256? transactionHash, IReleaseSpec? specOverride)
+        private int FindReplayIndex(Block block, Hash256 txHash, ParityTraceTypes types)
         {
+            // After a reorg a height-only transaction lookup can resolve to the replacement block.
+            IPrefixStateSeedSource? seeds = (types & ParityTraceTypes.Rewards) == 0 ? prefixSeeds : null;
+            int index = TransactionTraceBoundary.FindIndex(receiptFinder, seeds, block, txHash);
+            return (uint)index < (uint)block.Transactions.Length && block.Transactions[index].Hash == txHash
+                ? index
+                : TransactionTraceBoundary.IndexOf(block.Transactions, txHash);
+        }
+
+        private IBlockTracer WithTransactionBoundary(IBlockTracer tracer, Block block, int transactionIndex, IReleaseSpec? specOverride)
+        {
+            if (transactionIndex < 0) return tracer;
+
             // A prefix recorded under the block's own spec says nothing about the block run under another one, even
             // though the header keeps its hash: no seed when the spec is overridden.
             IPrefixStateSeedSource? seeds = specOverride is null ? prefixSeeds : null;
-            return TransactionTraceBoundary.WrapAtStoredIndex(tracer, receiptFinder, seeds, block, transactionHash);
+            return TransactionTraceBoundary.WrapAt(tracer, block.Transactions[transactionIndex].Hash, transactionIndex, seeds);
         }
 
         /// <summary>
