@@ -1341,6 +1341,22 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_mux_valid_children_report_malformed_timeout(
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash",
+            "debug_traceBlock", "debug_traceBadBlock", "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex")] string method)
+    {
+        Dictionary<string, object> tracerConfig = new()
+        {
+            ["callTracer"] = new { },
+            ["{fault:function(){},result:function(){return {};}}"] = new { }
+        };
+        string response = await SendRouteTraceRequest(method, new { tracer = "muxTracer", tracerConfig, streamMode = true, timeout = "bad" });
+        const string expected = """{"jsonrpc":"2.0","error":{"code":-32000,"message":"time: invalid duration \"bad\""},"id":67}""";
+        Assert.That(JToken.Parse(response), Is.EqualTo(JToken.Parse(expected)).Using(JToken.EqualityComparer), response);
+    }
+
+    [Test]
     public async Task Debug_mux_invalid_timeout_does_not_arm_child_timers_before_selector_validation([Values] bool nested)
     {
         using Context context = await Context.Create();

@@ -60,7 +60,7 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
                     TracerConfig = config,
                     JavaScriptBatch = null,
                     JavaScriptRuntimeCount = runtimeCount,
-                    DeferTimeoutValidation = options.DeferTimeoutValidation || options.ParsedTimeout.Error is not null
+                    DeferTimeoutValidation = options.ParsedTimeout.Error is not null
                 });
                 _children.Add(name, child);
                 _composite.Add(child);
