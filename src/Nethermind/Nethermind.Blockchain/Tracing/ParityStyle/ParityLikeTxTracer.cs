@@ -603,6 +603,13 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         PopAction();
     }
 
+    void ITxTracer.ReportActionErrorDetails(string error, bool actionOnly)
+    {
+        // Only a precompile that ran and rejected its input reports a detail before the VM reports OutOfGas.
+        if (actionOnly && _currentAction is { IsPrecompiled: true })
+            _currentAction.Error = GetErrorDescription(EvmExceptionType.PrecompileFailure);
+    }
+
     public override void ReportActionError(EvmExceptionType evmExceptionType) => HandleActionError(evmExceptionType);
 
     /// <summary>
@@ -621,7 +628,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     private void HandleActionError(EvmExceptionType evmExceptionType)
     {
         _currentAction!.Result = null;
-        _currentAction.Error = GetErrorDescription(evmExceptionType);
+        _currentAction.Error ??= GetErrorDescription(evmExceptionType);
         PopAction();
     }
 
