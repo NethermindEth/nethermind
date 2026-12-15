@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
@@ -21,7 +20,7 @@ namespace Nethermind.Xdc;
 /// charging gas, as <see cref="XdcTransactionProcessor"/> does.
 /// </para>
 /// </remarks>
-internal sealed class XdcTxValidator(TxValidator txValidator) : ITxValidator
+internal sealed class XdcTxValidator(ITxValidator txValidator) : ITxValidator
 {
     public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
         IsWellFormed(transaction, releaseSpec, blockGasLimit: 0);
@@ -33,18 +32,29 @@ internal sealed class XdcTxValidator(TxValidator txValidator) : ITxValidator
         Transaction transaction,
         IReleaseSpec releaseSpec,
         ulong blockGasLimit,
-        TxValidationOptions options)
-    {
-        if (transaction.Type == TxType.Blob)
-            return TxErrorMessages.InvalidTxType(releaseSpec.Name);
+        TxValidationOptions options) =>
+        transaction.Type == TxType.Blob
+            ? TxErrorMessages.InvalidTxType(releaseSpec.Name)
+            : ExemptSpecialTransactionGas(transaction, releaseSpec, txValidator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options));
 
-        ValidationResult result = txValidator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options);
+    /// <summary>Wraps a transaction validator with the XDC rules.</summary>
+    /// <remarks>
+    /// A decorator of <see cref="ITxValidator"/> also wraps the keyed spec-change validator, whose incremental and light
+    /// validation the transaction pool finds by type, so that one gets a wrapper that keeps them.
+    /// </remarks>
+    internal static ITxValidator Decorate(ITxValidator txValidator) =>
+        txValidator is ISpecChangeTxValidator specChangeTxValidator and ILightTxValidator lightTxValidator
+            ? new XdcSpecChangeTxValidator(specChangeTxValidator, lightTxValidator)
+            : new XdcTxValidator(txValidator);
 
-        // TxValidator checks intrinsic gas last, so failing it means every other rule passed.
-        return TxErrorMessages.IsIntrinsicGasError(result.Error)
-            && releaseSpec is IXdcReleaseSpec xdcSpec
-            && transaction.RequiresSpecialHandling(xdcSpec)
-                ? ValidationResult.Success
-                : result;
-    }
+    /// <summary>Accepts a special transaction whose only failure is its intrinsic gas or EIP-7623 floor.</summary>
+    /// <remarks>
+    /// The standard validators check intrinsic gas last, so an intrinsic gas failure means every other rule passed.
+    /// </remarks>
+    internal static ValidationResult ExemptSpecialTransactionGas(Transaction transaction, IReleaseSpec releaseSpec, ValidationResult result) =>
+        TxErrorMessages.IsIntrinsicGasError(result.Error)
+        && releaseSpec is IXdcReleaseSpec xdcSpec
+        && transaction.RequiresSpecialHandling(xdcSpec)
+            ? ValidationResult.Success
+            : result;
 }
