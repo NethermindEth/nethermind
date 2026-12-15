@@ -579,25 +579,44 @@ public class TxPoolSourceTests
         }
     }
 
-    // A revalidated pool hands block building frameless blob records, which bound max_gas only from below.
+    // Remote blob records remain frameless after revalidation. Check the full budget before reserving a blob slot.
     [Test]
     public void GetTransactions_checks_the_required_max_fee_of_a_revalidated_light_blob_record([Values] bool coversBudget)
     {
-        MempoolTransaction tx = BuildMaxFeeFrameTx(blobs: true, coversBudget, out _);
+        MempoolTransaction tx = BuildMaxFeeFrameTx(blobs: true, coversBudget, out UInt256 baseFee);
+        MempoolTransaction laterTx = BuildMaxFeeFrameTx(blobs: true, coversBudget: true, out _);
+        laterTx.Transaction.SenderAddress = TestItem.AddressB;
+        laterTx.Transaction.GasPrice = 0;
+        laterTx.Transaction.Hash = laterTx.Transaction.CalculateHash();
+        LightTransaction lightTx = new(tx);
         ITxPool txPool = Substitute.For<ITxPool>();
         SetPendingForProduction(txPool,
-            blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]> { { tx.Transaction.SenderAddress!, [new LightTransaction(tx)] } },
-            isRevalidated: true);
-        txPool.TryGetPendingBlobTransaction(tx.Hash!, out Arg.Any<MempoolTransaction?>())
-            .Returns(callInfo =>
+            blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
             {
-                callInfo[1] = tx;
-                return true;
-            });
+                { tx.Transaction.SenderAddress!, [lightTx] },
+                { laterTx.Transaction.SenderAddress!, [new LightTransaction(laterTx)] }
+            },
+            isRevalidated: true);
+        foreach (MempoolTransaction fullTx in new[] { tx, laterTx })
+        {
+            txPool.TryGetPendingBlobTransaction(fullTx.Hash!, out Arg.Any<MempoolTransaction?>())
+                .Returns(callInfo =>
+                {
+                    callInfo[1] = fullTx;
+                    return true;
+                });
+        }
 
-        Transaction[] result = GetMaxFeeFrameTxSelection(txPool);
+        Transaction[] result = GetMaxFeeFrameTxSelection(txPool, blobLimit: 1);
 
-        Assert.That(result.Contains(tx.Transaction), Is.EqualTo(coversBudget));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lightTx.Frames, Is.Null, "remote blob records do not retain frames");
+            Assert.That(FrameTxValidation.CoversRequiredMaxFee(lightTx, BogotaFrames, baseFee, UInt256.Zero), Is.True,
+                "the light record's lower bound passes readiness even when the full budget is short");
+            Assert.That(result, Is.EqualTo(new[] { coversBudget ? tx.Transaction : laterTx.Transaction }),
+                "a budget-short remote blob must leave the only blob slot available for the later valid transaction");
+        }
     }
 
     private static readonly OverridableReleaseSpec BogotaFrames = new(Bogota.Instance) { IsEip8141Enabled = true };
@@ -648,14 +667,14 @@ public class TxPoolSourceTests
         Assert.That(result, Is.EqualTo(sameNonce && accepted ? new[] { next.Transaction } : Array.Empty<Transaction>()).UsingTransactionComparer());
     }
 
-    private static Transaction[] GetMaxFeeFrameTxSelection(ITxPool txPool, Address? sender = null, ulong nonce = 0, bool accepted = false)
+    private static Transaction[] GetMaxFeeFrameTxSelection(ITxPool txPool, Address? sender = null, ulong nonce = 0, bool accepted = false, int? blobLimit = null)
     {
         TestSingleReleaseSpecProvider specProvider = new(BogotaFrames);
         txPool.SupportsBlobs.Returns(true);
         ITxFilterPipeline txFilterPipeline = Substitute.For<ITxFilterPipeline>();
         txFilterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);
         TxPoolTxSource txSource = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
-            LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12 }, CreateSpecChangeTxValidator(specProvider));
+            LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12, BlockProductionBlobLimit = blobLimit }, CreateSpecChangeTxValidator(specProvider));
 
         BlockHeader target = Build.A.BlockHeader.WithNumber(1).TestObject;
         if (sender is null) return txSource.GetTransactions(MaxFeeParent, target, long.MaxValue).Select(static tx => tx.Transaction).ToArray();
