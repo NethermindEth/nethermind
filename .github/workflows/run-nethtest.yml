@@ -141,6 +141,8 @@ env:
   FRAME_MIN_CASES: '1391'
   # The same floor for the frame transaction-test lane, whose subtree is a much smaller fixture set.
   FRAME_TX_MIN_CASES: '94'
+  FRAME_EXCLUDED_CASES: '172'
+  FRAME_TX_EXCLUDED_CASES: '2'
   # nethtest runs with the server GC from its project. A workstation GC + GCConserveMemory=9 override spent more
   # than half of each blockTest chunk in GC pauses. Most of the garbage was a production-sized trie node cache
   # per test, which Ethereum.Test.Base now sizes for EF-test chains.
@@ -792,6 +794,7 @@ jobs:
           FORK_ALIAS: ${{ steps.fixtures.outputs.fork_alias }}
         run: |
           # An explicit `filter` input wins; otherwise fall back to the known-failure exclusions.
+          USER_FILTER="$FILTER"
           [ -z "$FILTER" ] && FILTER="$EXTRA_FILTER"
           FILTER_ARG=""
           if [ -n "$FILTER" ]; then
@@ -1101,7 +1104,13 @@ jobs:
               frameTest|frameBlockTest) MIN_CASES="$FRAME_MIN_CASES" ;;
               frameTxTest)              MIN_CASES="$FRAME_TX_MIN_CASES" ;;
             esac
-            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$FILTER" ] && [ $rc -eq 0 ]; then
+            if [ -n "$MIN_CASES" ] && [ -n "$EXTRA_FILTER" ]; then
+              case "$TEST_TYPE" in
+                frameTxTest) MIN_CASES=$((MIN_CASES - FRAME_TX_EXCLUDED_CASES)) ;;
+                *)           MIN_CASES=$((MIN_CASES - FRAME_EXCLUDED_CASES)) ;;
+              esac
+            fi
+            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$USER_FILTER" ] && [ $rc -eq 0 ]; then
               RAN=$(jq 'length' "$RESULTS_FILE" 2>/dev/null || echo 0)
               if [ "$RAN" -lt "$MIN_CASES" ]; then
                 echo "::error::$TEST_TYPE ran $RAN cases, fewer than the $MIN_CASES expected; the fixture scope or the release pin has moved"

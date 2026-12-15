@@ -49,6 +49,10 @@ public class FrameGasEstimatorTests
     public void EstimateFrameGas_MovesCapacityBetweenDimensionsUnderTheGasCap(ulong execution, ulong state) =>
         AssertFills(i => i == 0 ? (execution, state) : (20_000UL, 0UL), errorMargin: 150, frameCount: 2, gasCap: 1_000_000);
 
+    [Test]
+    public void EstimateFrameGas_FrameNeedingTheRoomBetweenTheCapMinusIntrinsicAndTheCapMinusFloor_Fills() =>
+        AssertFills(static _ => (16_763_741UL, 0UL), errorMargin: 150, frameCount: 1);
+
     [TestCase(0)]
     [TestCase(Eip8141Constants.MaxFrames + 1)]
     public void EstimateFrameGas_FrameCountOutOfRange_Fails(int frameCount)

@@ -749,6 +749,14 @@ public class FrameTxValidationTests
             .SetName("EncodedLength_SingleHighByteData");
         yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[50]), 60)
             .SetName("EncodedLength_ShortDataInALongFormFrame");
+        yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[47]), 56)
+            .SetName("EncodedLength_FrameContentOfFiftyFiveBytes");
+        yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[48]), 58)
+            .SetName("EncodedLength_FrameContentOfFiftySixBytes");
+        yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[55]), 65)
+            .SetName("EncodedLength_DataOfFiftyFiveBytes");
+        yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[56]), 67)
+            .SetName("EncodedLength_DataOfFiftySixBytes");
     }
 
     [TestCaseSource(nameof(EncodedLengthCases))]

@@ -155,7 +155,7 @@ public partial class GasEstimator
         public bool TryPartitionRooms([NotNullWhen(false)] out string? error)
         {
             error = CannotEstimateGasExceeded;
-            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas, estimateSignatureBytes: true)) return false;
+            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out _, out ulong totalGas, estimateSignatureBytes: true)) return false;
             if (totalGas > _gasCap)
             {
                 error = $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
@@ -166,7 +166,9 @@ public partial class GasEstimator
             ulong fixedGas = FixedGas();
 
             ulong fillBudget = _gasCap - fixedGas;
-            _executionRoom = _executionCap - reservedExecution;
+            ulong explicitExecution = intrinsicGas;
+            foreach (TxFrame frame in _frames) explicitExecution = explicitExecution.SaturatingAdd(frame.ExecutionGasLimit);
+            _executionRoom = _executionCap - explicitExecution;
             _stateRoom = _stateCap - reservedState;
             _executionPool = _executionCount == 0 ? 0 : Math.Min(_executionRoom, fillBudget);
             _statePool = _stateCount == 0 ? 0 : Math.Min(_stateRoom, fillBudget);
