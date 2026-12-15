@@ -22,6 +22,14 @@ public class HeadersSyncRunner(
     {
         await syncModeSelector.WaitUntilMode(static mode => (mode & SyncMode.FastHeaders & ~SyncMode.FastBlocks) != SyncMode.None, token);
         feed.InitializeFeed();
-        await dispatcher.Run(token);
+        try
+        {
+            await dispatcher.Run(token);
+        }
+        finally
+        {
+            if (feed.IsFinished) feed.ReportFinished();
+            feed.ClearQueues();
+        }
     }
 }

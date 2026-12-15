@@ -33,7 +33,8 @@ namespace Nethermind.Synchronization.FastBlocks
     /// </summary>
     /// <remarks>
     /// A response that does not connect to the lowest inserted header yet is kept as a dependency until it does.
-    /// <see cref="InitializeFeed"/> must be called before each <see cref="SimpleDispatcher{T}.Run"/>, never during one.
+    /// <see cref="InitializeFeed"/> must be called before each <see cref="SimpleDispatcher{T}.Run"/> and
+    /// <see cref="ClearQueues"/> after it, never during one.
     /// </remarks>
     public class HeadersSyncFeed(
         IBlockTree blockTree,
@@ -99,6 +100,8 @@ namespace Nethermind.Synchronization.FastBlocks
         protected virtual ulong HeadersDestinationNumber => 0;
         protected virtual bool AllHeadersDownloaded => (LowestInsertedBlockHeader?.Number ?? ulong.MaxValue) <= 1UL;
 
+        public bool IsFinished => AllHeadersDownloaded;
+
         protected virtual ulong TotalBlocks => _blockTree.SyncPivot.BlockNumber;
 
         private long HeadersInQueue
@@ -162,7 +165,6 @@ namespace Nethermind.Synchronization.FastBlocks
         /// <summary>Starts the download over from the sync pivot, or from below the lowest inserted header.</summary>
         public virtual void InitializeFeed()
         {
-            PostFinishCleanUp();
             ResetPivot();
 
             // null lowest header means nothing inserted yet — without this guard the bar would briefly read 100%.
@@ -250,15 +252,20 @@ namespace Nethermind.Synchronization.FastBlocks
             MarkDirty();
         }
 
-        protected virtual void PostFinishCleanUp()
+        public void ReportFinished()
         {
             HeadersSyncProgressLoggerReport.Update(TotalBlocks);
             HeadersSyncProgressLoggerReport.CurrentQueued = 0;
             HeadersSyncProgressLoggerReport.MarkEnd();
-            ClearDependencies(); // there may be some dependencies from wrong branches
+        }
+
+        /// <summary>Drops every batch left over from a run, such as dependencies from wrong branches.</summary>
+        public void ClearQueues()
+        {
+            ClearDependencies();
             ClearPending();
             _sent.DisposeItems();
-            _sent.Clear(); // we my still be waiting for some bad branches
+            _sent.Clear();
         }
 
         private void HandleDependentBatches(CancellationToken cancellationToken)
@@ -326,13 +333,7 @@ namespace Nethermind.Synchronization.FastBlocks
                     batch = PrepareRequest(requestSize, cancellationToken, out _);
                 }
 
-                if (batch is not null) return batch;
-
-                if (AllHeadersDownloaded)
-                {
-                    lock (_handlerLock) PostFinishCleanUp();
-                    return null;
-                }
+                if (batch is not null || AllHeadersDownloaded) return batch;
 
                 await Task.Delay(_emptyRequestDelayMs, cancellationToken);
             }
@@ -915,12 +916,6 @@ namespace Nethermind.Synchronization.FastBlocks
 
         protected virtual UInt256? DetermineParentTotalDifficulty(BlockHeader header) => _totalDifficultyStrategy.ParentTotalDifficulty(header);
 
-        public void Dispose()
-        {
-            ClearDependencies();
-            ClearPending();
-            _sent.DisposeItems();
-            _sent.Clear();
-        }
+        public void Dispose() => ClearQueues();
     }
 }
