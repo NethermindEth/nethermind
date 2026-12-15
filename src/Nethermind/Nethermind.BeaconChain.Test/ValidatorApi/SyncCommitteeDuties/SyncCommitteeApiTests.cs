@@ -4,7 +4,6 @@
 using System.Collections;
 using System.Net;
 using Autofac;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
