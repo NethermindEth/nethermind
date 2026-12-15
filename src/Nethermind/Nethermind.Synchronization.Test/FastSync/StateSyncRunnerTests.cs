@@ -16,6 +16,7 @@ using Nethermind.Int256;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
 using NSubstitute;
 using NUnit.Framework;
@@ -647,6 +648,85 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
 
         Assert.That(stateBoundary.OldestStateBlock, Is.EqualTo(verified[1].Number));
+    }
+
+    // On a slow chain or a large state, verification outlasts the 128 blocks the full state finder looks back by default.
+    [Test]
+    public async Task Switches_to_full_sync_when_verification_outlasts_the_state_lookback()
+    {
+        const int blocksDuringVerification = 200;
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
+        remote.StateTree.Commit();
+
+        // Headers only, as during a fast sync: the head is still at genesis, so the state has to be found behind the best
+        // suggested header.
+        IBlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
+        void InsertHeaders(int count, Hash256 stateRoot)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                BlockHeader header = Build.A.BlockHeader
+                    .WithParent(blockTree.BestSuggestedHeader!)
+                    .WithStateRoot(stateRoot)
+                    .TestObject;
+                blockTree.Insert(header);
+            }
+        }
+
+        InsertHeaders(99, remote.StateTree.RootHash);
+        List<BlockHeader> verified = [];
+        await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.VerifyTrieOnStateSyncFinished = true;
+                return cfg;
+            })
+            .AddSingleton<IBlockTree>(blockTree)
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+            {
+                verified.Add(pivot);
+                InsertHeaders(blocksDuringVerification, TestItem.KeccakB);
+                return true;
+            })));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+
+        await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
+
+        Assert.That(verified, Has.Count.EqualTo(1));
+        BlockHeader bestHeader = blockTree.BestSuggestedHeader!;
+        Assert.That(bestHeader.Number, Is.EqualTo(verified[0].Number + blocksDuringVerification));
+
+        // The mode selector reads the state through the finder state sync told about the synced pivot.
+        IFullStateFinder fullStateFinder = container.Resolve<IFullStateFinder>();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => fullStateFinder.FindBestFullState());
+        progress.FindBestHeader().Returns(bestHeader.Number);
+        progress.IsFastBlocksHeadersFinished().Returns(true);
+        progress.IsFastBlocksBodiesFinished().Returns(true);
+        progress.IsFastBlocksReceiptsFinished().Returns(true);
+        progress.IsFastBlockAccessListsFinished().Returns(true);
+        progress.SyncPivot.Returns((verified[0].Number, verified[0].Hash!));
+
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        peer.HeadHash.Returns(bestHeader.Hash);
+        peer.HeadNumber.Returns(bestHeader.Number);
+        peer.TotalDifficulty.Returns(bestHeader.TotalDifficulty!.Value);
+        peer.IsInitialized.Returns(true);
+        ISyncPeerPool peerPool = Substitute.For<ISyncPeerPool>();
+        peerPool.InitializedPeers.Returns(_ => [new PeerInfo(peer)]);
+        peerPool.AllPeers.Returns(_ => [new PeerInfo(peer)]);
+
+        MultiSyncModeSelector selector = new(progress, peerPool, container.Resolve<ISyncConfig>(), No.BeaconSync,
+            new TotalDifficultyBetterPeerStrategy(_logManager), _logManager);
+        await selector.StopAsync();
+        selector.Update();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(progress.FindBestFullState(), Is.EqualTo(verified[0].Number));
+            Assert.That(selector.Current & (SyncMode.Full | SyncMode.StateNodes), Is.EqualTo(SyncMode.Full));
+        }
     }
 
     [TestCase(true)]

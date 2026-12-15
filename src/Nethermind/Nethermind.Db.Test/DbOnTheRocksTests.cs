@@ -105,6 +105,33 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void TryGet_borrowed_value_stays_intact_while_its_key_is_rewritten_in_the_callback([Values] bool flush)
+        {
+            using DbOnTheRocks db = CreateFreshDb("Blocks");
+            byte[] key = [1];
+            byte[] original = new byte[200_000];
+            byte[] rewritten = new byte[210_000];
+            new Random(42).NextBytes(original);
+            new Random(43).NextBytes(rewritten);
+            db.PutSpan(key, original, WriteFlags.None);
+            if (flush) db.Flush();
+
+            bool borrowedIntactAfterWrite = false;
+            bool found = ((IReadOnlyKeyValueStore)db).TryGet(key, ReadFlags.HintCacheMiss, (borrowed, _) =>
+            {
+                db.PutSpan(key, rewritten, WriteFlags.None);
+                borrowedIntactAfterWrite = borrowed.SequenceEqual(original);
+            }, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(borrowedIntactAfterWrite, Is.True);
+                Assert.That(((IReadOnlyKeyValueStore)db).Get(key), Is.EqualTo(rewritten));
+            }
+        }
+
+        [Test]
         public void GetMany_WithCacheMissHint_DoesNotFillBlockCache([Values(ReadFlags.None, ReadFlags.HintCacheMiss)] ReadFlags flags)
         {
             const int keyCount = 4096;
@@ -786,11 +813,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = "Corruption: test corruption",
                     OnFatalShutdown = () => didShutDown = true
@@ -1209,11 +1240,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = exceptionMessage,
                     OnFatalShutdown = () => didShutDown = true
@@ -1224,9 +1259,15 @@ namespace Nethermind.Db.Test
                 exceptionThrown = true;
             }
 
-            Assert.That(exceptionThrown, Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(exceptionThrown, Is.True);
+                Assert.That(didShutDown, Is.True);
+            }
             file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
-            Assert.That(didShutDown, Is.True);
+            logger.Received(1).Warn(Arg.Is<string>(s => s.StartsWith("IO error on DB path ", StringComparison.Ordinal)
+                && s.EndsWith($": {exceptionMessage}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.", StringComparison.Ordinal)));
+            logger.Received(1).Error($"Fast shutdown due to test DB IO error: {exceptionMessage}. Fix the cause (for example, free disk space) and restart Nethermind.", null);
         }
 
         [TestCase(false, TestName = "Repair_does_not_write_repaired_marker_unless_it_persists_until_acknowledge")]

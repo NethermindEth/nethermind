@@ -1046,6 +1046,64 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Call_history_contract_under_a_number_override_matches_eth_call(
+        [Values("eth_call", "debug_traceCall")] string mode,
+        [Values(1, 10)] int offset)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false }));
+        await chain.AddBlock();
+        await chain.AddBlock();
+        Block head = await chain.AddBlock();
+        // Query the slot EIP-2935 would write under the overridden number: (overriddenNumber - 1).
+        UInt256 queried = (UInt256)(head.Number + (ulong)offset - 1);
+        object call = new
+        {
+            from = TestItem.AddressA.ToString(),
+            to = Eip2935Constants.BlockHashHistoryAddress.ToString(),
+            gas = "0x186a0",
+            input = queried.ToBigEndian().ToHexString(true)
+        };
+        object blockOverrides = new { number = $"0x{head.Number + (ulong)offset:x}" };
+
+        string response = mode == "eth_call"
+            ? await RpcTest.TestSerializedRequest(chain.EthRpcModule, "eth_call", call, "latest", new { }, blockOverrides)
+            : await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+                new { tracer = "callTracer", blockOverrides });
+
+        byte[] actual = mode == "eth_call"
+            ? Bytes.FromHexString(JToken.Parse(response)["result"]!.Value<string>()!)
+            : Bytes.FromHexString((string)JToken.Parse(response)["result"]!["output"]!);
+        Assert.That(actual, Is.EqualTo(new byte[32]), response);
+    }
+
+    /// <summary>
+    /// Number overrides clear ParentHash to skip EIP-2935. EIP-8253's fork-block check must tolerate that null
+    /// instead of throwing through HeaderStore.Get (#16673).
+    /// </summary>
+    [Test]
+    public async Task TraceCall_with_number_override_does_not_throw_under_eip8253()
+    {
+        OverridableReleaseSpec pragueWith8253 = new(Prague.Instance)
+        {
+            IsEip8253Enabled = true,
+            Eip8253Accounts = [TestItem.AddressA]
+        };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(pragueWith8253) { AllowTestChainOverride = false }));
+        await chain.AddBlock();
+        Block head = await chain.AddBlock();
+        object call = new { from = TestItem.AddressB.ToString(), to = TestItem.AddressC.ToString(), gas = "0x5208" };
+        object blockOverrides = new { number = $"0x{head.Number + 1:x}" };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+            new { tracer = "callTracer", blockOverrides });
+
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+    }
+
     private sealed class CountingExecutionRequestsProcessor(IExecutionRequestsProcessor inner, Action onProcess) : IExecutionRequestsProcessor
     {
         public void ProcessExecutionRequests(Block block, IWorldState state, TxReceipt[] receipts, IReleaseSpec spec)

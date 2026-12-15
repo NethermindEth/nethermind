@@ -730,11 +730,11 @@ public sealed class HistoryWriter : IFlatPersistenceCaptureHook, IStateHistoryCa
     [SkipLocalsInit]
     private void CaptureBlock(ulong block, in ValueHash256 stateRoot, PersistedSnapshot snapshot, PendingV3Writes? pending, in HistoryColumnBatches columns)
     {
-        using WholeReadSession session = snapshot.BeginWholeReadSession();
+        using WholeReadSession session = snapshot.BeginWholeReadSession(adviseDontNeedOnDispose: _commitments?.IsCapturing != true);
         WholeReadScanner scanner = PersistedSnapshotScanner.ForWholeRead(session, snapshot);
 
         HistoryAvailability.MarkBlock(columns.AvailableBlocks, block, stateRoot, _formatVersion, stampFormat: !_formatStamped);
-        _commitments?.Capture(block, scanner);
+        _commitments?.Capture(block, snapshot);
 
         Span<byte> storageKey = stackalloc byte[BaseFlatPersistence.StorageKeyLength];
         Span<byte> storageValue = stackalloc byte[BaseFlatPersistence.RlpSlotValueBufferSize];
