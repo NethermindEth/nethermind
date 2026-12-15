@@ -128,10 +128,12 @@ public class BlockValidator(
             return false;
         }
 
-        if (typeof(TOrphaned) == typeof(OffFlag) && block.Uncles.Length > 0 && !_unclesValidator.Validate(block.Header, block.Uncles))
+        if (typeof(TOrphaned) == typeof(OffFlag) && block.Uncles.Length > 0 && !_unclesValidator.Validate(block.Header, block.Uncles, out string? uncleError))
         {
             if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} Invalid uncles");
-            errorMessage = BlockErrorMessages.InvalidUncle;
+            errorMessage = uncleError == BlockErrorMessages.FutureSealParameters
+                ? uncleError
+                : BlockErrorMessages.InvalidUncle;
             return false;
         }
 
