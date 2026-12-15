@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -203,11 +204,7 @@ public class BeaconHeadersSyncTests
         };
         Context ctx = new() { BlockTree = blockTree, SyncConfig = syncConfig };
         ctx.BeaconPivot = PreparePivot(2000, syncConfig, blockTree);
-        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
         SyncMode currentMode = SyncMode.BeaconHeaders;
-        syncModeSelector.Current.Returns(_ => currentMode);
-        syncModeSelector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
-            .Returns(call => call.Arg<Func<SyncMode, bool>>()(currentMode) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>()));
         ctx.PeerPool.EstimateRequestLimit(PeerRequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
             .Returns(async call =>
             {
@@ -224,19 +221,7 @@ public class BeaconHeadersSyncTests
             });
         BeaconHeadersSyncFeed feed = ctx.Feed;
         Dependencies(feed)[1500] = new HeadersSyncBatch { StartNumber = 1500, RequestSize = 1 };
-        BeaconHeadersSyncRunner runner = new(
-            feed,
-            new SimpleDispatcher<HeadersSyncBatch>(
-                feed,
-                Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
-                Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
-                AllocationContexts.Headers,
-                limitedByPeersOnly: true,
-                ctx.PeerPool,
-                syncConfig,
-                LimboLogs.Instance),
-            syncModeSelector,
-            LimboLogs.Instance);
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, () => currentMode, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(), onPassStarting: static () => { });
 
         using CancellationTokenSource cancellation = new();
         Task run = runner.Run(cancellation.Token);
@@ -246,6 +231,78 @@ public class BeaconHeadersSyncTests
 
         await cancellation.CancelAsync();
         Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task Runner_restarts_only_when_the_pivot_changes([Values] bool changesMidPass)
+    {
+        const ulong firstPivot = 50;
+        const ulong secondPivot = 100;
+        Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
+        ctx.SetupRemoteBlockTreeOfLength(111);
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(firstPivot));
+        ctx.PeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                SyncPeerAllocation allocation = new(AllocationContexts.Headers);
+                allocation.AllocatePeer(new PeerInfo(Substitute.For<ISyncPeer>()));
+                return Task.FromResult(allocation);
+            });
+        ConcurrentQueue<ulong> requestedEnds = new();
+        ISyncDownloader<HeadersSyncBatch> downloader = Substitute.For<ISyncDownloader<HeadersSyncBatch>>();
+        downloader.Dispatch(Arg.Any<PeerInfo>(), Arg.Any<HeadersSyncBatch>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                HeadersSyncBatch batch = call.Arg<HeadersSyncBatch>();
+                requestedEnds.Enqueue(batch.EndNumber);
+                if (changesMidPass && batch.EndNumber < firstPivot) await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            });
+        int passes = 0;
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, static () => SyncMode.BeaconHeaders, downloader, onPassStarting: () => Interlocked.Increment(ref passes));
+
+        using CancellationTokenSource cancellation = new();
+        Task run = runner.Run(cancellation.Token);
+
+        Assert.That(() => requestedEnds, Does.Contain(firstPivot - 1).After(10_000, 10));
+        if (!changesMidPass) Assert.That(() => ctx.Feed.IsFinished, Is.True.After(10_000, 10));
+        // Longer than the interval at which the runner checks for a restart.
+        await Task.Delay(300);
+        Assert.That(Volatile.Read(ref passes), Is.EqualTo(1), "the runner stays idle while the pivot is the same");
+
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(secondPivot));
+        Assert.That(() => requestedEnds, Does.Contain(secondPivot - 1).After(10_000, 10));
+        Assert.That(Volatile.Read(ref passes), Is.EqualTo(2));
+
+        await cancellation.CancelAsync();
+        Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    /// <param name="onPassStarting">Called each time the runner waits for the mode, which it does once per pass.</param>
+    private static BeaconHeadersSyncRunner CreateRunner(
+        Context ctx,
+        Func<SyncMode> currentMode,
+        ISyncDownloader<HeadersSyncBatch> downloader,
+        Action onPassStarting)
+    {
+        ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+        syncModeSelector.Current.Returns(_ => currentMode());
+        syncModeSelector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                onPassStarting();
+                return call.Arg<Func<SyncMode, bool>>()(currentMode()) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+            });
+        SimpleDispatcher<HeadersSyncBatch> dispatcher = new(
+            ctx.Feed,
+            downloader,
+            Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
+            AllocationContexts.Headers,
+            limitedByPeersOnly: true,
+            ctx.PeerPool,
+            ctx.SyncConfig,
+            LimboLogs.Instance);
+        return new BeaconHeadersSyncRunner(ctx.Feed, dispatcher, syncModeSelector, LimboLogs.Instance);
     }
 
     [Test]
