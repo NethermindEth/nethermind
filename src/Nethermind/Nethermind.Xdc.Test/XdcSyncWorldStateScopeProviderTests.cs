@@ -66,7 +66,7 @@ internal class XdcSyncWorldStateScopeProviderTests
             .Build())
         {
             XdcSyncReadOnlyTxProcessingEnvFactory factory = container.Resolve<XdcSyncReadOnlyTxProcessingEnvFactory>();
-            MasternodeVotingContract contract = new(contractAddress, factory);
+            MasternodeVotingContract contract = new(contractAddress, factory, MasternodeVotingContract.MainnetCandidatesSlot);
 
             Assert.That(contract.GetCandidates(header), Is.EqualTo(new[] { TestItem.AddressB }));
         }
