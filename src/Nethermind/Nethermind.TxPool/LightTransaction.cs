@@ -61,24 +61,6 @@ public class LightTransaction : Transaction
         _size = _consensusEncodingSize;
     }
 
-    /// <summary>Pre-EIP-8141 signature, kept so an out-of-tree <see cref="IBlobTxStorage"/> still binds.</summary>
-    public LightTransaction(
-        Address sender,
-        ulong nonce,
-        Hash256 hash,
-        UInt256 value,
-        ulong gasLimit,
-        UInt256 gasPrice,
-        UInt256 maxFeePerGas,
-        UInt256 maxFeePerBlobGas,
-        byte[][] blobVersionHashes,
-        int size,
-        ProofVersion proofVersion)
-        : this(sender, nonce, hash, value, gasLimit, gasPrice, maxFeePerGas, maxFeePerBlobGas,
-            blobVersionHashes, size, proofVersion, default, 0, TxType.Blob)
-    {
-    }
-
     // Declared in the order LightTxDecoder reads them: the optional trailing fields come last.
     public LightTransaction(
         Address sender,

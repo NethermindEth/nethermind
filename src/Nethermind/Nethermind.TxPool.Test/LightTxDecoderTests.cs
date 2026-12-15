@@ -742,18 +742,11 @@ public class LightTxDecoderTests
     [Test]
     public void should_preserve_sparse_pool_public_api()
     {
-        Type[] constructorParameters =
-        [
-            typeof(Address), typeof(ulong), typeof(Hash256), typeof(UInt256),
-            typeof(ulong), typeof(UInt256), typeof(UInt256), typeof(UInt256), typeof(byte[][]),
-            typeof(int), typeof(ProofVersion)
-        ];
         MempoolTransaction fullTx = BuildBlobTx();
         LightTransaction lightTx = new(fullTx);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(typeof(LightTransaction).GetConstructor(constructorParameters), Is.Not.Null);
             Assert.That(typeof(ITxPool).GetMethod(nameof(ITxPool.MergeBlobCells), [typeof(Hash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
             Assert.That(typeof(BlobTxDistinctSortedPool).GetMethod(nameof(BlobTxDistinctSortedPool.MergeCells), [typeof(ValueHash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
             Assert.That(lightTx.GetConsensusEncodingSize(), Is.EqualTo(fullTx.Transaction.GetLength()));
