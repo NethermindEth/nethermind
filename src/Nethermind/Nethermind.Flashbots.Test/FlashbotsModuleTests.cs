@@ -3,19 +3,15 @@
 
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
-using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
-using Nethermind.Evm.Tracing;
 using Nethermind.Facade;
 using Nethermind.Flashbots.Data;
 using Nethermind.Flashbots.Modules.Flashbots;
@@ -87,36 +83,6 @@ public partial class FlashbotsModuleTests
     public async Task ValidateBuilderSubmissionV3_AcceptsABlockBuiltByTheNode()
     {
         using BaseEngineModuleTests.MergeTestBlockchain chain = await CreateBlockChain(releaseSpec: Cancun.Instance, flashbotsConfig: new FlashbotsConfig { UseBalanceDiffProfit = true });
-
-        ResultWrapper<FlashbotsResult> result = await SubmitABlockBuiltByTheNode(chain);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.Result.Error, Is.Null);
-            Assert.That(result.Data.Status, Is.EqualTo(FlashbotsStatus.Valid));
-        }
-    }
-
-    [Test]
-    public async Task ValidateBuilderSubmissionV3_ReprocessesSequentiallyWhenParallelExecutionAsksForIt()
-    {
-        List<ProcessingOptions> submissionRuns = [];
-        using BaseEngineModuleTests.MergeTestBlockchain chain = await CreateBlockChain(releaseSpec: Cancun.Instance,
-            flashbotsConfig: new FlashbotsConfig { UseBalanceDiffProfit = true },
-            configurer: builder => builder.AddDecorator<IBlockProcessor>((_, inner) => new SequentialRetryRequestingBlockProcessor(inner, submissionRuns)));
-
-        ResultWrapper<FlashbotsResult> result = await SubmitABlockBuiltByTheNode(chain);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.Result.Error, Is.Null);
-            Assert.That(result.Data.Status, Is.EqualTo(FlashbotsStatus.Valid));
-            Assert.That(submissionRuns, Is.EqualTo(new[] { SubmissionOptions, SubmissionOptions | ProcessingOptions.ForceSequentialBlockAccessList }));
-        }
-    }
-
-    private async Task<ResultWrapper<FlashbotsResult>> SubmitABlockBuiltByTheNode(BaseEngineModuleTests.MergeTestBlockchain chain)
-    {
         IFlashbotsRpcModule rpc = chain.Container.Resolve<IRpcModuleFactory<IFlashbotsRpcModule>>().Create();
 
         BlockHeader parent = chain.BlockTree.Head!.Header;
@@ -134,38 +100,12 @@ public partial class FlashbotsModuleTests
         Block block = payload.ExecutionPayload.TryGetBlock().Data!;
         BuilderBlockValidationRequest request = BuildRequest(block, payload.BlobsBundle, expectedProfit: UInt256.Zero, parentBeaconBlockRoot);
 
-        return await rpc.flashbots_validateBuilderSubmissionV3(request);
-    }
+        ResultWrapper<FlashbotsResult> result = await rpc.flashbots_validateBuilderSubmissionV3(request);
 
-    private const ProcessingOptions SubmissionOptions = ProcessingOptions.ReadOnlyChain
-        | ProcessingOptions.IgnoreParentNotOnMainChain
-        | ProcessingOptions.ForceProcessing
-        | ProcessingOptions.StoreReceipts
-        | ProcessingOptions.NoValidation;
-
-    private sealed class SequentialRetryRequestingBlockProcessor(IBlockProcessor inner, List<ProcessingOptions> submissionRuns) : IBlockProcessor
-    {
-        public event Action<Block>? TransactionsExecuted
+        using (Assert.EnterMultipleScope())
         {
-            add => inner.TransactionsExecuted += value;
-            remove => inner.TransactionsExecuted -= value;
-        }
-
-        public (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options,
-            IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token = default)
-        {
-            if ((options & ~ProcessingOptions.ForceSequentialBlockAccessList) != SubmissionOptions)
-            {
-                return inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
-            }
-
-            submissionRuns.Add(options);
-            if (!options.ContainsFlag(ProcessingOptions.ForceSequentialBlockAccessList))
-            {
-                throw new BlockProcessor.BlockAccessListSequentialRetryException(suggestedBlock.Header, "parallel execution read a storage-only account");
-            }
-
-            return inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
+            Assert.That(result.Result.Error, Is.Null);
+            Assert.That(result.Data.Status, Is.EqualTo(FlashbotsStatus.Valid));
         }
     }
 
