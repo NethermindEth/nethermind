@@ -1554,16 +1554,23 @@ namespace Nethermind.Blockchain
                 // Minimal big-endian keys sort numerically only within a single key width.
                 ReadOnlySpan<byte> first = (head + 1).ToBigEndianSpanWithoutLeadingZeros(out ulong firstBuffer);
                 ReadOnlySpan<byte> last = upperBound.ToBigEndianSpanWithoutLeadingZeros(out ulong lastBuffer);
+                Span<byte> exclusive = stackalloc byte[last.Length + 1];
+                last.CopyTo(exclusive);
+                exclusive[^1] = 0;
+                ReadOnlySpan<byte> endOfLevels = [255, 255, 255, 255, 255, 255, 255, 255, 0];
                 if (first.Length == last.Length)
                 {
-                    Span<byte> exclusive = stackalloc byte[last.Length + 1];
-                    last.CopyTo(exclusive);
-                    exclusive[^1] = 0;
                     Scan(first, exclusive);
+                }
+                else if (last.Length == first.Length + 1 && first.SequenceCompareTo(last) > 0)
+                {
+                    // Wider keys wrap to the front of the sorted range. Visit only the two ends.
+                    Scan([1], exclusive);
+                    Scan(first, endOfLevels);
                 }
                 else
                 {
-                    Scan([1], [255, 255, 255, 255, 255, 255, 255, 255, 0]);
+                    Scan([1], endOfLevels);
                 }
 
                 void Scan(ReadOnlySpan<byte> start, ReadOnlySpan<byte> end)

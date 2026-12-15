@@ -3201,6 +3201,8 @@ public class BlockTreeTests
     [TestCase(4097UL, false, true)]
     [TestCase(65_535UL, false, false)]
     [TestCase(65_536UL, false, false)]
+    [TestCase(65_537UL, false, false)]
+    [TestCase(0x090000UL, false, false)]
     public void Beacon_reorg_clears_stored_levels_across_gaps(ulong high, bool unsorted, bool dense, bool partial = false)
     {
         BlockTreeBuilder builder = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead;
