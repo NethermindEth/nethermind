@@ -80,6 +80,26 @@ internal sealed class MempoolFootprints(BlockHeader head)
         return stored;
     }
 
+    /// <summary>The footprints that hold in <paramref name="block"/>, at their transactions' positions.</summary>
+    /// <returns><see langword="null"/> when none does.</returns>
+    public TransactionFootprint?[]? AdaptTo(Block block, IReleaseSpec spec)
+    {
+        BlockHeader header = block.Header;
+        if (!HoldsFor(header, out Address? coinbase)) return null;
+
+        Transaction[] transactions = block.Transactions;
+        TransactionFootprint?[]? adapted = null;
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            Transaction tx = transactions[i];
+            if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
+            if (ForBlock(in entry, tx, header, spec, coinbase) is not { } footprint) continue;
+            (adapted ??= new TransactionFootprint?[transactions.Length])[i] = footprint;
+        }
+
+        return adapted;
+    }
+
     /// <summary>Whether runs are recorded and the block <paramref name="header"/> heads follows the head they were recorded on; its coinbase when it does.</summary>
     private bool HoldsFor(BlockHeader header, [NotNullWhen(true)] out Address? coinbase)
     {

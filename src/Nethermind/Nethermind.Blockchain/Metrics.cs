@@ -3,6 +3,7 @@
 
 using System.ComponentModel;
 using System.Runtime.Serialization;
+using System.Threading;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Metric;
 using Nethermind.Int256;
@@ -76,6 +77,21 @@ public static class Metrics
     [CounterMetric]
     [Description("Transactions executed after their pre-warm run failed to apply")]
     public static long PrewarmHandoffFailures { get; set; }
+
+    internal static long BalFootprintReusesCount;
+    internal static long BalFootprintRejectionsCount;
+
+    [CounterMetric]
+    [Description("Transactions of blocks with a block access list that took over their mempool pre-warm run instead of executing")]
+    public static long BalFootprintReuses { get => Volatile.Read(ref BalFootprintReusesCount); set => Volatile.Write(ref BalFootprintReusesCount, value); }
+
+    [CounterMetric]
+    [Description("Transactions of blocks with a block access list executed because their mempool pre-warm run did not hold")]
+    public static long BalFootprintRejections { get => Volatile.Read(ref BalFootprintRejectionsCount); set => Volatile.Write(ref BalFootprintRejectionsCount, value); }
+
+    [CounterMetric]
+    [Description("Mempool pre-warm runs adapted to blocks with a block access list")]
+    public static long BalFootprintsAvailable { get; set; }
 
     [CounterMetric]
     [Description("Pre-warm runs taken to be refreshed because an earlier transaction leaves a slot they read at another value")]

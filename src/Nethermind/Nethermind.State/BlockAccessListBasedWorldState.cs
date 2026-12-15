@@ -21,6 +21,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 
 [assembly: InternalsVisibleTo("Nethermind.Evm.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Consensus")]
 
 namespace Nethermind.State;
 
@@ -182,6 +183,22 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             return;
         }
         throw MissingStorage(storageCell);
+    }
+
+    /// <summary>Reads <paramref name="storageCell"/> as <see cref="Get"/> does, without marking a declared read as covered.</summary>
+    /// <remarks>For a check whose reads execution may not repeat: coverage is block-wide and cannot be undone.</remarks>
+    internal void GetUncovered(in StorageCell storageCell, out UInt256 value)
+    {
+        BalReadCoverage? readCoverage = _readCoverage;
+        _readCoverage = null;
+        try
+        {
+            Get(in storageCell, out value);
+        }
+        finally
+        {
+            _readCoverage = readCoverage;
+        }
     }
 
     public override void GetOriginal(in StorageCell storageCell, out UInt256 value)

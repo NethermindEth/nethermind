@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BeaconBlockRoot;
@@ -42,7 +43,8 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
         }
     }
 
-    public class PrewarmerMainProcessingModule(IBlocksConfig blocksConfig, ICodeCache codeCache) : Module, IMainProcessingModule
+    public class PrewarmerMainProcessingModule(IBlocksConfig blocksConfig, ICodeCache codeCache, Lazy<ITransactionProcessorFactory> transactionProcessorFactory)
+        : Module, IMainProcessingModule
     {
         protected override void Load(ContainerBuilder builder)
         {
@@ -85,6 +87,17 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
                     BlockCodeCache blockCodeCache = ctx.Resolve<BlockCodeCache>();
                     return transactionProcessor => new BlockCodeCacheTxAdapter(inner(transactionProcessor), blockCodeCache);
                 });
+
+            if (blocksConfig.BalFootprintReuse)
+            {
+                // On the factory, as parallel execution builds its processors from it, each on its own world state. Scoped over
+                // the container's factory rather than decorating it: a decorator of a singleton resolves from the root, which has no
+                // pre-warmer.
+                builder.AddScoped<ITransactionProcessorFactory>(ctx =>
+                    ctx.Resolve<IPrewarmerState>().IsPrewarmer || ctx.Resolve<IBlockCachePreWarmer>() is not BlockCachePreWarmer preWarmer
+                        ? transactionProcessorFactory.Value
+                        : new BalFootprintTransactionProcessorFactory(transactionProcessorFactory.Value, preWarmer));
+            }
 
             if (blocksConfig.PrecompileCacheMaxKilobytes > 0)
             {
