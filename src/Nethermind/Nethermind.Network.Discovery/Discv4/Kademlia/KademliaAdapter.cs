@@ -245,7 +245,8 @@ public class KademliaAdapter(
             await ready;
 
             session.RecordStatsForOutgoingMsg(msg);
-            return await sender.SendMsg(msg);
+            await sender.SendMsg(msg);
+            return true;
         }
 
         return false;

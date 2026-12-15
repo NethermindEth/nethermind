@@ -7,7 +7,5 @@ namespace Nethermind.Network.Discovery.Discv4;
 
 public interface IMsgSender
 {
-    /// <summary>Sends <paramref name="discoveryMsg"/> to its far address.</summary>
-    /// <returns><see langword="false"/> when the message could not be serialized or sent.</returns>
-    Task<bool> SendMsg(DiscoveryMsg discoveryMsg);
+    Task SendMsg(DiscoveryMsg discoveryMsg);
 }
