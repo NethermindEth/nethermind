@@ -95,7 +95,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransaction(Hash256 transactionHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         if (RejectNegativeOpcodeStepLimit<GethLikeTxTrace>(options) is { } limitError)
             return limitError;
@@ -213,7 +213,7 @@ public class DebugRpcModule(
         }
 
         (bool hasJavaScript, bool hasInline) = ClassifyTracer(options?.Tracer, options?.TracerConfig);
-        if (hasInline && !jsonRpcConfig.EnableInlineJsTracers) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (hasInline && !jsonRpcConfig.EnableInlineJsTracers) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         blockParameter = new BlockParameter(header!.Hash!);
 
@@ -388,8 +388,6 @@ public class DebugRpcModule(
     private bool RejectInlineTracer(GethTraceOptions? options) =>
         !jsonRpcConfig.EnableInlineJsTracers && options is not null && ClassifyTracer(options.Tracer, options.TracerConfig).HasInline;
 
-    private const string InlineTracerError = "Specify a shipped tracer or enable JsonRpc.EnableInlineJsTracers.";
-
     private static (bool HasJavaScript, bool HasInline) ClassifyTracer(string? tracer, JsonElement? config)
     {
         if (tracer != GethLikeBlockMuxTracer.TracerName)
@@ -546,7 +544,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockhashAndIndex(Hash256 blockhash, int index, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         BlockHeader? header = TryGetHeader(blockhash, out ResultWrapper<GethLikeTxTrace>? error);
         if (error is not null)
@@ -560,7 +558,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionByBlockAndIndex(BlockParameter blockParameter, int index, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         BlockHeader? header = TryGetHeader(blockParameter, out ResultWrapper<GethLikeTxTrace>? error);
         if (error is not null)
@@ -610,7 +608,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByHash(byte[] blockRlp, Hash256 transactionHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<GethLikeTxTrace>? blockError);
         if (blockError is not null)
@@ -652,7 +650,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransactionInBlockByIndex(byte[] blockRlp, int txIndex, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<GethLikeTxTrace>? blockError);
         if (blockError is not null)
@@ -740,7 +738,7 @@ public class DebugRpcModule(
 
     private ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> TraceBlockRlp(byte[] blockRlp, GethTraceOptions options, CancellationToken cancellationToken, bool redactDecodingDiagnostic)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
             return limitError;
@@ -889,7 +887,7 @@ public class DebugRpcModule(
             return MissingTraceBlock($"block #{blockNumber.BlockNumber ?? header.Number} not found", header.Number);
         }
 
-        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         if (header.Number == 0)
         {
@@ -946,7 +944,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByHash(Hash256 blockHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
             return limitError;
@@ -1012,7 +1010,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBadBlock(Hash256 blockHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         Block? block = debugBridge.GetBadBlocks().FirstOrDefault(b => b.Hash == blockHash);
         if (block is null)
@@ -1465,13 +1463,13 @@ public class DebugRpcModule(
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<GethLikeTxTrace>>> debug_simulateV1(
         SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default) =>
         RejectInlineTracer(options)
-            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<GethLikeTxTrace>>>.Fail(InlineTracerError, ErrorCodes.InvalidParams)
+            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<GethLikeTxTrace>>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams)
             : new SimulateTxExecutor<GethLikeTxTrace>(blockchainBridge, blockFinder, jsonRpcConfig, specProvider, new GethStyleSimulateBlockTracerFactory(options: WithBufferedLimit(options)), _secondsPerSlot)
             .Execute(payload, blockParameter, cancellationToken: cancellationToken);
 
     public ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> debug_traceCallMany(TransactionBundle[] bundles, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        if (RejectInlineTracer(options)) return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
 
         if (bundles is null)
             return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail("Bundles array cannot be null", ErrorCodes.InvalidParams);

@@ -34,7 +34,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         {
             if (options.RefuseInlineTracer && !TracerRuntime.IsShippedTracer(options.Tracer))
             {
-                throw new ArgumentException("Specify a shipped tracer or enable JsonRpc.EnableInlineJsTracers.");
+                throw new ArgumentException(TracerRuntime.InlineTracerError(options.Tracer));
             }
 
             return options.JavaScriptBatch?.Get(options.Tracer) ?? TracerRuntime.CreateValidated(options.Tracer, options.JavaScriptRuntimeCount);

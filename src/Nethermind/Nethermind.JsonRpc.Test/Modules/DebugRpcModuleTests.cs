@@ -2091,6 +2091,49 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Inline_tracer_rejection_precedes_target_validation(
+        [Values("debug_traceBadBlock", "debug_traceTransaction", "debug_traceTransactionByBlockhashAndIndex",
+            "debug_traceTransactionByBlockAndIndex", "debug_traceTransactionInBlockByHash",
+            "debug_traceTransactionInBlockByIndex", "debug_traceCall", "debug_simulateV1")] string method)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        const string source = "{result:function(){return 1;}}";
+        object options = new { tracer = source };
+        object[] parameters = method switch
+        {
+            "debug_traceTransactionByBlockhashAndIndex" => [TestItem.KeccakF, "0x0", options],
+            "debug_traceTransactionByBlockAndIndex" => ["0x100000", "0x0", options],
+            "debug_traceTransactionInBlockByHash" => ["0xc0", TestItem.KeccakF, options],
+            "debug_traceTransactionInBlockByIndex" => ["0xc0", "0x0", options],
+            "debug_traceCall" => [new { to = TestItem.AddressC.ToString(), chainId = "0x123456" }, "latest", options],
+            "debug_simulateV1" => [new { blockStateCalls = new[] { new { calls = new[] { new { to = TestItem.AddressC.ToString() } } } } }, "0x100000", options],
+            _ => [TestItem.KeccakF, options]
+        };
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, parameters);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+            Assert.That(response, Does.Not.Contain(source));
+            Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(-32602), response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCall_identifies_a_mistyped_native_tracer()
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString() }, "latest", new { tracer = "calltracer" });
+
+        Assert.That(response, Does.Contain("calltracer").And.Contain("case-sensitive"));
+    }
+
+    [Test]
     public async Task Debug_traceCall_checks_inline_siblings_before_validating_the_call()
     {
         using Context context = await Context.Create();
@@ -2118,7 +2161,7 @@ public partial class DebugRpcModuleTests
             $$"""{"muxTracer":{{(inlineLast ? shipped : inline)}},"muxTracer":{{(inlineLast ? inline : shipped)}}}""");
 
         string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
-            new { to = TestItem.AddressC.ToString() }, "latest", new { tracer = "muxTracer", tracerConfig = config });
+            new { to = TestItem.AddressC.ToString(), chainId = inlineLast ? "0x123456" : null }, "latest", new { tracer = "muxTracer", tracerConfig = config });
 
         if (inlineLast)
             Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
