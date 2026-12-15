@@ -4,6 +4,9 @@
 // A built-in call does not check for the trace timeout until it returns, and V8 cannot recover when one call
 // grows a table past its fixed capacity, for example new Array(5e8).fill(0).
 // These wrappers refuse such calls before they reach V8, so only the trace fails.
+// A built-in reads the length of its receiver once, so a guard can trust a length only where script cannot change
+// what the built-in reads: strings, arrays that are not proxies and the internal length of typed arrays. Other
+// receivers are copied in script, and built-ins that read more than one input run in script.
 (function () {
     'use strict';
     const maxLength = 1 << 20;
@@ -12,155 +15,320 @@
     const apply = Reflect.apply;
     const defineProperty = Object.defineProperty;
     const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    const getPrototypeOf = Object.getPrototypeOf;
     const ownKeys = Reflect.ownKeys;
     const isArray = Array.isArray;
+    const floor = Math.floor;
     const toString = String;
+    const ObjectConstructor = Object;
     const RangeErrorConstructor = RangeError;
-    const typedArrayLength = getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get;
+    const TypeErrorConstructor = TypeError;
+    const iteratorSymbol = Symbol.iterator;
+    const spreadableSymbol = Symbol.isConcatSpreadable;
+    const typedArrayPrototype = getPrototypeOf(Uint8Array.prototype);
+    const typedArrayLength = getOwnPropertyDescriptor(typedArrayPrototype, 'length').get;
+    const stringValueOf = String.prototype.valueOf;
     const isView = ArrayBuffer.isView;
+
+    // A proxy is the only object that can be an array and still run script when a built-in reads its length, and
+    // script cannot tell a proxy from its target, so the constructors record every proxy they create.
+    const proxies = new WeakSet();
+    const isProxy = Function.prototype.call.bind(WeakSet.prototype.has, proxies);
+    const addProxy = Function.prototype.call.bind(WeakSet.prototype.add, proxies);
+    const ProxyConstructor = Proxy;
+    const revocable = Proxy.revocable;
+    const ProxyWrapper = function Proxy(target, handler) {
+        if (new.target === undefined) throw new TypeErrorConstructor('Proxy constructor requires new');
+        const proxy = new ProxyConstructor(target, handler);
+        addProxy(proxy);
+        return proxy;
+    };
+    defineProperty(ProxyWrapper, 'revocable', {
+        value: {
+            revocable(target, handler) {
+                const result = revocable(target, handler);
+                addProxy(result.proxy);
+                return result;
+            }
+        }.revocable,
+        writable: true,
+        enumerable: false,
+        configurable: true
+    });
+    ProxyWrapper.prototype = undefined;
+    defineProperty(globalThis, 'Proxy', { value: ProxyWrapper, writable: true, enumerable: false, configurable: true });
+
+    function isPlainArray(value) {
+        return isArray(value) && !isProxy(value);
+    }
 
     function check(length, max) {
         if (length > max) throw new RangeErrorConstructor('Length ' + length + ' exceeds the tracer limit of ' + max);
     }
 
-    function lengthOf(value) {
-        if (value === null || value === undefined) return 0;
-        if (typeof value === 'string') return value.length;
-        if (isView(value)) {
-            // The prototype getter reads the internal length, which script cannot redefine; a DataView has no elements.
-            try {
-                return apply(typedArrayLength, value, []);
-            } catch (e) {
-                return 0;
-            }
+    function toLength(value) {
+        const length = +value;
+        return length > 0 ? (length < 9007199254740991 ? floor(length) : 9007199254740991) : 0;
+    }
+
+    function typedLength(value) {
+        // A DataView has no elements.
+        try {
+            return apply(typedArrayLength, value, []);
+        } catch (e) {
+            return 0;
         }
-        const length = +value.length;
+    }
+
+    function stringObjectLength(value) {
+        try {
+            return apply(stringValueOf, value, []).length;
+        } catch (e) {
+            return -1;
+        }
+    }
+
+    // The number of own keys a built-in like Object.keys creates beyond those script added one by one.
+    function elementCount(value) {
+        if (typeof value === 'string') return value.length;
+        if (value === null || typeof value !== 'object') return 0;
+        if (isPlainArray(value)) return value.length;
+        if (isView(value)) return typedLength(value);
+        const length = stringObjectLength(value);
         return length > 0 ? length : 0;
     }
 
-    // The guard returns the receiver to call the built-in with and can replace elements of args.
-    function wrap(owner, key, guard) {
+    function define(target, index, value) {
+        defineProperty(target, index, { value: value, writable: true, enumerable: true, configurable: true });
+    }
+
+    // Reads the length once, so the copy holds what the guard checked; holes stay holes.
+    function copyOf(source, max) {
+        const length = toLength(source.length);
+        check(length, max);
+        const copy = [];
+        copy.length = length;
+        for (let i = 0; i < length; i++) {
+            if (i in source) define(copy, i, source[i]);
+        }
+        return copy;
+    }
+
+    function writeBack(target, copy, oldLength) {
+        const length = copy.length;
+        for (let i = 0; i < length; i++) {
+            if (i in copy) target[i] = copy[i];
+            else delete target[i];
+        }
+        for (let i = length; i < oldLength; i++) delete target[i];
+        if (length !== oldLength) target.length = length;
+    }
+
+    function replace(owner, key, implementation) {
+        const descriptor = getOwnPropertyDescriptor(owner, key);
+        if (descriptor === undefined || typeof descriptor.value !== 'function') return;
+        defineProperty(implementation, 'length', { value: descriptor.value.length });
+        defineProperty(implementation, 'name', { value: descriptor.value.name });
+        descriptor.value = implementation;
+        defineProperty(owner, key, descriptor);
+    }
+
+    // call(original, self, args) runs in place of the built-in.
+    function wrap(owner, key, call) {
         const descriptor = getOwnPropertyDescriptor(owner, key);
         if (descriptor === undefined || typeof descriptor.value !== 'function') return;
         const original = descriptor.value;
         // A method has no prototype and cannot be constructed, as the built-ins it replaces.
-        const wrapped = { [key](...args) { return apply(original, guard(this, args), args); } }[key];
-        defineProperty(wrapped, 'length', { value: original.length });
-        descriptor.value = wrapped;
-        defineProperty(owner, key, descriptor);
+        replace(owner, key, { [key](...args) { return call(original, this, args); } }[key]);
     }
 
-    function receiverLength(max) {
-        return function (self) {
-            check(lengthOf(self), max);
-            return self;
+    function arrayMethod(max, mutates) {
+        return function (original, self, args) {
+            if (self === null || self === undefined) return apply(original, self, args);
+            if (typeof self === 'string' || isPlainArray(self)) {
+                check(self.length, max);
+                return apply(original, self, args);
+            }
+            const target = ObjectConstructor(self);
+            const copy = copyOf(target, max);
+            const oldLength = copy.length;
+            const result = apply(original, copy, args);
+            if (mutates) writeBack(target, copy, oldLength);
+            return result === copy ? target : result;
         };
     }
 
-    // Converts the receiver once, so a toString that returns a longer string on a later call cannot pass the check.
-    function stringReceiver(self) {
-        // The built-in throws its own TypeError for null and undefined.
-        if (self === null || self === undefined) return self;
-        const text = toString(self);
-        check(text.length, maxLength);
-        return text;
+    const readArray = arrayMethod(maxLength, false);
+    const writeArray = arrayMethod(maxLength, true);
+    const mutating = ['copyWithin', 'fill', 'reverse', 'shift', 'splice', 'unshift'];
+    // Iterators are created in constant time and advance one step per call, between which the timeout applies.
+    // push, pop and at touch a number of elements that does not depend on the length. The methods after them get
+    // their own guards below.
+    const unguarded = ['constructor', 'keys', 'values', 'entries', 'push', 'pop', 'at', iteratorSymbol,
+        'sort', 'toSorted', 'concat', 'flat', 'flatMap'];
+    const arrayKeys = ownKeys(Array.prototype);
+    for (let i = 0; i < arrayKeys.length; i++) {
+        const key = arrayKeys[i];
+        if (unguarded.indexOf(key) < 0) wrap(Array.prototype, key, mutating.indexOf(key) < 0 ? readArray : writeArray);
+    }
+    wrap(Array.prototype, 'sort', arrayMethod(maxSortLength, true));
+    wrap(Array.prototype, 'toSorted', arrayMethod(maxSortLength, false));
+
+    function toObject(self) {
+        if (self === null || self === undefined) throw new TypeErrorConstructor('Array.prototype method called on null or undefined');
+        return ObjectConstructor(self);
     }
 
-    function stringArgument(self, args) {
+    // Appends the elements of an array, or the value itself, and returns the new count.
+    function append(target, count, value, spread) {
+        if (!spread) {
+            check(count + 1, maxLength);
+            define(target, count, value);
+            return count + 1;
+        }
+        const length = toLength(value.length);
+        check(count + length, maxLength);
+        for (let i = 0; i < length; i++, count++) {
+            if (i in value) define(target, count, value[i]);
+        }
+        return count;
+    }
+
+    // The built-ins below read the length of each input when they reach it, after a getter of an earlier input may
+    // have changed it, so they run in script, where the timeout applies between elements.
+    replace(Array.prototype, 'concat', {
+        concat(...items) {
+            const self = toObject(this);
+            const result = [];
+            let count = append(result, 0, self, isSpreadable(self));
+            for (let i = 0; i < items.length; i++) count = append(result, count, items[i], isSpreadable(items[i]));
+            result.length = count;
+            return result;
+        }
+    }.concat);
+
+    function isSpreadable(value) {
+        if (value === null || typeof value !== 'object') return false;
+        const spreadable = value[spreadableSymbol];
+        return spreadable !== undefined ? !!spreadable : isArray(value);
+    }
+
+    function flatten(target, count, source, depth) {
+        const length = toLength(source.length);
+        check(length, maxLength);
+        for (let i = 0; i < length; i++) {
+            if (!(i in source)) continue;
+            const element = source[i];
+            count = depth > 0 && isArray(element) ? flatten(target, count, element, depth - 1) : append(target, count, element, false);
+        }
+        return count;
+    }
+
+    replace(Array.prototype, 'flat', {
+        flat(depth) {
+            const source = toObject(this);
+            const levels = depth === undefined ? 1 : +depth;
+            const result = [];
+            result.length = flatten(result, 0, source, levels > 0 ? levels : 0);
+            return result;
+        }
+    }.flat);
+
+    replace(Array.prototype, 'flatMap', {
+        flatMap(callback, thisArg) {
+            const source = toObject(this);
+            if (typeof callback !== 'function') throw new TypeErrorConstructor('flatMap callback is not a function');
+            const length = toLength(source.length);
+            check(length, maxLength);
+            const result = [];
+            let count = 0;
+            for (let i = 0; i < length; i++) {
+                if (!(i in source)) continue;
+                const mapped = apply(callback, thisArg, [source[i], i, source]);
+                count = append(result, count, mapped, isArray(mapped));
+            }
+            result.length = count;
+            return result;
+        }
+    }.flatMap);
+
+    // Collects the items in script, as Array.from on a growing array or an iterator would grow its result in V8.
+    wrap(Array, 'from', function (original, self, args) {
+        const items = args[0];
+        if (items === null || items === undefined) return apply(original, self, args);
+        const iterate = items[iteratorSymbol];
+        let list;
+        if (iterate === undefined || iterate === null) {
+            list = copyOf(ObjectConstructor(items), maxLength);
+        } else {
+            if (typeof iterate !== 'function') throw new TypeErrorConstructor('Array.from items are not iterable');
+            const iterator = apply(iterate, items, []);
+            const next = iterator.next;
+            list = [];
+            for (let result = apply(next, iterator, []); !result.done; result = apply(next, iterator, [])) {
+                check(list.length + 1, maxLength);
+                define(list, list.length, result.value);
+            }
+        }
+        args[0] = list;
+        return apply(original, self, args);
+    });
+
+    function firstArgumentCount(original, self, args) {
+        check(elementCount(args[0]), maxLength);
+        return apply(original, self, args);
+    }
+
+    const objectKeys = ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors'];
+    for (let i = 0; i < objectKeys.length; i++) wrap(Object, objectKeys[i], firstArgumentCount);
+    wrap(Object, 'assign', function (original, self, args) {
+        for (let i = 1; i < args.length; i++) check(elementCount(args[i]), maxLength);
+        return apply(original, self, args);
+    });
+
+    // Converts the receiver once, so a toString that returns a longer string on a later call cannot pass the check.
+    function stringReceiver(original, self, args) {
+        // The built-in throws its own TypeError for null and undefined.
+        if (self === null || self === undefined) return apply(original, self, args);
+        const text = toString(self);
+        check(text.length, maxLength);
+        return apply(original, text, args);
+    }
+
+    function stringArgument(original, self, args) {
         if (args.length > 0) {
             args[0] = toString(args[0]);
             check(args[0].length, maxLength);
         }
-        return self;
+        return apply(original, self, args);
     }
-
-    function firstArgumentLength(self, args) {
-        check(lengthOf(args[0]), maxLength);
-        return self;
-    }
-
-    function flattenedLength(array, depth, total) {
-        const length = lengthOf(array);
-        for (let i = 0; i < length; i++) {
-            const element = array[i];
-            total = depth > 0 && isArray(element) ? flattenedLength(element, depth - 1, total) : total + 1;
-            check(total, maxLength);
-        }
-        return total;
-    }
-
-    const receiverGuard = receiverLength(maxLength);
-    // Iterators are created in constant time and advance one step per call, between which the timeout applies.
-    // push, pop and at touch one element. The methods after them get their own guards below.
-    const unguarded = ['constructor', 'keys', 'values', 'entries', 'push', 'pop', 'at', Symbol.iterator,
-        'sort', 'toSorted', 'concat', 'flat', 'flatMap'];
-    const arrayKeys = ownKeys(Array.prototype);
-    for (let i = 0; i < arrayKeys.length; i++) {
-        if (unguarded.indexOf(arrayKeys[i]) < 0) wrap(Array.prototype, arrayKeys[i], receiverGuard);
-    }
-
-    const sortGuard = receiverLength(maxSortLength);
-    wrap(Array.prototype, 'sort', sortGuard);
-    wrap(Array.prototype, 'toSorted', sortGuard);
-    wrap(Array.prototype, 'concat', function (self, args) {
-        // Counts every argument as spread, so a getter that changes the answer later cannot exceed the limit.
-        let total = lengthOf(self);
-        for (let i = 0; i < args.length; i++) {
-            total += args[i] !== null && typeof args[i] === 'object' ? lengthOf(args[i]) : 1;
-            check(total, maxLength);
-        }
-        return self;
-    });
-    wrap(Array.prototype, 'flat', function (self, args) {
-        check(lengthOf(self), maxLength);
-        const depth = args[0] === undefined ? 1 : +args[0];
-        flattenedLength(self, depth > 0 ? depth : 0, 0);
-        return self;
-    });
-    wrap(Array.prototype, 'flatMap', function (self, args) {
-        check(lengthOf(self), maxLength);
-        const callback = args[0];
-        if (typeof callback === 'function') {
-            let total = 0;
-            args[0] = function (value, index, array) {
-                const result = apply(callback, this, [value, index, array]);
-                total += isArray(result) ? lengthOf(result) : 1;
-                check(total, maxLength);
-                return result;
-            };
-        }
-        return self;
-    });
-
-    wrap(Array, 'from', firstArgumentLength);
-    const objectKeys = ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors'];
-    for (let i = 0; i < objectKeys.length; i++) wrap(Object, objectKeys[i], firstArgumentLength);
-    wrap(Object, 'assign', function (self, args) {
-        for (let i = 1; i < args.length; i++) check(lengthOf(args[i]), maxLength);
-        return self;
-    });
 
     const stringKeys = ['split', 'match', 'matchAll', 'replace', 'replaceAll'];
     for (let i = 0; i < stringKeys.length; i++) wrap(String.prototype, stringKeys[i], stringReceiver);
     const regExpKeys = [Symbol.split, Symbol.match, Symbol.matchAll, Symbol.replace];
     for (let i = 0; i < regExpKeys.length; i++) wrap(RegExp.prototype, regExpKeys[i], stringArgument);
 
+    // The other typed array built-ins run at memory speed, and the runtime caps ArrayBuffer memory.
+    function typedReceiver(original, self, args) {
+        check(typedLength(self), maxLength);
+        return apply(original, self, args);
+    }
+
+    const typedKeys = ['sort', 'toSorted', 'join', 'toLocaleString'];
+    for (let i = 0; i < typedKeys.length; i++) wrap(typedArrayPrototype, typedKeys[i], typedReceiver);
+
     if (typeof Iterator === 'function') {
-        const descriptor = getOwnPropertyDescriptor(Iterator.prototype, 'toArray');
-        if (descriptor !== undefined) {
-            // Collected in script, so the timeout and the heap limit apply between elements.
-            descriptor.value = {
-                toArray() {
-                    const step = this.next;
-                    const items = [];
-                    for (let result = apply(step, this, []); !result.done; result = apply(step, this, [])) {
-                        items[items.length] = result.value;
-                        check(items.length, maxLength);
-                    }
-                    return items;
+        // Collected in script, so the timeout and the heap limit apply between elements.
+        replace(Iterator.prototype, 'toArray', {
+            toArray() {
+                const step = this.next;
+                const items = [];
+                for (let result = apply(step, this, []); !result.done; result = apply(step, this, [])) {
+                    check(items.length + 1, maxLength);
+                    define(items, items.length, result.value);
                 }
-            }.toArray;
-            defineProperty(Iterator.prototype, 'toArray', descriptor);
-        }
+                return items;
+            }
+        }.toArray);
     }
 })()

@@ -70,6 +70,18 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("'ab'.replace(/a/, 'c')", "\"cb\"")]
     [TestCase("[1, 2].values().toArray()", "[1,2]")]
     [TestCase("new Array(1 << 20).fill(0).length", "1048576")]
+    [TestCase("Array.prototype.slice.call({ length: 2, 0: 'a', 1: 'b' })", "[\"a\",\"b\"]")]
+    [TestCase("(function () { return Array.prototype.slice.call(arguments); })(1, 2)", "[1,2]")]
+    [TestCase("Array.from({ length: 2 }, function (x, i) { return i; })", "[0,1]")]
+    [TestCase("Array.prototype.fill.call({ length: 2 }, 1)", "{\"0\":1,\"1\":1,\"length\":2}")]
+    [TestCase("(function (o) { Array.prototype.splice.call(o, 0, 1); return o; })({ length: 2, 0: 'a', 1: 'b' })", "{\"0\":\"b\",\"length\":1}")]
+    [TestCase("(function () { var c = 0, o = { get length() { return c++ ? 1 << 30 : 1; } }; Array.prototype.fill.call(o, 7); return o[0]; })()", "7")]
+    [TestCase("[1, [2, , 3]].flat()", "[1,2,3]")]
+    [TestCase("[1].concat({ length: 1, 0: 2, [Symbol.isConcatSpreadable]: true })", "[1,2]")]
+    [TestCase("Array.prototype.join.call(new Uint8Array([1, 2]))", "\"1,2\"")]
+    [TestCase("new Uint8Array([3, 1, 2]).sort().join()", "\"1,2,3\"")]
+    [TestCase("Object.keys({ length: 1 << 21 })", "[\"length\"]")]
+    [TestCase("(function () { var c = 0, p = new Proxy([], { get: function (t, k) { return k === 'length' ? (c++ ? 1 << 30 : 1) : t[k]; } }); Array.prototype.fill.call(p, 7); return p[0]; })()", "7")]
     public void Javascript_results_match_json_stringify(string expression, string expected)
     {
         using Engine engine = new(Shanghai.Instance);
@@ -93,11 +105,27 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("Object.keys('x'.repeat(n))")]
     [TestCase("Object.keys(new Uint8Array(n))")]
     [TestCase("new Array(n).values().toArray()")]
+    [TestCase("Array.prototype.fill.call({ length: n }, 1)")]
+    [TestCase("var t = new Uint8Array(1); Object.defineProperty(t, 'length', { value: n }); Array.prototype.indexOf.call(t, 7)")]
+    [TestCase("var b = [1], a = []; Object.defineProperty(a, 0, { get: function () { b.length = n; return 1; } }); [].concat(a, b)")]
+    [TestCase("var b = [1], a = []; Object.defineProperty(a, 0, { get: function () { b.length = n; return 1; } }); [a, b].flat()")]
+    [TestCase("var a = [1, 2]; Object.defineProperty(a, 0, { get: function () { a.length = n; return 1; } }); Array.from(a)")]
+    [TestCase("Array.prototype.fill.call(new Proxy([], { get: function (t, k) { return k === 'length' ? n : t[k]; } }), 1)")]
+    [TestCase("new Uint8Array(n).sort()")]
+    [TestCase("new Uint8Array(n).join()")]
     public void Javascript_collection_builtins_refuse_lengths_over_the_limit(string expression)
     {
         using Engine engine = new(Shanghai.Instance);
         dynamic tracer = engine.CreateTracer("{result:function(){var n = (1 << 20) + 1; " + expression + ";}}");
         Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit"));
+    }
+
+    [Test]
+    public void Javascript_array_buffer_memory_is_capped()
+    {
+        using Engine engine = new(Shanghai.Instance);
+        dynamic tracer = engine.CreateTracer("{result:function(){return new Uint8Array(2 ** 31).length;}}");
+        Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("Array buffer allocation failed"));
     }
 
     [TestCase(false, 0)]

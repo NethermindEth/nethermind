@@ -61,6 +61,7 @@ internal sealed partial class TracerRuntime : IDisposable
     }
 
     private const int MaxOldSpaceMb = 16384;
+    private const ulong MaxArrayBufferBytes = 1024 * 1024 * 1024;
     private readonly UIntPtr _heapSoftLimit;
 
     private const string TracersPath = "Data/JSTracers/";
@@ -86,7 +87,9 @@ internal sealed partial class TracerRuntime : IDisposable
         _heapSoftLimit = (nuint)(128 * 1024 * 1024 / shares);
         _runtime = new V8Runtime(new V8RuntimeConstraints
         {
-            MaxOldSpaceSize = MaxOldSpaceMb / shares
+            MaxOldSpaceSize = MaxOldSpaceMb / shares,
+            // ArrayBuffer memory is outside the heap limits; without a cap new Uint8Array(4e9).fill(1) commits 4 GB.
+            MaxArrayBufferAllocation = MaxArrayBufferBytes / (ulong)shares
         });
 
         try
