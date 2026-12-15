@@ -196,6 +196,7 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal("prod", Scope("tools/Kute/Kute/X.cs"));
         Equal("prod", Scope("tools/RpcTests/RpcTests.Monitor/X.cs"));
         Equal("prod", Scope("tools/RpcTests/RpcTests.Generator/X.cs"));
+        Equal("test", Scope("src/Nethermind/Ethereum.Test.Base/X.cs"));
     })),
     ("test_scope_matches_the_editorconfig_exclusion", Sync(() =>
     {
@@ -260,6 +261,8 @@ var tests = new (string Name, Func<Task> Body)[]
     })),
     ("test_editorconfig_cannot_silence_an_enforced_rule_in_test_sections", Sync(() =>
         Any(CheckPaths([("M", ".editorconfig")], [], null, [], [.. OverlayDiff("NETH012"), "+[tools/*/{*.Test,*Benchmark*}/**.cs]", "+dotnet_diagnostic.CA2012.severity = none"], ["NETH012"])))),
+    ("test_editorconfig_rejects_the_old_tools_section", Sync(() =>
+        Any(CheckPaths([("M", ".editorconfig")], [], null, [], [.. OverlayDiff("NETH012"), "+[tools/*/{*Test*,*Benchmark*}/**.cs]", "+dotnet_diagnostic.NETH012.severity = none"], ["NETH012"])))),
     ("test_editorconfig_cannot_silence_a_rule", Sync(() =>
     {
         string[][] diffs =
