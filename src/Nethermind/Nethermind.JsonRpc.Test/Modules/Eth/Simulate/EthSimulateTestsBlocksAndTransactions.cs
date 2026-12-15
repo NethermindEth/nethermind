@@ -3551,10 +3551,10 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>
-    /// Regression test: without validation the blob base fee is zero unless <c>blobBaseFee</c> overrides it; with
-    /// validation it is the EIP-4844 fee, here the minimum since <c>excessBlobGas</c> is zero.
+    /// Regression test: with or without validation the blob base fee is the EIP-4844 fee, here the minimum since
+    /// <c>excessBlobGas</c> is zero, unless <c>blobBaseFee</c> overrides it (execution-apis#1068).
     /// </summary>
-    [TestCase(false, null, 0, TestName = "validation=false reads a zero blob base fee")]
+    [TestCase(false, null, 1, TestName = "validation=false reads the EIP-4844 blob base fee")]
     [TestCase(false, 2, 2, TestName = "validation=false reads the blobBaseFee override")]
     [TestCase(true, null, 1, TestName = "validation=true reads the EIP-4844 blob base fee")]
     public async Task eth_simulateV1_blob_base_fee_follows_validation_mode(bool validation, int? blobBaseFee, int expected)
@@ -3603,8 +3603,8 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>
-    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero or omitted
-    /// <c>maxFeePerBlobGas</c> is accepted and pays no blob fee.
+    /// Regression test: without validation a blob call with a zero or omitted <c>maxFeePerBlobGas</c> is accepted
+    /// and pays no blob fee, though the block's blob base fee is not zero.
     /// </summary>
     [Test]
     public async Task eth_simulateV1_charges_no_blob_fee_without_validation([Values] bool blobFeeCapOmitted)
