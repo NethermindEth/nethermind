@@ -327,7 +327,8 @@ namespace Nethermind.TxPool.Test
                 BlobsSupport = BlobsSupportMode.Storage,
                 PersistentBlobStorageSize = 1
             };
-            _txPool = CreatePool(txPoolConfig, provider);
+            CountingBlobTxStorage storage = new();
+            _txPool = CreatePool(txPoolConfig, provider, txStorage: storage);
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
             MempoolTransaction transaction = Build.A.Transaction
@@ -338,16 +339,23 @@ namespace Nethermind.TxPool.Test
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
                 .MempoolTestObject;
+            transaction.Timestamp = 42;
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
 
+            storage.ResetTryGetCount();
             await AddEmptyBlock();
             Assert.That(() => _txPool.IsRevalidatedFor(_blockTree.BestSuggestedHeader), Is.True.After(Timeout, 10));
 
-            Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(storage.LastTryGetManyFound, Is.EqualTo(1));
+                Assert.That(storage.TryGetCount, Is.Zero);
+                Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+            }
         }
 
         [Test]
@@ -5929,6 +5937,7 @@ namespace Nethermind.TxPool.Test
             public CountingBlobTxStorage() => _inner = new BlobTxStorage(_columnsDb);
 
             public int LastTryGetManyCount { get; private set; }
+            public int LastTryGetManyFound { get; private set; }
             public int TryGetCount { get; private set; }
 
             public void ResetTryGetCount() => TryGetCount = 0;
@@ -5969,7 +5978,7 @@ namespace Nethermind.TxPool.Test
             public int TryGetMany(TxLookupKey[] keys, int count, MempoolTransaction[] results)
             {
                 LastTryGetManyCount = count;
-                return _inner.TryGetMany(keys, count, results);
+                return LastTryGetManyFound = _inner.TryGetMany(keys, count, results);
             }
 
             public IEnumerable<MempoolTransaction> GetAll() => _inner.GetAll();
