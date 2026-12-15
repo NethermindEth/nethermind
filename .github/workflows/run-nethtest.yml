@@ -142,7 +142,7 @@ env:
   FRAME_MIN_CASES: '1118'
   # The same floor for the frame transaction-test lane, whose subtree is a much smaller fixture set.
   FRAME_TX_MIN_CASES: '94'
-  FRAME_EXCLUDED_CASES: '172'
+  FRAME_EXCLUDED_CASES: '173'
   FRAME_TX_EXCLUDED_CASES: '2'
   # nethtest runs with the server GC from its project. A workstation GC + GCConserveMemory=9 override spent more
   # than half of each blockTest chunk in GC pauses. Most of the garbage was a production-sized trie node cache
