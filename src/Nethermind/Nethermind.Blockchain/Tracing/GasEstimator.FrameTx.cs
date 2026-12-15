@@ -362,21 +362,14 @@ public partial class GasEstimator
                 : execution ? reservation.Execution : reservation.State;
         }
 
-        /// <summary>Prices the transaction once, taking its block gas reservations from that pricing.</summary>
+        /// <summary>Prices the transaction once for its block gas reservations and its explicit execution.</summary>
         /// <param name="explicitExecution">The intrinsic gas plus the frames' execution limits, saturating.</param>
         private readonly bool TryPrice(out ulong totalGas, out ulong explicitExecution, out ulong reservedExecution, out ulong reservedState)
         {
-            explicitExecution = reservedExecution = reservedState = 0;
-            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out ulong floorGas, out totalGas, estimateSignatureBytes: true))
-                return false;
-            explicitExecution = intrinsicGas;
-            foreach (TxFrame frame in _frames)
-            {
-                explicitExecution = explicitExecution.SaturatingAdd(frame.ExecutionGasLimit);
-                reservedState += frame.StateGasLimit;
-            }
-            reservedExecution = Math.Max(explicitExecution, floorGas);
-            return true;
+            bool priced = FrameTxValidation.TryCalculateBlockGasReservations(_tx, _spec, out reservedExecution, out reservedState,
+                out ulong intrinsicGas, out ulong frameExecution, out totalGas, estimateSignatureBytes: true);
+            explicitExecution = intrinsicGas.SaturatingAdd(frameExecution);
+            return priced;
         }
 
         private readonly bool FitsBlockRooms(ulong execution, ulong state) => execution <= _executionCap && state <= _stateCap;
