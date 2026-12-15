@@ -33,6 +33,7 @@ namespace Nethermind.State
         private readonly OptimizedDictionary<AddressAsKey, int> _lastCellByAddress = [];
         private readonly List<(int Position, int Previous)> _cellLinks = [];
         private int _indexedChanges;
+        private bool _indexOnNextClear;
 
         private const int CachedPositions = 128;
 
@@ -215,6 +216,7 @@ namespace Nethermind.State
         {
             if (_logger.IsTrace) _logger.Trace("Resetting storage");
 
+            _indexOnNextClear = false;
             if (_indexedChanges != 0)
             {
                 _lastCellByAddress.ClearAndTrim();
@@ -393,6 +395,23 @@ namespace Nethermind.State
         public virtual void ClearStorage(Address address)
         {
             if (_intraBlockCache.Count == 0) return;
+
+            // Scanning costs less than building links for a single clear or a dense address.
+            // After a sparse clear, index the journal on the next clear in this round.
+            if (!_indexOnNextClear)
+            {
+                int cleared = 0;
+                foreach (StorageCell cell in _intraBlockCache.Keys)
+                {
+                    if (cell.Address != address) continue;
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+                    ClearSlot(in cell, ref head, exists: true);
+                    cleared++;
+                }
+
+                _indexOnNextClear = cleared <= Math.Max(_intraBlockCache.Count, _intraBlockCacheHighWater) / 2;
+                return;
+            }
 
             ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
             for (; _indexedChanges < changes.Length; _indexedChanges++)

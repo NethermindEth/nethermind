@@ -634,6 +634,7 @@ public partial class StorageProviderTests(bool useFlat)
         WorldState provider = BuildStorageProvider(ctx);
         StorageCell first = new(ctx.Address1, 1);
         provider.SetTransientState(first, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
         Snapshot snapshot = provider.TakeSnapshot();
         provider.SetTransientState(new StorageCell(ctx.Address1, 2), 2);
         if (indexBeforeRollback) provider.ClearStorage(ctx.Address1);
@@ -651,12 +652,14 @@ public partial class StorageProviderTests(bool useFlat)
         using Context ctx = new(useFlat);
         WorldState provider = BuildStorageProvider(ctx);
         provider.SetTransientState(new StorageCell(ctx.Address1, 1), 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
         provider.ClearStorage(ctx.Address1);
         provider.ResetTransient();
         StorageCell other = new(ctx.Address2, 5);
         provider.SetTransientState(other, 5);
 
         provider.ClearStorage(ctx.Address1);
+        provider.ClearStorage(ctx.Address1); // Exercise the new index after reset.
 
         provider.GetTransientState(other, out UInt256 value);
         Assert.That(value, Is.EqualTo((UInt256)5));
@@ -671,6 +674,7 @@ public partial class StorageProviderTests(bool useFlat)
         StorageCell reverted = new(ctx.Address2, 2);
         StorageCell added = new(ctx.Address1, 3);
         provider.SetTransientState(kept, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
         Snapshot snapshot = provider.TakeSnapshot();
         provider.SetTransientState(reverted, 2);
         provider.ClearStorage(ctx.Address1);
