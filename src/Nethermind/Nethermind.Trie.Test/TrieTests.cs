@@ -255,11 +255,11 @@ namespace Nethermind.Trie.Test
         public void GetNodeByPath_InvalidNibbleOnBranch_ReturnsNull(byte[] invalidNibbles)
         {
             MemDb memDb = new();
-            using IPruningTrieStore trieStore = CreateTrieStore(memDb);
+            using ITrieStore trieStore = CreateTrieStore(memDb);
             PatriciaTree patriciaTree = new(trieStore, _logManager);
             patriciaTree.Set(Bytes.FromHexString("00000000000000aa"), _longLeaf1);
             patriciaTree.Set(Bytes.FromHexString("10000000000000bb"), _longLeaf1);
-            trieStore.CommitPatriciaTrie(0, patriciaTree);
+            patriciaTree.Commit();
 
             PatriciaTree checkTree = CreateCheckTree(trieStore, patriciaTree);
 
@@ -270,7 +270,7 @@ namespace Nethermind.Trie.Test
         public void GetNodeByPath_PathExceedingMaxDepthOnBranch_ReturnsNull()
         {
             MemDb memDb = new();
-            using IPruningTrieStore trieStore = CreateTrieStore(memDb);
+            using ITrieStore trieStore = CreateTrieStore(memDb);
             PatriciaTree patriciaTree = new(trieStore, _logManager);
             TrieNode branch = TrieNodeFactory.CreateBranch();
             patriciaTree.RootRef = TrieNodeFactory.CreateExtension(new byte[64], branch);
