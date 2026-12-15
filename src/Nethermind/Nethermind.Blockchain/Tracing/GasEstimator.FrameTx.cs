@@ -162,7 +162,7 @@ public partial class GasEstimator
                 return false;
             }
             if (_maxFeeAt is not null) _searchTip = TipBoughtAt(totalGas);
-            if (!TryReserveBlockRooms(out ulong reservedExecution, out ulong reservedState)) return false;
+            if (!TryReserveBlockRooms(out _, out ulong reservedState)) return false;
             ulong fixedGas = FixedGas();
 
             ulong fillBudget = _gasCap - fixedGas;
