@@ -50,14 +50,17 @@ public class LowPriorityThreadPoolTests
     [Test, Platform("Linux")]
     public async Task Sets_the_nice_value_of_its_threads()
     {
+        // The threads inherit the nice value of this thread and keep it when it is higher.
+        int own = Nice(System.IO.File.ReadAllText("/proc/thread-self/stat"));
         using LowPriorityThreadPool pool = CreatePool(1)!;
         TaskCompletionSource<string> stat = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         pool.Queue(new WorkItem(() => stat.SetResult(System.IO.File.ReadAllText("/proc/thread-self/stat"))));
 
-        string s = await stat.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(Nice(await stat.Task.WaitAsync(TimeSpan.FromSeconds(10))), Is.EqualTo(Math.Max(5, own)));
+
         // The nice value is field 19; the split starts at field 3, after the command name.
-        Assert.That(s[(s.LastIndexOf(')') + 2)..].Split(' ')[16], Is.EqualTo("5"));
+        static int Nice(string stat) => int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[16]);
     }
 
     [Test]

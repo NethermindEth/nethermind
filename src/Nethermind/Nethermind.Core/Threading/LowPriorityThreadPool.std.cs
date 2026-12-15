@@ -29,8 +29,17 @@ internal sealed partial class LowPriorityThreadPool : IDisposable
         _nice = nice;
         _logger = logger;
         _queue = Queue;
-        for (int i = 0; i < threadCount; i++)
-            new Thread(Run) { IsBackground = true, Name = name }.Start();
+        try
+        {
+            for (int i = 0; i < threadCount; i++)
+                new Thread(Run) { IsBackground = true, Name = name }.Start();
+        }
+        catch
+        {
+            // No caller owns the pool yet, so release the threads that already started.
+            _work.CompleteAdding();
+            throw;
+        }
     }
 
     /// <summary>Starts the threads, or returns <c>null</c> when <paramref name="nice"/> is not positive.</summary>
