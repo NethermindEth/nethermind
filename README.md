@@ -19,7 +19,7 @@ Runs on Linux, Windows, and macOS.
 
 **Ethereum** · **Gnosis** · **Taiko** · **Energy Web**
 
-Japan Open Chain Mainnet moved from Clique to PoSA on November 27, 2026. Following its current head requires compatible execution and consensus clients connected through the Engine API. Following Clique removal, Nethermind no longer ships Japan Open Chain configurations or validates historical Clique seals, so it cannot sync the chain from genesis. See the [Tokyo Hardfork overview](https://www.japanopenchain.org/en/docs/tokyo-hardfork/tokyo-hardfork-overview/) for the official migration details.
+Japan Open Chain (JOC) Mainnet moved from Clique to PoSA on November 27, 2026. JOC is no longer a configuration Nethermind ships. Following its current PoSA head requires compatible execution and consensus clients connected through the Engine API. Nethermind cannot sync JOC from genesis because it no longer validates historical Clique seals. See the [Tokyo Hardfork overview](https://www.japanopenchain.org/en/docs/tokyo-hardfork/tokyo-hardfork-overview/) for the official migration details.
 
 ### Documentation
 
