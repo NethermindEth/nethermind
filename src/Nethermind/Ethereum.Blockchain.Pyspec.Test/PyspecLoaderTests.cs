@@ -8,8 +8,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.IO;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Ethereum.Blockchain.Pyspec.Test;
@@ -25,6 +28,7 @@ public class PyspecLoaderTests
     [SetUp]
     public void SetUp()
     {
+        ForkAliases.Set([]);
         _testChunk = Environment.GetEnvironmentVariable("TEST_CHUNK");
         Environment.SetEnvironmentVariable("TEST_CHUNK", null);
         _directory = TempPath.GetTempDirectory(Path.Combine(TestContext.CurrentContext.WorkDirectory, Guid.NewGuid().ToString()));
@@ -50,8 +54,29 @@ public class PyspecLoaderTests
     [TearDown]
     public void TearDown()
     {
+        ForkAliases.Set([]);
         Environment.SetEnvironmentVariable("TEST_CHUNK", _testChunk);
         _directory?.Dispose();
+    }
+
+    [Test]
+    public void Focil_archive_alias_resolves_Bogota_to_Eip7805Prototype()
+    {
+        ForkAliases.Set(["Bogota=Eip7805Prototype"]);
+
+        IReleaseSpec spec = SpecNameParser.Parse(ForkAliases.Resolve("Bogota"));
+
+        Assert.That(spec, Is.SameAs(Eip7805Prototype.Instance));
+        Assert.That(spec.IsEip7805Enabled, Is.True);
+    }
+
+    [Test]
+    public void Ordinary_Bogota_resolves_without_Eip7805()
+    {
+        IReleaseSpec spec = SpecNameParser.Parse(ForkAliases.Resolve("Bogota"));
+
+        Assert.That(spec, Is.SameAs(Bogota.Instance));
+        Assert.That(spec.IsEip7805Enabled, Is.False);
     }
 
     [TestCase(true, "FileNotFoundException")]

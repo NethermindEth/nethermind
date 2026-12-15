@@ -107,7 +107,6 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             ("bpo3Time", null, config.Bpo3Time, true),
             ("bpo4Time", null, config.Bpo4Time, true),
             ("bpo5Time", null, config.Bpo5Time, true),
-            ("eip7805PrototypeTime", null, config.Eip7805PrototypeTime, true),
         ];
 
         string? lastUnsetFork = null;

@@ -191,11 +191,15 @@ public class SszMiddlewareTests
     public void Standard_fork_registry_excludes_Bogota_but_explicit_FOCIL_adds_it()
     {
         IReleaseSpec focilBogota = CreateFocilBogotaSpec();
+        IReadOnlyList<string> firstSupportedForks = SszRestPaths.GetSupportedForks(focilBogota);
+        IReadOnlyList<string> secondSupportedForks = SszRestPaths.GetSupportedForks(focilBogota);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(SszRestPaths.SupportedForksOrdered, Does.Not.Contain("bogota"));
-            Assert.That(SszRestPaths.GetSupportedForks(focilBogota), Does.Contain("bogota"));
+            Assert.That(SszRestPaths.GetSupportedForks(Bogota.Instance), Does.Not.Contain("bogota"));
+            Assert.That(firstSupportedForks, Does.Contain("bogota"));
+            Assert.That(firstSupportedForks, Is.SameAs(secondSupportedForks));
         }
     }
 
@@ -856,6 +860,23 @@ public class SszMiddlewareTests
         string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
             .Select(static fork => fork.GetString()!).ToArray();
         Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(TestReleaseSpecs.FocilBogota)));
+    }
+
+    [Test]
+    public async Task Capabilities_selects_the_cached_variant_for_alternating_specs()
+    {
+        foreach (IReleaseSpec spec in new[] { Bogota.Instance, TestReleaseSpecs.FocilBogota, Bogota.Instance, TestReleaseSpecs.FocilBogota })
+        {
+            _specProvider.GetFinalSpec().Returns(spec);
+            DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
+
+            await _middleware.InvokeAsync(ctx);
+
+            using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
+            string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
+                .Select(static fork => fork.GetString()!).ToArray();
+            Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(spec)));
+        }
     }
 
     [Test]

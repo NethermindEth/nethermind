@@ -464,7 +464,7 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 100, \"londonBlock\": 100, \"shanghaiTime\": 5", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip8141PrototypeTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip7805PrototypeTime\": 10, \"bpo3Time\": 20", "bpo3Time enabled at timestamp 20, but eip7805PrototypeTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip7805PrototypeTime\": 10, \"bpo3Time\": 20", null)]
     public void Fork_schedule_must_follow_geth_order(string config, string? expectedError)
     {
         string json = $$"""{ "config": { "chainId": 1, {{config}} }, "difficulty": "0x1", "gasLimit": "0x8000000", "alloc": {} }""";

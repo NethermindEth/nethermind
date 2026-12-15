@@ -708,7 +708,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV5_is_unsupported_at_Bogota()
+    public async Task NewPayloadV5_is_unsupported_when_Eip7805_is_enabled()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(FocilBogota, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -729,10 +729,10 @@ public partial class EngineModuleTests
         }
     }
 
-    // The witness wrapper delegates to a newPayload version, so rejecting V5 would leave it without an
-    // entry point unless it gains its own V6.
+    // With EIP-7805 enabled, newPayload V5 is rejected, so the witness wrapper
+    // must use the V6 entry point.
     [Test]
-    public async Task NewPayloadWithWitnessV6_supersedes_V5_at_Bogota()
+    public async Task NewPayloadWithWitnessV6_supersedes_V5_when_Eip7805_is_enabled()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(FocilBogota, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -761,7 +761,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV6_is_unsupported_before_Bogota()
+    public async Task NewPayloadV6_is_unsupported_without_Eip7805()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
@@ -1263,7 +1263,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task GetInclusionListV1_before_Bogota_is_unsupported_fork()
+    public async Task GetInclusionListV1_is_unsupported_without_Eip7805()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
         IEngineRpcModule rpc = chain.EngineRpcModule;

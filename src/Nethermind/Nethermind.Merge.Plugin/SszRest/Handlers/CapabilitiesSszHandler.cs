@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
+using Forks = Nethermind.Specs.Forks;
 
 namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 
@@ -25,6 +26,9 @@ namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 /// </remarks>
 public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndpointHandlerBase
 {
+    private static readonly byte[] _standardResponseBody = BuildBody(focil: false);
+    private static readonly byte[] _focilResponseBody = BuildBody(focil: true);
+
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.Capabilities;
     public override int? Version => null;
@@ -33,13 +37,14 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     {
         ctx.Response.ContentType = "application/json";
         ctx.Response.StatusCode = StatusCodes.Status200OK;
-        byte[] responseBody = BuildBody(specProvider.GetFinalSpec());
+        byte[] responseBody = specProvider.GetFinalSpec().IsEip7805Enabled ? _focilResponseBody : _standardResponseBody;
         ctx.Response.ContentLength = responseBody.Length;
         return ctx.Response.Body.WriteAsync(responseBody, 0, responseBody.Length, ctx.RequestAborted);
     }
 
-    private static byte[] BuildBody(IReleaseSpec spec)
+    private static byte[] BuildBody(bool focil)
     {
+        IReleaseSpec spec = focil ? Forks.Eip7805Prototype.Instance : Forks.Bogota.Instance;
         string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.GetSupportedForks(spec), SszRestJsonContext.Default.IEnumerableString);
         string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(), SszRestJsonContext.Default.IEnumerableString);
         string blobVersionsJson = JsonSerializer.Serialize(BlobVersionNames(), SszRestJsonContext.Default.IEnumerableString);

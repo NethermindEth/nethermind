@@ -60,11 +60,13 @@ public static class SszRestPaths
 
     public static readonly IReadOnlyList<string> SupportedForksOrdered = [.. _forkSpecByUrl.Keys];
 
+    private static readonly IReadOnlyList<string> SupportedForksWithBogota = [.. SupportedForksOrdered, _bogotaForkName];
+
     public static readonly FrozenSet<string> SupportedForks =
         SupportedForksOrdered.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<string> GetSupportedForks(IReleaseSpec spec) =>
-        spec.IsEip7805Enabled ? [.. SupportedForksOrdered, _bogotaForkName] : SupportedForksOrdered;
+        spec.IsEip7805Enabled ? SupportedForksWithBogota : SupportedForksOrdered;
 
     public const string BasePath = "/engine/v1/";
 

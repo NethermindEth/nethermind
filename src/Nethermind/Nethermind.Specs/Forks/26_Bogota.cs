@@ -5,8 +5,8 @@ namespace Nethermind.Specs.Forks;
 
 /// <summary>Fork preserving the Amsterdam Engine API surface.</summary>
 /// <remarks>
-/// EIP-8141 frame transactions are not bundled here. A chain wanting both schedules
-/// <c>eip8141TransitionTimestamp</c> alongside this fork.
+/// EIP-8141 frame transactions are not bundled here. A chain enabling EIP-8141
+/// alongside Bogota must schedule <c>eip8141TransitionTimestamp</c> separately.
 /// </remarks>
 public class Bogota() : NamedReleaseSpec<Bogota>(Amsterdam.Instance)
 {
