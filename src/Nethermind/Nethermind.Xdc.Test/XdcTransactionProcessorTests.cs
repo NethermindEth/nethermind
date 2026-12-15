@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
@@ -331,6 +332,95 @@ internal class XdcTransactionProcessorTests
         }
     }
 
+    [Test]
+    public void Execute_TransactionChangingCoinbaseOwner_PaysThePreviousOwner()
+    {
+        Address beneficiary = TestItem.AddressB;
+        Address previousOwner = TestItem.AddressC;
+        Address newOwner = TestItem.AddressD;
+        Address ownerStore = TestItem.AddressE;
+        XdcReleaseSpec spec = UseRealSpec(new XdcReleaseSpec { IsTipTrc21FeeEnabled = true });
+
+        // The store stands in for the validator contract: the transaction overwrites the owner it holds.
+        byte[] code = Prepare.EvmCode.PushData(newOwner).PushData(0).Op(Instruction.SSTORE).Done;
+        _stateProvider!.CreateAccount(ownerStore, UInt256.Zero);
+        _stateProvider.InsertCode(ownerStore, Keccak.Compute(code), code, spec);
+        _stateProvider.Set(new StorageCell(ownerStore, UInt256.Zero), ToWord(previousOwner));
+        _stateProvider.Commit(spec);
+        _masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), beneficiary).Returns(ci =>
+        {
+            ci.Arg<IWorldState>().Get(new StorageCell(ownerStore, UInt256.Zero), out UInt256 word);
+            return new Address(word.ToBigEndian()[12..]);
+        });
+
+        Transaction tx = Build.A.Transaction
+            .WithTo(ownerStore)
+            .WithGasPrice(1)
+            .WithGasLimit(100_000)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+        XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject;
+        header.Beneficiary = beneficiary;
+        _transactionProcessor!.SetBlockExecutionContext(header);
+
+        TransactionResult result = _transactionProcessor.Execute(tx, NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(TransactionResult.Ok));
+            Assert.That(_stateProvider.GetBalance(previousOwner), Is.GreaterThan(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(newOwner), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [TestCase(ExecutionOptions.Commit, false)]
+    [TestCase(ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp, true)]
+    public void Execute_SignTransactionWithStaleNonce_IsRejectedOnlyWhenValidating(ExecutionOptions opts, bool accepted)
+    {
+        UseRealSpec(new XdcReleaseSpec { BlockSignerContract = TestItem.AddressF });
+        _stateProvider!.IncrementNonce(TestItem.AddressA);
+
+        TransactionResult result = ExecuteSignTransaction(nonce: 0, NullTxTracer.Instance, opts);
+
+        Assert.That(result, Is.EqualTo(accepted ? TransactionResult.Ok : TransactionResult.TransactionNonceTooLow));
+    }
+
+    [Test]
+    public void Execute_SignTransaction_ReportsACallFrameThatSpendsNoGas()
+    {
+        UseRealSpec(new XdcReleaseSpec { BlockSignerContract = TestItem.AddressF });
+        ITxTracer tracer = Substitute.For<ITxTracer>();
+        tracer.IsTracingActions.Returns(true);
+
+        Assert.That(ExecuteSignTransaction(nonce: 0, tracer, ExecutionOptions.Commit), Is.EqualTo(TransactionResult.Ok));
+
+        tracer.Received(1).ReportAction(200_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressF, Arg.Any<ReadOnlyMemory<byte>>(), ExecutionType.TRANSACTION);
+        tracer.Received(1).ReportActionEnd(200_000, Arg.Any<ReadOnlyMemory<byte>>());
+    }
+
+    private XdcReleaseSpec UseRealSpec(XdcReleaseSpec spec)
+    {
+        spec.V2Configs = [new V2ConfigParams()];
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        return spec;
+    }
+
+    private TransactionResult ExecuteSignTransaction(ulong nonce, ITxTracer tracer, ExecutionOptions opts)
+    {
+        Transaction tx = Build.A.Transaction
+            .WithTo(TestItem.AddressF)
+            .WithValue(0)
+            .WithGasPrice(0)
+            .WithGasLimit(200_000)
+            .WithNonce(nonce)
+            .WithSenderAddress(TestItem.AddressA)
+            .TestObject;
+        _transactionProcessor!.SetBlockExecutionContext(Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject);
+        return _transactionProcessor.Process(tx, tracer, opts);
+    }
+
+    private static UInt256 ToWord(Address address) => new(address.Bytes.PadLeft(32), isBigEndian: true);
+
     private class TestXdcTransactionProcessor(
         ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator,
         ISpecProvider? specProvider,
@@ -358,8 +448,11 @@ internal class XdcTransactionProcessorTests
             in UInt256 premiumPerGas,
             in UInt256 effectiveGasPrice,
             in UInt256 blobBaseFee,
-            int statusCode) =>
+            int statusCode)
+        {
+            ReadCoinbaseOwner(header, (IXdcReleaseSpec)spec);
             PayFees(tx, header, spec, tracer, substate, spentGas, premiumPerGas, in effectiveGasPrice, blobBaseFee, statusCode);
+        }
     }
 }
 

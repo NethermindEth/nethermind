@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -33,6 +34,7 @@ internal class XdcTransactionProcessor(
         logManager)
 {
     private readonly IMasternodeVotingContract _masternodeVotingContract = masternodeVotingContract;
+    private Address? _coinbaseOwner;
     internal IWorldState RewardWorldState => WorldState;
 
     protected override void PayFees(
@@ -61,7 +63,7 @@ internal class XdcTransactionProcessor(
             return;
         }
 
-        Address owner = _masternodeVotingContract.GetCandidateOwner(WorldState, header.GasBeneficiary!);
+        Address? owner = _coinbaseOwner;
 
         if (owner is null || owner == Address.Zero)
             return;
@@ -113,8 +115,20 @@ internal class XdcTransactionProcessor(
         if (tx.RequiresSpecialHandling(spec))
             return ExecuteSpecialTransaction(tx, tracer, opts);
 
+        ReadCoinbaseOwner(header, spec);
         return base.Execute(tx, tracer, opts);
     }
+
+    /// <summary>Reads the owner of the block's coinbase, who receives the transaction's fees once TIPTRC21Fee is enabled.</summary>
+    /// <remarks>
+    /// The reference client reads the owner before the transaction runs (<c>ApplyTransactionWithEVM</c>), so a
+    /// transaction that changes it, such as a <c>propose</c> of a resigned candidate by another account, still pays
+    /// the previous owner.
+    /// </remarks>
+    private protected void ReadCoinbaseOwner(BlockHeader header, IXdcReleaseSpec spec) =>
+        _coinbaseOwner = spec.IsTipTrc21FeeEnabled
+            ? _masternodeVotingContract.GetCandidateOwner(WorldState, header.GasBeneficiary!)
+            : null;
 
     protected override TransactionResult IncrementNonce(Transaction tx, BlockHeader header, IReleaseSpec spec, ITxTracer tracer, ExecutionOptions opts)
     {
@@ -125,13 +139,16 @@ internal class XdcTransactionProcessor(
             {
                 ulong nonce = WorldState.GetNonce(tx.SenderAddress);
 
-                if (nonce < tx.Nonce)
+                if (!opts.HasFlag(ExecutionOptions.SkipValidation))
                 {
-                    return TransactionResult.TransactionNonceTooHigh;
-                }
-                else if (nonce > tx.Nonce)
-                {
-                    return TransactionResult.TransactionNonceTooLow;
+                    if (nonce < tx.Nonce)
+                    {
+                        return TransactionResult.TransactionNonceTooHigh;
+                    }
+                    else if (nonce > tx.Nonce)
+                    {
+                        return TransactionResult.TransactionNonceTooLow;
+                    }
                 }
 
                 WorldState.IncrementNonce(tx.SenderAddress);
@@ -188,6 +205,13 @@ internal class XdcTransactionProcessor(
     private TransactionResult ProcessEmptyTransaction(Transaction tx, ITxTracer tracer, IReleaseSpec spec)
     {
         WorldState.Commit(spec, tracer.IsTracingState ? tracer : NullStateTracer.Instance, commitRoots: !spec.IsEip658Enabled);
+
+        // A call frame that spends no gas: the transaction never enters the EVM, but call tracers expect one.
+        if (tracer.IsTracingActions)
+        {
+            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress!, tx.To!, tx.Data, ExecutionType.TRANSACTION);
+            tracer.ReportActionEnd(tx.GasLimit, ReadOnlyMemory<byte>.Empty);
+        }
 
         if (tracer.IsTracingReceipt)
         {
