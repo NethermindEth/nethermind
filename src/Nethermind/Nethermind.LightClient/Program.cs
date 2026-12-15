@@ -94,15 +94,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     ColoredConsoleTarget consoleTarget = new("console")
     {
         Layout = "${date:format=dd MMM HH\\:mm\\:ss} | ${message} ${exception:format=message}",
-        // The default row colors of NLog 5, which NLog 6 changed.
-        UseDefaultRowHighlightingRules = false,
-        RowHighlightingRules =
-        {
-            new ConsoleRowHighlightingRule("level == LogLevel.Fatal", ConsoleOutputColor.DarkRed, ConsoleOutputColor.NoChange),
-            new ConsoleRowHighlightingRule("level == LogLevel.Error", ConsoleOutputColor.DarkYellow, ConsoleOutputColor.NoChange),
-            new ConsoleRowHighlightingRule("level == LogLevel.Warn", ConsoleOutputColor.DarkMagenta, ConsoleOutputColor.NoChange),
-        },
     };
+    consoleTarget.UseNLog5RowColors();
     loggingConfiguration.AddTarget(consoleTarget);
     loggingConfiguration.LoggingRules.Add(new LoggingRule("Microsoft.*", NLog.LogLevel.Warn, NLog.LogLevel.Fatal, consoleTarget) { Final = true });
     loggingConfiguration.LoggingRules.Add(new LoggingRule("System.*", NLog.LogLevel.Warn, NLog.LogLevel.Fatal, consoleTarget) { Final = true });

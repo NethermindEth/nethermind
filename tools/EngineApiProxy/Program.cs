@@ -222,6 +222,7 @@ public class Program
         {
             Layout = "${longdate}|${level:uppercase=true}|${message} ${exception:format=tostring}"
         };
+        consoleTarget.UseNLog5RowColors();
 
         // Add console target to configuration
         config.AddTarget(consoleTarget);

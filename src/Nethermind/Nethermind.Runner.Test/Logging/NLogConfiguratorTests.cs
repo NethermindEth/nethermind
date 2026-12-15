@@ -147,23 +147,21 @@ public class NLogConfiguratorTests
         Assert.That(value, Does.Match(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$"));
     }
 
-    [Test]
-    public void Ansi_escape_sequences_are_stripped_from_message([Values("ecs", "gcp", "logstash", "gelf")] string format)
+    [TestCase("ecs", "message")]
+    [TestCase("gcp", "message")]
+    [TestCase("logstash", "message")]
+    [TestCase("gelf", "short_message")]
+    [TestCase("gelf", "full_message")]
+    public void Ansi_escape_sequences_are_stripped_from_message(string format, string messageField)
     {
         MemoryTarget memory = SetUpAndConfigure(format);
 
-        // Two SGR sequences wrapping the visible text "colored".
-        LogManager.GetLogger("t").Info("\x1B[31mcolored\x1B[0m");
-
-        string messageField = format switch
-        {
-            "gelf" => "short_message",
-            _ => "message"
-        };
+        // Two SGR sequences wrapping the visible text "colored". The exception makes GELF write full_message.
+        LogManager.GetLogger("t").Info(new InvalidOperationException("failed"), "\x1B[31mcolored\x1B[0m");
 
         using JsonDocument doc = JsonDocument.Parse(memory.Logs[0]);
         string value = doc.RootElement.GetProperty(messageField).GetString()!;
-        Assert.That(value, Is.EqualTo("colored"));
+        Assert.That(value, Does.StartWith("colored").And.Not.Contain("\x1B"));
     }
 
     [Test]

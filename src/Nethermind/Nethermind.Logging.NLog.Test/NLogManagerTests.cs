@@ -296,6 +296,26 @@ namespace Nethermind.Logging.NLog.Test
             }
         }
 
+        [Test]
+        public void Archive_file_name_follows_a_later_log_file_name()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), $"{nameof(NLogManagerTests)}-{Guid.NewGuid():N}");
+            try
+            {
+                using (new NLogManager("a.log", directory))
+                using (new NLogManager("b.log", directory))
+                {
+                    FileTarget target = LogManager.Configuration!.AllTargets.OfType<FileTarget>().Single(t => t.Name == "file-async_wrapped");
+                    Assert.That(target.ArchiveFileName.Render(LogEventInfo.CreateNullEvent()), Is.EqualTo(Path.GetFullPath(Path.Combine(directory, "b.log"))));
+                }
+            }
+            finally
+            {
+                LogManager.Configuration = ShippedConfiguration();
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            }
+        }
+
         /// <summary>Loads the linked <c>NLog.config</c> into a fresh configuration.</summary>
         private static LoggingConfiguration ShippedConfiguration() =>
             new XmlLoggingConfiguration(Path.Combine(AppContext.BaseDirectory, "NLog.config"));
