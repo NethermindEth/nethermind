@@ -31,6 +31,9 @@ namespace Nethermind.Consensus.AuRa
         /// <returns>Level at which finalization happened. Null if checked level is not yet finalized.</returns>
         ulong? GetFinalizationLevel(ulong level);
 
+        /// <summary>Finds the first quorum on the ancestry ending at the replay parent.</summary>
+        ulong? GetFinalizationLevel(ulong level, Hash256? parentHash);
+
         public void SetMainBlockBranchProcessor(IBranchProcessor branchProcessor);
     }
 }

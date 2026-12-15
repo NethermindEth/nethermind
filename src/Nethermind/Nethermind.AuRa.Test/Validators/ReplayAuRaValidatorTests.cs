@@ -9,6 +9,7 @@ using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Evm.State;
@@ -72,7 +73,7 @@ public sealed class ReplayAuRaValidatorTests
         _validatorStore.SetValidators(12, _validators);
         _validatorStore.SetValidators(13, _validators);
         _validatorStore.SetValidators(20, [TestItem.AddressA, TestItem.AddressB]);
-        _finalizationManager.GetFinalizationLevel(10).Returns(transitionFinalizedAt);
+        _finalizationManager.GetFinalizationLevel(10, Arg.Any<Hash256?>()).Returns(transitionFinalizedAt);
         ReplayAuRaValidator validator = CreateValidator(new AuRaChainSpecEngineParameters.AuRaValidatorJson
         {
             Multi =
@@ -121,7 +122,8 @@ public sealed class ReplayAuRaValidatorTests
     {
         _validatorStore.SetValidators(1, _validators);
         _validatorStore.SetValidators(12, _validators);
-        _finalizationManager.GetFinalizationLevel(10).Returns(12UL, 14UL);
+        _finalizationManager.GetFinalizationLevel(10, TestItem.KeccakA).Returns(12UL);
+        _finalizationManager.GetFinalizationLevel(10, TestItem.KeccakB).Returns(14UL);
         ReplayAuRaValidator validator = CreateValidator(new AuRaChainSpecEngineParameters.AuRaValidatorJson
         {
             Multi =
@@ -131,11 +133,11 @@ public sealed class ReplayAuRaValidatorTests
             }
         });
 
-        validator.OnBlockProcessingStart(Build.A.Block.WithNumber(13).TestObject);
+        validator.OnBlockProcessingStart(Build.A.Block.WithNumber(13).WithParentHash(TestItem.KeccakA).TestObject);
         AssertFinalizeChange(true, expectSystemAccount: true);
         _worldState.ClearReceivedCalls();
 
-        validator.OnBlockProcessingStart(Build.A.Block.WithNumber(13).WithExtraData([1]).TestObject);
+        validator.OnBlockProcessingStart(Build.A.Block.WithNumber(13).WithParentHash(TestItem.KeccakB).TestObject);
         AssertFinalizeChange(false, expectSystemAccount: false);
     }
 

@@ -7,6 +7,7 @@ using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 
@@ -24,7 +25,7 @@ public sealed class ReplayAuRaValidator(
     public void OnBlockProcessingStart(Block block, ProcessingOptions options = ProcessingOptions.None)
     {
         if (block.IsGenesis || options.ContainsFlag(ProcessingOptions.UseBlockAsBase)
-            || !TryGetContractValidator(block.Number, out AuRaParameters.Validator? validator, out ulong initBlockNumber)
+            || !TryGetContractValidator(block.Number, block.Header.ParentHash, out AuRaParameters.Validator? validator, out ulong initBlockNumber)
             || !ContractBasedValidator.IsFinalizingChange(validatorStore, initBlockNumber, block.Number))
         {
             return;
@@ -45,7 +46,7 @@ public sealed class ReplayAuRaValidator(
 
     public void OnBlockProcessingEnd(Block block, TxReceipt[] receipts, ProcessingOptions options = ProcessingOptions.None) { }
 
-    private bool TryGetContractValidator(ulong blockNumber, [NotNullWhen(true)] out AuRaParameters.Validator? validator, out ulong initBlockNumber)
+    private bool TryGetContractValidator(ulong blockNumber, Hash256? parentHash, [NotNullWhen(true)] out AuRaParameters.Validator? validator, out ulong initBlockNumber)
     {
         validator = parameters.Validators;
         initBlockNumber = AuRaValidatorBase.DefaultStartBlockNumber;
@@ -57,7 +58,7 @@ public sealed class ReplayAuRaValidator(
             {
                 if (transition >= blockNumber) continue;
 
-                ulong? appliedAt = current is null || next.ValidatorType.CanChangeImmediately() ? transition : finalizationManager.GetFinalizationLevel(transition);
+                ulong? appliedAt = current is null || next.ValidatorType.CanChangeImmediately() ? transition : finalizationManager.GetFinalizationLevel(transition, parentHash);
                 if (appliedAt < blockNumber)
                 {
                     current = next;

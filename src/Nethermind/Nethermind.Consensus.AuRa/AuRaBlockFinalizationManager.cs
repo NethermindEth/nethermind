@@ -328,6 +328,51 @@ namespace Nethermind.Consensus.AuRa
             return 0;
         }
 
+        public ulong? GetFinalizationLevel(ulong level, Hash256? parentHash)
+        {
+            if (parentHash is null) return null;
+            BlockHeader? parent = _blockTree.FindHeader(parentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            if (parent is null || parent.Number < level) return null;
+
+            // A canonical result is valid only through the common ancestor. If the branch
+            // changes during lookup, continue from the original header by parent hash.
+            Stack<Address>? path = null;
+            BlockHeader cursor = parent;
+            bool checkedCanonical = false;
+            while (true)
+            {
+                if (!checkedCanonical && _blockTree.IsMainChain(cursor))
+                {
+                    checkedCanonical = true;
+                    ulong? canonical = GetFinalizationLevel(level);
+                    if (_blockTree.IsMainChain(cursor))
+                    {
+                        if (canonical <= cursor.Number) return canonical;
+                        if (path is null) return null;
+                    }
+                }
+
+                (path ??= new()).Push(cursor.Beneficiary);
+                if (cursor.Number == level) break;
+                if (cursor.ParentHash is not { } hash
+                    || _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } previous
+                    || previous.Number != cursor.Number - 1) return null;
+                cursor = previous;
+            }
+
+            HashSet<Address> signers = [];
+            ulong height = level;
+            while (path.TryPop(out Address? signer))
+            {
+                signers.Add(signer);
+                if ((ulong)signers.Count >= GetMinSealersForFinalization(height)) return height;
+                if (height == parent.Number) break;
+                height++;
+            }
+
+            return null;
+        }
+
         public ulong? GetFinalizationLevel(ulong level)
         {
             BlockHeader? block = _blockTree.FindHeader(level, BlockTreeLookupOptions.None);

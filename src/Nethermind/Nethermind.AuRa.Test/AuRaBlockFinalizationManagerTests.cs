@@ -6,7 +6,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Processing;
@@ -257,6 +256,32 @@ namespace Nethermind.AuRa.Test
                 _validatorStore, _logManager, twoThirdsMajorityTransition: 11);
 
             return manager.GetFinalizationLevel(10);
+        }
+
+        [Test]
+        public void Replay_counts_only_the_sealers_on_the_requested_branch([Values] bool warmCache)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader main = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader fork = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(fork).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, main, fork, tip })
+                tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+            tree.FindHeader(10, Arg.Any<BlockTreeLookupOptions>()).Returns(start);
+            tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(main);
+            tree.IsMainChain(start).Returns(true);
+            tree.IsMainChain(main).Returns(true);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            if (warmCache) Assert.That(manager.GetFinalizationLevel(10, main.Hash), Is.EqualTo(11UL));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(manager.GetFinalizationLevel(10, fork.Hash), Is.Null);
+                Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(12UL));
+                Assert.That(manager.GetFinalizationLevel(10, main.Hash), Is.EqualTo(11UL));
+            }
         }
 
         [TestCase(true, true)]
