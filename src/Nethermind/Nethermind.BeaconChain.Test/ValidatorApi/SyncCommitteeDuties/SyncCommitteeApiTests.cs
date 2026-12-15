@@ -306,6 +306,31 @@ public class SyncCommitteeApiTests
     }
 
     [Test]
+    public async Task Contribution_accepted_but_not_published_is_published_when_submitted_again()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        int aggregator = SubcommitteeZeroSelection.Value.Aggregators[0];
+        SignedContributionAndProof contribution = Signed(state, aggregator, Contribution(state, 0, 2)), otherOfTheAggregator = Signed(state, aggregator, Contribution(state, 0, 3));
+
+        node.PublishFails = true;
+        IReadOnlyList<SubmissionFailure> failed = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> failedAgain = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+        node.PublishFails = false;
+        IReadOnlyList<SubmissionFailure> retried = await node.SyncCommittee.SubmitContributionAndProofs([otherOfTheAggregator, contribution], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> again = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+
+        string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), GossipTopics.SyncCommitteeContributionAndProof);
+        SubmissionFailure notPublished = new(0, "The contribution was not published: no peers on the topic");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((failed, failedAgain), Is.EqualTo((new[] { notPublished }, new[] { notPublished })));
+        Assert.That((retried, again), Is.EqualTo((Array.Empty<SubmissionFailure>(), Array.Empty<SubmissionFailure>())));
+        Assert.That(node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution))) }),
+            "only the contribution accepted is published, once; another of its aggregator is seen");
+    }
+
+    [Test]
     public async Task Sync_committee_subscriptions_join_and_advertise_their_subnets_and_the_contribution_topic_until_their_end()
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
