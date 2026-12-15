@@ -25,8 +25,6 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1;
-using Nethermind.Serialization.Rlp;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.State;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
@@ -270,6 +268,8 @@ public abstract class StateSyncFeedTestsBase(
 
         public Task RunFinalizingFeed(CancellationToken cancellationToken) => stateSyncRunner.Value.RunStateSyncRounds(cancellationToken);
 
+        public Task RunSync(CancellationToken cancellationToken) => stateSyncRunner.Value.Run(cancellationToken);
+
         public void Dispose()
         {
             if (_isDisposed) return;
@@ -287,6 +287,9 @@ public abstract class StateSyncFeedTestsBase(
         public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => inner.PublishVerifiedRoot(pivotHeader);
+        public void ReleaseVerifiedRoot() => inner.ReleaseVerifiedRoot();
         public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
             verifyState(pivotHeader, cancellationToken) && inner.VerifyState(pivotHeader, cancellationToken);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
@@ -323,13 +326,16 @@ public abstract class StateSyncFeedTestsBase(
 
             _stateDb = stateDb;
             _snapServer = new SnapServer(
-                new RawTrieSnapStateServer(stateTrieStore, LimboLogs.Instance),
+                new TestTrieSnapStateServer(stateTrieStore, LimboLogs.Instance),
                 codeDb,
                 Substitute.For<IHeaderStore>(),
                 Substitute.For<IBlockAccessListStore>());
         }
 
         public int MaxResponseLength { get; set; } = int.MaxValue;
+        public int AccountRangeRequests;
+        public int StorageRangeRequests;
+        public int CodeRequests;
         public override byte ProtocolVersion { get; } = 67;
         public override string ClientId => "executorMock";
         public override PublicKey Id => Node.Id;
@@ -381,8 +387,27 @@ public abstract class StateSyncFeedTestsBase(
         public override Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
             Task.FromResult(_blockTree?.Head?.Header);
 
-        public override Task<IByteArrayList> GetByteCodes(IReadOnlyList<ValueHash256> codeHashes, CancellationToken token) =>
-            Task.FromResult(_snapServer.GetByteCodes(codeHashes, long.MaxValue, token));
+        public override Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token)
+        {
+            Interlocked.Increment(ref AccountRangeRequests);
+            (IOwnedReadOnlyList<PathWithAccount> accounts, IByteArrayList proofs) =
+                _snapServer.GetAccountRanges(range.RootHash, range.StartingHash, range.LimitHash, long.MaxValue, token);
+            return Task.FromResult(new AccountsAndProofs { PathAndAccounts = accounts, Proofs = proofs });
+        }
+
+        public override Task<SlotsAndProofs> GetStorageRange(StorageRange range, CancellationToken token)
+        {
+            Interlocked.Increment(ref StorageRangeRequests);
+            (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
+                _snapServer.GetStorageRanges(range.RootHash!, range.Accounts, range.StartingHash, range.LimitHash, long.MaxValue, token);
+            return Task.FromResult(new SlotsAndProofs { PathsAndSlots = slots, Proofs = proofs });
+        }
+
+        public override Task<IByteArrayList> GetByteCodes(IReadOnlyList<ValueHash256> codeHashes, CancellationToken token)
+        {
+            Interlocked.Increment(ref CodeRequests);
+            return Task.FromResult(_snapServer.GetByteCodes(codeHashes, long.MaxValue, token));
+        }
 
         public override Task<IByteArrayList> GetTrieNodes(AccountsToRefreshRequest request, CancellationToken token) =>
             GetTrieNodes(new GetTrieNodesRequest()
@@ -399,117 +424,6 @@ public abstract class StateSyncFeedTestsBase(
 
     }
 
-    /// <summary>
-    /// Serves trie-node requests from the raw trie used by the remote state fixture.
-    /// </summary>
-    private sealed class RawTrieSnapStateServer(ITrieStore store, ILogManager logManager) : ISnapStateServer
-    {
-        public bool CanServe => true;
-        private readonly ITrieStore _store = store;
-        private readonly AccountDecoder _decoder = new();
-
-
-        public IByteArrayList? GetTrieNodes(IReadOnlyList<PathGroup> pathSet, Hash256 rootHash, long byteLimit, CancellationToken cancellationToken)
-        {
-            if (!_store.HasRoot(rootHash)) return EmptyByteArrayList.Instance;
-
-            byteLimit = Math.Max(Math.Min(byteLimit, ISnapStateServer.HardResponseByteLimit), 1);
-            using DeferredRlpItemList.Builder builder = new(pathSet.Count);
-            DeferredRlpItemList.Builder.Writer writer = builder.BeginRootContainer();
-            StateTree tree = new(_store, logManager);
-            long responseSize = 0;
-
-            for (int i = 0; i < pathSet.Count && responseSize < byteLimit && !cancellationToken.IsCancellationRequested; i++)
-            {
-                byte[][] requestedPath = pathSet[i].Group;
-                switch (requestedPath.Length)
-                {
-                    case 0:
-                        writer.Dispose();
-                        return null;
-                    case 1:
-                        try
-                        {
-                            byte[]? rlp = tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0]), rootHash);
-                            writer.WriteValue(rlp);
-                            responseSize += rlp?.Length ?? 0;
-                        }
-                        catch (MissingTrieNodeException)
-                        {
-                            return Finish(builder, writer);
-                        }
-                        break;
-                    default:
-                        try
-                        {
-                            byte[] accountPath = requestedPath[0];
-                            Hash256 storagePath = new(accountPath.Length == Hash256.Size ? accountPath : accountPath.PadRight(Hash256.Size));
-                            Account? account = GetAccountByPath(tree, rootHash, accountPath);
-                            if (account is not null)
-                            {
-                                StorageTree storageTree = new(_store.GetTrieStore(storagePath), account.StorageRoot, logManager);
-                                for (int reqStorage = 1; reqStorage < requestedPath.Length && responseSize < byteLimit && !cancellationToken.IsCancellationRequested; reqStorage++)
-                                {
-                                    byte[]? rlp = storageTree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[reqStorage]));
-                                    writer.WriteValue(rlp);
-                                    responseSize += rlp?.Length ?? 0;
-                                }
-                            }
-                        }
-                        catch (MissingTrieNodeException)
-                        {
-                            return Finish(builder, writer);
-                        }
-                        break;
-                }
-            }
-
-            return Finish(builder, writer);
-        }
-
-        public (IOwnedReadOnlyList<PathWithAccount>, IByteArrayList) GetAccountRanges(
-            Hash256 rootHash,
-            in ValueHash256 startingHash,
-            in ValueHash256? limitHash,
-            long byteLimit,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("The state-sync feed fixture serves trie nodes only.");
-
-        public (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>>, IByteArrayList?) GetStorageRanges(
-            Hash256 rootHash,
-            IReadOnlyList<PathWithAccount> accounts,
-            in ValueHash256? startingHash,
-            in ValueHash256? limitHash,
-            long byteLimit,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("The state-sync feed fixture serves trie nodes only.");
-
-        private static IByteArrayList Finish(DeferredRlpItemList.Builder builder, DeferredRlpItemList.Builder.Writer writer)
-        {
-            writer.Dispose();
-            return new RlpByteArrayList(builder.ToRlpItemList());
-        }
-
-        private Account? GetAccountByPath(StateTree tree, Hash256 rootHash, byte[] accountPath)
-        {
-            try
-            {
-                ReadOnlySpan<byte> bytes = tree.Get(accountPath, rootHash);
-                if (bytes.IsEmpty) return null;
-
-                RlpReader reader = new(bytes);
-                return _decoder.Decode(ref reader);
-            }
-            catch (TrieNodeException)
-            {
-                return null;
-            }
-            catch (MissingTrieNodeException)
-            {
-                return null;
-            }
-        }
-    }
 }
 
 public class RemoteDbContext

@@ -405,6 +405,24 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
   sync has stored the bodies below the pivot that the first epoch rewards read.
 
+### Snap sync and flat storage
+
+On a fresh database (`xdc-testnet` for Apothem):
+
+```sh
+nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
+```
+
+Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
+covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
+(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
+too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+
+Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+XDC profiles keep it disabled.
+
 ---
 
 ## Execution differences
