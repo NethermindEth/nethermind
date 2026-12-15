@@ -512,6 +512,12 @@ namespace Nethermind.Blockchain.Test
                 Assert.That(stateProvider.GetNonce(TestItem.AddressC), Is.EqualTo(1UL));
                 Assert.That(stateProvider.GetNonce(TestItem.AddressB), Is.Zero);
                 Assert.That(stateProvider.GetBalance(TestItem.AddressB), Is.EqualTo(1.Ether));
+                if (amsterdam)
+                {
+                    Assert.That(balManager.GeneratedBlockAccessList.HasAccount(TestItem.AddressA), Is.True);
+                    Assert.That(balManager.GeneratedBlockAccessList.HasAccount(TestItem.AddressC), Is.True);
+                    Assert.That(balManager.GeneratedBlockAccessList.HasAccount(TestItem.AddressB), Is.False);
+                }
             }
 
             static Transaction BuildTransfer(PrivateKey sender, ulong gasLimit) => Build.A.Transaction
