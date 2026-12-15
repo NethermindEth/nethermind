@@ -72,4 +72,10 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "A successful external engine progression call disables the embedded driver until process restart, including a transient caller. Whether to permanently disable the embedded driver when an external consensus client calls the engine API.", DefaultValue = "true")]
     bool DisableOnExternalCl { get; set; }
+
+    [ConfigItem(Description = "The most data column sidecars held in each in-memory served map.", DefaultValue = "16384", HiddenFromDocs = true)]
+    int DataColumnSidecarPoolCapacity { get; set; }
+
+    [ConfigItem(Description = "The most execution payload envelopes held in memory.", DefaultValue = "4096", HiddenFromDocs = true)]
+    int ExecutionPayloadEnvelopePoolCapacity { get; set; }
 }

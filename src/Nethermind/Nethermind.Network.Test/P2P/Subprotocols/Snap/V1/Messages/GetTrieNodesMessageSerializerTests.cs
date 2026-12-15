@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using DotNetty.Buffers;
+using System;
+using System.Buffers;
 using System.Linq;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
@@ -10,6 +12,7 @@ using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.State.Snap;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
@@ -192,6 +195,42 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
             {
                 Assert.That(firstBytes.ToHexString(), Is.EqualTo(expectedData));
             }
+        }
+
+        [TestCase(SnapMessageLimits.MaxRequestPathGroups, 1)]
+        [TestCase(2, SnapMessageLimits.MaxRequestPathsPerGroup)]
+        public void Roundtrip_at_path_limits(int groupCount, int pathsPerGroup)
+        {
+            PathGroup[] groups = Enumerable.Range(0, groupCount)
+                .Select(_ => new PathGroup { Group = Enumerable.Repeat(TestItem.RandomDataA, pathsPerGroup).ToArray() })
+                .ToArray();
+            GetTrieNodesMessage message = new()
+            {
+                RequestId = 1,
+                RootHash = TestItem.KeccakA,
+                Paths = PathGroup.EncodeToRlpPathGroupList(groups),
+                Bytes = 10
+            };
+
+            AssertByteRoundtrip(new GetTrieNodesMessageSerializer(), message);
+        }
+
+        [TestCase("e701a00000000000000000000000000000000000000000000000000000000000000000c3c2c1010a", TestName = "Deserialize_rejects_a_list_as_trie_path")]
+        [TestCase("e701a00000000000000000000000000000000000000000000000000000000000000000c3c281010a", TestName = "Deserialize_rejects_noncanonical_path")]
+        [TestCase("e601a00000000000000000000000000000000000000000000000000000000000000000c2c1820a", TestName = "Deserialize_rejects_truncated_path")]
+        [TestCase("e701a00000000000000000000000000000000000000000000000000000000000000000c3f801800a", TestName = "Deserialize_rejects_noncanonical_group")]
+        [TestCase("e601a00000000000000000000000000000000000000000000000000000000000000000c201800a", TestName = "Deserialize_rejects_byte_string_group")]
+        [TestCase("e801a00000000000000000000000000000000000000000000000000000000000000000c4c101c1c00a", TestName = "Deserialize_rejects_list_in_second_group")]
+        public void Deserialize_rejects_invalid_path_encoding_and_disposes_owner(string hex)
+        {
+            GetTrieNodesMessageSerializer serializer = new();
+
+            byte[] data = Bytes.FromHexString(hex);
+            IMemoryOwner<byte> owner = Substitute.For<IMemoryOwner<byte>>();
+            owner.Memory.Returns(data.AsMemory());
+
+            Assert.That(() => serializer.Deserialize(owner, owner.Memory), Throws.InstanceOf<RlpReaderException>());
+            owner.Received(1).Dispose();
         }
     }
 }

@@ -61,13 +61,14 @@ internal sealed partial class TracerRuntime : IDisposable
     }
 
     private const int MaxOldSpaceMb = 16384;
-    private static readonly UIntPtr HeapSoftLimit = new(128 * 1024 * 1024);
+    private readonly UIntPtr _heapSoftLimit;
 
     private const string TracersPath = "Data/JSTracers/";
     private const string Extension = ".js";
     private const string LegacySuffix = "_legacy";
     private const string GethLegacySuffix = "Legacy";
     private const string BigIntegerJavaScript = "_bigInteger.js";
+    private const string StringifyResultJavaScript = "_stringifyResult.js";
     private const string CreateUint8ArrayCode = "(function (U) {return function (length) {return new U(length);};})(Uint8Array)";
     // Element assignment coerces like Uint8Array.from without calling anything a tracer script can replace.
     private const string ToUint8ArrayCode = "(function (U) {return function (values) {var n = values.length, bytes = new U(n); for (var i = 0; i < n; i++) bytes[i] = values[i]; return bytes;};})(Uint8Array)";
@@ -78,11 +79,13 @@ internal sealed partial class TracerRuntime : IDisposable
     private readonly V8Runtime _runtime;
     private readonly Dictionary<(string Key, bool Pack), V8Script> _scripts = [];
 
-    public TracerRuntime()
+    public TracerRuntime(int runtimeCount = 1)
     {
+        int shares = Math.Max(1, runtimeCount);
+        _heapSoftLimit = (nuint)(128 * 1024 * 1024 / shares);
         _runtime = new V8Runtime(new V8RuntimeConstraints
         {
-            MaxOldSpaceSize = MaxOldSpaceMb
+            MaxOldSpaceSize = MaxOldSpaceMb / shares
         });
 
         try
@@ -96,7 +99,7 @@ internal sealed partial class TracerRuntime : IDisposable
         }
     }
 
-    private void RearmHeapLimit() => _runtime.MaxHeapSize = HeapSoftLimit;
+    private void RearmHeapLimit() => _runtime.MaxHeapSize = _heapSoftLimit;
 
     public V8ScriptEngine CreateScriptEngine(V8ScriptEngineFlags flags) => _runtime.CreateScriptEngine(flags);
 
@@ -111,6 +114,11 @@ internal sealed partial class TracerRuntime : IDisposable
             : throw new FileNotFoundException($"JavaScript tracer helper '{BigIntegerJavaScript}' is missing from {TracersPath}"));
 
     public V8Script CreateUint8Array => GetScript(nameof(CreateUint8ArrayCode), CreateUint8ArrayCode);
+
+    internal V8Script StringifyResult => GetScript(StringifyResultJavaScript,
+        _builtInSources.Value.TryGetValue(StringifyResultJavaScript, out string? code)
+            ? code
+            : throw new FileNotFoundException($"JavaScript tracer helper '{StringifyResultJavaScript}' is missing from {TracersPath}"));
 
     public V8Script ToUint8Array => GetScript(nameof(ToUint8ArrayCode), ToUint8ArrayCode);
 
@@ -146,7 +154,7 @@ internal sealed partial class TracerRuntime : IDisposable
     /// </summary>
     /// <exception cref="ArgumentException">The tracer selector is null.</exception>
     /// <exception cref="InvalidDataException">The tracer code does not compile.</exception>
-    public static TracerRuntime? CreateValidated(string? tracer)
+    public static TracerRuntime? CreateValidated(string? tracer, int runtimeCount)
     {
         if (tracer is null)
         {
@@ -158,7 +166,7 @@ internal sealed partial class TracerRuntime : IDisposable
             return null;
         }
 
-        TracerRuntime runtime = new();
+        TracerRuntime runtime = new(runtimeCount);
         try
         {
             runtime.GetTracerScript(tracer);
