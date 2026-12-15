@@ -413,7 +413,8 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
 
     /// <summary>
     /// The reserve's per-record slot counts against the predeploy bytecode: every queue holds more than its per-block
-    /// maximum, so each end-of-block call reads the four queue words and the maximum number of whole records.
+    /// maximum, so each end-of-block call reads the queue words (four, or three for EIP-8483, which leaves slot 1 unused)
+    /// and the maximum number of whole records.
     /// </summary>
     [Test]
     public async Task Request_dequeues_read_the_slots_the_reserve_counts([Values] bool eip8483)
@@ -438,8 +439,8 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
             Assert.That(StorageKeys(bal, Eip8282Constants.BuilderExitRequestPredeployAddress), Is.EqualTo(4 + 16 * 3));
             if (eip8483)
             {
-                Assert.That(StorageKeys(bal, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress), Is.EqualTo(4 + 1024 * 5));
-                Assert.That(StorageKeys(bal, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress), Is.EqualTo(4 + 1024 * 4));
+                Assert.That(StorageKeys(bal, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress), Is.EqualTo(3 + 1024 * 5));
+                Assert.That(StorageKeys(bal, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress), Is.EqualTo(3 + 1024 * 4));
             }
         }
         await AssertValidates(chain, block);

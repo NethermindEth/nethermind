@@ -28,7 +28,8 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
     private const ulong GasLimit = Eip8037Constants.SystemCallGasLimit;
 
     // EIP-7002 WITHDRAWAL_REQUEST_QUEUE_STORAGE_OFFSET: the slots below it hold the excess, count, queue head and
-    // queue tail words. The EIP-7251, EIP-8282 and EIP-8483 queue contracts keep the same four words in the same slots.
+    // queue tail words. The EIP-7251 and EIP-8282 queue contracts keep the same four words in the same slots; the EIP-8483
+    // ones keep an inhibitor flag in slot 0, leave slot 1 unused and keep the head, tail and queue in the same slots.
     private const ulong QueueStorageOffset = 4;
 
     // Canonical ABI layout of the EIP-6110 `DepositEvent(bytes,bytes,bytes,bytes,bytes)` log data: five head
