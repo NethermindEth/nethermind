@@ -87,7 +87,7 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCall_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
+    public async Task Debug_traceCall_keeps_old_code_at_overridden_precompile_address_until_the_call_ends_on_bal_path()
     {
         TestSpecProvider specProvider = BalPrecompileOverrideCases.CreateSetCodeFromSpecProvider();
         using Context ctx = await Context.Create(specProvider);

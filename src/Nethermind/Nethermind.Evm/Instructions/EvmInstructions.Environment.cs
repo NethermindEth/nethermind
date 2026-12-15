@@ -676,9 +676,9 @@ public static partial class EvmInstructions
     /// Implements the SETCODEFROM opcode (EIP-8298): adopts the code hash of a deployed source account.
     /// </summary>
     /// <remarks>
-    /// Valid source pushes 1 and updates the executing account's code hash; invalid source pushes 0 with no
-    /// state change. Static context halts exceptionally. The running frame keeps its loaded code; in initcode
-    /// the adopted code replaces the return data when the creation completes.
+    /// Valid source pushes 1 and records the source's code hash as the executing account's pending code hash, written
+    /// when the top-level frame or, in initcode, the creation completes; invalid source pushes 0 with no state change.
+    /// Static context, a system contract, and a frame entered by DELEGATECALL or CALLCODE halt exceptionally.
     /// </remarks>
     [SkipLocalsInit]
     internal static EvmExceptionType InstructionSetCodeFrom<TGasPolicy, TTracingInst, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -691,6 +691,7 @@ public static partial class EvmInstructions
 
         IReleaseSpec spec = vm.Spec;
         if (IsSystemContract(spec, vmState.Env.ExecutingAccount)) goto BadInstruction;
+        if (vmState.ExecutionType is ExecutionType.DELEGATECALL or ExecutionType.CALLCODE) goto BadInstruction;
         // SETCODEFROM_SOURCE_GAS: the source account access plus a fixed source code validation charge.
         if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess)) goto OutOfGas;
 
@@ -718,14 +719,16 @@ public static partial class EvmInstructions
         // The current account access is charged before the hash comparison, ACCOUNT_WRITE before the write.
         if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess)) goto OutOfGas;
         Address executingAccount = vmState.Env.ExecutingAccount;
-        if (state.GetCodeHash(executingAccount) != codeHash)
+        ValueHash256 effectiveCodeHash = vmState.AccessTracker.TryGetPendingCodeHash(executingAccount, out PendingCodeHash pending)
+            ? pending.CodeHash
+            : state.GetCodeHash(executingAccount);
+        if (effectiveCodeHash != codeHash)
         {
             if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.AccountWrite)) goto OutOfGas;
             // EIP-8279: the executing account's code change enters the block access list as the adopted code hash
             // (EIP-8298), never as bytecode; an adopted creation never reaches the deposit, so this is its only metering.
             if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.AdoptedCodeHashBytes)) goto OutOfGas;
-            // Install by the known hash, passing the code so the adopted hash always resolves.
-            state.AdoptCode(executingAccount, in codeHash, code, spec);
+            vmState.AccessTracker.RecordPendingCodeHash(executingAccount, in codeHash, code);
         }
 
         return stack.PushOne<TTracingInst>();

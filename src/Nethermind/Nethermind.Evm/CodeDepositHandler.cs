@@ -96,8 +96,8 @@ namespace Nethermind.Evm
         /// Whether the initcode of <paramref name="createdAccount"/> adopted code through SETCODEFROM (EIP-8298).
         /// </summary>
         /// <remarks>
-        /// When it did, creation completion ignores the initcode's return data: it is not validated, installed or
-        /// charged code-deposit gas. Checked only under EIP-8298, the one way a created account gets code early.
+        /// Checked after the pending code hash is written. When it was, the initcode's return data is not validated,
+        /// installed or charged code-deposit gas, and the creation fails if it is not empty.
         /// </remarks>
         internal static bool HasAdoptedCode(IReleaseSpec spec, IWorldState worldState, Address createdAccount)
             => spec.IsEip8298Enabled && worldState.GetCodeHash(createdAccount) != ValueKeccak.OfAnEmptyString;
