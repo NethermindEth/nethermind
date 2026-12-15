@@ -246,7 +246,7 @@ namespace Nethermind.Network.Test.P2P
         public void Internal_disconnect_decoder_failure_is_not_treated_as_a_remote_disconnect()
         {
             _serializer = Substitute.For<IMessageSerializationService>();
-            _serializer.Deserialize<DisconnectMessage>(Arg.Any<ArraySegment<byte>>())
+            _serializer.Deserialize<DisconnectMessage>(Arg.Any<ZeroPacket>())
                 .Returns(_ => throw new InvalidOperationException("decoder failure"));
             P2PProtocolHandler handler = CreateSession();
             Packet packet = new([]) { Protocol = Protocol.P2P, PacketType = P2PMessageCode.Disconnect };
@@ -689,7 +689,7 @@ namespace Nethermind.Network.Test.P2P
 
         /// <summary>
         /// Creates a Packet from a P2P message by stripping the adaptive type byte,
-        /// matching what the real network path produces for P2PProtocolHandler.HandleMessage(Packet).
+        /// matching what the real network path produces for P2PProtocolHandler.HandleMessage(ZeroPacket).
         /// </summary>
         private Packet CreateP2PPacket<T>(T message) where T : P2PMessage
         {

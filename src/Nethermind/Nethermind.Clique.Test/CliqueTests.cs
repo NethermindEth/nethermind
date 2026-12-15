@@ -62,7 +62,7 @@ public class CliqueTests
         _ecdsa = new EthereumEcdsa(BlockchainIds.Sepolia);
         _snapshotManager = new SnapshotManager(config, db, _blockTree, _ecdsa, LimboLogs.Instance);
         _clique = new CliqueSealer(new Signer(BlockchainIds.Sepolia, key, LimboLogs.Instance), config, _snapshotManager, LimboLogs.Instance);
-        _sealValidator = new CliqueSealValidator(config, _snapshotManager, LimboLogs.Instance);
+        _sealValidator = new CliqueSealValidator(config, _snapshotManager, Timestamper.Default, LimboLogs.Instance);
     }
 
     [Test]
@@ -83,7 +83,7 @@ public class CliqueTests
     {
         CliqueConfig config = new() { Epoch = 4 };
         _clique = new CliqueSealer(NullSigner.Instance, config, _snapshotManager, LimboLogs.Instance);
-        _sealValidator = new CliqueSealValidator(config, _snapshotManager, LimboLogs.Instance);
+        _sealValidator = new CliqueSealValidator(config, _snapshotManager, Timestamper.Default, LimboLogs.Instance);
         Block block = Rlp.Decode<Block>(Bytes.FromHexString(blockRlp));
         bool validHeader = _sealValidator.ValidateParams(_blockTree.FindHeader(block.ParentHash, BlockTreeLookupOptions.None), block.Header);
         bool validSeal = _sealValidator.ValidateSeal(block.Header, true);

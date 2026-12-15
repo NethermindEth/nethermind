@@ -1,22 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Core;
-using Nethermind.Int256;
 
 namespace Nethermind.Evm.Benchmark;
 
 /// <summary>
 /// Measures <see cref="PoppedAddressCache"/> over cyclic address working sets: 1 = hit path,
-/// 2/4/8 = sets that miss the most recent entry on every pop.
+/// larger sets miss the front entry on every pop and exercise collisions in the table.
 /// </summary>
 [MemoryDiagnoser]
 public class PoppedAddressCacheBenchmarks
 {
     private const int OpsPerInvoke = 8192;
 
-    [Params(1, 2, 4, 8)]
+    [Params(1, 2, 4, 8, 16, 32, 64, 256)]
     public int WorkingSet { get; set; }
 
     private byte[][] _addresses = null!;
@@ -25,10 +25,12 @@ public class PoppedAddressCacheBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _addresses = new byte[8][];
-        for (int i = 0; i < 8; i++)
+        Random random = new(42);
+        _addresses = new byte[WorkingSet][];
+        for (int i = 0; i < WorkingSet; i++)
         {
-            _addresses[i] = Address.FromNumber(new UInt256(0x1000UL + (ulong)i)).Bytes.ToArray();
+            _addresses[i] = new byte[Address.Size];
+            random.NextBytes(_addresses[i]);
         }
 
         _cache = new PoppedAddressCache();

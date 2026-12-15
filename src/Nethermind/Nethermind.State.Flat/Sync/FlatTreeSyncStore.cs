@@ -21,7 +21,9 @@ public class FlatTreeSyncStore(
     IPersistence persistence,
     IPersistenceManager persistenceManager,
     ILogManager logManager,
-    IHistoryPivotSeeder? historyPivotSeeder = null) : ITreeSyncStore
+    IHistoryPivotSeeder? historyPivotSeeder,
+    FlatTrieVerifier? trieVerifier,
+    FlatSyncState syncState) : ITreeSyncStore
 {
     // For flat, one cannot continue syncing after finalization as it will corrupt existing state.
     private bool _wasFinalized = false;
@@ -403,6 +405,19 @@ public class FlatTreeSyncStore(
         writeBatch.DeleteStorageTrieNodeRange(address, ValueKeccak.Zero, ValueKeccak.MaxValue);
     }
 
+    public bool HasStagedRoot(BlockHeader pivotHeader) =>
+        pivotHeader.StateRoot == Keccak.EmptyTreeHash ||
+        pivotHeader.StateRoot is { } stateRoot && NodeExists(null, TreePath.Empty, stateRoot);
+
+    public void PublishVerifiedRoot(BlockHeader pivotHeader)
+    {
+        if (_wasFinalized) throw new InvalidOperationException("Db was finalized");
+        if (!HasStagedRoot(pivotHeader)) throw new InvalidOperationException("The requested sync root is not staged.");
+        syncState.Publish(new StateId(pivotHeader), persistence.CreateReader(ReaderFlags.Sync));
+    }
+
+    public void ReleaseVerifiedRoot() => syncState.Clear();
+
     public void FinalizeSync(BlockHeader pivotHeader)
     {
         if (Interlocked.CompareExchange(ref _wasFinalized, true, false)) throw new InvalidOperationException("Db was finalized");
@@ -438,7 +453,11 @@ public class FlatTreeSyncStore(
         }
         persistenceManager.ResetPersistedStateId();
         persistence.Flush();
+        syncState.Clear();
     }
+
+    public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+        trieVerifier?.VerifySyncedState(pivotHeader, cancellationToken) ?? false;
 
     public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) =>
         new FlatVerificationContext(persistence, rootNodeData, logManager);

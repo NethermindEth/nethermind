@@ -441,8 +441,7 @@ public sealed class BeaconDiscovery(
     }
 
     private static bool IsDialable(IPAddress address, bool allowNonRoutable) =>
-        !IPAddress.Any.Equals(address) && !IPAddress.IPv6Any.Equals(address) && !IPAddress.Broadcast.Equals(address)
-        && !address.IsMulticast && !address.IsSpecialUseAddress
+        !address.IsUnspecified() && !address.IsMulticast && !address.IsSpecialUseAddress
         && (allowNonRoutable || !address.IsLoopbackOrPrivateOrLinkLocal);
 
     /// <summary>Derives the libp2p peer id from a compressed secp256k1 public key.</summary>
@@ -777,15 +776,15 @@ public sealed class BeaconDiscovery(
             throw;
         }
 
+        _cryptoRandom = cryptoRandom;
+        _nodeKey = nodeKey;
+        _discv5Services = discv5Services;
         lock (_enrLock)
         {
             _localEnr = localEnr;
             if (!_localAttnets.IsEmpty) PublishLocalAttnets();
         }
 
-        _cryptoRandom = cryptoRandom;
-        _nodeKey = nodeKey;
-        _discv5Services = discv5Services;
         _adapter = discv5Services.Resolve<IKademliaAdapter>();
         _kademlia = discv5Services.Resolve<IKademlia<PublicKey, Node>>();
         _nodeSource = discv5Services.Resolve<IKademliaNodeSource>();

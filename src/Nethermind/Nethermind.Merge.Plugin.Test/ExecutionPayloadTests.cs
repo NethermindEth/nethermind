@@ -412,6 +412,39 @@ public class ExecutionPayloadTests
         Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
     }
 
+    private static IEnumerable<TestCaseData> PreCancunVersionMismatchCases()
+    {
+        foreach ((IReleaseSpec spec, int version, string expectedError) in new (IReleaseSpec, int, string)[]
+                 {
+                     (Paris.Instance, EngineApiVersions.NewPayload.V1, "ExecutionPayloadV1 expected"),
+                     (Shanghai.Instance, EngineApiVersions.NewPayload.V2, "ExecutionPayloadV2 expected")
+                 })
+        {
+            yield return new TestCaseData(spec, version, null, false, null).SetName($"V{version}_without_later_fields_is_valid");
+            yield return new TestCaseData(spec, version, 1UL, false, expectedError).SetName($"V{version}_with_slotNumber_is_rejected");
+            yield return new TestCaseData(spec, version, null, true, expectedError).SetName($"V{version}_with_blockAccessList_is_rejected");
+        }
+    }
+
+    [TestCaseSource(nameof(PreCancunVersionMismatchCases))]
+    public void ValidateParams_before_Cancun_rejects_fields_of_later_versions(IReleaseSpec spec, int version, ulong? slotNumber, bool withBlockAccessList, string? expectedError)
+    {
+        ExecutionPayload payload = new()
+        {
+            Withdrawals = spec.WithdrawalsEnabled ? [] : null,
+            SlotNumber = slotNumber,
+            BlockAccessList = withBlockAccessList ? [] : null
+        };
+
+        ValidationResult result = payload.ValidateParams(spec, version, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedError is null ? ValidationResult.Success : ValidationResult.Fail));
+            Assert.That(error, Is.EqualTo(expectedError));
+        }
+    }
+
     [TestCase(0, false)]
     [TestCase(1, true)]
     public void TryGetBlock_refuses_withdrawals_over_the_block_body_limit(int overLimit, bool expectedRefused)

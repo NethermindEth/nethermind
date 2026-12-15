@@ -5,11 +5,14 @@ using System.Net;
 using Autofac;
 using Autofac.Core;
 using Nethermind.BeaconChain.Api;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
@@ -47,7 +50,7 @@ public class BeaconChainPluginTests
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task Started_libp2p_host_runs_the_gossip_validator_on_every_pubsub_message(CancellationToken token)
+    public async Task Started_libp2p_host_registers_its_gossip_validator(CancellationToken token)
     {
         using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
         await using BeaconP2P p2p = container.Resolve<BeaconP2P>();
@@ -63,12 +66,6 @@ public class BeaconChainPluginTests
             Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Deferred));
             Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).OnDeferredMessage, Is.Not.Null, "a deferred message the router cannot dispatch is dropped");
         }
-
-        ITopic topic = p2p.GetTopic(unknown.Topic);
-        topic.Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = unknown.Topic }), Is.EqualTo(MessageValidity.Throttled));
-        p2p.GetTopic(blockTopic).Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Throttled));
     }
 
     [Test]
@@ -153,6 +150,7 @@ public class BeaconChainPluginTests
         PubsubSettings settings = p2p.PubsubSettingsForTest;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(settings.AutoConnect, Is.False);
         Assert.That(settings.MaxRpcBytes, Is.EqualTo(12_234_442));
         Assert.That(settings.MaxIwantResponseBytes, Is.EqualTo(12_234_442));
         // (64 committees * 16 target aggregators + 512 PTC votes + 128 column subnets + 5 single-message topics) per slot, over 64 slots.
@@ -170,6 +168,26 @@ public class BeaconChainPluginTests
 
         Assert.That(peerManager.UncustodiedSampledColumns(), Is.EqualTo(new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns).And.Not.Empty,
             "with no peer connected, every sampled column lacks a custodian");
+    }
+
+    [Test]
+    public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_the_orchestrator_and_the_validator_api()
+    {
+        List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
+        using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, typeof(SingleAttestationValidator), typeof(AttestationSubnets));
+
+        container.Resolve<IAttesterApi>();
+        container.Resolve<IAggregatorApi>();
+        object validator = container.Resolve<SingleAttestationValidator>();
+        object subnets = container.Resolve<AttestationSubnets>();
+
+        Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
+        {
+            (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
+            (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
+            (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
+            (typeof(AggregatorApi), typeof(AttestationSubnets), true),
+        }));
     }
 
     [Test]

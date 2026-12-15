@@ -27,6 +27,18 @@ internal sealed partial class StatelessSpecProvider(
     IReleaseSpec payloadSpec)
     : ISpecProvider
 {
+    private static AmsterdamGnosis GnosisAmsterdam => field ??= new()
+    {
+        FeeCollector = GnosisSpecProvider.FeeCollector,
+        DepositContractAddress = Eip6110Constants.GnosisDepositContractAddress
+    };
+
+    private static AmsterdamGnosis ChiadoAmsterdam => field ??= new()
+    {
+        FeeCollector = ChiadoSpecProvider.FeeCollector,
+        DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress
+    };
+
     public ForkActivation? MergeBlockNumber => baseProvider.MergeBlockNumber;
 
     public ulong TimestampFork => baseProvider.TimestampFork;
@@ -96,7 +108,8 @@ internal sealed partial class StatelessSpecProvider(
 
         return (chainId, protocolFork) switch
         {
-            (BlockchainIds.Gnosis or BlockchainIds.Chiado, ProtocolFork.Amsterdam) => AmsterdamGnosis.Instance,
+            (BlockchainIds.Gnosis, ProtocolFork.Amsterdam) => GnosisAmsterdam,
+            (BlockchainIds.Chiado, ProtocolFork.Amsterdam) => ChiadoAmsterdam,
             (_, ProtocolFork.Amsterdam) => Amsterdam.Instance,
             _ => throw new ArgumentException($"Unknown fork: {protocolFork}", nameof(protocolFork))
         };

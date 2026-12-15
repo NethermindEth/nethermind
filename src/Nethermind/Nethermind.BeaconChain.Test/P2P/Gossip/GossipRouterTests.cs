@@ -45,23 +45,22 @@ public partial class GossipRouterTests
             GetMessageId = static message => new MessageId(Eth2MessageId.Compute(message.Topic, message.Data.Span)),
         });
         int verified = 0;
-        GossipTopicSubscriptions subscriptions = new(pubsub, (_, _) => { verified++; return MessageValidity.Ignored; });
-        pubsub.VerifyMessage = subscriptions.Verify;
+        pubsub.VerifyMessage = (_, _) => { verified++; return MessageValidity.Ignored; };
         byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
         GossipRouter gossip = CreateRouter();
         ColumnGossipRouter columns = new(Spec, new SlotClock(Spec, new ManualTimestamper(
             DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot))), LimboLogs.Instance);
         if (column)
         {
-            columns.Start(subscriptions.GetTopic, digest, [0]);
+            columns.Start(topicId => pubsub.GetTopic(topicId), digest, [0]);
         }
         else
         {
-            gossip.Start(subscriptions.GetTopic, digest);
+            gossip.Start(topicId => pubsub.GetTopic(topicId), digest);
         }
 
         string topicId = GossipTopics.Topic(digest, column ? GossipTopics.DataColumnSidecarTopicName(0) : GossipTopics.BeaconBlock);
-        ITopic topic = subscriptions.GetTopic(topicId);
+        ITopic topic = pubsub.GetTopic(topicId);
         (PeerId peer, List<Rpc> sent, Func<Rpc, Task> receive) = await ConnectSubscribedPeer(pubsub, topicId);
         ((IRoutingStateContainer)pubsub).Mesh[topicId].Add(peer);
         sent.Clear();
@@ -95,7 +94,7 @@ public partial class GossipRouterTests
 
         if (getTopic)
         {
-            topic = subscriptions.GetTopic(topicId);
+            topic = pubsub.GetTopic(topicId);
         }
         else
         {
@@ -205,31 +204,47 @@ public partial class GossipRouterTests
         (Task)typeof(PubsubRouter).GetMethod("FlushOutboundAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pubsub, null)!;
 
     [Test]
-    public void Retiring_a_topic_waits_for_the_router_monitor()
+    public async Task A_deferred_verdict_from_before_retirement_cannot_complete_the_message_after_rejoining()
     {
-        using PubsubRouter pubsub = new(new PeerStore(), new PubsubSettings());
-        GossipTopicSubscriptions subscriptions = new(pubsub, static (_, _) => MessageValidity.Ignored);
-        ITopic topic = subscriptions.GetTopic(GossipTopics.Topic(ForkDigest.Compute(Spec, 0), GossipTopics.BeaconBlock));
-        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task retire;
-        lock (pubsub)
+        using PubsubRouter pubsub = new(new PeerStore(), new PubsubSettings
         {
-            retire = Task.Run(() =>
-            {
-                started.SetResult();
-                topic.Unsubscribe();
-            });
+            DefaultSignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign,
+            GetMessageId = static message => new MessageId(Eth2MessageId.Compute(message.Topic, message.Data.Span)),
+        });
+        string topicId = GossipTopics.Topic(ForkDigest.Compute(Spec, 0), GossipTopics.BeaconBlock);
+        ITopic topic = pubsub.GetTopic(topicId);
+        List<Message> validations = [];
+        TaskCompletionSource releaseValidators = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pubsub.VerifyMessage = static (_, _) => MessageValidity.Deferred;
+        pubsub.OnDeferredMessage = (_, message) =>
+        {
+            validations.Add(message);
+            return releaseValidators.Task;
+        };
+        (_, _, Func<Rpc, Task> receive) = await ConnectSubscribedPeer(pubsub, topicId);
+        Rpc publish = new();
+        publish.Publish.Add(new Message { Topic = topicId, Data = ByteString.CopyFrom([1]) });
+
+        try
+        {
+            await receive(publish);
+            Assert.That(pubsub.PendingValidationCount, Is.EqualTo(1));
+            topic.Unsubscribe();
+            Assert.That(pubsub.PendingValidationCount, Is.Zero);
+            topic.Subscribe();
+            await receive(publish.Clone());
+
+            Assert.That(validations, Has.Count.EqualTo(2));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(started.Task.Wait(5_000), Is.True, "the unsubscribe worker did not start");
-                Assert.That(retire.Wait(200), Is.False, "unsubscribing ran while the router's monitor was held");
+                Assert.That(pubsub.CompleteValidation(validations[0], MessageValidity.Accepted), Is.False);
+                Assert.That(pubsub.CompleteValidation(validations[1], MessageValidity.Accepted), Is.True);
+                Assert.That(pubsub.PendingValidationCount, Is.Zero);
             }
         }
-
-        using (Assert.EnterMultipleScope())
+        finally
         {
-            Assert.That(retire.Wait(5_000), Is.True, "unsubscribing did not finish after releasing the monitor");
-            Assert.That(topic.IsSubscribed, Is.False);
+            releaseValidators.SetResult();
         }
     }
 
@@ -268,8 +283,8 @@ public partial class GossipRouterTests
 
     private static IEnumerable<TestCaseData> DroppedBlockMessageCases()
     {
-        yield return new TestCaseData(Bytes.FromHexString("0x8080c0051068656c6c6f"), GossipDropReason.Oversized)
-            .SetName("declared uncompressed length of 11 MiB");
+        yield return new TestCaseData(Bytes.FromHexString("0x8080c0051068656c6c6f"), GossipDropReason.InvalidSnappy)
+            .SetName("declared uncompressed length of 11 MiB in 10 bytes");
         yield return new TestCaseData(Bytes.FromHexString("0xffffffff"), GossipDropReason.InvalidSnappy)
             .SetName("corrupt snappy data");
         yield return new TestCaseData(Snappy.CompressToArray([1, 2, 3]), GossipDropReason.InvalidSsz)
