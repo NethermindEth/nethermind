@@ -56,6 +56,26 @@ public partial class RangeSyncTests
     }
 
     [Test]
+    public async Task A_request_refused_by_the_rate_limit_inside_an_empty_gap_is_retried_where_it_stopped(CancellationToken token)
+    {
+        const ulong target = 60;
+        (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 11, target);
+        int requests = 0;
+        StubPeer peer = new("peer", headSlot: target, (startSlot, count) =>
+            // The third request is the second into the gap, after an empty reply.
+            ++requests == 3 ? throw new PeerRequestBudgetExhaustedException("over limit") : ServeRange(chain, startSlot, count));
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+
+        List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => target, token));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(imported.Select(b => b.Slot), Is.EqualTo(new ulong[] { 11, target }));
+        // Neither rewound to slot 12, after the last block, nor shrunk: the refused batch is asked again as it was.
+        Assert.That(peer.RequestedRanges, Is.EqualTo(new (ulong, ulong)[] { (11, 16), (12, 16), (28, 16), (28, 16), (44, 16), (60, 1) }));
+        Assert.That(peer.Failures, Is.Zero);
+    }
+
+    [Test]
     public async Task Range_synced_blob_block_gets_its_sampled_columns_fetched_and_verified(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
