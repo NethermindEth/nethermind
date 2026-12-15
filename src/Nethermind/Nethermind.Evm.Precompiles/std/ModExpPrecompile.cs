@@ -61,40 +61,38 @@ public unsafe partial class ModExpPrecompile
         using mpz_t expInt = mpz_t.Create();
         using mpz_t modulusInt = mpz_t.Create();
         using mpz_t powmResult = mpz_t.Create();
-        return Compute(
-            inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength),
-            inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength),
-            inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength),
-            modulusLength, baseInt, expInt, modulusInt, powmResult);
+        return Compute(inputSpan, baseLength, expLength, modulusLength, expStart, modulusStart, baseInt, expInt, modulusInt, powmResult);
     }
 
     private static byte[] RunWithScratch(ReadOnlySpan<byte> inputSpan, uint baseLength, uint expLength, uint modulusLength, uint expStart, uint modulusStart)
     {
         GmpScratch scratch = _scratch ??= new GmpScratch();
-        return Compute(
-            inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength),
-            inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength),
-            inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength),
-            modulusLength, scratch.Base, scratch.Exp, scratch.Modulus, scratch.Result);
+        return Compute(inputSpan, baseLength, expLength, modulusLength, expStart, modulusStart, scratch.Base, scratch.Exp, scratch.Modulus, scratch.Result);
     }
 
+    /// <remarks>
+    /// Slices the base and the exponent only after the zero-modulus check, as a truncated input
+    /// makes each slice a zero-padded copy that a zero modulus never uses.
+    /// </remarks>
     private static byte[] Compute(
-        ReadOnlySpan<byte> baseDataSpan,
-        ReadOnlySpan<byte> expDataSpan,
-        ReadOnlySpan<byte> modulusDataSpan,
+        ReadOnlySpan<byte> inputSpan,
+        uint baseLength,
+        uint expLength,
         uint modulusLength,
+        uint expStart,
+        uint modulusStart,
         in mpz_t baseInt,
         in mpz_t expInt,
         in mpz_t modulusInt,
         in mpz_t powmResult)
     {
-        Import(modulusInt, modulusDataSpan);
+        Import(modulusInt, inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength));
 
         if (Gmp.mpz_sgn(modulusInt) == 0)
             return new byte[modulusLength];
 
-        Import(baseInt, baseDataSpan);
-        Import(expInt, expDataSpan);
+        Import(baseInt, inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength));
+        Import(expInt, inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength));
 
         // Reduce the base before exponentiating. EIP-198 leaves the result unchanged, but a base that
         // falls to 0 or 1 makes the whole ladder constant, and the adversarial vectors in the execution-spec

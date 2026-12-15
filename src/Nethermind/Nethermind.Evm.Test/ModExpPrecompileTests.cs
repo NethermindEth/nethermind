@@ -105,6 +105,28 @@ public class ModExpPrecompileTests : PrecompileTests<ModExpPrecompile, ModExpPre
         static BigInteger ToBigInteger(byte[] bytes) => new(bytes, isUnsigned: true, isBigEndian: true);
     }
 
+    [Test]
+    public void Zero_modulus_does_not_copy_truncated_base([Values(100, 1000)] int baseLength)
+    {
+        // The input ends inside the base, so the exponent and the modulus are missing and the modulus reads as zero
+        byte[] input = Bytes.Concat(
+            new BigInteger(baseLength).ToBigEndianByteArray(32),
+            new BigInteger(1).ToBigEndianByteArray(32),
+            new BigInteger(1).ToBigEndianByteArray(32),
+            new byte[] { 1, 2, 3 });
+
+        Instance.Run(input, Prague.Instance);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        byte[]? output = Instance.Run(input, Prague.Instance).Data;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(output, Is.EqualTo(new byte[1]));
+            Assert.That(allocated, Is.LessThan(baseLength));
+        }
+    }
+
     static IEnumerable<(string file, IReleaseSpec spec)> IPrecompileTests.TestFilesWithSpec()
     {
         yield return ("modexp_eip2565.json", Prague.Instance);
