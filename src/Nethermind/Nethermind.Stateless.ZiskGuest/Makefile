@@ -37,6 +37,11 @@ OPT_FLAGS += \
 	--codegenopt JitOptRepeatCount=3 \
 	--codegenopt JitEnableHeadTailMerge=0
 
+# The EVM handlers (eight arguments, the first a ref EvmStack) take their arguments in
+# s1-s8 and never save them, so the interpreter state stays in registers across calls.
+# On the pinned blocks: 1.1% fewer steps, 0.4% less cost.
+OPT_FLAGS += --codegenopt JitZkHandlerConv=1
+
 ZISK_IMAGE ?= nethermindeth/zisk:1.4.0-alpha@sha256:76bc753857e1807b724979a119ba919af0d857b3ea5deda982fd84b1be2cb930
 
 run:
