@@ -54,9 +54,9 @@ Console.Title = ProductInfo.Name;
 // Increase regex cache size as more added in log coloring matches
 Regex.CacheSize = 128;
 // Parallel block processing parks up to a worker per core on waits that other pool work ends, and the consensus and
-// network stacks block pool threads too. Below the minimum, the pool adds a thread only about twice a second, which
-// stalled blocks for up to a second on 4 cores.
-const int MinWorkerThreadsFloor = 32;
+// network stacks block pool threads too. Above the minimum, the pool adds a thread only about twice a second, which
+// stalled blocks for up to a second on 4 cores. A synced node keeps about 40 pool threads, so the floor sits above that.
+const int MinWorkerThreadsFloor = 64;
 ThreadPool.GetMinThreads(out int minWorkerThreads, out int minCompletionPortThreads);
 ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, Math.Max(MinWorkerThreadsFloor, 2 * Environment.ProcessorCount)), minCompletionPortThreads);
 BlocksConfig.SetDefaultExtraDataWithVersion();
