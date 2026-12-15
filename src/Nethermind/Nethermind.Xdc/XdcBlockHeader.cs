@@ -79,7 +79,10 @@ public class XdcBlockHeader(
             if (ExtraData.Length < 3 || ExtraData[0] != XdcConstants.ConsensusVersion)
                 return null;
             RlpReader reader = new(ExtraData.AsSpan(1));
-            _extraFieldsV2 = _extraConsensusDataDecoder.Decode(ref reader);
+            ExtraFieldsV2? extraFields = _extraConsensusDataDecoder.Decode(ref reader);
+            if (reader.HasNext)
+                throw new RlpReaderException($"{reader.Remaining} trailing bytes after the consensus data in extra data.");
+            _extraFieldsV2 = extraFields;
             return _extraFieldsV2;
         }
         internal set

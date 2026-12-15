@@ -24,6 +24,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.ChainSpecStyle.Json;
@@ -6690,6 +6691,72 @@ namespace Nethermind.TxPool.Test
 
             Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.EqualTo(0),
                 "an expired blob-carrying frame tx must be evicted from the blob pool on a new head");
+        }
+
+        [Test]
+        public async Task Local_blob_carrying_frame_tx_is_rebroadcast_only_when_payable([Values] bool budgetShort,
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode blobsSupport)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = blobsSupport }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            tx.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(tx.Transaction.Frames);
+            tx.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(tx.Transaction, GetBogotaSpecProvider().GenesisSpec, out _, out _, out ulong maxGas);
+            tx.Transaction.MaxFee = (UInt256)(budgetShort ? (ulong)tx.GasLimit + 1_000 : maxGas) * 1.GWei + tx.Transaction.GetBlobGas();
+            tx.Transaction.Hash = tx.Transaction.CalculateHash();
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(1.GWei).TestObject);
+
+            Assert.That(peer.Sent, Has.Exactly(budgetShort ? 1 : 2).Matches<Transaction>(sent => sent.Hash == tx.Transaction.Hash));
+        }
+
+        [Test]
+        public async Task Local_blob_rebroadcast_priority_follows_pool_repricing([Values] bool frame,
+            [Values(BlobsSupportMode.InMemory, BlobsSupportMode.StorageWithReorgs)] BlobsSupportMode blobsSupport)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = blobsSupport, PeerNotificationThreshold = 5 }, GetBogotaSpecProvider());
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction BuildLocalBlob(PrivateKey sender, UInt256 cap, UInt256 tip)
+            {
+                EnsureSenderBalance(sender.Address, UInt256.MaxValue);
+                if (!frame)
+                {
+                    return Build.A.Transaction.WithShardBlobTxTypeAndFields(spec: Eip8141Prototype.Instance)
+                        .WithMaxFeePerGas(cap).WithMaxPriorityFeePerGas(tip)
+                        .SignedAndResolved(_ethereumEcdsa, sender).MempoolTestObject;
+                }
+
+                MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true, sender: sender);
+                tx.Transaction.GasLimit = FrameTxValidation.TotalGasLimit(tx.Transaction.Frames);
+                tx.Transaction.GasPrice = tip;
+                tx.Transaction.DecodedMaxFeePerGas = cap;
+                tx.Transaction.MaxFee = (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob) * cap;
+                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                return tx;
+            }
+
+            MempoolTransaction first = BuildLocalBlob(TestItem.PrivateKeyA, 4.GWei, 4.GWei);
+            MempoolTransaction second = BuildLocalBlob(TestItem.PrivateKeyB, 10.GWei, 2.GWei);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(first, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.SubmitTx(second, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(3.GWei).TestObject);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(peer.Sent, Has.Exactly(1).Matches<Transaction>(sent => sent.Hash == first.Hash));
+                Assert.That(peer.Sent, Has.Exactly(2).Matches<Transaction>(sent => sent.Hash == second.Hash));
+            }
         }
 
         /// <summary>Head timestamp the expiry cases below are stated against, so each deadline names its own
