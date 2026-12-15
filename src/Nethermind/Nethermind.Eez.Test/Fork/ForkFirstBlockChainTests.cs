@@ -43,7 +43,6 @@ public class ForkFirstBlockChainTests
     private const ulong RollupId = 1;
     private static readonly Address Beneficiary = TestItem.AddressF;
     private static readonly Address ProofSystem = TestItem.AddressE;
-    private const ulong LegacySlotSeconds = 5;
 
     private BasicTestBlockchain _chain = null!;
     private EezChainRules _rules = null!;
@@ -101,8 +100,8 @@ public class ForkFirstBlockChainTests
         EezChainRules rules = ForkChainFixture.Rules(_f, _rules.Fork!.FirstEraTimestamp, eezl2, codeHash);
         IStateReader state = _chain.Container.Resolve<IStateReader>();
 
-        Assert.That(() => EezForkStartup.Verify(rules, _chain.BlockTree, state, LegacySlotSeconds),
-            deployed && namedCode ? Throws.Nothing : Throws.TypeOf<InvalidConfigurationException>(),
+        Assert.That(() => EezForkStartup.Verify(rules, _chain.BlockTree, state),
+            deployed && namedCode ? Throws.Nothing : Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(deployed ? "code hash" : "has no code"),
             "F's real state must hold the EEZL2 code the fork file names");
     }
 

@@ -18,6 +18,7 @@ using Nethermind.Eez.Execution.Profiles;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using NUnit.Framework;
 
@@ -37,6 +38,15 @@ public class ForkAttesterTests
 
         Assert.That(() => ChainConfigLoader.LoadProfile(gnosis.Path), Throws.TypeOf<InvalidDataException>().With.Message.Contains("AuRa chain spec"),
             "an AuRa chain spec is never wrapped as a bare genesis configuration that falls back to Rollup0");
+    }
+
+    [Test]
+    public void Attester_FirstEraTimestampAtGnosisFork_Refuses()
+    {
+        using TempPath fork = ForkChainFixture.WriteFile(firstEraTimestamp: GnosisSpecProvider.CancunTimestamp);
+
+        Assert.That(() => ChainConfigLoader.LoadProfile(GnosisChainSpec, fork.Path),
+            Throws.TypeOf<InvalidDataException>().With.Message.Contains("legacy fork timestamp"), "the era start must change the fork ID on its own");
     }
 
     [Test]

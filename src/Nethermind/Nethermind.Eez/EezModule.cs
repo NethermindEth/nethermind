@@ -47,7 +47,8 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddSingleton<IExecutionRequestsProcessor>(EezEmptyExecutionRequestsProcessor.Instance)
             .AddSingleton<IBlockValidator, EezBlockValidator>()
             .AddKeyedSingleton<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey,
-                ctx => new EezSpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId, rules));
+                ctx => new EezSpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId, rules))
+            .AddDecorator<ITxValidator>((_, inner) => inner is EezSpecChangeTxValidator ? inner : new EezBlobFirstTxValidator(inner, rules.Fork));
 
         if (!rules.CallsBeaconRootsContract)
         {

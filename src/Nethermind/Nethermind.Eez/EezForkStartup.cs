@@ -25,20 +25,20 @@ namespace Nethermind.Eez;
 /// </summary>
 [RunnerStepDependencies(typeof(ReviewBlockTree), Optional = true)]
 internal sealed class EezForkStartup(EezChainRules rules, IBlockTree blockTree, IStateReader stateReader, IEezL1Api l1, IEezConfig config,
-    IBlocksConfig blocksConfig, ITimestamper timestamper, ChainSpec chainSpec) : IStep
+    ITimestamper timestamper, ChainSpec chainSpec) : IStep
 {
     private const uint MillisecondsPerSecond = 1000;
 
     public async Task Execute(CancellationToken cancellationToken)
     {
-        if (rules.Fork!.SharesLegacyForkTimestamp(new ChainSpecBasedSpecProvider(chainSpec)))
-            Refuse($"the first era timestamp {rules.Fork.FirstEraTimestamp} is also a legacy fork timestamp of the chain spec");
-        Verify(rules, blockTree, stateReader, blocksConfig.SecondsPerSlot);
-        VerifySlotGrid(rules.Fork!, await l1.GetFinalizedBlock(cancellationToken), config.L1BlockTimeMs, timestamper.UnixTime.Seconds);
+        ForkAnchor fork = rules.Fork!;
+        if (fork.SharesLegacyForkTimestamp(new ChainSpecBasedSpecProvider(chainSpec)))
+            Refuse(fork.LegacyForkTimestampError);
+        Verify(rules, blockTree, stateReader);
+        VerifySlotGrid(fork, await l1.GetFinalizedBlock(cancellationToken), config.L1BlockTimeMs, timestamper.UnixTime.Seconds);
     }
 
-    /// <param name="legacySlotSeconds">The slot time of the legacy chain; the first era timestamp starts a legacy slot.</param>
-    internal static void Verify(EezChainRules rules, IBlockTree blockTree, IStateReader stateReader, ulong legacySlotSeconds)
+    internal static void Verify(EezChainRules rules, IBlockTree blockTree, IStateReader stateReader)
     {
         ForkAnchor fork = rules.Fork!;
         BlockHeader? head = blockTree.Head?.Header;
@@ -54,8 +54,8 @@ internal sealed class EezForkStartup(EezChainRules rules, IBlockTree blockTree, 
             Refuse($"block {fork.Number} has no prevRandao for the first era block to copy");
         if (fork.FirstEraTimestamp <= header.Timestamp)
             Refuse($"the first era timestamp {fork.FirstEraTimestamp} is not after the fork block timestamp {header.Timestamp}");
-        if (legacySlotSeconds == 0 || (fork.FirstEraTimestamp - header.Timestamp) % legacySlotSeconds != 0)
-            Refuse($"the first era timestamp {fork.FirstEraTimestamp} is not on the {legacySlotSeconds} s legacy slot grid of the fork block timestamp {header.Timestamp}");
+        if ((fork.FirstEraTimestamp - header.Timestamp) % ForkAnchor.LegacySlotSeconds != 0)
+            Refuse($"the first era timestamp {fork.FirstEraTimestamp} is not on the {ForkAnchor.LegacySlotSeconds} s legacy slot grid of the fork block timestamp {header.Timestamp}");
         if (head.Number > fork.Number)
         {
             BlockHeader? first = blockTree.FindHeader(fork.FirstEraNumber, BlockTreeLookupOptions.RequireCanonical);

@@ -47,10 +47,14 @@ public sealed class EezSpecChangeTxValidator : ITxValidator, ILightTxValidator, 
             ? BlobTransactionNotAllowed
             : _ethereumValidator.IsWellFormedLight(transaction, releaseSpec);
 
-    private string? GetRejection(Transaction transaction, IReleaseSpec releaseSpec) =>
-        transaction.IsEezSystemTransaction() ? SystemTransactionNotAllowed
-        : (transaction.SupportsBlobs || transaction.CarriesBlobs) && RefusesBlobs(releaseSpec) ? BlobTransactionNotAllowed
-        : null;
+    /// <summary>The EEZ refusal of a transaction that carries or supports blobs under <paramref name="releaseSpec"/>; <see langword="null"/> when blobs are allowed.</summary>
+    internal static string? GetBlobRejection(ForkAnchor? fork, Transaction transaction, IReleaseSpec releaseSpec) =>
+        (transaction.SupportsBlobs || transaction.CarriesBlobs) && RefusesBlobs(fork, releaseSpec) ? BlobTransactionNotAllowed : null;
 
-    private bool RefusesBlobs(IReleaseSpec releaseSpec) => _fork is null || releaseSpec.MaxBlobsPerTx == 0;
+    private string? GetRejection(Transaction transaction, IReleaseSpec releaseSpec) =>
+        transaction.IsEezSystemTransaction() ? SystemTransactionNotAllowed : GetBlobRejection(_fork, transaction, releaseSpec);
+
+    private bool RefusesBlobs(IReleaseSpec releaseSpec) => RefusesBlobs(_fork, releaseSpec);
+
+    private static bool RefusesBlobs(ForkAnchor? fork, IReleaseSpec releaseSpec) => fork is null || releaseSpec.MaxBlobsPerTx == 0;
 }

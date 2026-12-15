@@ -22,6 +22,7 @@ using Nethermind.Specs.Test;
 using Nethermind.Synchronization;
 using NSubstitute;
 using NUnit.Framework;
+using EnvOverridableSpecProvider = Nethermind.State.OverridableEnv.OverridableSpecProvider;
 
 namespace Nethermind.Eez.Test;
 
@@ -95,7 +96,7 @@ public class EezSpecProviderTests
     public void ForkId_GnosisChainSpec_ChangesAtTheFirstEraTimestamp()
     {
         const ulong firstEraTimestamp = GnosisSpecProvider.PragueTimestamp + 1_000;
-        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpec chainSpec = GnosisChainSpec();
         ChainSpecBasedSpecProvider legacy = new(chainSpec);
         EezSpecProvider era = new(legacy, EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = firstEraTimestamp }));
         ISyncServer syncServer = Substitute.For<ISyncServer>();
@@ -119,7 +120,7 @@ public class EezSpecProviderTests
     [TestCase(GnosisSpecProvider.ShanghaiTimestamp + 1, true, TestName = "S0AfterShanghai")]
     public void TryGetForkSpec_GnosisChainSpec_EraOnlyForForksFromS0(ulong firstEraTimestamp, bool cancunIsEra)
     {
-        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpec chainSpec = GnosisChainSpec();
         EezSpecProvider provider = new(new ChainSpecBasedSpecProvider(chainSpec),
             EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = firstEraTimestamp }));
 
@@ -138,7 +139,7 @@ public class EezSpecProviderTests
     [TestCase(-1L, false, TestName = "SharesLegacyForkTimestamp_BeforeCancun_False")]
     public void SharesLegacyForkTimestamp_FindsALegacyForkAtTheFirstEraTimestamp(long offset, bool expected)
     {
-        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpec chainSpec = GnosisChainSpec();
         ForkAnchor fork = ForkChainFixture.Anchor with { FirstEraTimestamp = (ulong)((long)GnosisSpecProvider.CancunTimestamp + offset) };
 
         Assert.That(fork.SharesLegacyForkTimestamp(new ChainSpecBasedSpecProvider(chainSpec)), Is.EqualTo(expected), "the era start must change the fork ID on its own");
@@ -147,7 +148,7 @@ public class EezSpecProviderTests
     [Test]
     public void Constructor_FirstEraTimestampAlreadyATransition_KeepsTheTransitions()
     {
-        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpec chainSpec = GnosisChainSpec();
         ChainSpecBasedSpecProvider legacy = new(chainSpec);
         EezChainRules rules = EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = GnosisSpecProvider.CancunTimestamp });
 
@@ -157,11 +158,11 @@ public class EezSpecProviderTests
     [Test]
     public void Constructor_OverAWrappedEezSpecProvider_KeepsItsTransitions()
     {
-        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpec chainSpec = GnosisChainSpec();
         EezChainRules rules = EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = GnosisSpecProvider.CancunTimestamp - 1 });
         EezSpecProvider eez = new(new ChainSpecBasedSpecProvider(chainSpec), rules);
 
-        EezSpecProvider scoped = new(new Nethermind.State.OverridableEnv.OverridableSpecProvider(new OverridableSpecProvider(eez, static spec => spec)), rules);
+        EezSpecProvider scoped = new(new EnvOverridableSpecProvider(new OverridableSpecProvider(eez, static spec => spec)), rules);
 
         Assert.That(scoped.TransitionActivations, Is.EqualTo(eez.TransitionActivations), "a scope that wraps the node's provider again must not add the era start twice");
     }
@@ -207,4 +208,7 @@ public class EezSpecProviderTests
 
     private static TestCaseData Deposit(IReleaseSpec fork, Address? configured, Address? expected, string name) =>
         new(new OverridableReleaseSpec(fork) { DepositContractAddress = configured }, expected) { TestName = name };
+
+    private static ChainSpec GnosisChainSpec() =>
+        new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
 }

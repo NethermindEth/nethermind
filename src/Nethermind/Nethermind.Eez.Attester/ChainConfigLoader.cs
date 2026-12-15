@@ -45,7 +45,7 @@ internal static class ChainConfigLoader
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(path);
         ChainSpecBasedSpecProvider legacy = new(chainSpec);
         if (rules.Fork!.SharesLegacyForkTimestamp(legacy))
-            throw new InvalidDataException($"The first era timestamp {rules.Fork.FirstEraTimestamp} in {forkPath} is also a legacy fork timestamp; the era must start at its own timestamp");
+            throw new InvalidDataException($"{forkPath}: {rules.Fork.LegacyForkTimestampError}");
         return (new EezSpecProvider(legacy, rules), rules, null);
     }
 

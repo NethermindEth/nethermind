@@ -4,7 +4,6 @@
 using System;
 using System.Threading;
 using Nethermind.Blockchain;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -26,7 +25,6 @@ public class ForkStartupTests
     private const ulong F = 5;
     private const ulong BeforeS0 = ForkChainFixture.FirstEraTimestamp - 100;
     private const ulong AfterS0 = ForkChainFixture.FirstEraTimestamp + 100_000;
-    private const ulong LegacySlotSeconds = 4;
 
     private readonly ForkAnchor _gridAnchor = ForkChainFixture.Anchor;
 
@@ -35,7 +33,7 @@ public class ForkStartupTests
     {
         IBlockTree tree = Tree(headAt: F);
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(), LegacySlotSeconds), Throws.Nothing, "the database is the legacy chain at F");
+        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader()), Throws.Nothing, "the database is the legacy chain at F");
     }
 
     [Test]
@@ -44,7 +42,7 @@ public class ForkStartupTests
         IBlockTree tree = Tree(headAt: F);
         EezChainRules rules = EezChainRules.Rollup0.WithFork(Anchor(tree) with { Number = F + 3 });
 
-        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader(), LegacySlotSeconds), Throws.TypeOf<InvalidConfigurationException>(), "the head is below the file's F");
+        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader()), Throws.TypeOf<InvalidConfigurationException>(), "the head is below the file's F");
     }
 
     [Test]
@@ -53,7 +51,7 @@ public class ForkStartupTests
         IBlockTree tree = Tree(headAt);
         EezChainRules rules = EezChainRules.Rollup0.WithFork(Anchor(tree) with { Hash = TestItem.KeccakA });
 
-        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader(), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("the fork file names"), "the canonical F must be the file's F at any head");
     }
 
@@ -64,7 +62,7 @@ public class ForkStartupTests
         EezChainRules rules = Rules(tree);
         tree.FindHeader(F, BlockTreeLookupOptions.RequireCanonical)!.MixHash = null;
 
-        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader(), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("no prevRandao"), "the first era block copies F's prevRandao");
     }
 
@@ -74,7 +72,7 @@ public class ForkStartupTests
         IBlockTree tree = Tree(headAt: F);
         EezChainRules rules = EezChainRules.Rollup0.WithFork(Anchor(tree) with { StateRoot = TestItem.KeccakA });
 
-        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader(), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("state root"), "F's state root must be the file's");
     }
 
@@ -83,7 +81,7 @@ public class ForkStartupTests
     {
         IBlockTree tree = Tree(headAt: F);
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(hasState: false), LegacySlotSeconds), Throws.TypeOf<InvalidConfigurationException>(),
+        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(hasState: false)), Throws.TypeOf<InvalidConfigurationException>(),
             "the first era block needs F's state");
     }
 
@@ -93,13 +91,13 @@ public class ForkStartupTests
         IBlockTree full = Tree(headAt: F);
         EezChainRules rules = Rules(full);
 
-        Assert.That(() => EezForkStartup.Verify(rules, Tree(headAt: F - 1), Reader(), LegacySlotSeconds), Throws.TypeOf<InvalidConfigurationException>(),
+        Assert.That(() => EezForkStartup.Verify(rules, Tree(headAt: F - 1), Reader()), Throws.TypeOf<InvalidConfigurationException>(),
             "the database has not reached F");
     }
 
     [Test]
     public void Startup_NoHead_Refuses() =>
-        Assert.That(() => EezForkStartup.Verify(EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor), Build.A.BlockTree().TestObject, Reader(), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor), Build.A.BlockTree().TestObject, Reader()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("below the fork block"), "an empty database has no F");
 
     [TestCase(5UL, false, TestName = "LegacyTimestamp")]
@@ -108,7 +106,7 @@ public class ForkStartupTests
     {
         IBlockTree tree = Tree(headAt: F + 3, timestampShift, beaconRoot ? TestItem.KeccakB : null);
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("not the EEZ chain"),
             "a legacy block above F differs from N in its timestamp or its parent beacon block root");
     }
@@ -121,7 +119,7 @@ public class ForkStartupTests
         tree.Head.Returns(full.Head);
         tree.FindHeader(F, BlockTreeLookupOptions.RequireCanonical).Returns(full.FindHeader(F, BlockTreeLookupOptions.RequireCanonical));
 
-        Assert.That(() => EezForkStartup.Verify(Rules(full), tree, Reader(), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(Rules(full), tree, Reader()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains($"block {F + 1} is missing"), "a head above F needs N");
     }
 
@@ -130,7 +128,7 @@ public class ForkStartupTests
     {
         IBlockTree tree = Tree(headAt: F + 70);
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(hasState: false, account: new AccountStruct(0, 5, Keccak.EmptyTreeHash, TestItem.KeccakA)), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(hasState: false, account: new AccountStruct(0, 5, Keccak.EmptyTreeHash, TestItem.KeccakA))),
             Throws.Nothing, "above F pruning removed F's state and the EEZL2 code is installed");
     }
 
@@ -141,7 +139,7 @@ public class ForkStartupTests
         BlockHeader f = tree.FindHeader(F, BlockTreeLookupOptions.RequireCanonical)!;
         EezChainRules rules = EezChainRules.Rollup0.WithFork(Anchor(tree) with { FirstEraTimestamp = f.Timestamp });
 
-        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader(), LegacySlotSeconds), Throws.TypeOf<InvalidConfigurationException>(), "N must come after F");
+        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader()), Throws.TypeOf<InvalidConfigurationException>(), "N must come after F");
     }
 
     [Test]
@@ -149,7 +147,7 @@ public class ForkStartupTests
     {
         IBlockTree tree = Tree(headAt: F);
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(account: new AccountStruct(0, 5, Keccak.EmptyTreeHash, TestItem.KeccakA)), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(account: new AccountStruct(0, 5, Keccak.EmptyTreeHash, TestItem.KeccakA))),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("code hash"), "F must hold the EEZL2 code the fork file names");
     }
 
@@ -159,18 +157,19 @@ public class ForkStartupTests
     {
         IBlockTree tree = Tree(headAt: F);
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(account: new AccountStruct(0, 5), accountExists: accountExists), LegacySlotSeconds),
+        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(account: new AccountStruct(0, 5), accountExists: accountExists)),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("has no code"), "EEZL2 is deployed before the fork, so F holds its code");
     }
 
-    [TestCase(5UL, TestName = "FiveSecondSlots")]
-    [TestCase(0UL, TestName = "NoSlotTime")]
-    public void Startup_S0OffLegacySlotGrid_Refuses(ulong legacySlotSeconds)
+    [Test]
+    public void Startup_S0OnTwelveSecondGridOnly_Refuses([Values] bool headAboveF)
     {
-        IBlockTree tree = Tree(headAt: F);
+        IBlockTree tree = Tree(headAt: headAboveF ? F + 3 : F);
+        BlockHeader f = tree.FindHeader(F, BlockTreeLookupOptions.RequireCanonical)!;
+        EezChainRules rules = EezChainRules.Rollup0.WithFork(Anchor(tree) with { FirstEraTimestamp = f.Timestamp + 12 });
 
-        Assert.That(() => EezForkStartup.Verify(Rules(tree), tree, Reader(), legacySlotSeconds),
-            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("legacy slot grid"), "S0 starts a legacy slot, 12 s after F here");
+        Assert.That(() => EezForkStartup.Verify(rules, tree, Reader()),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("5 s legacy slot grid"), "S0 starts a 5 s legacy slot, whatever the node's slot setting");
     }
 
     [Test]
@@ -255,7 +254,7 @@ public class ForkStartupTests
         return tree;
     }
 
-    private static ulong FirstEraTimestamp(IBlockTree tree) => tree.FindHeader(F, BlockTreeLookupOptions.RequireCanonical)!.Timestamp + 12;
+    private static ulong FirstEraTimestamp(IBlockTree tree) => tree.FindHeader(F, BlockTreeLookupOptions.RequireCanonical)!.Timestamp + 10;
 
     private static ForkAnchor Anchor(IBlockTree tree)
     {
@@ -274,7 +273,7 @@ public class ForkStartupTests
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
         if (legacyForkAtS0)
             chainSpec.Parameters.Eip7702TransitionTimestamp = rules.Fork.FirstEraTimestamp;
-        return new EezForkStartup(rules, tree, Reader(hasState: false), l1, new EezConfig(), new BlocksConfig { SecondsPerSlot = LegacySlotSeconds },
+        return new EezForkStartup(rules, tree, Reader(hasState: false), l1, new EezConfig(),
             new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(rules.Fork.FirstEraTimestamp - 60)), chainSpec);
     }
 

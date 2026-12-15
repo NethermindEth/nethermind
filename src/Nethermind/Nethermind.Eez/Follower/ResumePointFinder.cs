@@ -39,18 +39,16 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
     public async Task<Hash256?> FindRegistration(ulong fromBlock, ulong toBlock, CancellationToken token)
     {
         List<EezL1Log> logs = await l1.GetAllLogs(registry, RollupCreatedTopic, _rollupTopic, fromBlock, toBlock, token);
-        foreach (EezL1Log log in logs)
-        {
-            if (log.Address != registry || log.Topics is not [{ } topic, { } rollup, ..] || topic != RollupCreatedTopic || rollup != _rollupTopic
-                || log.BlockNumber < fromBlock || log.BlockNumber > toBlock || log.Data is not { Length: Hash256.Size } initialRoot)
-            {
-                throw new L1SourceIncompleteException(log.BlockNumber, "L1 returned a log that is not the registration of this rollup.");
-            }
+        if (logs.Count == 0) return null;
 
-            return new Hash256(initialRoot);
+        EezL1Log log = logs[0];
+        if (log.Address != registry || log.Topics is not [{ } topic, { } rollup, ..] || topic != RollupCreatedTopic || rollup != _rollupTopic
+            || log.BlockNumber < fromBlock || log.BlockNumber > toBlock || log.Data is not { Length: Hash256.Size } initialRoot)
+        {
+            throw new L1SourceIncompleteException(log.BlockNumber, "L1 returned a log that is not the registration of this rollup.");
         }
 
-        return null;
+        return new Hash256(initialRoot);
     }
 
     /// <returns>The last settlement the local chain holds, or <see langword="null"/> when none does.</returns>

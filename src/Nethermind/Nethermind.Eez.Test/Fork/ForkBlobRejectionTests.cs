@@ -102,6 +102,42 @@ public class ForkBlobRejectionTests
     }
 
     [Test]
+    public void MainTxValidator_BlobTx_ValidUnderLegacySpecRefusedUnderEraSpec()
+    {
+        ITxValidator validator = _node.Resolve<ITxValidator>();
+        Transaction blobTx = MempoolBlobTransaction(_specs.ChainId).Transaction;
+        IReleaseSpec forkBlock = _specs.GetSpec(new ForkActivation(F, Timestamp));
+        IReleaseSpec firstEraBlock = _specs.GetSpec(new ForkActivation(F + 1, ForkChainFixture.FirstEraTimestamp));
+
+        ValidationResult legacy = validator.IsWellFormed(blobTx, forkBlock, 0, TxValidationOptions.SkipBlobProofs);
+        ValidationResult era = validator.IsWellFormed(blobTx, firstEraBlock, 0, TxValidationOptions.SkipBlobProofs);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validator, Is.TypeOf<EezBlobFirstTxValidator>(), "precondition: the node's main transaction validator runs the EEZ blob rule first");
+            Assert.That(legacy.AsBool(), Is.True, $"a blob transaction under the legacy spec of F stays valid for trace and replay: {legacy.Error}");
+            Assert.That(era.Error, Is.EqualTo(EezSpecChangeTxValidator.BlobTransactionNotAllowed), "the era spec gets the EEZ refusal, not the blob gas limit error");
+        }
+    }
+
+    [Test]
+    public void EraSpec_BlobGasPerTx_IsZeroLikeItsBlobLimit()
+    {
+        IReleaseSpec forkBlock = _specs.GetSpec(new ForkActivation(F, Timestamp));
+        IReleaseSpec firstEraBlock = _specs.GetSpec(new ForkActivation(F + 1, ForkChainFixture.FirstEraTimestamp));
+        Transaction blobTx = Build.A.Transaction.WithShardBlobTxTypeAndFields(spec: Prague.Instance).WithChainId(_specs.ChainId).WithTo(TestItem.AddressC)
+            .SignedAndResolved(new EthereumEcdsa(_specs.ChainId), TestItem.PrivateKeyA).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(forkBlock.GasCosts.MaxBlobGasPerTx, Is.Not.Zero, "the fork block keeps its legacy gas costs");
+            Assert.That(firstEraBlock.GasCosts.MaxBlobGasPerTx, Is.Zero, "the era gas costs follow the era blob limit");
+            Assert.That(MaxBlobCountBlobTxValidator.Instance.IsWellFormed(blobTx, forkBlock).AsBool(), Is.True, "precondition: the legacy spec takes the blob");
+            Assert.That(MaxBlobCountBlobTxValidator.Instance.IsWellFormed(blobTx, firstEraBlock).AsBool(), Is.False, "the blob gas check refuses it under the era spec");
+        }
+    }
+
+    [Test]
     public void HeadSpec_AtF_IsTheFirstEraBlockSpec()
     {
         IReleaseSpec forkBlock = _specs.GetSpec(new ForkActivation(F, Timestamp));

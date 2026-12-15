@@ -282,7 +282,7 @@ public sealed class EezFollower(
             endpoint = await ResumeFinalized(resume, finalized, token);
         }
 
-        if (endpoint is null && _heads.Finalized.Number < _start.Number && await IsRegistrationFinalized(finalized, token))
+        if (endpoint is null && _heads.Finalized.Number < _start.Number && await TryFindFinalizedRegistration(finalized, token))
         {
             endpoint = _start;
         }
@@ -298,21 +298,24 @@ public sealed class EezFollower(
 
     /// <summary>
     /// Whether L1 finalized the registration of the fork block as the rollup's initial commitment, which finalizes the fork block and its
-    /// ancestors. The search covers only finalized L1 blocks, so an L1 reorganization never undoes it.
+    /// ancestors. The search covers only finalized L1 blocks, so an L1 reorganization never undoes it. The scan cursor stays on the range
+    /// with the registration, so a poll that fails to finalize the fork block finds it again.
     /// </summary>
     /// <exception cref="EezFollowerException">The registration names another block than the fork block.</exception>
-    private async Task<bool> IsRegistrationFinalized(EezL1Block finalized, CancellationToken token)
+    private async Task<bool> TryFindFinalizedRegistration(EezL1Block finalized, CancellationToken token)
     {
         while (_registrationFrom <= finalized.Number)
         {
             ulong to = Math.Min(finalized.Number, _registrationFrom + config.L1LogScanBlocks - 1);
-            Hash256? initialRoot = await resumePoints.FindRegistration(_registrationFrom, to, token);
-            _registrationFrom = to + 1;
-            if (initialRoot is null) continue;
-            if (initialRoot != _start.Hash)
-                throw new EezFollowerException($"L1 registers {initialRoot} as the initial commitment, not the fork block {_start.ToString(BlockHeader.Format.Short)}.");
+            if (await resumePoints.FindRegistration(_registrationFrom, to, token) is { } initialRoot)
+            {
+                if (initialRoot != _start.Hash)
+                    throw new EezFollowerException($"L1 registers {initialRoot} as the initial commitment, not the fork block {_start.ToString(BlockHeader.Format.Short)}.");
 
-            return true;
+                return true;
+            }
+
+            _registrationFrom = to + 1;
         }
 
         return false;

@@ -18,6 +18,7 @@ public sealed class EezReleaseSpec(IReleaseSpec spec, EezChainRules rules, bool 
     private const string EraNameSuffix = " EEZ";
 
     private readonly string _name = isEraSpec ? spec.Name + EraNameSuffix : spec.Name;
+    private SpecGasCosts? _eraGasCosts;
 
     public static bool Changes(IReleaseSpec spec, EezChainRules rules, bool isEraSpec) =>
         rules.Fork is not null
@@ -37,6 +38,9 @@ public sealed class EezReleaseSpec(IReleaseSpec spec, EezChainRules rules, bool 
     internal bool IsEraSpec => isEraSpec;
 
     public override ulong MaxBlobsPerTx => isEraSpec ? 0 : base.MaxBlobsPerTx;
+
+    /// <summary>The era specs derive their gas costs from their own values, so the blob gas limit of a transaction is 0 as well.</summary>
+    public override SpecGasCosts GasCosts => isEraSpec ? _eraGasCosts ??= new SpecGasCosts(this) : base.GasCosts;
 
     public override string Name => _name;
 

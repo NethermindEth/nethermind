@@ -78,8 +78,7 @@ public sealed class EezSpecProvider(ISpecProvider inner, EezChainRules rules) : 
     {
         int index = 0;
         while (index < transitions.Length && (transitions[index].Timestamp is not { } timestamp || timestamp < firstEraTimestamp)) index++;
-        if (index < transitions.Length && transitions[index].Timestamp == firstEraTimestamp)
-            return transitions;
+        if (index < transitions.Length && transitions[index].Timestamp == firstEraTimestamp) return transitions;
 
         ulong lastBlock = transitions.Length == 0 ? 0 : transitions[Math.Max(index - 1, 0)].BlockNumber;
         return [.. transitions.AsSpan(0, index), new ForkActivation(lastBlock, firstEraTimestamp), .. transitions.AsSpan(index)];

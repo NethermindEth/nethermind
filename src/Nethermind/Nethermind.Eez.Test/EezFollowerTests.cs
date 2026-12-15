@@ -643,32 +643,134 @@ public class EezFollowerTests
 
     [TestCase(4UL, 3UL, TestName = "Poll_ForkRegistrationFinalized_FinalizesForkBlock")]
     [TestCase(3UL, 1UL, TestName = "Poll_ForkRegistrationNotFinalized_KeepsLegacyFinalized")]
+    [CancelAfter(10_000)]
     public async Task Poll_ForkRegistration_FinalizesForkBlockOnlyOnceL1FinalizesIt(ulong finalizedL1, ulong finalizedL2)
     {
+        CancellationToken token = TestContext.CurrentContext.CancellationToken;
         _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
         FindSettlingBlocks().Returns([]);
-        RegistrationLogs().Returns(call => call.ArgAt<ulong>(3) <= 4 && 4 <= call.ArgAt<ulong>(4) ? [Registration(4, L2(3).Hash!)] : []);
+        RegistrationLogs().Returns(call => RegistrationAtFour(call));
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(finalizedL1));
         _follower = ForkFollower();
 
-        await BootAndPoll();
+        await _follower.Boot(token);
+        await _follower.Poll(token);
 
         Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(finalizedL2).Hash), "F and its ancestors are final once L1 finalizes the block with the registration");
     }
 
     [Test]
+    [CancelAfter(10_000)]
     public async Task Poll_ForkRegistrationNamesAnotherBlock_Throws()
     {
+        CancellationToken token = TestContext.CurrentContext.CancellationToken;
         _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
         FindSettlingBlocks().Returns([]);
         RegistrationLogs().Returns([Registration(2, L2(2).Hash!)]);
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(4));
         _follower = ForkFollower();
-        await _follower.Boot(CancellationToken.None);
+        await _follower.Boot(token);
 
-        Assert.That(() => _follower.Poll(CancellationToken.None),
+        Assert.That(() => _follower.Poll(token),
             Throws.TypeOf<EezFollowerException>().With.Message.Contains("initial commitment"), "the registration designates F; another block is not followed");
     }
+
+    public enum InvalidRegistration
+    {
+        ForeignAddress,
+        AfterTheRange,
+        LongData,
+        OtherTopic,
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Poll_InvalidRegistrationLog_RetriesAndKeepsLegacyFinalized([Values] InvalidRegistration invalid)
+    {
+        CancellationToken token = TestContext.CurrentContext.CancellationToken;
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
+        FindSettlingBlocks().Returns([]);
+        EezL1Log registration = Registration(4, L2(3).Hash!);
+        RegistrationLogs().Returns([invalid switch
+        {
+            InvalidRegistration.ForeignAddress => registration with { Address = TestItem.AddressF },
+            InvalidRegistration.AfterTheRange => registration with { BlockNumber = 5, BlockHash = _l1Chain[5] },
+            InvalidRegistration.LongData => registration with { Data = [.. L2(3).Hash!.BytesToArray(), .. L2(3).Hash!.BytesToArray()] },
+            _ => registration with { Topics = [Keccak.Compute("RollupUpdated(uint64)"), L1BatchScanner.RollupTopic(RollupId), Keccak.Zero] },
+        }]);
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(4));
+        _follower = ForkFollower();
+        await _follower.Boot(token);
+
+        FollowerProgress progress = await _follower.Poll(token);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(progress, Is.EqualTo(FollowerProgress.Retry), "a log that is not our registration is an incomplete L1 answer");
+        Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(1).Hash), "GC_FINALIZED stays finalized");
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Poll_RegistrationScan_ResumesWhereThePreviousPollStopped()
+    {
+        CancellationToken token = TestContext.CurrentContext.CancellationToken;
+        _config.L1LogScanBlocks = 2;
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
+        FindSettlingBlocks().Returns([]);
+        List<(ulong From, ulong To)> scanned = [];
+        RegistrationLogs().Returns(call =>
+        {
+            scanned.Add((call.ArgAt<ulong>(3), call.ArgAt<ulong>(4)));
+            return RegistrationAtFour(call);
+        });
+        ulong finalizedL1 = 2;
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(_ => L1Block(finalizedL1));
+        _follower = ForkFollower();
+        await _follower.Boot(token);
+
+        await _follower.Poll(token);
+        ulong finalizedAfterFirstPoll = _follower.Heads.Finalized.Number;
+        finalizedL1 = 5;
+        await _follower.Poll(token);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(finalizedAfterFirstPoll, Is.EqualTo(1), "L1 block 2 holds no registration");
+        Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(3).Hash), "the second poll finds the registration in L1 block 4");
+        Assert.That(scanned, Is.EqualTo(new[] { (1UL, 2UL), (3UL, 4UL) }), "each finalized L1 block is scanned once");
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Poll_ForkFinalizationEngineBusyOnce_FinalizesForkBlockOnTheNextPoll()
+    {
+        CancellationToken token = TestContext.CurrentContext.CancellationToken;
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
+        FindSettlingBlocks().Returns([]);
+        RegistrationLogs().Returns(call => RegistrationAtFour(call));
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(4));
+        IEezL2Engine engine = Substitute.For<IEezL2Engine>();
+        int attempts = 0;
+        engine.UpdateForkchoice(Arg.Any<Hash256>(), Arg.Any<Hash256>(), Arg.Any<Hash256>()).Returns(call =>
+            call.ArgAt<Hash256>(2) == L2(3).Hash && ++attempts == 1
+                ? Task.FromException(new EezEngineUnavailableException("busy"))
+                : _engine.UpdateForkchoice(call.ArgAt<Hash256>(0), call.ArgAt<Hash256>(1), call.ArgAt<Hash256>(2)));
+        _follower = ForkFollower(engine);
+        await _follower.Boot(token);
+
+        FollowerProgress first = await _follower.Poll(token);
+        ulong finalizedAfterFirstPoll = _follower.Heads.Finalized.Number;
+        await _follower.Poll(token);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((first, finalizedAfterFirstPoll), Is.EqualTo((FollowerProgress.Retry, 1UL)), "precondition: the engine refused to finalize F");
+        Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(3).Hash), "the next poll finds the registration again and finalizes F");
+        Assert.That(attempts, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void RollupCreatedTopic_IsTheRegistryEventTopic() =>
+        Assert.That(ResumePointFinder.RollupCreatedTopic, Is.EqualTo(new Hash256("0x6867516efd826e92d08e1fdb96524601b1b494dc451db14c3f54299c071b583e")),
+            "EEZ.sol: event RollupCreated(uint64 indexed rollupId, address indexed rollupContract, bytes32 initialRoot)");
 
     [Test]
     [CancelAfter(10_000)]
@@ -691,11 +793,14 @@ public class EezFollowerTests
         Assert.That(() => _follower.Boot(TestContext.CurrentContext.CancellationToken), Throws.TypeOf<EezFollowerException>(), "a fork chain never falls back to genesis");
     }
 
-    private EezFollower ForkFollower() =>
-        Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! }));
+    private EezFollower ForkFollower(IEezL2Engine? engine = null) =>
+        Follower(engine ?? _engine, chainRules: EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! }));
 
     private Task<EezL1Log[]?> RegistrationLogs() => _l1.GetLogs(Registry, ResumePointFinder.RollupCreatedTopic, L1BatchScanner.RollupTopic(RollupId),
         Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+
+    private EezL1Log[] RegistrationAtFour(CallInfo call) =>
+        call.ArgAt<ulong>(3) <= 4 && 4 <= call.ArgAt<ulong>(4) ? [Registration(4, L2(3).Hash!)] : [];
 
     private EezL1Log Registration(ulong l1Block, Hash256 initialRoot) => new()
     {

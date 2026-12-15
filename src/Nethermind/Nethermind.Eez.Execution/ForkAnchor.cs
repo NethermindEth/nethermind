@@ -19,6 +19,9 @@ public sealed record ForkAnchor(
     Hash256 Eezl2CodeHash)
 {
     public const ulong BlockIntervalSeconds = 2;
+
+    /// <summary>The slot time of the legacy Gnosis chains (Gnosis Chain and Chiado); the first era timestamp starts a legacy slot.</summary>
+    public const ulong LegacySlotSeconds = 5;
     public const uint SyncIntervalBlocks = 6;
 
     /// <summary>The L1 slot time the era grid needs: one Sync interval of era blocks.</summary>
@@ -36,6 +39,9 @@ public sealed record ForkAnchor(
         activation.BlockNumber == ulong.MaxValue && activation.Timestamp is { } timestamp
             ? timestamp >= FirstEraTimestamp
             : IsEraBlock(activation.BlockNumber);
+
+    /// <summary>Why the startup refuses a first era timestamp that a legacy fork also uses.</summary>
+    public string LegacyForkTimestampError => $"the first era timestamp {FirstEraTimestamp} is also a legacy fork timestamp; the era must start at its own timestamp";
 
     /// <summary>Whether a fork of the legacy chain also activates at the first era timestamp, so the era start would not change the EIP-2124 fork ID.</summary>
     public bool SharesLegacyForkTimestamp(ISpecProvider legacy)
