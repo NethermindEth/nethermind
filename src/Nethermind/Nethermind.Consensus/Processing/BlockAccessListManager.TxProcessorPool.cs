@@ -166,9 +166,14 @@ public partial class BlockAccessListManager
         /// that runs sequentially next holds no snapshot of the earlier block's parent state.</summary>
         public void ReleaseAll()
         {
+            if (_currentBlock is null) return;
             int size = _lastBalIndex + 1;
             ReclaimAndResize(size, size);
             ReleaseKeptParentReaders();
+            _currentBlock = null;
+            _currentCtx = default;
+            _readPlan = null;
+            _lastBalIndex = -1;
         }
 
         // Thread-safety note for _inUse / _perTxBal:
