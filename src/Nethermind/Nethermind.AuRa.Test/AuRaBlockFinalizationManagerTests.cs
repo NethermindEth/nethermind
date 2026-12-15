@@ -209,6 +209,28 @@ namespace Nethermind.AuRa.Test
         }
 
         [Test]
+        public void Switching_siblings_does_not_persist_unchanged_finality()
+        {
+            BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(3, blockBeneficiaries: [TestItem.AddressA]);
+            BlockTree tree = builder.TestObject;
+            IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+            levels.LoadLevel(Arg.Any<ulong>()).Returns(call => builder.ChainLevelInfoRepository.LoadLevel(call.Arg<ulong>()));
+            levels.StartBatch().Returns(_ => builder.ChainLevelInfoRepository.StartBatch());
+            using AuRaBlockFinalizationManager manager = new(tree, levels, _validatorStore, _logManager);
+            manager.SetMainBlockBranchProcessor(_blockProcessor);
+            Block parent = tree.FindBlock(1, BlockTreeLookupOptions.None)!;
+            Block sibling = Build.A.Block.WithParent(parent).WithBeneficiary(TestItem.AddressA).WithExtraData([1]).TestObject;
+            tree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
+            levels.ClearReceivedCalls();
+
+            _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([sibling]));
+            _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(sibling, []));
+
+            levels.Received().LoadLevel(1);
+            levels.DidNotReceiveWithAnyArgs().PersistLevel(default, default!, default);
+        }
+
+        [Test]
         public void Switching_siblings_preserves_the_prefix_finalized_before_the_quorum_transition([Values] bool repeatB)
         {
             Block genesis = Build.A.Block.Genesis.TestObject;
@@ -237,7 +259,7 @@ namespace Nethermind.AuRa.Test
             Process(parent);
             Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
             Process(head);
-            _validatorStore.GetValidatorsInfo(3UL).Returns(new ValidatorInfo(2, 0, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]));
+            _validatorStore.GetValidatorsInfo(3UL).Returns(new ValidatorInfo(2, 0, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD]));
             _validatorStore.ClearReceivedCalls();
             Process(sibling);
             _validatorStore.Received(repeatB ? 2 : 1).GetValidatorsInfo(Arg.Any<ulong?>());
@@ -267,13 +289,17 @@ namespace Nethermind.AuRa.Test
             Block sibling = Build.A.Block.WithParent(chain[^2]).WithBeneficiary(TestItem.AddressC).TestObject;
             blockTree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
 
-            foreach (Block block in chain.Append(sibling))
+            foreach (Block block in chain)
             {
                 _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([block]));
                 _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
             }
 
             Block[] shared = chain[(finalizedPrefix ? 2 : 1)..^1];
+            _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([sibling]));
+            Assert.That(shared.Select(b => blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(b.Number).MainChainBlock.IsFinalized), Is.All.True);
+            _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(sibling, []));
+
             IEnumerable<(Hash256, Hash256)> expected = shared.Select(b => (b.Hash!, head.Hash!))
                 .Concat(shared.Select(b => (b.Hash!, sibling.Hash!)));
             if (finalizedPrefix) expected = expected.Prepend((chain[1].Hash!, chain[2].Hash!));

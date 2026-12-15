@@ -100,10 +100,31 @@ namespace Nethermind.Consensus.AuRa
 
         private void OnBlocksProcessing(object? sender, BlocksProcessingEventArgs e)
         {
+            BlockHeader header = e.Blocks[0].Header;
+            if (_blockTree.WasProcessed(header.Number, header.Hash!))
+            {
+                Rewind(header, e.Blocks);
+            }
+        }
+
+        private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
+        {
+            BlockHeader header = e.Block.Header;
+            // A rejected or cancelled sibling must leave the current head's finality intact.
+            if (header.ParentHash != _lastProcessedBlockHash && !_blockTree.WasProcessed(header.Number, header.Hash!))
+            {
+                Rewind(header, null);
+            }
+
+            FinalizeBlocks(header);
+        }
+
+        private void Rewind(BlockHeader header, IReadOnlyList<Block>? reprocessed)
+        {
             void UnFinalizeBlock(BlockHeader blockHeader, BatchWrite batch)
             {
-                (ChainLevelInfo parentLevel, BlockInfo parentBlockInfo)? info = GetBlockInfo(blockHeader);
-                if (info?.parentBlockInfo.IsFinalized == true)
+                (ChainLevelInfo chainLevel, BlockInfo blockInfo)? info = GetBlockInfo(blockHeader);
+                if (info?.blockInfo.IsFinalized == true)
                 {
                     (ChainLevelInfo chainLevel, BlockInfo blockInfo) = info.Value;
                     blockInfo.IsFinalized = false;
@@ -111,50 +132,45 @@ namespace Nethermind.Consensus.AuRa
                 }
             }
 
-            BlockHeader header = e.Blocks[0].Header;
-            if (header.ParentHash != _lastProcessedBlockHash || _blockTree.WasProcessed(header.Number, header.Hash!))
+            using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+            List<(ulong Required, HashSet<Address> Sealers)> quorums = [];
+            ValidatorInfo? validatorInfo = null;
+
+            bool FinalizedOnSharedBranch(BlockHeader ancestor)
             {
-                using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                List<(ulong Required, HashSet<Address> Sealers)> quorums = [];
-                ValidatorInfo? validatorInfo = null;
-
-                bool FinalizedOnSharedBranch(BlockHeader ancestor)
+                if (validatorInfo is null || ancestor.Number <= validatorInfo.FinalizingBlockNumber)
                 {
-                    if (validatorInfo is null || ancestor.Number <= validatorInfo.FinalizingBlockNumber)
-                    {
-                        validatorInfo = _validatorStore.GetValidatorsInfo(ancestor.Number);
-                    }
-
-                    ulong required = validatorInfo.Validators.MinSealersForFinalization(ancestor.Number >= twoThirdsMajorityTransition);
-                    if (quorums.Count == 0 || required < quorums[^1].Required)
-                    {
-                        quorums.Add((required, []));
-                    }
-
-                    foreach ((ulong threshold, HashSet<Address> sealers) in quorums)
-                    {
-                        sealers.Add(ancestor.Beneficiary);
-                        if ((ulong)sealers.Count >= threshold) return true;
-                    }
-
-                    return false;
+                    validatorInfo = _validatorStore.GetValidatorsInfo(ancestor.Number);
                 }
 
-                BlockHeader? ancestor = header;
-                while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)
+                ulong required = validatorInfo.Validators.MinSealersForFinalization(ancestor.Number >= twoThirdsMajorityTransition);
+                if (quorums.Count == 0 || required < quorums[^1].Required)
                 {
-                    if (FinalizedOnSharedBranch(ancestor)) break;
-                    UnFinalizeBlock(ancestor, batch);
+                    quorums.Add((required, []));
                 }
 
-                for (int i = 0; i < e.Blocks.Count; i++)
+                foreach ((ulong threshold, HashSet<Address> sealers) in quorums)
                 {
-                    UnFinalizeBlock(e.Blocks[i].Header, batch);
+                    sealers.Add(ancestor.Beneficiary);
+                    if ((ulong)sealers.Count >= threshold) return true;
                 }
+
+                return false;
+            }
+
+            BlockHeader? ancestor = header;
+            while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)
+            {
+                if (FinalizedOnSharedBranch(ancestor)) break;
+                UnFinalizeBlock(ancestor, batch);
+            }
+
+            if (reprocessed is null) return;
+            for (int i = 0; i < reprocessed.Count; i++)
+            {
+                UnFinalizeBlock(reprocessed[i].Header, batch);
             }
         }
-
-        private void OnBlockProcessed(object sender, BlockProcessedEventArgs e) => FinalizeBlocks(e.Block.Header);
 
         private void FinalizeBlocks(BlockHeader finalizingBlock)
         {
@@ -218,7 +234,7 @@ namespace Nethermind.Consensus.AuRa
 
                 using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
                 {
-                    (ChainLevelInfo parentLevel, BlockInfo parentBlockInfo)? info = GetBlockInfo(block);
+                    (ChainLevelInfo chainLevel, BlockInfo blockInfo)? info = GetBlockInfo(block);
                     if (info is not null)
                     {
                         (ChainLevelInfo? chainLevel, BlockInfo? blockInfo) = info.Value;
@@ -275,7 +291,7 @@ namespace Nethermind.Consensus.AuRa
             return finalizedBlocks;
         }
 
-        private (ChainLevelInfo parentLevel, BlockInfo parentBlockInfo)? GetBlockInfo(BlockHeader blockHeader)
+        private (ChainLevelInfo chainLevel, BlockInfo blockInfo)? GetBlockInfo(BlockHeader blockHeader)
         {
             ChainLevelInfo? chainLevelInfo = _chainLevelInfoRepository.LoadLevel(blockHeader.Number);
             BlockInfo? blockInfo = chainLevelInfo?.BlockInfos.FirstOrDefault(i => i.BlockHash == blockHeader.Hash);
