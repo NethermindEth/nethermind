@@ -154,9 +154,18 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         }
 
         SlotPrecondition[] slots = slotCount == 0 ? [] : new SlotPrecondition[slotCount];
+        int accountIndex = 0;
+        int retainedAccounts = 0;
         for (int i = 0, j = 0; i < _slotCount; i++)
         {
-            if (_slots[i].Read) slots[j++] = _slots[i];
+            ref readonly SlotPrecondition slot = ref _slots[i];
+            if (!slot.Read) continue;
+            while (accountIndex < slot.AccountsBefore)
+            {
+                if (_accounts[accountIndex++].Fields != AccountFields.None) retainedAccounts++;
+            }
+            slots[j] = slot;
+            slots[j++].AccountsBefore = retainedAccounts;
         }
 
         FootprintReceipt receipt = new(Outcome.Success, Outcome.Recipient!, Outcome.Gas, Outcome.Logs, Outcome.Error);
@@ -334,6 +343,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
             ref SlotPrecondition slot = ref _slots[index];
             slot = default;
             slot.Cell = cell;
+            slot.AccountsBefore = _accountCount;
             if (currentKnown) slot.Value = currentValue;
             else State.Get(in cell, out slot.Value);
         }

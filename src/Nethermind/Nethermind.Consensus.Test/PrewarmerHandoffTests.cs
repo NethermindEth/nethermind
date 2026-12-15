@@ -1361,6 +1361,69 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         }
     }
 
+    [Test]
+    public void Slot_mismatch_skips_accounts_first_read_after_the_slot([Values] bool changed)
+    {
+        IWorldState state = ProcessingScope.Resolve<IWorldState>();
+        using IDisposable scope = state.BeginScope(Parent);
+        StorageCell cell = new(TestItem.AddressA, 42);
+        TransactionFootprint? footprint = RecordEffects(state, new FootprintRecorder(state), recorder =>
+        {
+            recorder.Get(cell, out _);
+            recorder.GetNonce(TestItem.AddressB);
+        });
+        Assert.That(footprint, Is.Not.Null);
+        if (changed) state.Set(cell, UInt256.One);
+        NonceReads reads = new(state);
+
+        bool matched = footprint!.Matches(reads);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matched, Is.EqualTo(!changed));
+            Assert.That(reads.Addresses, Is.EqualTo(changed ? new[] { TestItem.AddressA } : new[] { TestItem.AddressA, TestItem.AddressB }));
+        }
+    }
+
+    [Test]
+    public void Second_slot_read_skips_write_only_entries_and_stops_before_later_accounts([Values] bool changed)
+    {
+        IWorldState state = ProcessingScope.Resolve<IWorldState>();
+        using IDisposable scope = state.BeginScope(Parent);
+        StorageCell cell = new(TestItem.AddressA, 44);
+        TransactionFootprint? footprint = RecordEffects(state, new FootprintRecorder(state), recorder =>
+        {
+            recorder.AddToBalance(TestItem.AddressB, 1, Spec, out _);
+            recorder.Get(new StorageCell(TestItem.AddressA, 42), out _);
+            recorder.GetNonce(TestItem.AddressC);
+            recorder.Set(new StorageCell(TestItem.AddressA, 43), UInt256.One);
+            recorder.Get(cell, out _);
+            recorder.GetNonce(TestItem.AddressD);
+        });
+        Assert.That(footprint, Is.Not.Null);
+        if (changed) state.Set(cell, UInt256.One);
+        NonceReads reads = new(state);
+
+        bool matched = footprint!.Matches(reads);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matched, Is.EqualTo(!changed));
+            Assert.That(reads.Addresses, Is.EqualTo(changed ? new[] { TestItem.AddressA, TestItem.AddressC } : new[] { TestItem.AddressA, TestItem.AddressC, TestItem.AddressD }));
+        }
+    }
+
+    private sealed class NonceReads(IWorldState state) : WorldStateDecorator(state)
+    {
+        public List<Address> Addresses { get; } = [];
+
+        public override ulong GetNonce(Address address)
+        {
+            Addresses.Add(address);
+            return base.GetNonce(address);
+        }
+    }
+
     private TransactionFootprint? RecordEffects(Action<FootprintRecorder> run, out FootprintRecorder recorder)
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
