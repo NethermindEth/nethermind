@@ -103,9 +103,7 @@ public class ForkAnchorTests
         {
             Assert.That(anchor.Number, Is.EqualTo(ForkChainFixture.ForkNumber), "fork number");
             Assert.That(anchor.Hash, Is.EqualTo(ForkChainFixture.Hash), "fork hash");
-            Assert.That(anchor.Eezl2Nonce, Is.EqualTo(1UL), "predeploy nonce");
-            Assert.That(anchor.Eezl2Code, Is.EqualTo(new byte[] { 0x60, 0x01 }), "predeploy code");
-            Assert.That(anchor.Eezl2Storage, Has.Count.EqualTo(1), "predeploy storage");
+            Assert.That(anchor.Eezl2CodeHash, Is.EqualTo(ForkChainFixture.Eezl2CodeHash), "the code hash F must hold at the EEZL2 address");
             Assert.That(rules.FeeCollector, Is.EqualTo(new Address(ForkChainFixture.FeeCollector)), "the fee collector comes from the file");
             Assert.That(rules.Eezl2Address, Is.EqualTo(new Address(ForkChainFixture.Eezl2Address)), "the EEZL2 address comes from the file");
             Assert.That(rules.BaseFeeMaxChangeDenominator, Is.EqualTo(50UL), "the fork policy owns denominator 50");
@@ -117,8 +115,9 @@ public class ForkAnchorTests
     public void WithoutConsensusLayerCalls_KeepsFork() =>
         Assert.That(ForkChainFixture.Rules().WithoutConsensusLayerCalls().Fork, Is.Not.Null, "copies of the rules carry the fork");
 
-    [TestCase(null, "{\"code\":\"0x\"}", TestName = "EmptyCode")]
-    [TestCase(null, "{\"nonce\":1}", TestName = "MissingCode")]
+    [TestCase(null, "\"0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470\"", TestName = "EmptyCodeHash")]
+    [TestCase(null, "\"0x6001\"", TestName = "ShortCodeHash")]
+    [TestCase(null, "{\"code\":\"0x6001\"}", TestName = "CodeInsteadOfHash")]
     [TestCase("""{ "eezProfile": "rollup0", "eezl2Address": "0xee50000000000000000000000000000000000000" }""", null, TestName = "ProfileWithoutFeeCollector")]
     [TestCase("""{ "eezProfile": "rollup0", "feeCollector": "0x6BBe000000000000000000000000000000006A92" }""", null, TestName = "ProfileWithoutEezl2Address")]
     [TestCase("""{ "eezProfile": "rollup0", "feeCollector": "0x6BBe000000000000000000000000000000006A92", "eezl2Address": "0xee50000000000000000000000000000000000000", "gasLimit": 17016600 }""", null, TestName = "GasLimitField")]
@@ -128,18 +127,17 @@ public class ForkAnchorTests
     [TestCase("""{ "eezProfile": "rollup0", "feeCollector": "0x6BBe000000000000000000000000000000006A92", "eezl2Address": "0xee50000000000000000000000000000000000000", "skipConsensusLayerCalls": true, "callsBeaconRootsContract": true }""", null, TestName = "ContradictingConsensusLayerFlags")]
     [TestCase("""{ "eezProfile": "rollup0", "feeCollector": "0x6BBe000000000000000000000000000000006A92", "eezl2Address": "0xee50000000000000000000000000000000000000", "skipConsensusLayerCalls": false }""", null, TestName = "ConsensusLayerCallsRequested")]
     [TestCase("""{ "eezProfile": "rollup0", "feeCollector": "0x6BBe", "eezl2Address": "0xee50000000000000000000000000000000000000" }""", null, TestName = "ShortFeeCollector")]
-    [TestCase(null, "{\"code\":\"0x600\"}", TestName = "OddLengthCode")]
-    public void Load_InvalidFile_Throws(string? config, string? eezl2)
+    public void Load_InvalidFile_Throws(string? config, string? eezl2CodeHash)
     {
-        using JsonDocument document = JsonDocument.Parse(ForkChainFixture.Json(config, eezl2: eezl2));
+        using JsonDocument document = JsonDocument.Parse(ForkChainFixture.Json(config, eezl2CodeHash: eezl2CodeHash));
         Assert.Throws<InvalidDataException>(() => ForkAnchorFile.Read(document.RootElement));
     }
 
     [TestCase("\"firstEraTimestamp\": 1700012005", "\"firstEraTimestamp\": 0", TestName = "ZeroFirstEraTimestamp")]
     [TestCase("\"number\": 1000", "\"number\": 18446744073709551615", TestName = "NumberWithoutFirstEraBlock")]
-    [TestCase(", \"nonce\": 1", "", TestName = "MissingNonce")]
-    [TestCase("\"code\": \"0x6001\"", "\"code\": \"0x60zz\"", TestName = "BadHexCode")]
-    [TestCase("\"code\": \"0x6001\"", "\"code\": \"6001\"", TestName = "CodeWithoutPrefix")]
+    [TestCase("\"eezl2CodeHash\"", "\"eezl2\"", TestName = "MissingCodeHash")]
+    [TestCase("\"eezl2CodeHash\": \"0x", "\"eezl2CodeHash\": \"0xzz", TestName = "BadHexCodeHash")]
+    [TestCase("\"eezl2CodeHash\": \"0x", "\"eezl2CodeHash\": \"", TestName = "CodeHashWithoutPrefix")]
     public void Load_InvalidForkSection_Throws(string field, string replacement)
     {
         string json = ForkChainFixture.Json();

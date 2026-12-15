@@ -24,7 +24,7 @@ internal static class ChainConfigLoader
         if (forkPath is not null) return LoadFork(path, forkPath);
 
         JsonNode document = JsonNode.Parse(File.ReadAllText(path)) ?? throw new InvalidDataException($"{path} is empty");
-        if (document["config"]?["engine"] is not null)
+        if (document["engine"] is not null)
             throw new InvalidDataException($"{path} is an AuRa chain spec, which an attester follows only with the fork file the node uses");
         if (document["config"]?["rollupX"] is JsonObject rollup &&
             (rollup.ContainsKey("feeCollector") || rollup.ContainsKey("historyUpdateOffset")))
@@ -43,7 +43,10 @@ internal static class ChainConfigLoader
         LoadAuRaEngineParameters();
         EezChainRules rules = ForkAnchorFile.LoadRules(forkPath);
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(path);
-        return (new EezSpecProvider(new ChainSpecBasedSpecProvider(chainSpec), rules), rules, null);
+        ChainSpecBasedSpecProvider legacy = new(chainSpec);
+        if (rules.Fork!.SharesLegacyForkTimestamp(legacy))
+            throw new InvalidDataException($"The first era timestamp {rules.Fork.FirstEraTimestamp} in {forkPath} is also a legacy fork timestamp; the era must start at its own timestamp");
+        return (new EezSpecProvider(legacy, rules), rules, null);
     }
 
     private static void LoadAuRaEngineParameters() => RuntimeHelpers.RunClassConstructor(typeof(AuRaChainSpecEngineParameters).TypeHandle);

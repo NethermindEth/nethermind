@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -11,7 +10,7 @@ namespace Nethermind.Eez.Execution;
 /// <summary>
 /// A fork as an EEZ chain runs it: a genesis that names no EIP-6110 deposit contract gets the mainnet one, and
 /// the chain's EIP-1559 denominator replaces the fork's. On a chain that continues another chain's database, only the era
-/// specs, from the first era block on, carry the chain's rules.
+/// specs, from the first era block on, carry the chain's rules, and they allow no blobs in a transaction.
 /// </summary>
 /// <remarks>A geth-style genesis without <c>depositContractAddress</c> loads as <see cref="Address.Zero"/>.</remarks>
 public sealed class EezReleaseSpec(IReleaseSpec spec, EezChainRules rules, bool isEraSpec) : ReleaseSpecDecorator(spec)
@@ -37,8 +36,7 @@ public sealed class EezReleaseSpec(IReleaseSpec spec, EezChainRules rules, bool 
 
     internal bool IsEraSpec => isEraSpec;
 
-    /// <summary>Whether <paramref name="spec"/> is an era spec, also when another decorator wraps it: every decorator keeps the era name.</summary>
-    public static bool IsEra(IReleaseSpec spec) => spec.Name.EndsWith(EraNameSuffix, StringComparison.Ordinal);
+    public override ulong MaxBlobsPerTx => isEraSpec ? 0 : base.MaxBlobsPerTx;
 
     public override string Name => _name;
 

@@ -24,14 +24,16 @@ internal static class ForkChainFixture
     public static readonly Hash256 Hash = Keccak.Compute("fork-block");
     public static readonly Hash256 StateRoot = Keccak.Compute("fork-state");
     public static readonly Hash256 PrevRandao = Keccak.Compute("fork-randao");
+    public static readonly byte[] Eezl2Code = [0x60, 0x01];
+    public static readonly Hash256 Eezl2CodeHash = Keccak.Compute(Eezl2Code);
 
     public static string Config(string extra = "") =>
         $$"""{ "eezProfile": "rollup0", "feeCollector": "{{FeeCollector}}", "eezl2Address": "{{Eezl2Address}}"{{extra}} }""";
 
-    public static string Json(string? config = null, ulong firstEraTimestamp = FirstEraTimestamp, string? eezl2 = null) =>
-        Json(ForkNumber, Hash, config, firstEraTimestamp, eezl2);
+    public static string Json(string? config = null, ulong firstEraTimestamp = FirstEraTimestamp, string? eezl2CodeHash = null) =>
+        Json(ForkNumber, Hash, config, firstEraTimestamp, eezl2CodeHash);
 
-    private static string Json(ulong number, Hash256 hash, string? config, ulong firstEraTimestamp, string? eezl2) =>
+    private static string Json(ulong number, Hash256 hash, string? config, ulong firstEraTimestamp, string? eezl2CodeHash) =>
         $$"""
         {
           "config": {{config ?? Config()}},
@@ -40,7 +42,7 @@ internal static class ForkChainFixture
             "hash": "{{hash}}",
             "stateRoot": "{{StateRoot}}",
             "firstEraTimestamp": {{firstEraTimestamp}},
-            "eezl2": {{eezl2 ?? """{ "code": "0x6001", "storage": { "1": "0x02" }, "nonce": 1 }"""}}
+            "eezl2CodeHash": {{eezl2CodeHash ?? $"\"{Eezl2CodeHash}\""}}
           }
         }
         """;
@@ -55,6 +57,15 @@ internal static class ForkChainFixture
     public static EezChainRules Rules(BlockHeader fork, ulong firstEraTimestamp)
     {
         using JsonDocument document = JsonDocument.Parse(Json(fork.Number, fork.Hash!, null, firstEraTimestamp, null));
+        return ForkAnchorFile.Read(document.RootElement);
+    }
+
+    /// <summary>The rules of a fork at <paramref name="fork"/> whose EEZL2 contract is the code with hash <paramref name="eezl2CodeHash"/> at <paramref name="eezl2"/>.</summary>
+    public static EezChainRules Rules(BlockHeader fork, ulong firstEraTimestamp, Address eezl2, Hash256 eezl2CodeHash)
+    {
+        string config = Config().Replace(Eezl2Address, eezl2.ToString());
+        string json = Json(fork.Number, fork.Hash!, config, firstEraTimestamp, $"\"{eezl2CodeHash}\"").Replace(StateRoot.ToString(), fork.StateRoot!.ToString());
+        using JsonDocument document = JsonDocument.Parse(json);
         return ForkAnchorFile.Read(document.RootElement);
     }
 

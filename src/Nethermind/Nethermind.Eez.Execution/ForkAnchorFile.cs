@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Eez.Execution.Profiles;
-using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution;
 
@@ -57,18 +55,6 @@ public static class ForkAnchorFile
 
     private static ForkAnchor ReadAnchor(JsonElement fork)
     {
-        JsonElement eezl2 = Required(fork, "eezl2");
-        if (eezl2.ValueKind != JsonValueKind.Object)
-        {
-            throw new InvalidDataException("fork.eezl2 must be an object.");
-        }
-
-        byte[] code = HexBytes(Required(eezl2, "code"), "eezl2.code");
-        if (code.Length == 0)
-        {
-            throw new InvalidDataException("fork.eezl2.code must not be empty.");
-        }
-
         ulong number = Number(fork, "number");
         if (number == ulong.MaxValue)
         {
@@ -81,40 +67,13 @@ public static class ForkAnchorFile
             throw new InvalidDataException("fork.firstEraTimestamp must be positive.");
         }
 
-        return new ForkAnchor(
-            number,
-            Hash(fork, "hash"),
-            Hash(fork, "stateRoot"),
-            firstEraTimestamp,
-            code,
-            Storage(eezl2),
-            Number(eezl2, "nonce"));
-    }
-
-    private static Dictionary<UInt256, byte[]> Storage(JsonElement eezl2)
-    {
-        Dictionary<UInt256, byte[]> storage = [];
-        if (!eezl2.TryGetProperty("storage", out JsonElement section))
+        Hash256 eezl2CodeHash = Hash(fork, "eezl2CodeHash");
+        if (eezl2CodeHash == Keccak.OfAnEmptyString)
         {
-            return storage;
+            throw new InvalidDataException("fork.eezl2CodeHash must be the hash of deployed code, not of empty code.");
         }
 
-        if (section.ValueKind != JsonValueKind.Object)
-        {
-            throw new InvalidDataException("fork.eezl2.storage must be an object.");
-        }
-
-        foreach (JsonProperty slot in section.EnumerateObject())
-        {
-            if (!UInt256.TryParse(slot.Name, out UInt256 index))
-            {
-                throw new InvalidDataException($"fork.eezl2.storage key {slot.Name} is not a number.");
-            }
-
-            storage[index] = HexBytes(slot.Value, "eezl2.storage value");
-        }
-
-        return storage;
+        return new ForkAnchor(number, Hash(fork, "hash"), Hash(fork, "stateRoot"), firstEraTimestamp, eezl2CodeHash);
     }
 
     private static JsonElement Required(JsonElement parent, string name) =>

@@ -10,8 +10,10 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -41,6 +43,7 @@ public class ForkFirstBlockChainTests
     private const ulong RollupId = 1;
     private static readonly Address Beneficiary = TestItem.AddressF;
     private static readonly Address ProofSystem = TestItem.AddressE;
+    private const ulong LegacySlotSeconds = 5;
 
     private BasicTestBlockchain _chain = null!;
     private EezChainRules _rules = null!;
@@ -86,6 +89,21 @@ public class ForkFirstBlockChainTests
             Assert.That(derivedN.Hash, Is.EqualTo(n.Hash), "derivation rebuilds the sequencer's first era block");
             Assert.That(derivedSecond.Hash, Is.EqualTo(second.Hash), "derivation rebuilds the block after it");
         }
+    }
+
+    [TestCase(true, true, TestName = "ForkBlockHoldsTheNamedCode")]
+    [TestCase(true, false, TestName = "ForkBlockHoldsOtherCode")]
+    [TestCase(false, true, TestName = "ForkBlockHoldsNoCode")]
+    public void Startup_ForkBlockState_RequiresTheEezl2Code(bool deployed, bool namedCode)
+    {
+        Address eezl2 = deployed ? Eip7002Constants.WithdrawalRequestPredeployAddress : TestItem.AddressD;
+        Hash256 codeHash = namedCode ? new Hash256(Eip7002TestConstants.CodeHash) : TestItem.KeccakA;
+        EezChainRules rules = ForkChainFixture.Rules(_f, _rules.Fork!.FirstEraTimestamp, eezl2, codeHash);
+        IStateReader state = _chain.Container.Resolve<IStateReader>();
+
+        Assert.That(() => EezForkStartup.Verify(rules, _chain.BlockTree, state, LegacySlotSeconds),
+            deployed && namedCode ? Throws.Nothing : Throws.TypeOf<InvalidConfigurationException>(),
+            "F's real state must hold the EEZL2 code the fork file names");
     }
 
     [Test]

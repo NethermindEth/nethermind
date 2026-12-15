@@ -114,9 +114,9 @@ public class EezSpecProviderTests
             "from the first era block the checksum includes the first era timestamp");
     }
 
-    [TestCase(GnosisSpecProvider.CancunTimestamp, true, TestName = "S0AtCancun")]
+    [TestCase(GnosisSpecProvider.CancunTimestamp - 1, true, TestName = "S0BeforeCancun")]
     [TestCase(GnosisSpecProvider.CancunTimestamp + 1, false, TestName = "S0AfterCancun")]
-    [TestCase(GnosisSpecProvider.ShanghaiTimestamp + 1, true, TestName = "S0BeforeCancun")]
+    [TestCase(GnosisSpecProvider.ShanghaiTimestamp + 1, true, TestName = "S0AfterShanghai")]
     public void TryGetForkSpec_GnosisChainSpec_EraOnlyForForksFromS0(ulong firstEraTimestamp, bool cancunIsEra)
     {
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
@@ -129,11 +129,42 @@ public class EezSpecProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cancunFound && shanghaiFound, Is.True, "precondition: the Gnosis chain spec knows its named forks");
-            Assert.That(cancun is EezReleaseSpec { IsEraSpec: true }, Is.EqualTo(cancunIsEra), "Cancun is era only when it activates at or after S0");
+            Assert.That(cancun is EezReleaseSpec { IsEraSpec: true }, Is.EqualTo(cancunIsEra), "Cancun is era only when it activates after S0");
             Assert.That(shanghai is EezReleaseSpec { IsEraSpec: true }, Is.False, "Shanghai activates before every S0 here");
         }
     }
 
+    [TestCase(0L, true, TestName = "SharesLegacyForkTimestamp_AtCancun_True")]
+    [TestCase(-1L, false, TestName = "SharesLegacyForkTimestamp_BeforeCancun_False")]
+    public void SharesLegacyForkTimestamp_FindsALegacyForkAtTheFirstEraTimestamp(long offset, bool expected)
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ForkAnchor fork = ForkChainFixture.Anchor with { FirstEraTimestamp = (ulong)((long)GnosisSpecProvider.CancunTimestamp + offset) };
+
+        Assert.That(fork.SharesLegacyForkTimestamp(new ChainSpecBasedSpecProvider(chainSpec)), Is.EqualTo(expected), "the era start must change the fork ID on its own");
+    }
+
+    [Test]
+    public void Constructor_FirstEraTimestampAlreadyATransition_KeepsTheTransitions()
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpecBasedSpecProvider legacy = new(chainSpec);
+        EezChainRules rules = EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = GnosisSpecProvider.CancunTimestamp });
+
+        Assert.That(new EezSpecProvider(legacy, rules).TransitionActivations, Is.EqualTo(legacy.TransitionActivations), "the insertion is idempotent");
+    }
+
+    [Test]
+    public void Constructor_OverAWrappedEezSpecProvider_KeepsItsTransitions()
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        EezChainRules rules = EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = GnosisSpecProvider.CancunTimestamp - 1 });
+        EezSpecProvider eez = new(new ChainSpecBasedSpecProvider(chainSpec), rules);
+
+        EezSpecProvider scoped = new(new Nethermind.State.OverridableEnv.OverridableSpecProvider(new OverridableSpecProvider(eez, static spec => spec)), rules);
+
+        Assert.That(scoped.TransitionActivations, Is.EqualTo(eez.TransitionActivations), "a scope that wraps the node's provider again must not add the era start twice");
+    }
 
     [TestCase("\"0x0000000000000000000000000000000000000001\"", TestName = "ConfiguredCollector")]
     [TestCase("\"0x0000000000000000000000000000000000000000\"", TestName = "ZeroAddressCollector")]

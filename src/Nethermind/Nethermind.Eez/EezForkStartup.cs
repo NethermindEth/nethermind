@@ -14,27 +14,31 @@ using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Follower;
 using Nethermind.Init.Steps;
+using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 
 namespace Nethermind.Eez;
 
 /// <summary>
-/// Refuses to start an EEZ fork node whose database is not the legacy chain at the fork block, or whose first era timestamp
-/// is not on the settlement L1's slot grid.
+/// Refuses to start an EEZ fork node whose database is not the legacy chain at the fork block, whose fork block has no EEZL2 code,
+/// or whose first era timestamp is not on both the legacy chain's and the settlement L1's slot grids.
 /// </summary>
 [RunnerStepDependencies(typeof(ReviewBlockTree), Optional = true)]
 internal sealed class EezForkStartup(EezChainRules rules, IBlockTree blockTree, IStateReader stateReader, IEezL1Api l1, IEezConfig config,
-    ITimestamper timestamper) : IStep
+    IBlocksConfig blocksConfig, ITimestamper timestamper, ChainSpec chainSpec) : IStep
 {
     private const uint MillisecondsPerSecond = 1000;
 
     public async Task Execute(CancellationToken cancellationToken)
     {
-        Verify(rules, blockTree, stateReader);
+        if (rules.Fork!.SharesLegacyForkTimestamp(new ChainSpecBasedSpecProvider(chainSpec)))
+            Refuse($"the first era timestamp {rules.Fork.FirstEraTimestamp} is also a legacy fork timestamp of the chain spec");
+        Verify(rules, blockTree, stateReader, blocksConfig.SecondsPerSlot);
         VerifySlotGrid(rules.Fork!, await l1.GetFinalizedBlock(cancellationToken), config.L1BlockTimeMs, timestamper.UnixTime.Seconds);
     }
 
-    internal static void Verify(EezChainRules rules, IBlockTree blockTree, IStateReader stateReader)
+    /// <param name="legacySlotSeconds">The slot time of the legacy chain; the first era timestamp starts a legacy slot.</param>
+    internal static void Verify(EezChainRules rules, IBlockTree blockTree, IStateReader stateReader, ulong legacySlotSeconds)
     {
         ForkAnchor fork = rules.Fork!;
         BlockHeader? head = blockTree.Head?.Header;
@@ -48,6 +52,10 @@ internal sealed class EezForkStartup(EezChainRules rules, IBlockTree blockTree, 
             Refuse($"block {fork.Number} is {header.Hash}, the fork file names {fork.Hash}");
         if (header.MixHash is null)
             Refuse($"block {fork.Number} has no prevRandao for the first era block to copy");
+        if (fork.FirstEraTimestamp <= header.Timestamp)
+            Refuse($"the first era timestamp {fork.FirstEraTimestamp} is not after the fork block timestamp {header.Timestamp}");
+        if (legacySlotSeconds == 0 || (fork.FirstEraTimestamp - header.Timestamp) % legacySlotSeconds != 0)
+            Refuse($"the first era timestamp {fork.FirstEraTimestamp} is not on the {legacySlotSeconds} s legacy slot grid of the fork block timestamp {header.Timestamp}");
         if (head.Number > fork.Number)
         {
             BlockHeader? first = blockTree.FindHeader(fork.FirstEraNumber, BlockTreeLookupOptions.RequireCanonical);
@@ -61,12 +69,12 @@ internal sealed class EezForkStartup(EezChainRules rules, IBlockTree blockTree, 
 
         if (header.StateRoot != fork.StateRoot)
             Refuse($"block {fork.Number} has state root {header.StateRoot}, the fork file names {fork.StateRoot}");
-        if (fork.FirstEraTimestamp <= header.Timestamp)
-            Refuse($"the first era timestamp {fork.FirstEraTimestamp} is not after the fork block timestamp {header.Timestamp}");
         if (!stateReader.HasStateForBlock(header))
             Refuse($"the state of block {fork.Number} is missing");
-        if (stateReader.TryGetAccount(header, rules.Eezl2Address, out AccountStruct account) && account.HasCode)
-            Refuse($"{rules.Eezl2Address} already has code at block {fork.Number}");
+        if (!stateReader.TryGetAccount(header, rules.Eezl2Address, out AccountStruct account) || !account.HasCode)
+            Refuse($"{rules.Eezl2Address} has no code at block {fork.Number}: EEZL2 is deployed before the fork");
+        if (account.CodeHash != fork.Eezl2CodeHash)
+            Refuse($"{rules.Eezl2Address} has code hash {account.CodeHash} at block {fork.Number}, the fork file names {fork.Eezl2CodeHash}");
     }
 
     /// <param name="now">The wall clock in Unix seconds; before the first era timestamp, L1 must not have finalized past it.</param>

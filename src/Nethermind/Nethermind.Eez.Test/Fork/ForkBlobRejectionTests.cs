@@ -109,8 +109,8 @@ public class ForkBlobRejectionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(EezReleaseSpec.IsEra(forkBlock), Is.False, "the fork block keeps its legacy spec");
-            Assert.That(EezReleaseSpec.IsEra(firstEraBlock), Is.True, "precondition: the first era block runs under the era spec");
+            Assert.That(forkBlock.MaxBlobsPerTx, Is.Not.Zero, "the fork block keeps its legacy spec");
+            Assert.That(firstEraBlock.MaxBlobsPerTx, Is.Zero, "precondition: the first era block runs under the era spec");
             Assert.That(HeadSpec(F - 1), Is.SameAs(_specs.GetSpec(new ForkActivation(F - 1, Timestamp))), "below F the head spec is the head's own");
             Assert.That(HeadSpec(F), Is.SameAs(firstEraBlock), "at F the pool takes only what the first era block can include");
             Assert.That(HeadSpec(F + 1), Is.SameAs(firstEraBlock), "above F the head spec is the head's own era spec");
@@ -245,7 +245,7 @@ public class ForkBlobRejectionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(headSpec is EezReleaseSpec, Is.EqualTo(!decorated), "precondition: the decorator hides the era spec type");
-            Assert.That(EezReleaseSpec.IsEra(headSpec), Is.True, "the head spec at F is an era spec");
+            Assert.That(headSpec.MaxBlobsPerTx, Is.Zero, "the head spec at F is an era spec");
             Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Failure), "eth_sendRawTransaction refuses a blob transaction at F");
             Assert.That(result.Result.Error, Does.Contain(EezSpecChangeTxValidator.BlobTransactionNotAllowed), "the pool's blob rule refuses it");
             Assert.That(_chain.TxPool.GetPendingBlobTransactionsCount(), Is.Zero, "nothing reaches the pool");

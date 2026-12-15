@@ -605,35 +605,69 @@ public class EezFollowerTests
 
     [Test]
     [CancelAfter(10_000)]
-    public async Task Boot_ForkChain_StartsFromForkBlock()
+    public async Task Boot_ForkChain_StartsFromForkBlockWithLegacyFinalized([Values] bool legacySafeBelowF)
     {
-        ForkAnchor anchor = ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! };
-        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(anchor));
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: legacySafeBelowF ? L2(2).Hash! : null);
+        _follower = ForkFollower();
 
         await _follower.Boot(TestContext.CurrentContext.CancellationToken);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(3).Hash), "with no settlement the follower resumes from F, not genesis");
-            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(3).Hash), "F is the first finalized block of the fork chain");
+            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(1).Hash), "GC_FINALIZED stays finalized until L1 finalizes the registration of F");
         }
     }
 
     [Test]
-    [CancelAfter(10_000)]
-    public async Task Boot_ForkChainWithLegacyHeadsBelowF_StartsFromForkBlock()
+    public void Boot_ForkChainWithoutLegacyFinalized_Throws()
     {
-        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: L2(2).Hash!);
-        ForkAnchor anchor = ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! };
-        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(anchor));
+        _follower = ForkFollower();
 
-        await _follower.Boot(TestContext.CurrentContext.CancellationToken);
+        Assert.That(() => _follower.Boot(TestContext.CurrentContext.CancellationToken),
+            Throws.TypeOf<EezFollowerException>().With.Message.Contains("no finalized legacy block"), "F is never finalized before its registration is");
+    }
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(3).Hash), "a legacy safe head below F resumes from F");
-            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(3).Hash), "a legacy finalized head below F is replaced by F");
-        }
+    [Test]
+    public void Boot_ForkBlockNotDescendantOfLegacyFinalized_Throws()
+    {
+        Block side = Build.A.Block.WithParent(L2(0)).WithExtraData([0xAA]).TestObject;
+        _chain.SuggestBlock(side, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        _chain.ForkChoiceUpdated(finalizedBlockHash: side.Hash!, safeBlockBlockHash: null);
+        _follower = ForkFollower();
+
+        Assert.That(_chain.IsMainChain(side.Header), Is.False, "precondition: the legacy finalized block is off the chain of F");
+        Assert.That(() => _follower.Boot(TestContext.CurrentContext.CancellationToken),
+            Throws.TypeOf<EezFollowerException>().With.Message.Contains("not a descendant"), "a node never follows an F that crosses GC_FINALIZED");
+    }
+
+    [TestCase(4UL, 3UL, TestName = "Poll_ForkRegistrationFinalized_FinalizesForkBlock")]
+    [TestCase(3UL, 1UL, TestName = "Poll_ForkRegistrationNotFinalized_KeepsLegacyFinalized")]
+    public async Task Poll_ForkRegistration_FinalizesForkBlockOnlyOnceL1FinalizesIt(ulong finalizedL1, ulong finalizedL2)
+    {
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
+        FindSettlingBlocks().Returns([]);
+        RegistrationLogs().Returns(call => call.ArgAt<ulong>(3) <= 4 && 4 <= call.ArgAt<ulong>(4) ? [Registration(4, L2(3).Hash!)] : []);
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(finalizedL1));
+        _follower = ForkFollower();
+
+        await BootAndPoll();
+
+        Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(finalizedL2).Hash), "F and its ancestors are final once L1 finalizes the block with the registration");
+    }
+
+    [Test]
+    public async Task Poll_ForkRegistrationNamesAnotherBlock_Throws()
+    {
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: null);
+        FindSettlingBlocks().Returns([]);
+        RegistrationLogs().Returns([Registration(2, L2(2).Hash!)]);
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(4));
+        _follower = ForkFollower();
+        await _follower.Boot(CancellationToken.None);
+
+        Assert.That(() => _follower.Poll(CancellationToken.None),
+            Throws.TypeOf<EezFollowerException>().With.Message.Contains("initial commitment"), "the registration designates F; another block is not followed");
     }
 
     [Test]
@@ -642,8 +676,7 @@ public class EezFollowerTests
     {
         _chain.ForkChoiceUpdated(finalizedBlockHash: L2(3).Hash!, safeBlockBlockHash: L2(3).Hash!);
         SettledRootLogs().Returns([SettledRoot(SettlingL1Block, 2)]);
-        ForkAnchor anchor = ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! };
-        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(anchor));
+        _follower = ForkFollower();
 
         await _follower.Boot(TestContext.CurrentContext.CancellationToken);
 
@@ -657,6 +690,22 @@ public class EezFollowerTests
 
         Assert.That(() => _follower.Boot(TestContext.CurrentContext.CancellationToken), Throws.TypeOf<EezFollowerException>(), "a fork chain never falls back to genesis");
     }
+
+    private EezFollower ForkFollower() =>
+        Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! }));
+
+    private Task<EezL1Log[]?> RegistrationLogs() => _l1.GetLogs(Registry, ResumePointFinder.RollupCreatedTopic, L1BatchScanner.RollupTopic(RollupId),
+        Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+
+    private EezL1Log Registration(ulong l1Block, Hash256 initialRoot) => new()
+    {
+        Address = Registry,
+        Topics = [ResumePointFinder.RollupCreatedTopic, L1BatchScanner.RollupTopic(RollupId), Keccak.Zero],
+        Data = initialRoot.BytesToArray(),
+        BlockNumber = l1Block,
+        BlockHash = _l1Chain[l1Block],
+        TransactionHash = Keccak.Compute($"registration {l1Block}"),
+    };
 
     private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null,
         bool snapSync = false, EezChainRules? chainRules = null)

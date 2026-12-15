@@ -64,6 +64,7 @@ public sealed class EezFollower(
 
     private FollowerHeads _heads = null!;
     private BlockHeader _start = null!;
+    private ulong _registrationFrom;
     private SettledHead _cursor;
     private EezL1Block _lastScanned;
     private Hash256? _followedLatest;
@@ -96,8 +97,8 @@ public sealed class EezFollower(
         if (NeedsSnapSync() && !await SyncToLastCommitment(token)) return false;
 
         _start = StartHeader();
-        _heads = new FollowerHeads(engine, blockTree,
-            Header(blockTree.FinalizedHash) is { } finalized && finalized.Number >= _start.Number ? finalized : _start);
+        _registrationFrom = config.RegistryDeployBlock;
+        _heads = new FollowerHeads(engine, blockTree, InitialFinalized());
         await Resume(await Latest(token), fromStart: Header(blockTree.SafeHash) is not { } safe || safe.Number <= _start.Number, token);
         return true;
     }
@@ -281,6 +282,11 @@ public sealed class EezFollower(
             endpoint = await ResumeFinalized(resume, finalized, token);
         }
 
+        if (endpoint is null && _heads.Finalized.Number < _start.Number && await IsRegistrationFinalized(finalized, token))
+        {
+            endpoint = _start;
+        }
+
         if (endpoint is not null && endpoint.Number > _heads.Finalized.Number && endpoint.Number <= _heads.Safe.Number)
         {
             await _heads.AdvanceFinalized(endpoint);
@@ -288,6 +294,45 @@ public sealed class EezFollower(
 
         _restoreFinalized = false;
         for (int i = 0; i < eligible; i++) _settled.Dequeue();
+    }
+
+    /// <summary>
+    /// Whether L1 finalized the registration of the fork block as the rollup's initial commitment, which finalizes the fork block and its
+    /// ancestors. The search covers only finalized L1 blocks, so an L1 reorganization never undoes it.
+    /// </summary>
+    /// <exception cref="EezFollowerException">The registration names another block than the fork block.</exception>
+    private async Task<bool> IsRegistrationFinalized(EezL1Block finalized, CancellationToken token)
+    {
+        while (_registrationFrom <= finalized.Number)
+        {
+            ulong to = Math.Min(finalized.Number, _registrationFrom + config.L1LogScanBlocks - 1);
+            Hash256? initialRoot = await resumePoints.FindRegistration(_registrationFrom, to, token);
+            _registrationFrom = to + 1;
+            if (initialRoot is null) continue;
+            if (initialRoot != _start.Hash)
+                throw new EezFollowerException($"L1 registers {initialRoot} as the initial commitment, not the fork block {_start.ToString(BlockHeader.Format.Short)}.");
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The finalized block the follower starts with: the node's own once it reached the start block; on a fork chain before that, the
+    /// last block the legacy chain finalized, an ancestor of the fork block, until L1 finalizes the fork registration.
+    /// </summary>
+    private BlockHeader InitialFinalized()
+    {
+        BlockHeader? finalized = Header(blockTree.FinalizedHash);
+        if (finalized is not null && finalized.Number >= _start.Number) return finalized;
+        if (chainRules.Fork is null) return _start;
+        if (finalized is null)
+            throw new EezFollowerException($"The node has no finalized legacy block to report below the fork block {_start.Number}.");
+        if (!blockTree.IsMainChain(finalized))
+            throw new EezFollowerException($"The fork block {_start.Number} is not a descendant of the finalized legacy block {finalized.ToString(BlockHeader.Format.Short)}.");
+
+        return finalized;
     }
 
     /// <summary>The block the chain starts from: the fork block of a chain that continues another chain's database, or genesis.</summary>

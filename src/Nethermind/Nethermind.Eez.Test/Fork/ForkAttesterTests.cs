@@ -35,7 +35,7 @@ public class ForkAttesterTests
         using TempPath gnosis = TempPath.GetTempFile();
         File.WriteAllText(gnosis.Path, """{ "name": "Gnosis", "engine": { "authorityRound": { "params": {} } }, "params": {}, "accounts": {} }""");
 
-        Assert.That(() => ChainConfigLoader.LoadProfile(gnosis.Path), Throws.TypeOf<InvalidDataException>(),
+        Assert.That(() => ChainConfigLoader.LoadProfile(gnosis.Path), Throws.TypeOf<InvalidDataException>().With.Message.Contains("AuRa chain spec"),
             "an AuRa chain spec is never wrapped as a bare genesis configuration that falls back to Rollup0");
     }
 

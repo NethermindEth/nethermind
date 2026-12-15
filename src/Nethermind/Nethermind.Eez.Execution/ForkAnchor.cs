@@ -1,25 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution;
 
 /// <summary>
 /// The boundary where a chain that ran under other rules continues as an EEZ chain: blocks up to <see cref="Number"/> follow the
-/// legacy rules, blocks above follow EEZ rules on the L1 slot grid that starts at <see cref="FirstEraTimestamp"/>.
+/// legacy rules, blocks above follow EEZ rules on the L1 slot grid that starts at <see cref="FirstEraTimestamp"/>. The EEZL2 contract is
+/// deployed on the legacy chain before the fork, so the state of the fork block holds code with hash <see cref="Eezl2CodeHash"/>.
 /// </summary>
 public sealed record ForkAnchor(
     ulong Number,
     Hash256 Hash,
     Hash256 StateRoot,
     ulong FirstEraTimestamp,
-    byte[] Eezl2Code,
-    IReadOnlyDictionary<UInt256, byte[]> Eezl2Storage,
-    ulong Eezl2Nonce)
+    Hash256 Eezl2CodeHash)
 {
     public const ulong BlockIntervalSeconds = 2;
     public const uint SyncIntervalBlocks = 6;
@@ -39,6 +36,20 @@ public sealed record ForkAnchor(
         activation.BlockNumber == ulong.MaxValue && activation.Timestamp is { } timestamp
             ? timestamp >= FirstEraTimestamp
             : IsEraBlock(activation.BlockNumber);
+
+    /// <summary>Whether a fork of the legacy chain also activates at the first era timestamp, so the era start would not change the EIP-2124 fork ID.</summary>
+    public bool SharesLegacyForkTimestamp(ISpecProvider legacy)
+    {
+        foreach (ForkActivation activation in legacy.TransitionActivations)
+        {
+            if (activation.Timestamp == FirstEraTimestamp)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public bool IsSyncPosition(ulong number) => number >= FirstEraNumber && (number - FirstEraNumber) % SyncIntervalBlocks == 0;
 

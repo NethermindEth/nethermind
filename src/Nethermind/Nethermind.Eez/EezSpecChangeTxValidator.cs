@@ -13,9 +13,9 @@ namespace Nethermind.Eez;
 /// <remarks>
 /// A system transaction is unsigned, so anyone can build one; only derivation may place it in a block.
 /// Block import uses the chain-selected <see cref="EezTxType"/> validators instead, which this key never reaches.
-/// On a chain that continues another chain at a fork block, blob transactions are refused only under an era spec, from the head at
-/// the fork block on, so the pool drops the pending ones when the head reaches the fork block and block building never selects one
-/// for an era block.
+/// On a chain that continues another chain at a fork block, blob transactions are refused only under a spec that allows no blobs per
+/// transaction, the era spec from the head at the fork block on, so the pool drops the pending ones when the head reaches the fork
+/// block and block building never selects one for an era block.
 /// </remarks>
 public sealed class EezSpecChangeTxValidator : ITxValidator, ILightTxValidator, ISpecChangeTxValidator
 {
@@ -52,5 +52,5 @@ public sealed class EezSpecChangeTxValidator : ITxValidator, ILightTxValidator, 
         : (transaction.SupportsBlobs || transaction.CarriesBlobs) && RefusesBlobs(releaseSpec) ? BlobTransactionNotAllowed
         : null;
 
-    private bool RefusesBlobs(IReleaseSpec releaseSpec) => _fork is null || EezReleaseSpec.IsEra(releaseSpec);
+    private bool RefusesBlobs(IReleaseSpec releaseSpec) => _fork is null || releaseSpec.MaxBlobsPerTx == 0;
 }
