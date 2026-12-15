@@ -831,6 +831,39 @@ public class StateProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Cached_accounts_survive_interleaved_reads_and_follow_updates_and_restore([Values(2, 33)] int otherIndex)
+    {
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        IWorldState state = ctx.WorldState;
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        Address first = Address.FromNumber(1);
+        Address other = Address.FromNumber((ulong)otherIndex);
+        state.CreateAccount(first, 10);
+        state.Commit(Frontier.Instance);
+        Snapshot snapshot = state.TakeSnapshot();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)10));
+            Assert.That(state.AccountExists(other), Is.False);
+        }
+
+        state.CreateAccount(new Address(other.Bytes), 20);
+        state.AddToBalance(new Address(first.Bytes), 5, Frontier.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(other), Is.EqualTo((UInt256)20));
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)15));
+        }
+
+        state.Restore(snapshot);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)10));
+            Assert.That(state.AccountExists(other), Is.False);
+        }
+    }
+
+    [Test]
     public void Update_after_a_cold_read_of_another_account_is_committed()
     {
         Address coinbase = TestItem.AddressB;

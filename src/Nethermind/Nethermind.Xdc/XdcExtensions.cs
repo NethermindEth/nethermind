@@ -28,6 +28,16 @@ internal static partial class XdcExtensions
         return ecdsa.Sign(privateKey, in hash);
     }
 
+    /// <summary>
+    /// Whether the signature has a recovery id of 0 or 1 and a low <c>s</c>, the only form that recovers a signer in XDPoSChain.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Signature.RecoveryId"/> folds any other recovery byte into 0 or 1, which would recover the real signer
+    /// from a signature that XDPoSChain's <c>Ecrecover</c> rejects or recovers to an unrelated key.
+    /// </remarks>
+    public static bool IsCanonical(this Signature signature) =>
+        signature.V is Signature.VOffset or Signature.VOffset + 1 && signature.HasLowS();
+
     public static Address RecoverVoteSigner(this IEthereumEcdsa ecdsa, Vote vote)
     {
         ValueHash256 hash = _voteDecoder.ComputeValueHash(vote, RlpBehaviors.ForSealing);
