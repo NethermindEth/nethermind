@@ -263,9 +263,10 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// <summary>Deletes the accounts that the changes after <paramref name="snapshot"/> left empty.</summary>
     /// <remarks>
     /// EIP-161: a commit at the end of a transaction does the same. Block building commits once per block, so it calls
-    /// this to keep these accounts absent for the next transactions. A restore to <paramref name="snapshot"/> or
-    /// earlier undoes the deletions.
+    /// this to keep these accounts and their storage absent for the next transactions. A restore to
+    /// <paramref name="snapshot"/> or earlier undoes the deletions.
     /// </remarks>
+    /// <exception cref="NotSupportedException">The implementation only validates blocks and does not build them.</exception>
     void RemoveEmptyAccounts(in Snapshot snapshot);
 
     public void AddAccountRead(Address address) { }

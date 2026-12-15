@@ -1367,7 +1367,7 @@ internal class TransactionProcessorEip7702Tests
             .WithGasLimit(21_000)
             .SignedAndResolved(_ethereumEcdsa, sender)
             .TestObject;
-        _transactionProcessor.BuildUp(touchTx, blkCtx, NullTxTracer.Instance);
+        Assert.That(_transactionProcessor.BuildUp(touchTx, blkCtx, NullTxTracer.Instance).TransactionExecuted, Is.True);
         long gasAfterTouch = BuildUpSetCodeAndGetSpentGas(blkCtx, sender, auth, senderNonce: 1);
 
         Assert.That(gasAfterTouch, Is.EqualTo(gasWithAbsentAuthority), "EIP-161 removes the touched empty authority, so it earns no refund");
@@ -1395,7 +1395,7 @@ internal class TransactionProcessorEip7702Tests
             .SignedAndResolved(_ethereumEcdsa, sender)
             .TestObject;
 
-        _transactionProcessor.BuildUp(setCodeTx, blkCtx, NullTxTracer.Instance);
+        Assert.That(_transactionProcessor.BuildUp(setCodeTx, blkCtx, NullTxTracer.Instance).TransactionExecuted, Is.True);
         return (long)setCodeTx.SpentGas;
     }
 
