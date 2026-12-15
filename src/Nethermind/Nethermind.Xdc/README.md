@@ -405,6 +405,24 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
   sync has stored the bodies below the pivot that the first epoch rewards read.
 
+### Snap sync and flat storage
+
+On a fresh database (`xdc-testnet` for Apothem):
+
+```sh
+nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
+```
+
+Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
+covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
+(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
+too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+
+Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+XDC profiles keep it disabled.
+
 ---
 
 ## Execution differences
@@ -445,7 +463,11 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 ### Gas limit and base fee
 
 - [`XdcGasLimitCalculator`](XdcGasLimitCalculator.cs) uses a fixed target (`TargetBlockGasLimit`, default
-  420,000,000) until `DynamicGasLimitBlock`, after which the standard target-adjusted calculator applies.
+  420,000,000) until `DynamicGasLimitBlock`. After genesis, each step towards the target must satisfy the parent gas limit bound.
+  Before the fork, coordinate the same target across producers. A producer that uses a different fixed ceiling
+  can build an invalid successor after the gas limit moves towards another target.
+  From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
+  producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
 - [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
   enabled, mirroring the reference client.
 
@@ -566,7 +588,7 @@ on the block number *and* the consensus round.
 | `BlackListHFNumber` | Blacklist enforcement |
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
-| `DynamicGasLimitBlock` | Target-adjusted gas limit instead of the fixed target |
+| `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
 
 ### `v2Configs` — round-scoped parameters
 

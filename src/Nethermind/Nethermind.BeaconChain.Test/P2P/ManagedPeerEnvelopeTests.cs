@@ -28,7 +28,7 @@ public class ManagedPeerEnvelopeTests
         chain.SetHead(headRoot, AnchorSlot + 8);
 
         (BeaconP2P server, _, _) = CreateNode(chain.Pool, chain.Store);
-        (BeaconP2P client, BeaconChainStatusHolder clientStatus, BeaconChainConfig clientConfig) = CreateNode(new ExecutionPayloadEnvelopePool(), BeaconTestServices.CreateBeaconChainStore());
+        (BeaconP2P client, BeaconChainStatusHolder clientStatus, BeaconChainConfig clientConfig) = CreateNode(BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), BeaconTestServices.CreateBeaconChainStore());
 
         await using PeerHostScope hosts = new(client, server);
         await hosts.StartAsync(token, server, client);
@@ -47,7 +47,7 @@ public class ManagedPeerEnvelopeTests
         }
     }
 
-    private static (BeaconP2P P2P, BeaconChainStatusHolder StatusHolder, BeaconChainConfig Config) CreateNode(ExecutionPayloadEnvelopePool envelopePool, BeaconChainStore store)
+    private static (BeaconP2P P2P, BeaconChainStatusHolder StatusHolder, BeaconChainConfig Config) CreateNode(IExecutionPayloadEnvelopePool envelopePool, BeaconChainStore store)
     {
         BeaconChainConfig config = new() { P2PPort = 0 };
         BeaconChainStatusHolder statusHolder = new(Spec, Timestamper.Default)
@@ -62,7 +62,7 @@ public class ManagedPeerEnvelopeTests
                 EarliestAvailableSlot = AnchorSlot,
             },
         };
-        BeaconP2P p2p = new(config, Spec, store, statusHolder, new LocalMetadataSource(), new DataColumnSidecarPool(), envelopePool, LimboLogs.Instance);
+        BeaconP2P p2p = new(config, Spec, store, statusHolder, new LocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance);
         return (p2p, statusHolder, config);
     }
 }

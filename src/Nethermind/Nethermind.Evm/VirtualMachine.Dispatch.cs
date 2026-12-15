@@ -133,7 +133,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // The fork comes from Spec here and in GetOpcodeTable, so the cache key and the table contents
         // cannot describe different forks.
         IReleaseSpec spec = Spec;
-        _useCallDestinations = spec.IsEip7979Enabled;
+        _useCallDestinations = SpecFlags.Eip7979(spec);
         // Per transaction, not per table build: a cached table would otherwise let a later block
         // outside the compiled fork range run against rules that do not describe it.
         SpecFlags.Validate(spec);
