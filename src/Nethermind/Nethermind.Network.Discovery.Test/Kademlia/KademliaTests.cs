@@ -146,13 +146,8 @@ public class KademliaTests
         pingSource.SetResult(false);
         await nodeRemoved.Task.WaitAsync(token);
 
-        ValueHash256[] afterRemoval = kad.GetAllAtDistance(250);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(afterRemoval, Has.Length.EqualTo(5));
-            Assert.That(afterRemoval, Is.SupersetOf(testHashes[1..5]));
-            Assert.That(afterRemoval.Except(testHashes[1..5]).Single(), Is.AnyOf(testHashes[5..].Cast<object>().ToArray()));
-        }
+        HashSet<ValueHash256> afterCancelled = (testHashes[1..5].Concat([testHashes[9]])).ToHashSet();
+        Assert.That(kad.GetAllAtDistance(250).ToHashSet(), Is.EquivalentTo(afterCancelled));
     }
 
     [Test]

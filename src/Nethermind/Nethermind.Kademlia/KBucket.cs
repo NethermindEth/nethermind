@@ -60,8 +60,7 @@ public class KBucket<TNode, TKadKey>(int k)
     {
         if (!_items.Remove(hash)) return false;
 
-        // Pick at random, not the most recent entry, so the node whose message started the eviction does not choose its successor.
-        if (_replacement.TryPopRandom(out TKadKey replacementHash, out TNode? replacement))
+        if (_replacement.TryPopHead(out TKadKey replacementHash, out TNode? replacement))
         {
             _items.AddOrRefresh(replacementHash, replacement!);
         }
