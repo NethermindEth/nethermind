@@ -52,7 +52,8 @@ public sealed class BeaconHeadersSyncRunner(
                 }
             }
 
-            await WaitForRestart(token);
+            // An unfinished pass was stopped by a restart condition that may have reverted while it drained.
+            if (feed.IsFinished) await WaitForRestart(token);
         }
     }
 
