@@ -161,7 +161,7 @@ public class TxPoolSourceTests
         IComparer<MempoolTransaction> producer = new TransactionComparerProvider(specs, null!).GetDefaultProducerComparer(context);
         IComparer<MempoolTransaction> reference = new CompositeComparer<MempoolTransaction>(
             new GasPriceTxComparerForProducer(context, specs).ForMempool(), BlobTxPriorityComparer.Instance.ForMempool(),
-            CompareTxByTimestamp.Instance.ForMempool(), CompareTxByPoolIndex.Instance, CompareTxByGasLimit.Instance.ForMempool());
+            CompareTxByTimestamp.Instance, CompareTxByPoolIndex.Instance, CompareTxByGasLimit.Instance.ForMempool());
         UInt256[] prices = [1, 2, ulong.MaxValue - 1, ulong.MaxValue, (UInt256)ulong.MaxValue + 1, UInt256.MaxValue];
         Dictionary<AddressAsKey, MempoolTransaction[]> buckets = [];
         for (int i = 0; i < prices.Length * 2; i++)
@@ -173,11 +173,10 @@ public class TxPoolSourceTests
                 Type = (i & 1) == 0 ? TxType.EIP1559 : TxType.Legacy,
                 GasPrice = prices[(i + n) % prices.Length],
                 DecodedMaxFeePerGas = prices[(i * 3 + n) % prices.Length],
-                Timestamp = (UInt256)(i % 3),
                 Nonce = (ulong)n,
                 GasLimit = 21_000
             }, null)
-            { PoolIndex = (ulong)i }).ToArray());
+            { PoolIndex = (ulong)i, Timestamp = (UInt256)(i % 3) }).ToArray());
         }
 
         MempoolTransaction[] actual = [.. TxPoolTxSource.Order(buckets, producer, _ => true, ulong.MaxValue, London.Instance)];

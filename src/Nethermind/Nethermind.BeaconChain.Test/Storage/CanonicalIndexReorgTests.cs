@@ -6,7 +6,6 @@ using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -265,7 +264,7 @@ internal sealed class CanonicalReorgFixture(UnsignedChain chain, FailableCommitC
             new ValidEngine(),
             new BeaconChainConfig(),
             LimboLogs.Instance,
-            new CustodySamplingAvailability(new Engine.TestEngineDriver.FixedCustodySource(null), new DataColumnPoolSource(new DataColumnSidecarPool()), anchor.ClockAtEpoch(0)),
+            new CustodySamplingAvailability(new Engine.TestEngineDriver.FixedCustodySource(null), new DataColumnPoolSource(BeaconTestServices.CreateDataColumnSidecarPool()), anchor.ClockAtEpoch(0)),
             static (_, _) => false,
             new SlotClock(chain.Spec, time),
             // A copy: the importer advances its anchor state in place, and the chain still builds on the original.

@@ -44,7 +44,7 @@ public class RangeSyncFailureReportingTests
             _ => [TestChain.CreateBlock(startSlot, parentRoot: Hash256.Zero), .. chain.Skip(1)],
         });
         RangeSyncTests.StubPeer goodPeer = CreatePeer("good", headSlot: TargetSlot, (startSlot, count) => [.. chain.Where(b => b.Message!.Slot >= startSlot && b.Message.Slot < startSlot + count)]);
-        RangeSync sync = new(new RangeSyncTests.StubPool(badPeer, goodPeer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new RangeSyncTests.StubPool(badPeer, goodPeer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> imported = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => TargetSlot, token));
 
@@ -65,7 +65,7 @@ public class RangeSyncFailureReportingTests
             SignedBeaconBlock[] served = [.. chain.Where(b => b.Message!.Slot >= startSlot && b.Message.Slot < startSlot + count)];
             return requests.Count > 1 ? served : throw new PartialBlocksException(new TimeoutException("request timed out"), [new ForkedSignedBeaconBlock.OfFulu(served[0])]);
         });
-        RangeSync sync = new(new RangeSyncTests.StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new RangeSyncTests.StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> imported = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => TargetSlot, token));
 

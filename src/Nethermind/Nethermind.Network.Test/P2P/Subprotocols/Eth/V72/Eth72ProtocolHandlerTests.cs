@@ -462,7 +462,6 @@ public class Eth72ProtocolHandlerTests
         // The elided network-encoding size is not present in legacy entries.
         MempoolTransaction tx = BuildBlobTransaction(fullProvider: true);
         LightTransaction legacyLightTx = new(
-            timestamp: tx.Timestamp,
             sender: tx.SenderAddress!,
             nonce: (ulong)tx.Nonce,
             hash: tx.Hash!,
