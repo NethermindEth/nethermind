@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -151,14 +150,13 @@ public class BlockBodyDecoderTests
     [Test]
     public void Reads_the_full_gas_budget_of_a_frame_transaction()
     {
-        IReleaseSpec spec = Eip8141Prototype.Instance;
         Transaction frameTx = FrameTxTestFrames.FrameTx(
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 263, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
         Block block = Build.A.Block.WithTransactions(frameTx).TestObject;
-        FrameTxValidation.TryCalculateGasBudget(frameTx, spec, out _, out _, out ulong maxGas);
 
-        Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), spec),
-            Is.EqualTo(new[] { maxGas }));
+        // Intrinsic 12,000 + one frame 475 + frame gas limit 263; the decoded GasLimit is only the 263.
+        Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), Eip8141Prototype.Instance),
+            Is.EqualTo(new[] { 12_738UL }));
     }
 
     [Test]
