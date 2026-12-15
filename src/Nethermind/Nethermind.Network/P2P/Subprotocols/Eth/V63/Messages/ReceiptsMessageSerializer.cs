@@ -96,11 +96,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages
 
         public ReceiptsMessage Deserialize(ReadOnlySpan<byte> data)
         {
-            if (data.IsEmpty)
-            {
-                return new ReceiptsMessage(null);
-            }
-
             RlpReader ctx = new(data);
             if (ctx.TryReadEmptySequence())
             {

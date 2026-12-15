@@ -570,7 +570,7 @@ public class GethStyleTracerTests
     /// Selectors outside native registrations and shipped JavaScript tracers are compiled as JavaScript
     /// expressions. Evaluation and callback validation are deferred until a transaction is traced.
     /// </remarks>
-    [TestCase("flatCallTracer", true)]
+    [TestCase("unregisteredTracerForDeferredEvaluation", true)]
     [TestCase("_bigInteger", true)]
     public async Task Create_options_tracer_defers_valid_javascript_expression_evaluation(string tracer, bool javascript)
     {

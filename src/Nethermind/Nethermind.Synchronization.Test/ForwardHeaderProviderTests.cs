@@ -187,8 +187,11 @@ public partial class ForwardHeaderProviderTests
     [Test]
     public async Task Ancestor_failure_blocks()
     {
-        await using IContainer node = CreateNode(builder =>
-            builder.AddSingleton<IBlockTree>(CachedBlockTreeBuilder.OfLength(2048 + 1)));
+        ISealValidator seals = Substitute.For<ISealValidator>();
+        seals.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
+        await using IContainer node = CreateNode(builder => builder
+            .AddSingleton<ISealValidator>(seals)
+            .AddSingleton<IBlockTree>(CachedBlockTreeBuilder.OfLength(2048 + 1)));
         Context ctx = node.Resolve<Context>();
         IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
 
@@ -198,6 +201,7 @@ public partial class ForwardHeaderProviderTests
         ctx.ConfigureBestPeer(peerInfo);
         Assert.That((await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None)), Is.Null);
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+        seals.DidNotReceive().ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -830,7 +834,7 @@ public partial class ForwardHeaderProviderTests
     }
 
     [Test]
-    public async Task Validate_always_the_last_seal_and_random_seal_in_the_package()
+    public async Task Validates_every_seal_of_a_peer_response()
     {
         ISealValidator sealValidator = Substitute.For<ISealValidator>();
         sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
@@ -838,7 +842,6 @@ public partial class ForwardHeaderProviderTests
         Context ctx = node.Resolve<Context>();
 
         using IOwnedReadOnlyList<BlockHeader>? blockHeaders = await ctx.ResponseBuilder.BuildHeaderResponse(0, 512, Response.AllCorrect);
-        BlockHeader[] blockHeadersCopy = blockHeaders?.ToArray() ?? [];
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
         syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -851,9 +854,31 @@ public partial class ForwardHeaderProviderTests
         IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
         using IOwnedReadOnlyList<BlockHeader?>? _ = await forwardHeader.GetBlockHeaders(0, 128, default);
 
-        sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
-        sealValidator.Received(510).ValidateSeal(Arg.Any<BlockHeader>(), false);
-        sealValidator.Received().ValidateSeal(blockHeadersCopy![^1], true);
+        sealValidator.Received(512).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        sealValidator.DidNotReceive().ValidateSeal(Arg.Any<BlockHeader>(), false);
+    }
+
+    [Test]
+    public async Task Rejects_batch_when_an_earlier_seal_is_invalid()
+    {
+        ISealValidator sealValidator = Substitute.For<ISealValidator>();
+        sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>())
+            .Returns(ci => !ci.ArgAt<bool>(1) || ci.ArgAt<BlockHeader>(0).Number != 1);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<ISealValidator>(sealValidator));
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(2UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
+        Assert.That((await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None)), Is.Null);
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
     }
 
     private class ThrowingPeer(ulong number, UInt256? totalDiff, Hash256? headHash = null) : ISyncPeer

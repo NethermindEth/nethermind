@@ -222,6 +222,23 @@ public class PosForwardHeaderProviderCacheTests
     }
 
     [Test]
+    public async Task Forces_only_the_last_and_a_random_seal_of_headers_from_the_block_tree()
+    {
+        using IOwnedReadOnlyList<BlockHeader?>? fresh = await Get();
+
+        _sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        _sealValidator.Received(CachedBatchSize - 2).ValidateSeal(Arg.Any<BlockHeader>(), false);
+
+        _sealValidator.ClearReceivedCalls();
+        using IOwnedReadOnlyList<BlockHeader?>? cached = await Get();
+
+        AssertChainLevelCalls(1);
+        _sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        _sealValidator.Received(1).ValidateSeal(cached![Requested - 1]!, true);
+        _sealValidator.Received(Requested - 2).ValidateSeal(Arg.Any<BlockHeader>(), false);
+    }
+
+    [Test]
     public Task Second_call_with_same_inputs_is_served_from_cache() =>
         ExpectCalls(expected: 1, between: _ => { });
 

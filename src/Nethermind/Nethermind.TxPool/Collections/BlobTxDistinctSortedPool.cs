@@ -524,7 +524,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                 if (recoveredWrapper is null
                     && !BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(mergedWrapper, out recoveredWrapper))
                 {
-                    return BlobCellMergeResult.InvalidCells;
+                    return BlobCellMergeResult.RecoveryFailed;
                 }
 
                 mergedWrapper = recoveredWrapper;

@@ -44,7 +44,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
     {
         if (tracer != "muxTracer")
             return !GethLikeNativeTracerFactory.IsNativeTracer(tracer)
-                || tracer is NativeCallTracer.CallTracer or NativePrestateTracer.PrestateTracer or Native4ByteTracer.FourByteTracer;
+                || tracer is NativeCallTracer.CallTracer or NativeFlatCallTracer.FlatCallTracer or NativePrestateTracer.PrestateTracer or Native4ByteTracer.FourByteTracer;
 
         // Leave malformed configurations to the mux factory's existing error mapping.
         if (config is not { ValueKind: JsonValueKind.Object } children) return false;

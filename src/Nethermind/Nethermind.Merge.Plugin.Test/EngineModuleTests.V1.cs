@@ -2008,12 +2008,10 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(executionPayload.TryGetTransactions().Data, Is.EqualTo(txsSource).UsingTransactionComparer(
-                nameof(Transaction.SenderAddress),
-                nameof(Transaction.Timestamp)), "the payload that was set");
+                nameof(Transaction.SenderAddress)), "the payload that was set");
             Assert.That(txsReceived, Is.Not.SameAs(txsSource));
             Assert.That(txsReceived, Is.EqualTo(txsSource).UsingTransactionComparer(
-                nameof(Transaction.SenderAddress),
-                nameof(Transaction.Timestamp)));
+                nameof(Transaction.SenderAddress)));
         }
     }
 

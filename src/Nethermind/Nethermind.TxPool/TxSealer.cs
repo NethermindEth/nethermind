@@ -7,10 +7,9 @@ using Nethermind.Crypto;
 
 namespace Nethermind.TxPool
 {
-    public class TxSealer(ITxSigner txSigner, ITimestamper timestamper) : ITxSealer
+    public class TxSealer(ITxSigner txSigner) : ITxSealer
     {
         private readonly ITxSigner _txSigner = txSigner ?? throw new ArgumentNullException(nameof(txSigner));
-        private readonly ITimestamper _timestamper = timestamper ?? throw new ArgumentNullException(nameof(timestamper));
 
         public virtual bool TrySeal(Transaction tx, TxHandlingOptions txHandlingOptions)
         {
@@ -23,7 +22,6 @@ namespace Nethermind.TxPool
             }
 
             tx.Hash = tx.CalculateHash();
-            tx.Timestamp = _timestamper.UnixTime.Seconds;
             return true;
         }
     }

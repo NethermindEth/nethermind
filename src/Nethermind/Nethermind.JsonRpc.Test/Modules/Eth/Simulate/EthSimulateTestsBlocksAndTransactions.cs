@@ -582,6 +582,42 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [Test]
+    public async Task Simulate_uses_the_default_zero_address_for_an_omitted_withdrawal_address()
+    {
+        const string PayloadJson = """{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{"index":"0x0","validatorIndex":"0x0","amount":"0x1"}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(PayloadJson)
+            ?? throw new AssertionException("Expected a simulate payload.");
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
+        Withdrawal withdrawal = result.Data.Single().Withdrawals?.Single() ?? throw new AssertionException("Expected a withdrawal.");
+        Assert.That(withdrawal.Address, Is.EqualTo(Address.Zero));
+    }
+
+    [Test]
+    public async Task Simulate_rejects_null_withdrawals(
+        [Values("null", """{"index":"0x0","validatorIndex":"0x0","address":null,"amount":"0x1"}""",
+            """{"index":"0x0","validatorIndex":"0x0","address":"0x00000000000000000000000000000000000000aa","amount":"0x1"},null""")] string withdrawal,
+        [Values] bool cancun)
+    {
+        string payloadJson = $$"""{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{{withdrawal}}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(payloadJson)!;
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(cancun ? Cancun.Instance : London.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.NullWithdrawal));
+        }
+    }
+
     [TestCase(3, 2, "too many calls: 4 > 3", TestName = "Test_eth_simulateV1_total_calls_above_cap_returns_error")]
     [TestCase(4, 1, "too many calls in block: 2 > 1", TestName = "Test_eth_simulateV1_block_calls_above_cap_returns_error")]
     [TestCase(4, 2, null, TestName = "Test_eth_simulateV1_calls_at_caps_are_accepted")]
@@ -3842,6 +3878,7 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task eth_simulateV1_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
     {
         Address precompile = new(BalPrecompileOverrideCases.Origin);

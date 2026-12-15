@@ -10,10 +10,16 @@ namespace Nethermind.Merge.Plugin;
 public class MergeSealValidator(
     IPoSSwitcher poSSwitcher,
     ISealValidator preMergeSealValidator)
-    : ISealValidator
+    : ITimeDependentSealValidator
 {
     public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle) =>
-        poSSwitcher.IsPostMerge(header) || preMergeSealValidator.ValidateParams(parent, header, isUncle);
+        ValidateParams(parent, header, isUncle, out _);
+
+    public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
+    {
+        retryable = false;
+        return poSSwitcher.IsPostMerge(header) || preMergeSealValidator.ValidateParams(parent, header, isUncle, out retryable);
+    }
 
     public bool ValidateSeal(BlockHeader header, bool force)
     {
