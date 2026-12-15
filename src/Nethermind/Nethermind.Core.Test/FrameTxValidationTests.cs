@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Int256;
 using NSubstitute;
 using NUnit.Framework;
@@ -642,9 +643,14 @@ public class FrameTxValidationTests
     {
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
         spec.IsEip8250Enabled.Returns(true);
-        Transaction absent = CreateValidFrameTx(static t => t.FrameCalldataStats = (ZeroBytes: 0, NonZeroBytes: 2));
+        Transaction absent = FrameTxDecoderTests.EncodeDecode(CreateValidFrameTx(static _ => { }));
         Transaction empty = CreateValidFrameTx(static t => { t.NonceKeys = []; t.FrameCalldataStats = (ZeroBytes: 0, NonZeroBytes: 2); });
         Transaction unmeasured = CreateValidFrameTx(static _ => { });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(absent.NonceKeys, Is.Null);
+            Assert.That(absent.FrameCalldataStats, Is.EqualTo(empty.FrameCalldataStats), "the decoder must measure an absent key set");
+        }
 
 #pragma warning disable NUnit2045 // Later checks require these output variables in the enclosing scope.
         Assert.That(FrameTxValidation.TryCalculateGasBudget(absent, spec, out ulong absentIntrinsic, out _, out _), Is.True);

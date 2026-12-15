@@ -419,9 +419,11 @@ public class BlockDecoderTests
     public void Frame_transaction_hash_is_the_identifying_hash_on_every_encoded_block_path()
     {
         // The "mixed" vector of the EIP's test cases.
-        Transaction frameTx = TxDecoder.Instance.Decode(Bytes.FromHexString(
-            "0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014"),
-            RlpBehaviors.SkipTypedWrapping)!;
+        byte[] frameTxEncoding = Bytes.FromHexString(
+            "0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014");
+        Transaction frameTx = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping)!;
+        // Without a hash, so receipt recovery from a block in memory has to compute it.
+        Transaction unhashed = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
         Hash256 expected = new("0x917901eaab808f576364c038681fc7b3ce5e222611c6e93ba8156b2dafb89095");
         Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
@@ -442,6 +444,8 @@ public class BlockDecoderTests
                 Assert.That(batch[1], Is.EqualTo(expected.ValueHash256));
                 Assert.That(lazy[1].Hash, Is.EqualTo(expected));
                 Assert.That(recovery.GetNextTransactionValueHash(), Is.EqualTo(expected.ValueHash256));
+                Assert.That(unhashed.Hash, Is.Null);
+                Assert.That(new ReceiptRecoveryBlock(Build.A.Block.WithTransactions(unhashed).TestObject).GetNextTransactionHash(), Is.EqualTo(expected));
             }
         }
         finally

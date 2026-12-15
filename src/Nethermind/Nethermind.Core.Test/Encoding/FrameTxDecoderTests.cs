@@ -150,6 +150,16 @@ public class FrameTxDecoderTests
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
+    /// <summary>The sig hash elides every proof frame, so the transaction hash must cover one that is not leading.</summary>
+    [Test]
+    public void CalculateHash_NonLeadingProofBytesChange_HashChanges()
+    {
+        Transaction first = CreateFrameTx(frames: [Frame(), ProofFrame(0xab, FilledBytes(65, 0x11))]);
+        Transaction second = CreateFrameTx(frames: [Frame(), ProofFrame(0xab, FilledBytes(65, 0x22))]);
+
+        Assert.That(second.CalculateHash(), Is.Not.EqualTo(first.CalculateHash()));
+    }
+
     /// <summary>The hash is also computed before validation, so it must not throw past <c>MAX_FRAMES</c> proof frames.</summary>
     [Test]
     public void CalculateHash_MoreProofFramesThanMaxFrames_DoesNotThrow([Values(Eip8141Constants.MaxFrames, Eip8141Constants.MaxFrames + 1)] int proofCount)
@@ -661,7 +671,7 @@ public class FrameTxDecoderTests
         return _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping | rlpBehaviors);
     }
 
-    private static Transaction EncodeDecode(Transaction tx)
+    internal static Transaction EncodeDecode(Transaction tx)
     {
         byte[] bytes = new byte[_txDecoder.GetLength(tx, RlpBehaviors.None)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);

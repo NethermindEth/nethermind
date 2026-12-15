@@ -37,18 +37,24 @@ public static class FrameTxHash
     private static ValueHash256 ComputeValue(Transaction transaction, bool memoizeDigests)
     {
         TxFrame[] frames = transaction.Frames ?? [];
+        // Every proof frame, not only the leading ones: the sig hash elides them all, so a misplaced proof must still be hashed.
         int proofCount = 0;
-        while (proofCount < frames.Length && frames[proofCount].IsProof) proofCount++;
+        foreach (TxFrame frame in frames)
+        {
+            if (frame.IsProof) proofCount++;
+        }
 
         // Also reached before validation (eth_sendTransaction, eth_simulateV1), so proofCount may exceed MAX_FRAMES.
         Span<byte> digests = proofCount <= Eip8141Constants.MaxFrames
             ? stackalloc byte[Eip8141Constants.MaxFrames * Hash256.Size]
             : new byte[proofCount * Hash256.Size];
-        for (int i = 0; i < proofCount; i++)
+        int proofIndex = 0;
+        foreach (TxFrame frame in frames)
         {
-            Span<byte> digest = digests.Slice(i * Hash256.Size, Hash256.Size);
-            if (memoizeDigests) frames[i].ProofDigest.Bytes.CopyTo(digest);
-            else ValueKeccak.Compute(frames[i].Proof.Span).Bytes.CopyTo(digest);
+            if (!frame.IsProof) continue;
+            Span<byte> digest = digests.Slice(proofIndex++ * Hash256.Size, Hash256.Size);
+            if (memoizeDigests) frame.ProofDigest.Bytes.CopyTo(digest);
+            else ValueKeccak.Compute(frame.Proof.Span).Bytes.CopyTo(digest);
         }
 
         Span<byte> preimage = stackalloc byte[PreimageLength];
