@@ -32,13 +32,13 @@ internal sealed class GethLikeBlockDeadlineTracer(
     public bool IsTracingRewards => inner.IsTracingRewards;
 
     internal static IBlockTracer<GethLikeTxTrace> Wrap(
-        Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createTracer, GethTraceOptions options, CancellationToken external, int? transactionIndex = null, bool streaming = false)
+        Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createTracer, GethTraceOptions options, CancellationToken external, int? transactionIndex = null, bool enforceNativeExecutionDeadline = false, bool completeBeforeEmission = false)
     {
         if (!options.EnforceExecutionDeadline || options.ParsedTimeout.Error is not null
-            || !streaming && !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
+            || !enforceNativeExecutionDeadline && !SupportsExecutionDeadline(options.Tracer, options.TracerConfig)) return createTracer(options);
         GethTraceDeadlineScope scope = new();
         GethLikeBlockDeadlineTracer tracer = new(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
-        if (streaming) scope.BeforeEmission = tracer.CompleteExecution;
+        if (completeBeforeEmission) scope.BeforeEmission = tracer.CompleteExecution;
         return tracer;
     }
 

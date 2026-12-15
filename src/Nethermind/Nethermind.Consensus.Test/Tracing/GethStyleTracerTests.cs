@@ -566,7 +566,7 @@ public class GethStyleTracerTests
         {
             scope = effective.DeadlineScope;
             return inner;
-        }, options, external.Token, streaming: beforeEmission))
+        }, options, external.Token, completeBeforeEmission: beforeEmission))
         {
             using ITxTracer transaction = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
             Assert.That(scope, Is.Not.Null);
