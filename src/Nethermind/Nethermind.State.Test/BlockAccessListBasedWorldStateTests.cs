@@ -319,6 +319,27 @@ public class BlockAccessListBasedWorldStateTests
     }
 
     [Test]
+    public void Reading_an_empty_parent_account_with_storage_asks_for_sequential_execution(
+        [Values] bool decoratedParent, [Values(0ul, 1ul)] ulong nonce)
+    {
+        StorageCell cell = new(TestItem.AddressA, 1);
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
+            Build.An.AccountChanges.WithAddress(cell.Address).WithStorageReads(cell.Index).TestObject).TestObject;
+        (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(1, bal, ws =>
+        {
+            ws.CreateAccount(cell.Address, 0, nonce);
+            ws.Set(in cell, new UInt256(7));
+        }, decorateParent: decoratedParent ? static ws => new ParentDecorator(ws) : null);
+        using (scope)
+        {
+            if (nonce == 0)
+                Assert.Throws<BlockAccessListBasedWorldState.StorageOnlyAccountException>(() => bws.GetNonce(cell.Address));
+            else
+                Assert.That(bws.GetNonce(cell.Address), Is.EqualTo(nonce));
+        }
+    }
+
+    [Test]
     public void Transient_writes_use_worker_journal()
     {
         IWorldState parent = null!;
