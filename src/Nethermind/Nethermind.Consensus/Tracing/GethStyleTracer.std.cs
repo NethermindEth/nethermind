@@ -325,7 +325,7 @@ public partial class GethStyleTracer(
     public IReadOnlyCollection<GethLikeTxTrace> TraceBlock(BlockParameter blockParameter, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null)
     {
         Block? block = FindBlockForTrace(blockParameter);
-        return TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, includeErrorResult: options.Tracer is { Length: > 0 });
+        return TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, includeErrorResult: options.Tracer is { Length: > 0 }, enforceNativeExecutionDeadline: true);
     }
 
     private Block? FindBlockForTrace(BlockParameter selector)
@@ -343,7 +343,8 @@ public partial class GethStyleTracer(
         TraceBlockImpl(GetBlockToTrace(blockRlp), options, cancellationToken, writer, pipeWriter, allowIndexed: false, processingOptions: TraceProcessingOptions.ReadOnlySigned);
 
     public IReadOnlyCollection<GethLikeTxTrace> TraceBlock(Block block, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null) =>
-        TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, allowIndexed: false, processingOptions: TraceProcessingOptions.ReadOnlySigned);
+        TraceBlockImpl(block, options, cancellationToken, writer, pipeWriter, allowIndexed: false,
+            processingOptions: TraceProcessingOptions.ReadOnlySigned, enforceNativeExecutionDeadline: false);
 
     public IReadOnlyCollection<Hash256> TraceBlockIntermediateRoots(Hash256 blockHash, GethTraceOptions options, CancellationToken cancellationToken)
     {
@@ -472,7 +473,7 @@ public partial class GethStyleTracer(
     private GethLikeTxTrace? TraceImpl(Block block, Hash256? txHash, CancellationToken cancellationToken, GethTraceOptions options,
         bool useBlockAsBase = false, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null, bool allowIndexed = true,
         ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, int txIndex = -1, CallBatch? batch = null,
-        Action<Block>? prepareCall = null)
+        Action<Block>? prepareCall = null, bool enforceNativeExecutionDeadline = false)
     {
         ArgumentNullException.ThrowIfNull(txHash);
 
@@ -521,7 +522,7 @@ public partial class GethStyleTracer(
         IBlockTracer<GethLikeTxTrace> tracer = writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
                 effective => CreateOptionsTracer(block.Header, filtered with { DeadlineScope = effective.DeadlineScope }, components.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex),
-                options with { TxHash = txHash }, cancellationToken)
+                options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline)
             : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, destroyRefund);
 
         try
@@ -586,7 +587,7 @@ public partial class GethStyleTracer(
             logIndex is null ? options : options with { LogIndex = logIndex(b, tx) }, b, tx, worldState, specProvider.GetSpec(b.Header));
 
     private IReadOnlyCollection<GethLikeTxTrace> TraceBlockImpl(Block? block, GethTraceOptions options, CancellationToken cancellationToken, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null, bool allowIndexed = true,
-        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, bool includeErrorResult = false)
+        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, bool includeErrorResult = false, bool enforceNativeExecutionDeadline = false)
     {
         ArgumentNullException.ThrowIfNull(block);
 
@@ -602,7 +603,8 @@ public partial class GethStyleTracer(
         // replay. The block-level options the sequential path ignores stay with it.
         if (writer is null && options.TxHash is { } target && options.BlockOverrides is null && !options.NoBaseFee)
         {
-            GethLikeTxTrace? single = TraceImpl(block, target, cancellationToken, options, allowIndexed: allowIndexed, processingOptions: processingOptions);
+            GethLikeTxTrace? single = TraceImpl(block, target, cancellationToken, options, allowIndexed: allowIndexed,
+                processingOptions: processingOptions, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline);
             IReadOnlyCollection<GethLikeTxTrace> filtered = single is null ? [] : [single];
             return new GethLikeTxTraceCollection(filtered);
         }
@@ -615,7 +617,7 @@ public partial class GethStyleTracer(
             Func<IWorldState, Hash256, IBlockTracer<GethLikeTxTrace>> forTransaction =
                 (state, txHash) => GethLikeBlockDeadlineTracer.Wrap(
                     effective => CreateOptionsTracer(block.Header, effective, state, specProvider, parallelLogIndex),
-                    options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: streamsNative);
+                    options with { TxHash = txHash }, cancellationToken, enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null);
             if (writer is null)
             {
                 if (parallelTracer.TryTrace(block, FindParent(block), forTransaction, afterTransactions: null, cancellationToken, out IReadOnlyList<GethLikeTxTrace>? parallel))
@@ -659,7 +661,7 @@ public partial class GethStyleTracer(
                     ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(effective, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult, effective.DeadlineScope)
                     : new GethLikeBlockEnvelopeStreamingTracer(options with { DeadlineScope = effective.DeadlineScope }, writer, pipeWriter, cancellationToken, destroyRefund),
             options with { TxHash = keptTxHash ?? options.TxHash }, cancellationToken,
-            enforceNativeExecutionDeadline: writer is not null, completeBeforeEmission: streamsNative);
+            enforceNativeExecutionDeadline: enforceNativeExecutionDeadline || writer is not null, completeBeforeEmission: streamsNative);
 
         try
         {
