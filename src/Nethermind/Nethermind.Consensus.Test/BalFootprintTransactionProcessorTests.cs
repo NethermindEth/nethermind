@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
+using System.Threading;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -10,6 +14,7 @@ using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -48,6 +53,8 @@ public class BalFootprintTransactionProcessorTests
         ExtraChangeInList,
         UndeclaredSlotRead,
         UndeclaredAccountRead,
+        // Two writes of one slot are one change, so they do not make up for a change only the list holds.
+        SlotWrittenTwiceWithExtraChangeInList,
     }
 
     [Test]
@@ -74,7 +81,7 @@ public class BalFootprintTransactionProcessorTests
 
         ReadOnlyAccountChanges contract = new(Contract,
             [new ReadOnlySlotChanges(Slot.Index, [new StorageChange(1, slotInList)])], [],
-            scenario == Case.ExtraChangeInList ? [new BalanceChange(1, 2)] : [], [], []);
+            scenario is Case.ExtraChangeInList or Case.SlotWrittenTwiceWithExtraChangeInList ? [new BalanceChange(1, 2)] : [], [], []);
         ReadOnlyAccountChanges sender = new(Sender, [], [], [new BalanceChange(1, 900)], [new NonceChange(1, 1)], []);
         ReadOnlyAccountChanges coinbase = new(Coinbase, [], [], [new BalanceChange(1, 30)], [], []);
         ReadOnlyAccountChanges[] accounts = [sender, contract, coinbase];
@@ -150,11 +157,14 @@ public class BalFootprintTransactionProcessorTests
             : [new SlotPrecondition { Cell = Slot, Value = 5, Read = true }];
         StateEffect[] effects =
         [
-            AccountEffect(EffectKind.IncrementNonce, Sender, nonce: 1),
+            // As the processor records it: the nonce is set, with the deferred gas debit.
+            AccountEffect(EffectKind.SetNonce, Sender, nonce: 1),
             AccountEffect(EffectKind.SubtractFromBalance, Sender, value: 100),
             AccountEffect(EffectKind.AddToBalanceAndCreateIfNotExists, Coinbase, value: 30),
             new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 },
         ];
+        if (scenario == Case.SlotWrittenTwiceWithExtraChangeInList)
+            effects = [.. effects, new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 }];
 
         FootprintReceipt receipt = new(true, Contract, in Gas, [], null);
         TransactionResult result = TransactionResult.Ok;
@@ -166,5 +176,43 @@ public class BalFootprintTransactionProcessorTests
         StateEffect effect = new() { Kind = kind, Cell = new StorageCell(address, default), Value = value };
         if (nonce != 0) effect.Nonce = nonce;
         return effect;
+    }
+}
+
+/// <summary>Runs recorded the way the mempool pass records them, under a spec with block access lists.</summary>
+public class BalFootprintRecordingTests() : PrewarmerHandoffTestBase(Amsterdam.Instance)
+{
+    /// <summary>
+    /// The processor sets the sender's nonce, together with the deferred gas debit, rather than incrementing it, so every
+    /// run carries a nonce set.
+    /// </summary>
+    [Test]
+    public void A_recorded_run_has_only_effects_the_check_takes([Values] bool call)
+    {
+        Transaction tx = call
+            ? Call(TestItem.PrivateKeyA, 0, Counter)
+            : Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressB, 1.Wei);
+        using IPrewarmerEnv env = ProcessingScope.Resolve<PrewarmerEnvFactory>().Create(ProcessingScope.Resolve<PreBlockCaches>());
+        Assert.That(env.TryBuild(Parent, out IReadOnlyTxProcessingScope? built), Is.True, "the env opens the parent's state");
+        using IReadOnlyTxProcessingScope scope = built!;
+        FootprintRecorder recorder = env.Recorder!;
+        recorder.Start(new Progress(), txIndex: 0, CancellationToken.None);
+        scope.TransactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(BuildBlock(tx).Header, Spec));
+        TransactionResult result = scope.TransactionProcessor.Process(tx, recorder.Outcome,
+            ExecutionOptions.Warmup | ExecutionOptions.SkipValidation | ExecutionOptions.StrictWarmup);
+        TransactionFootprint? footprint = recorder.Finish(tx, in result);
+        recorder.Stop();
+
+        Assert.That(footprint, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprint!.Effects.ToArray(), Has.Some.Matches<StateEffect>(effect => effect.Kind == EffectKind.SetNonce && effect.Address == TestItem.AddressA));
+            Assert.That(BalFootprints.NonReplayableEffect(footprint), Is.Null);
+        }
+    }
+
+    private sealed class Progress : IBlockProcessingProgress
+    {
+        public int MainThreadTxIndex { get; set; } = -1;
     }
 }

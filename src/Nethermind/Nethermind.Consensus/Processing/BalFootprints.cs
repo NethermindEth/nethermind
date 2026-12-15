@@ -50,35 +50,57 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     }
 
     /// <summary>
-    /// Whether <paramref name="footprint"/> is the execution of the transaction at <paramref name="balIndex"/>: it read
-    /// the values <paramref name="preState"/> holds and makes exactly the changes the block access list records there.
+    /// Why <paramref name="footprint"/> is not the execution of the transaction at <paramref name="balIndex"/>; null when it
+    /// is: it read the values <paramref name="preState"/> holds and makes exactly the changes the block access list records
+    /// there.
     /// </summary>
     /// <param name="preState">The state before the transaction, below any recording of accesses.</param>
+    /// <param name="detail">What did not hold, for a log line; null when the run holds.</param>
+    /// <returns>A reason from a closed set, fit for a metric label.</returns>
     /// <remarks>
-    /// Only runs that change balances, nonces by increments, and storage slots are taken: their changes follow from the
-    /// starting values alone. Storage is read without marking a declared read as covered: coverage is block-wide, and a
-    /// run that does not hold may have read slots execution does not. A value or slot the list does not declare throws,
-    /// as execution would; the caller treats any throw as the run not holding.
+    /// Only runs that change balances, nonces and storage slots are taken: their changes follow from the starting values
+    /// alone. Storage is read without marking a declared read as covered: coverage is block-wide, and a run that does not
+    /// hold may have read slots execution does not. A value or slot the list does not declare throws, as execution would;
+    /// the caller treats any throw as the run not holding.
     /// </remarks>
-    public bool Holds(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex)
+    public string? Reject(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, out string? detail)
     {
-        if (balIndex == 0 || balIndex >= _indices || !HasReplayableEffects(footprint)) return false;
+        detail = null;
+        if (balIndex == 0 || balIndex >= _indices) return "index";
+        if (NonReplayableEffect(footprint) is { } kind)
+        {
+            detail = $"effect {kind}";
+            return "effect";
+        }
 
         foreach (ref readonly AccountPrecondition account in footprint.Accounts)
         {
-            if (!account.IsMet(preState)) return false;
+            if (!account.IsMet(preState))
+            {
+                detail = DescribeAccountMismatch(in account, preState);
+                return "account";
+            }
         }
 
         foreach (ref readonly SlotPrecondition slot in footprint.Slots)
         {
             preState.GetUncovered(in slot.Cell, out UInt256 value);
-            if (value != slot.Value) return false;
+            if (value != slot.Value)
+            {
+                detail = $"slot {slot.Cell}: read {slot.Value}, state {value}";
+                return "slot";
+            }
         }
 
-        return ChangesMatch(footprint, preState, balIndex);
+        return ChangesMismatch(footprint, preState, balIndex, out detail);
     }
 
-    private static bool HasReplayableEffects(TransactionFootprint footprint)
+    /// <summary>Whether <paramref name="footprint"/> is the execution of the transaction at <paramref name="balIndex"/>.</summary>
+    public bool Holds(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex) =>
+        Reject(footprint, preState, balIndex, out _) is null;
+
+    // The sender's nonce is set, not incremented: the processor writes it together with the deferred gas debit.
+    internal static EffectKind? NonReplayableEffect(TransactionFootprint footprint)
     {
         foreach (ref readonly StateEffect effect in footprint.Effects)
         {
@@ -86,22 +108,44 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             {
                 case EffectKind.SetStorage or EffectKind.AddToBalance or EffectKind.AddToBalanceAndCreateIfNotExists or EffectKind.SubtractFromBalance:
                     break;
-                case EffectKind.IncrementNonce when effect.Nonce != 0:
+                // A nonce set to zero records no change, which a change counted here would miss.
+                case EffectKind.IncrementNonce or EffectKind.SetNonce when effect.Nonce != 0:
                     break;
                 default:
-                    return false;
+                    return effect.Kind;
             }
         }
 
-        return true;
+        return null;
+    }
+
+    private static string DescribeAccountMismatch(in AccountPrecondition account, BlockAccessListBasedWorldState preState)
+    {
+        Address address = account.Address;
+        AccountFields fields = account.Fields;
+        if ((fields & AccountFields.Existence) != 0 && preState.AccountExists(address) != account.Exists)
+            return $"account {address} existence: read {account.Exists}, state {!account.Exists}";
+        if ((fields & AccountFields.Liveness) != 0 && preState.IsDeadAccount(address) != account.IsDead)
+            return $"account {address} liveness: read dead={account.IsDead}, state dead={!account.IsDead}";
+        if ((fields & AccountFields.Nonce) != 0 && preState.GetNonce(address) is var nonce && nonce != account.Nonce)
+            return $"account {address} nonce: read {account.Nonce}, state {nonce}";
+        UInt256 balance = preState.GetBalance(address);
+        if ((fields & AccountFields.Balance) != 0 && balance != account.Balance)
+            return $"account {address} balance: read {account.Balance}, state {balance}";
+        if (balance < account.MinimumBalance)
+            return $"account {address} minimum balance: needs {account.MinimumBalance}, state {balance}";
+        return $"account {address} code: read {account.CodeHash}, state {preState.GetCodeHash(address)}";
     }
 
     // The changes the run makes, as the generated access list would hold them: a balance, nonce or slot ends at a value
     // other than the one it started at. Each is compared with the suggested list at the index, and their number with the
     // changes the list records there, so a change only the list records is caught too.
-    private bool ChangesMatch(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex)
+    private string? ChangesMismatch(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, out string? detail)
     {
+        detail = null;
         Dictionary<AddressAsKey, AccountChange> accounts = [];
+        // A run records each write, so a slot written twice is one change.
+        HashSet<StorageCell>? changedSlots = null;
         int changes = 0;
         foreach (ref readonly StateEffect effect in footprint.Effects)
         {
@@ -109,8 +153,13 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             {
                 preState.GetUncovered(in effect.Cell, out UInt256 before);
                 if (effect.Value == before) continue;
-                if (!StorageChangedTo(effect.Address, in effect.Cell.Index, balIndex, in effect.Value)) return false;
-                changes++;
+                if (!StorageChangedTo(effect.Address, in effect.Cell.Index, balIndex, in effect.Value))
+                {
+                    detail = $"storage {effect.Cell}: run {before} -> {effect.Value}, not in the list at {balIndex}";
+                    return "change";
+                }
+
+                if ((changedSlots ??= []).Add(effect.Cell)) changes++;
                 continue;
             }
 
@@ -124,11 +173,14 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             switch (effect.Kind)
             {
                 case EffectKind.AddToBalance or EffectKind.AddToBalanceAndCreateIfNotExists:
-                    if (UInt256.AddOverflow(account.Balance, effect.Value, out account.Balance)) return false;
+                    if (UInt256.AddOverflow(account.Balance, effect.Value, out account.Balance)) return Overflow(effect, out detail);
                     break;
                 case EffectKind.SubtractFromBalance:
-                    if (account.Balance < effect.Value) return false;
+                    if (account.Balance < effect.Value) return Overflow(effect, out detail);
                     account.Balance -= effect.Value;
+                    break;
+                case EffectKind.SetNonce:
+                    account.Nonce = effect.Nonce;
                     break;
                 default:
                     account.Nonce += effect.Nonce;
@@ -138,21 +190,45 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
 
         foreach ((AddressAsKey address, AccountChange account) in accounts)
         {
-            if (_blockAccessList.GetAccountChanges(address) is not { } declared) return false;
+            if (_blockAccessList.GetAccountChanges(address) is not { } declared)
+            {
+                detail = $"account {address.Value} not in the list";
+                return "change";
+            }
+
             if (account.Balance != account.BalanceBefore)
             {
-                if (declared.BalanceChangeAtIndex(balIndex) is not { } balance || balance.Value != account.Balance) return false;
+                if (declared.BalanceChangeAtIndex(balIndex) is not { } balance || balance.Value != account.Balance)
+                {
+                    detail = $"balance {address.Value}: run {account.BalanceBefore} -> {account.Balance}, list {declared.BalanceChangeAtIndex(balIndex)?.Value.ToString() ?? "none"}";
+                    return "change";
+                }
+
                 changes++;
             }
 
             if (account.Nonce != account.NonceBefore)
             {
-                if (declared.NonceChangeAtIndex(balIndex) is not { } nonce || nonce.Value != account.Nonce) return false;
+                if (declared.NonceChangeAtIndex(balIndex) is not { } nonce || nonce.Value != account.Nonce)
+                {
+                    detail = $"nonce {address.Value}: run {account.NonceBefore} -> {account.Nonce}, list {declared.NonceChangeAtIndex(balIndex)?.Value.ToString() ?? "none"}";
+                    return "change";
+                }
+
                 changes++;
             }
         }
 
-        return changes == ChangesAt(balIndex);
+        int listed = ChangesAt(balIndex);
+        if (changes == listed) return null;
+        detail = $"changes: run {changes}, list {listed}";
+        return "count";
+
+        static string Overflow(in StateEffect effect, out string? detail)
+        {
+            detail = $"balance {effect.Address}: {effect.Kind} {effect.Value} over- or underflows";
+            return "change";
+        }
     }
 
     private bool StorageChangedTo(Address address, in UInt256 slot, uint balIndex, in UInt256 value)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.Serialization;
 using System.Threading;
@@ -88,6 +89,10 @@ public static class Metrics
     [CounterMetric]
     [Description("Transactions of blocks with a block access list executed because their mempool pre-warm run did not hold")]
     public static long BalFootprintRejections { get => Volatile.Read(ref BalFootprintRejectionsCount); set => Volatile.Write(ref BalFootprintRejectionsCount, value); }
+
+    [KeyIsLabel("reason")]
+    [Description("Transactions of blocks with a block access list executed because their mempool pre-warm run did not hold, by reason")]
+    public static ConcurrentDictionary<StringLabel, long> BalFootprintRejectionsByReason { get; } = new();
 
     [CounterMetric]
     [Description("Mempool pre-warm runs adapted to blocks with a block access list")]
