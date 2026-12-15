@@ -155,19 +155,17 @@ public partial class GasEstimator
         public bool TryPartitionRooms([NotNullWhen(false)] out string? error)
         {
             error = CannotEstimateGasExceeded;
-            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out _, out ulong totalGas, estimateSignatureBytes: true)) return false;
+            if (!TryPrice(out ulong totalGas, out ulong explicitExecution, out ulong reservedExecution, out ulong reservedState)) return false;
             if (totalGas > _gasCap)
             {
                 error = $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
                 return false;
             }
             if (_maxFeeAt is not null) _searchTip = TipBoughtAt(totalGas);
-            if (!TryReserveBlockRooms(out _, out ulong reservedState)) return false;
+            if (!FitsBlockRooms(reservedExecution, reservedState)) return false;
             ulong fixedGas = FixedGas();
 
             ulong fillBudget = _gasCap - fixedGas;
-            ulong explicitExecution = intrinsicGas;
-            foreach (TxFrame frame in _frames) explicitExecution = explicitExecution.SaturatingAdd(frame.ExecutionGasLimit);
             _executionRoom = _executionCap - explicitExecution;
             _stateRoom = _stateCap - reservedState;
             _executionPool = _executionCount == 0 ? 0 : Math.Min(_executionRoom, fillBudget);
@@ -261,8 +259,8 @@ public partial class GasEstimator
         }
 
         public bool FitsRooms() =>
-            TryReserveBlockRooms(out _, out _)
-            && FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas, estimateSignatureBytes: true)
+            TryPrice(out ulong totalGas, out _, out ulong reservedExecution, out ulong reservedState)
+            && FitsBlockRooms(reservedExecution, reservedState)
             && totalGas <= _gasCap;
 
         /// <summary>Runs the filled transaction at its real fees, which decides the outcome.</summary>
@@ -364,9 +362,24 @@ public partial class GasEstimator
                 : execution ? reservation.Execution : reservation.State;
         }
 
-        private bool TryReserveBlockRooms(out ulong execution, out ulong state) =>
-            FrameTxValidation.TryCalculateBlockGasReservations(_tx, _spec, out execution, out state, estimateSignatureBytes: true)
-            && execution <= _executionCap && state <= _stateCap;
+        /// <summary>Prices the transaction once, taking its block gas reservations from that pricing.</summary>
+        /// <param name="explicitExecution">The intrinsic gas plus the frames' execution limits, saturating.</param>
+        private readonly bool TryPrice(out ulong totalGas, out ulong explicitExecution, out ulong reservedExecution, out ulong reservedState)
+        {
+            explicitExecution = reservedExecution = reservedState = 0;
+            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out ulong floorGas, out totalGas, estimateSignatureBytes: true))
+                return false;
+            explicitExecution = intrinsicGas;
+            foreach (TxFrame frame in _frames)
+            {
+                explicitExecution = explicitExecution.SaturatingAdd(frame.ExecutionGasLimit);
+                reservedState += frame.StateGasLimit;
+            }
+            reservedExecution = Math.Max(explicitExecution, floorGas);
+            return true;
+        }
+
+        private readonly bool FitsBlockRooms(ulong execution, ulong state) => execution <= _executionCap && state <= _stateCap;
 
         private ulong FixedGas()
         {
