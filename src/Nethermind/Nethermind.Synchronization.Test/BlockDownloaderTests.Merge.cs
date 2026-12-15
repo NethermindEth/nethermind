@@ -721,11 +721,8 @@ public partial class BlockDownloaderTests
     public async Task Records_block_whose_committed_body_does_not_decode(byte[] encodedTx, byte[] extraItems, bool tracked)
     {
         byte[] leaf = encodedTx[0] >= Rlp.EmptyListByte ? encodedTx : encodedTx[1..];
-        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
-        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
-        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader invalidChild) =
-            CreateMergeDownloaderWithChild(blockValidator, TxTrie.CalculateRoot([leaf]));
+            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([leaf]));
         await using IContainer container = node;
 
         BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
@@ -751,11 +748,8 @@ public partial class BlockDownloaderTests
         byte[] withdrawal = [0xd8, 0x80, 0x80, 0x94, .. new byte[Address.Size], 0x80];
         byte[] withdrawals = [(byte)(Rlp.EmptyListByte + 1 + withdrawal.Length), (byte)(Rlp.EmptyByteArrayByte + withdrawal.Length), .. withdrawal];
         byte[] content = [0xca, .. tx, Rlp.EmptyListByte, .. withdrawals];
-        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
-        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
-        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader child) =
-            CreateMergeDownloaderWithChild(blockValidator, TxTrie.CalculateRoot([tx]), TxTrie.CalculateRoot([withdrawal]));
+            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([tx]), TxTrie.CalculateRoot([withdrawal]));
         await using IContainer container = node;
 
         BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
@@ -777,11 +771,8 @@ public partial class BlockDownloaderTests
     {
         byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
         byte[] body = [0xcc, 0xca, .. tx, Rlp.EmptyListByte];
-        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
-        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
-        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader child) =
-            CreateMergeDownloaderWithChild(blockValidator, TxTrie.CalculateRoot([tx]));
+            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([tx]));
         await using IContainer container = node;
         PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
 
@@ -804,8 +795,11 @@ public partial class BlockDownloaderTests
         }
     }
 
-    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(IBlockValidator blockValidator, Hash256 txRoot, Hash256? withdrawalsRoot = null)
+    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(Hash256 txRoot, Hash256? withdrawalsRoot = null)
     {
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
         IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
         TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 0 };
         IContainer container = CreateMergeNode(builder => builder

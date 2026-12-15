@@ -1211,7 +1211,11 @@ namespace Nethermind.Synchronization.Blocks
         /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body bound to its header that does not decode
         /// makes the block invalid rather than only the peer at fault.
         /// </summary>
-        /// <remarks>Without it, such a body is the peer's fault and no body of the reply is used.</remarks>
+        /// <remarks>
+        /// Without it, such a body is the peer's fault and no body of the reply is used.
+        /// The decoder limits that make a body undecodable (transaction count, transaction data size) are assumed to match consensus,
+        /// so a node configured with limits stricter than the network's records such a block as invalid.
+        /// </remarks>
         protected virtual bool RecordsInvalidBlockBodies => false;
 
         /// <summary>
