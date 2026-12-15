@@ -25,7 +25,12 @@ internal sealed class BeaconPeerStore : IPeerStore
     // Key by the current retained snapshot so passive records follow the underlying store's eviction.
     private readonly ConditionalWeakTable<PeerMetadata, PeerMetadata> _identifyRecords = [];
     private Action<Multiaddress[]>? _onNewPeer;
-    private Multiaddress[]? _addressChange;
+    private AddressChange _addressChange;
+
+    private readonly struct AddressChange(Action<Multiaddress[]>? subscribers, Multiaddress[] addresses)
+    {
+        public void Publish() => subscribers?.Invoke(addresses);
+    }
 
     public BeaconPeerStore() : this(new PeerStore()) { }
 
@@ -34,7 +39,8 @@ internal sealed class BeaconPeerStore : IPeerStore
     internal BeaconPeerStore(IPeerStore store)
     {
         _store = store;
-        _store.OnNewPeer += addresses => _addressChange = addresses;
+        // Later subscribers get this update through replay. Capture the live recipients before releasing _discoveryLock.
+        _store.OnNewPeer += addresses => _addressChange = new(_onNewPeer, addresses);
     }
 
     /// <inheritdoc/>
@@ -81,7 +87,7 @@ internal sealed class BeaconPeerStore : IPeerStore
 
     internal void RecordIdentify(PeerId peerId, IReadOnlyList<string> protocols, IdentifyResult answer, PushSource? push)
     {
-        Multiaddress[]? changed = null;
+        AddressChange changed = default;
         lock (_discoveryLock)
         {
             PeerMetadata? prior;
@@ -108,7 +114,7 @@ internal sealed class BeaconPeerStore : IPeerStore
                 changed = DiscoverSignedRecord(peerId, envelope, verified, prior, sender.State);
             }
         }
-        if (changed is not null) _onNewPeer?.Invoke(changed);
+        changed.Publish();
     }
 
     /// <inheritdoc/>
@@ -121,51 +127,88 @@ internal sealed class BeaconPeerStore : IPeerStore
             if (peerId is not null) break;
         }
 
-        Multiaddress[]? changed;
+        AddressChange changed;
         lock (_discoveryLock)
         {
             using Lock.Scope metadataScope = _storeLock.EnterScope();
-            _addressChange = null;
+            _addressChange = default;
             PeerMetadata? prior = peerId is null ? null : PassiveRecord(peerId);
             _store.Discover(addrs, isTrusted);
             if (peerId is not null) RetainRecord(peerId, prior?.SignedPeerRecord, prior?.PeerRecordSequence);
             changed = TakeAddressChange();
         }
-        if (changed is not null) _onNewPeer?.Invoke(changed);
+        changed.Publish();
     }
 
     /// <inheritdoc/>
     public void Discover(ByteString signedPeerRecord, Libp2pState? state = null)
     {
-        SignedPeerRecord record;
+        ByteString id;
+        ulong sequence;
         try
         {
-            record = SignedPeerRecord.Parser.ParseFrom(SignedEnvelope.Parser.ParseFrom(signedPeerRecord).Payload);
+            (id, sequence) = ReadRecordHeader(signedPeerRecord);
         }
         catch (InvalidProtocolBufferException)
         {
             return;
         }
 
-        PeerId peerId = new(record.PeerId.ToByteArray());
-        Multiaddress[]? changed;
+        if (id.IsEmpty) return;
+        PeerId peerId = new(id.ToByteArray());
+        AddressChange changed;
         lock (_discoveryLock)
         {
             PeerMetadata? passive;
             lock (_storeLock) passive = PassiveRecord(peerId);
-            changed = DiscoverSignedRecord(peerId, signedPeerRecord, record.Seq, passive, state);
+            changed = DiscoverSignedRecord(peerId, signedPeerRecord, sequence, passive, state);
         }
-        if (changed is not null) _onNewPeer?.Invoke(changed);
+        changed.Publish();
+    }
+
+    // Only the passive sequence check needs these fields. Leave address decoding and verification to PeerStore.
+    private static (ByteString PeerId, ulong Sequence) ReadRecordHeader(ByteString signedPeerRecord)
+    {
+        using CodedInputStream envelope = signedPeerRecord.CreateCodedInput();
+        ByteString payload = ByteString.Empty;
+        uint tag;
+        while ((tag = envelope.ReadTag()) != 0)
+        {
+            if (tag == WireFormat.MakeTag(SignedEnvelope.PayloadFieldNumber, WireFormat.WireType.LengthDelimited))
+                payload = envelope.ReadBytes();
+            else
+                envelope.SkipLastField();
+        }
+
+        using CodedInputStream input = payload.CreateCodedInput();
+        ByteString peerId = ByteString.Empty;
+        ulong sequence = 0;
+        while ((tag = input.ReadTag()) != 0)
+        {
+            switch (WireFormat.GetTagFieldNumber(tag), WireFormat.GetTagWireType(tag))
+            {
+                case (SignedPeerRecord.PeerIdFieldNumber, WireFormat.WireType.LengthDelimited):
+                    peerId = input.ReadBytes();
+                    break;
+                case (SignedPeerRecord.SeqFieldNumber, WireFormat.WireType.Varint):
+                    sequence = input.ReadUInt64();
+                    break;
+                default:
+                    input.SkipLastField();
+                    break;
+            }
+        }
+        return (peerId, sequence);
     }
 
     // Called under _discoveryLock. The underlying store verifies the envelope and applies address precedence.
-    private Multiaddress[]? DiscoverSignedRecord(PeerId peerId, ByteString envelope, ulong sequence, PeerMetadata? passive, Libp2pState? state)
+    private AddressChange DiscoverSignedRecord(PeerId peerId, ByteString envelope, ulong sequence, PeerMetadata? passive, Libp2pState? state)
     {
-        _addressChange = null;
+        _addressChange = default;
         if (passive?.PeerRecordSequence is { } prior)
         {
             if (state is not null && state.RemotePeerId == peerId) state.RecordVerifiedPeerRecordSequence(prior);
-            if (prior >= sequence) return null;
+            if (prior >= sequence) return default;
         }
         _store.Discover(envelope, state);
         return TakeAddressChange();
@@ -219,10 +262,10 @@ internal sealed class BeaconPeerStore : IPeerStore
         }
     }
 
-    private Multiaddress[]? TakeAddressChange()
+    private AddressChange TakeAddressChange()
     {
-        Multiaddress[]? changed = _addressChange;
-        _addressChange = null;
+        AddressChange changed = _addressChange;
+        _addressChange = default;
         return changed;
     }
 }

@@ -258,6 +258,86 @@ public class IdentifyTests
         Assert.That(stored.SignedPeerRecord, Is.EqualTo(replaces ? later.SignedPeerRecord : first.SignedPeerRecord));
     }
 
+    public enum AddressSource { Addresses, SignedRecord, IdentifyPush }
+
+    [Test]
+    public void Subscribing_during_publication_receives_the_address_once([Values] AddressSource source)
+    {
+        Identity remote = new();
+        Multiaddress address = AddressOf(remote);
+        PeerStore inner = new();
+        BeaconPeerStore store = new(inner);
+        List<Multiaddress[]> live = [];
+        List<Multiaddress[]> replayed = [];
+        store.OnNewPeer += live.Add;
+        // Subscribe after the inner store has published to the wrapper, before the wrapper delivers the update.
+        inner.OnNewPeer += _ => store.OnNewPeer += replayed.Add;
+
+        if (source == AddressSource.Addresses)
+        {
+            store.Discover([address]);
+        }
+        else
+        {
+            ByteString envelope = SigningHelper.CreateSignedEnvelope(remote, [address], 1);
+            if (source == AddressSource.SignedRecord)
+            {
+                store.Discover(envelope);
+            }
+            else
+            {
+                IdentifyResult answer = new() { PeerId = remote.PeerId, SignedPeerRecord = envelope, PeerRecordSequence = 1 };
+                store.RecordIdentify(remote.PeerId, [], answer, new BeaconPeerStore.PushSource(ContextFor(SessionWith(remote)), static (_, _) => true));
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(live, Is.EqualTo(new[] { new[] { address } }));
+            Assert.That(replayed, Is.EqualTo(live));
+        }
+    }
+
+    [Test]
+    public void Preliminary_sequence_check_leaves_address_parsing_to_the_verifying_store()
+    {
+        Identity remote = new();
+        SignedEnvelope envelope = SignedEnvelope.Parser.ParseFrom(SigningHelper.CreateSignedEnvelope(remote, [], 1));
+        // An unknown field and an invalid nested AddressInfo should be skipped as opaque fields.
+        envelope.Payload = ByteString.CopyFrom([0x20, 1, 0x1a, 1, 0, .. envelope.Payload]);
+        ByteString encoded = envelope.ToByteString();
+        IPeerStore inner = Substitute.For<IPeerStore>();
+        BeaconPeerStore store = new(inner);
+
+        store.Discover(encoded);
+
+        inner.Received(1).Discover(encoded);
+    }
+
+    [Test]
+    public void Preliminary_sequence_check_ignores_truncated_fields([Values] bool inPayload)
+    {
+        ByteString encoded = SigningHelper.CreateSignedEnvelope(new Identity(), [], 1);
+        if (inPayload)
+        {
+            SignedEnvelope envelope = SignedEnvelope.Parser.ParseFrom(encoded);
+            envelope.Payload = AppendTruncatedField(envelope.Payload);
+            encoded = envelope.ToByteString();
+        }
+        else
+        {
+            encoded = AppendTruncatedField(encoded);
+        }
+        IPeerStore inner = Substitute.For<IPeerStore>();
+        BeaconPeerStore store = new(inner);
+
+        store.Discover(encoded);
+
+        inner.DidNotReceive().Discover(encoded);
+
+        static ByteString AppendTruncatedField(ByteString bytes) => ByteString.CopyFrom([.. bytes, 0x1a, 4, 0x0a]);
+    }
+
     [Test]
     [CancelAfter(10_000)]
     public async Task Verifying_a_signed_record_does_not_block_session_registration(CancellationToken token)
