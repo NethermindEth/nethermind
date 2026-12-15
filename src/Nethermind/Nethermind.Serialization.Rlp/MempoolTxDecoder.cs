@@ -135,7 +135,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         }
         else
         {
-            FrameTxDecoder.EncodePayload(transaction, ref writer, elideProofs: false);
+            FrameTxDecoder.EncodePayload(transaction, ref writer);
         }
 
         writer.EndSequence(payloadSequence);
@@ -164,7 +164,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     private static int GetPayloadContentLength(Transaction transaction) => transaction.Type switch
     {
         TxType.Blob => BlobTxDecoder.GetContentLength(transaction, forSigning: false),
-        TxType.FrameTx => FrameTxDecoder.GetContentLength(transaction, forSigning: false),
+        TxType.FrameTx => FrameTxDecoder.GetContentLength(transaction),
         _ => ThrowUnexpectedSidecar(transaction.Type)
     };
 

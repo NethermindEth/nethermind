@@ -84,6 +84,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
+    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry: none.</summary>
+    public const FrameFlags ProofFlagsMask = FrameFlags.None;
+
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
 
@@ -139,7 +142,7 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     private Hash256? _proofDigest;
 
-    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which the transaction hash commits to and verdict caches key on.</summary>
+    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which verdict caches key on.</summary>
     /// <remarks>Computed on first read and kept, which is sound as <see cref="Data"/> is immutable. Held by reference, so a
     /// racing first read only stores the same value again and no reader sees a torn one.</remarks>
     public Hash256 ProofDigest => _proofDigest ??= Keccak.Compute(Proof.Span);
