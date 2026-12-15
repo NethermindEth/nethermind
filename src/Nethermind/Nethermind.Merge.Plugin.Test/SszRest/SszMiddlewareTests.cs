@@ -199,12 +199,7 @@ public class SszMiddlewareTests
         }
     }
 
-    private static IReleaseSpec CreateFocilBogotaSpec() => new Bogota
-    {
-        IsEip7805Enabled = true,
-        EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6,
-        EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5,
-    };
+    private static IReleaseSpec CreateFocilBogotaSpec() => TestReleaseSpecs.FocilBogota;
 
     [Test]
     public void Chain_spec_release_covers_every_supported_engine_api_fork()
@@ -234,6 +229,23 @@ public class SszMiddlewareTests
                 if (!handlers.Any(h => h.HttpMethod == httpMethod && h.Resource == resource && h.Version == version))
                     missing.Add($"{fork}: {httpMethod} {resource} -> v{version}");
             }
+        }
+
+        Assert.That(missing, Is.Empty);
+    }
+
+    [Test]
+    public void Every_explicit_FOCIL_route_resolves_to_a_registered_handler()
+    {
+        ISszEndpointHandler[] handlers = BuildHandlers();
+        List<string> missing = [];
+        foreach ((string httpMethod, string resource) in SszRestPaths.ForkScopedEndpoints)
+        {
+            int? version = SszRestPaths.MapForkToVersion(
+                "bogota", resource, httpMethod, TestReleaseSpecs.FocilBogota, out _);
+            if (version is null) continue;
+            if (!handlers.Any(h => h.HttpMethod == httpMethod && h.Resource == resource && h.Version == version))
+                missing.Add($"bogota: {httpMethod} {resource} -> v{version}");
         }
 
         Assert.That(missing, Is.Empty);
@@ -728,6 +740,20 @@ public class SszMiddlewareTests
         string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
             .Select(static fork => fork.GetString()!).ToArray();
         Assert.That(forks, Is.EqualTo(SszRestPaths.SupportedForksOrdered));
+    }
+
+    [Test]
+    public async Task Capabilities_advertises_bogota_for_explicit_FOCIL()
+    {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
+        DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
+
+        await _middleware.InvokeAsync(ctx);
+
+        using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
+        string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
+            .Select(static fork => fork.GetString()!).ToArray();
+        Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(TestReleaseSpecs.FocilBogota)));
     }
 
     [Test]
@@ -1958,11 +1984,16 @@ public class SszMiddlewareTests
     [Test]
     public async Task GetInclusionList_bogota_rejects_a_malformed_parent_block_hash()
     {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
         DefaultHttpContext ctx = MakeGetContext("/engine/v1/inclusion_list/0xdeadbeef", fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+            Assert.That(System.Text.Encoding.UTF8.GetString(ResponseBytes(ctx)), Does.Contain("invalid-request"));
+        }
         await _engineModule.DidNotReceive().engine_getInclusionListV1(Arg.Any<Hash256?>());
     }
 

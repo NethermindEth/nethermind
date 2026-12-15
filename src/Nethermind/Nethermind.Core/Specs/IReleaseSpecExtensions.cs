@@ -79,7 +79,7 @@ public static partial class IReleaseSpecExtensions
         public bool IsOsakaEnabled => spec.IsEip7594Enabled;
         /// <summary>Whether Amsterdam is active, marked by EIP-7928 block-level access lists.</summary>
         public bool IsAmsterdamEnabled => spec.BlockLevelAccessListsEnabled;
-        /// <summary>Whether Bogota is active, marked by EIP-7805 inclusion lists.</summary>
+        /// <summary>Whether the EIP-7805 Engine API surface is active.</summary>
         public bool IsBogotaEnabled => spec.InclusionListsEnabled;
 
         /// <summary>The per-transaction gas limit cap.</summary>

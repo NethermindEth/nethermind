@@ -40,6 +40,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State;
 using Nethermind.Trie;
 using NUnit.Framework;
@@ -264,7 +265,7 @@ public class BlockCachePreWarmerTests
             .TestObject;
 
         block.InclusionListTransactions = [Build.A.Transaction.WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyC).TestObject];
-        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? Bogota.Instance : Amsterdam.Instance);
+        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? TestReleaseSpecs.FocilBogota : Amsterdam.Instance);
 
         using (Assert.EnterMultipleScope())
         {

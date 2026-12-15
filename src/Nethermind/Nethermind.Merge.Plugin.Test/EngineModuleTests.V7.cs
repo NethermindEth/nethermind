@@ -57,12 +57,7 @@ namespace Nethermind.Merge.Plugin.Test;
 
 public partial class EngineModuleTests
 {
-    private static IReleaseSpec FocilBogota => new Bogota
-    {
-        IsEip7805Enabled = true,
-        EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6,
-        EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5,
-    };
+    private static IReleaseSpec FocilBogota => TestReleaseSpecs.FocilBogota;
 
     [Test]
     public void Inclusion_list_bal_view_skips_state_for_full_or_included_blocks([Values] bool fullBlock)

@@ -23,7 +23,7 @@ namespace Nethermind.Blockchain.Test.Validators;
 
 public class InclusionListValidatorTests
 {
-    private static readonly IReleaseSpec FocilBogota = new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true };
+    private static readonly IReleaseSpec FocilBogota = TestReleaseSpecs.FocilBogota;
     private static readonly ISpecProvider _specProvider = new CustomSpecProvider(((ForkActivation)0, FocilBogota));
     // Frame transactions remain independently scheduled alongside EIP-7805.
     private static readonly ISpecProvider _frameSpecProvider = new CustomSpecProvider(

@@ -26,7 +26,7 @@ namespace Nethermind.Consensus.Test;
 
 public class InclusionListTxSourceTests
 {
-    private static IReleaseSpec FocilBogota => new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true };
+    private static IReleaseSpec FocilBogota => TestReleaseSpecs.FocilBogota;
     private static InclusionListTxSource CreateSource() => CreateSource(new TxValidator(MainnetSpecProvider.Instance.ChainId));
 
     private static InclusionListTxSource CreateSource(ITxValidator txValidator) => new(

@@ -6,7 +6,6 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.AspNetCore.Http;
-using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Specs.Forks;
 using Forks = Nethermind.Specs.Forks;
@@ -36,12 +35,6 @@ public static class SszRestPaths
     private static readonly string _osakaForkName = nameof(Forks.Osaka).ToLowerInvariant();
     private static readonly string _amsterdamForkName = nameof(Forks.Amsterdam).ToLowerInvariant();
     private static readonly string _bogotaForkName = nameof(Forks.Bogota).ToLowerInvariant();
-    private static Forks.NamedReleaseSpec CreateFocilBogotaSpec() => new Forks.Bogota
-    {
-        IsEip7805Enabled = true,
-        EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6,
-        EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5,
-    };
     private static Dictionary<string, Forks.NamedReleaseSpec> BuildForkSpecsByUrl(Forks.NamedReleaseSpec latest)
     {
         // Stack reverses parent-chain order (Amsterdam → … → Paris becomes Paris → … → Amsterdam),
@@ -194,7 +187,7 @@ public static class SszRestPaths
 
         Forks.NamedReleaseSpec? spec = _forkSpecByUrl.GetValueOrDefault(fork);
         if (spec is null && activeSpec?.IsEip7805Enabled == true && ResourceEquals(fork.AsSpan(), _bogotaForkName))
-            spec = CreateFocilBogotaSpec();
+            spec = Forks.Eip7805Prototype.Instance;
 
         return spec is not null
             ? selectVersion!(spec)

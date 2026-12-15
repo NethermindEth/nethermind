@@ -22,7 +22,7 @@ namespace Nethermind.Consensus.Test;
 
 public class InclusionListBlockProducerTxSourceFactoryTests
 {
-    private static IReleaseSpec FocilBogota => new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true };
+    private static IReleaseSpec FocilBogota => TestReleaseSpecs.FocilBogota;
     [Test]
     public void IL_transactions_precede_mempool_transactions_in_pipeline()
     {

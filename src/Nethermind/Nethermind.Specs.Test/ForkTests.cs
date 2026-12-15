@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
+using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
@@ -83,6 +84,20 @@ public class ForkTests
             Assert.That(Eip4758Prototype.Instance.IsEip7805Enabled, Is.False);
             Assert.That(SpecNameParser.Parse("Eip4758Prototype"), Is.SameAs(Eip4758Prototype.Instance));
             Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Eip7805Prototype_enables_FOCIL_on_top_of_Amsterdam()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Eip7805Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Eip7805Prototype.Instance.IsEip7805Enabled, Is.True);
+            Assert.That(Eip7805Prototype.Instance.EngineApiNewPayloadVersion, Is.EqualTo(EngineApiVersions.NewPayload.V6));
+            Assert.That(Eip7805Prototype.Instance.EngineApiForkchoiceVersion, Is.EqualTo(EngineApiVersions.Fcu.V5));
+            Assert.That(Eip7805Prototype.Instance.EngineApiGetPayloadVersion, Is.EqualTo(EngineApiVersions.GetPayload.V6));
+            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
         }
     }
 

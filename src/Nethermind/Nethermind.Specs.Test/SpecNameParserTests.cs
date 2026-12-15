@@ -10,10 +10,10 @@ namespace Nethermind.Specs.Test;
 
 public class SpecNameParserTests
 {
-    // Consensus fixtures name their fork through this parser. Bogota preserves Amsterdam's standard API;
-    // FOCIL is enabled independently by its transition timestamp.
+    // Consensus fixtures name their ordinary consensus fork through this parser. FOCIL is enabled
+    // independently by its EIP-7805 transition or prototype alias.
     [Test]
-    public void Parse_maps_Bogota_to_the_inclusion_lists_fork()
+    public void Parse_maps_Bogota_to_the_ordinary_Amsterdam_compatible_fork()
     {
         IReleaseSpec spec = SpecNameParser.Parse("Bogota");
 
@@ -41,6 +41,10 @@ public class SpecNameParserTests
             Assert.That(spec.IsEip7805Enabled, Is.False);
         }
     }
+
+    [Test]
+    public void Parse_maps_Eip7805Prototype_to_the_FOCIL_fork()  =>
+        Assert.That(SpecNameParser.Parse("Eip7805Prototype"), Is.SameAs(Eip7805Prototype.Instance));
 
     [TestCase("NotAFork", "NotAFork")]
     [TestCase("Merge+9999", "Paris+9999")]
