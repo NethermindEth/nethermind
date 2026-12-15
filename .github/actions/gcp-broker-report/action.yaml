@@ -43,19 +43,29 @@ outputs:
 runs:
   using: composite
   steps:
+    # Reporting must not fail the run, so every step continues on error and the last one surfaces a failure as a warning.
     - name: Set up .NET for CI scripts
+      id: dotnet
+      continue-on-error: true
       uses: ./.github/actions/setup-dotnet
 
     - name: Authenticate to GCP
+      id: auth
+      continue-on-error: true
       uses: google-github-actions/auth@v3
       with:
         workload_identity_provider: ${{ inputs.workload_identity_provider }}
 
     - name: Set up gcloud
+      id: gcloud
+      if: steps.auth.outcome == 'success'
+      continue-on-error: true
       uses: google-github-actions/setup-gcloud@v3
 
     - name: Read the broker record
       id: report
+      if: steps.dotnet.outcome == 'success' && steps.gcloud.outcome == 'success'
+      continue-on-error: true
       shell: bash
       env:
         CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
@@ -63,3 +73,10 @@ runs:
         RECORD_ID: ${{ inputs.id }}
         TIMEOUT: ${{ inputs.timeout }}
       run: dotnet run --file "${GITHUB_ACTION_PATH}/report.cs"
+
+    - name: Warn about a missing report
+      if: steps.report.outcome != 'success'
+      shell: bash
+      env:
+        RECORD_ID: ${{ inputs.id }}
+      run: echo "::warning title=GCP broker::could not read the record of ${RECORD_ID}; see the failed step above"
