@@ -1405,10 +1405,12 @@ namespace Nethermind.Network.Test
         }
 
         [Test]
-        public async Task Will_connect_and_disconnect_on_peer_management()
+        [NonParallelizable]
+        public async Task Will_connect_and_disconnect_on_peer_management([Values] bool reconnectDuringRemoval)
         {
             await using Context ctx = new();
             int disconnections = 0;
+            long peerCountBefore = Interlocked.Read(ref Metrics.PeerCount);
             ctx.PeerPool.Start();
             ctx.PeerManager.Start();
             NetworkNode node = new(ctx.GenerateEnode());
@@ -1419,12 +1421,27 @@ namespace Nethermind.Network.Test
             Assert.That(ctx.PeerManager.ActivePeers.Select(p => p.Node.Id), Is.EqualTo(new[] { node.NodeId }));
 
             ctx.Sessions.ForEach(s => s.Disconnected += DisconnectHandler);
+            // An IN session admitted after the removed session is marked closing, but before its disconnect handlers run.
+            if (reconnectDuringRemoval)
+            {
+                Session removedSession = ctx.Sessions.Single();
+                removedSession.Disconnecting += (_, _) => ctx.RlpxPeer.CreateIncoming(new Session(30303, Substitute.For<IRlpxConnection>(), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance)
+                {
+                    RemoteHost = removedSession.RemoteHost,
+                    RemotePort = removedSession.RemotePort,
+                    RemoteNodeId = removedSession.RemoteNodeId
+                });
+            }
 
 #pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
             Assert.That(ctx.PeerPool.TryRemove(node.NodeId, out _), Is.True);
 #pragma warning restore NUnit2045
-            Assert.That(ctx.PeerManager.ActivePeers, Is.Empty);
-            Assert.That(disconnections, Is.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ctx.PeerManager.ActivePeers, Is.Empty);
+                Assert.That(disconnections, Is.EqualTo(1));
+                Assert.That(Interlocked.Read(ref Metrics.PeerCount), Is.EqualTo(peerCountBefore));
+            }
         }
 
         [Test]

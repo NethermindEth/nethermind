@@ -317,6 +317,30 @@ public class PeerPoolTests
     }
 
     [Test]
+    public void TryRemove_disconnects_both_sessions_it_found_when_the_out_session_is_replaced_meanwhile()
+    {
+        PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
+        Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
+        ISession inSession = Substitute.For<ISession>();
+        ISession outSession = Substitute.For<ISession>();
+        ISession attachedSession = Substitute.For<ISession>();
+        inSession.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
+            .Do(_ => peer.OutSession = attachedSession);
+        peer.InSession = inSession;
+        peer.OutSession = outSession;
+
+        pool.TryRemove(TestItem.PublicKeyA, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            outSession.Received(1).MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, Arg.Any<string>());
+            attachedSession.DidNotReceiveWithAnyArgs().MarkDisconnected(default, default, default!);
+            Assert.That(peer.InSession, Is.Null);
+            Assert.That(peer.OutSession, Is.SameAs(attachedSession));
+        }
+    }
+
+    [Test]
     public void PeerPool_Replace_DoesNotInheritStaticFlag()
     {
         ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
