@@ -2045,7 +2045,7 @@ public partial class VirtualMachine<TGasPolicy>(
             vmState.InitializeExecutionStacks<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
 
-        if (_useCallDestinations)
+        if (SpecFlags.UsesCallDestinations(_useCallDestinations))
         {
             stack.UseCallDestinations();
         }
