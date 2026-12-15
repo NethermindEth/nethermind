@@ -160,15 +160,19 @@ public class ConfigSpecEndpointTests
     }
 
     [Test]
-    public async Task A_network_config_file_serves_its_own_value_for_every_key_it_sets([Values] bool throughContainer)
+    public async Task A_network_config_file_serves_its_own_value_for_every_key_this_node_does_not_run_with_another([Values] bool throughContainer)
     {
-        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(BeaconChainSpecTests.DevnetConfig, writeGenesisState: true, chainspecGenesisTime: null, throughContainer: throughContainer);
+        // The node runs with these whatever the file says, and ThrowIfContradicts does not check them.
+        (string Key, string Value)[] runByThisNode = [("INCLUSION_LIST_DUE_BPS", "6667"), ("SUBNETS_PER_NODE", "2"), ("AGGREGATE_DUE_BPS", "6667"), ("SYNC_COMMITTEE_SIZE", "512")];
+        string config = BeaconChainSpecTests.DevnetConfig + "\nSUBNETS_PER_NODE: 4\nAGGREGATE_DUE_BPS: 5555\nSYNC_COMMITTEE_SIZE: 256";
+        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null, throughContainer: throughContainer);
         JsonElement served = await ServedSpecAsync(spec, overrides);
-        Dictionary<string, string> configured = Scalars(BeaconChainSpecTests.DevnetConfig);
+        Dictionary<string, string> configured = Scalars(config);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(configured, Has.Count.GreaterThan(25));
-        Assert.That(configured.Where(entry => !served.TryGetProperty(entry.Key, out JsonElement actual) || actual.GetString() != entry.Value)
+        Assert.That(runByThisNode.Select(entry => (entry.Key, served.GetProperty(entry.Key).GetString())), Is.EqualTo(runByThisNode));
+        Assert.That(configured.Where(entry => runByThisNode.All(run => run.Key != entry.Key) && (!served.TryGetProperty(entry.Key, out JsonElement actual) || actual.GetString() != entry.Value))
             .Select(entry => $"{entry.Key}={(served.TryGetProperty(entry.Key, out JsonElement actual) ? actual.ToString() : "missing")} (configured {entry.Value})"), Is.Empty);
         Assert.That(served.GetProperty("BLOB_SCHEDULE").EnumerateArray().Select(e => (e.GetProperty("EPOCH").GetString(), e.GetProperty("MAX_BLOBS_PER_BLOCK").GetString())),
             Is.EqualTo(ScheduleEntry.Matches(BeaconChainSpecTests.DevnetConfig).Select(m => (m.Groups["epoch"].Value, m.Groups["blobs"].Value))));

@@ -25,7 +25,7 @@ namespace Nethermind.BeaconChain.Spec;
 /// The file stands in for a built-in <see cref="BeaconNetwork"/>: it gives the fork versions and the Altair and Bellatrix epochs,
 /// and <c>genesis.ssz</c> gives the genesis time and genesis validators root. Everything else this release either derives from
 /// the execution chainspec, as for a built-in network, or fixes at compile time, so the file may only repeat it
-/// (<see cref="ThrowIfContradicts"/>). Keys this release does not use are only served by the beacon API.
+/// (<see cref="ThrowIfContradicts"/>). Of the keys this release does not use, the beacon API serves those that describe the network.
 /// </remarks>
 internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string?> values, BlobScheduleEntry[] blobSchedule, BeaconNetwork network)
 {

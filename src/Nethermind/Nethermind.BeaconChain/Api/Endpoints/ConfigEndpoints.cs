@@ -77,7 +77,7 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec, ConfigSpecOverrides 
             : Array.Empty<Dictionary<string, string>>();
         foreach ((string key, string value) in overrides.Values)
         {
-            if (value.Length > 0 && data.TryGetValue(key, out object? current) && current is string) data[key] = value;
+            if (value.Length > 0) data[key] = value;
         }
 
         return ApiResults.Data(data);
