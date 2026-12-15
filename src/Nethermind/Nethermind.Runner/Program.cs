@@ -53,12 +53,11 @@ DataFeed.StartTime = Environment.TickCount64;
 Console.Title = ProductInfo.Name;
 // Increase regex cache size as more added in log coloring matches
 Regex.CacheSize = 128;
-// Parallel block processing parks up to a worker per core on waits that other pool work ends, and the consensus and
-// network stacks block pool threads too. Above the minimum, the pool adds a thread only about twice a second, which
-// stalled blocks for up to a second on 4 cores. A synced node keeps about 40 pool threads, so the floor sits above that.
+// Block processing waits on pool work while other pool threads block, and above the minimum the pool adds a thread
+// only about twice a second. A synced node keeps about 40 pool threads, so the floor sits above that.
 const int MinWorkerThreadsFloor = 64;
 ThreadPool.GetMinThreads(out int minWorkerThreads, out int minCompletionPortThreads);
-ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, Math.Max(MinWorkerThreadsFloor, 2 * Environment.ProcessorCount)), minCompletionPortThreads);
+ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, MinWorkerThreadsFloor), minCompletionPortThreads);
 BlocksConfig.SetDefaultExtraDataWithVersion();
 // EventSource stays enabled for EVM stub resolution; without this prometheus-net attaches a permanent Informational
 // EventCounter listener to System.Runtime, Kestrel and System.Net on the first scrape.
