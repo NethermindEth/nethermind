@@ -151,10 +151,19 @@ public unsafe partial class ModExpPrecompile
 
         public GmpScratch()
         {
-            Gmp.mpz_init(Base);
-            Gmp.mpz_init(Exp);
-            Gmp.mpz_init(Modulus);
-            Gmp.mpz_init(Result);
+            try
+            {
+                Gmp.mpz_init(Base);
+                Gmp.mpz_init(Exp);
+                Gmp.mpz_init(Modulus);
+                Gmp.mpz_init(Result);
+            }
+            catch
+            {
+                // A failed GMP load would make the finalizer throw on the finalizer thread and end the process
+                GC.SuppressFinalize(this);
+                throw;
+            }
         }
 
         ~GmpScratch()
