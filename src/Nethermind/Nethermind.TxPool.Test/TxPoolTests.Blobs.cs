@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using CkzgLib;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Comparers;
@@ -4683,6 +4684,43 @@ namespace Nethermind.TxPool.Test
             tx = tx with { NetworkWrapper = wrapper with { Proofs = invalidProofs } };
 
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.InsufficientFunds));
+        }
+
+        [Test]
+        public void should_distinguish_recovery_failure_from_invalid_incoming_cells()
+        {
+            _txPool = CreatePool(
+                new TxPoolConfig() { BlobsSupport = BlobsSupportMode.InMemory, Size = 10 },
+                GetOsakaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            MempoolTransaction fullBlobTx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .WithNonce(0UL)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            ShardBlobNetworkWrapper fullWrapper = fullBlobTx.NetworkWrapper ?? throw new AssertionException("Missing wrapper.");
+            BlobCellMask initialMask = BlobCellMask.FromIndices([0]);
+            BlobCellMask mergeMask = BlobCellMask.FromIndices(Enumerable.Range(1, 63).ToArray());
+            if (!BlobCellsHelper.TryGetFlattenedCells(fullWrapper, initialMask, out byte[][] initialCells) ||
+                !BlobCellsHelper.TryGetFlattenedCells(fullWrapper, mergeMask, out byte[][] mergeCells))
+                throw new AssertionException("Expected cells for both masks.");
+
+            byte[] proofs = [.. fullWrapper.Proofs];
+            proofs[^1] ^= 1;
+            MempoolTransaction sparse = fullBlobTx with
+            {
+                NetworkWrapper = fullWrapper with { Blobs = [[]], CellMask = initialMask, Cells = initialCells, Proofs = proofs }
+            };
+
+            AcceptTxResult submitted = _txPool.SubmitTx(sparse, TxHandlingOptions.None);
+            BlobCellMergeResult merged = _txPool.MergeBlobCells(sparse.Hash ?? throw new AssertionException("Missing hash."), mergeMask, mergeCells);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(submitted, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(merged, Is.EqualTo(BlobCellMergeResult.RecoveryFailed));
+            }
         }
 
         [Test]
