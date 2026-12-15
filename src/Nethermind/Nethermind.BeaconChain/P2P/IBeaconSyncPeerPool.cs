@@ -21,7 +21,7 @@ public enum PeerFailureReason
     /// <summary>The underlying session or channel is already gone; every further request would fail too.</summary>
     SessionClosed,
 
-    /// <summary>A request timed out while no request to any peer was answered, so it does not count against this peer.</summary>
+    /// <summary>A request timed out while no request to any peer was answered, or was not sent as it would exceed the peer's rate limit, so it does not count against this peer.</summary>
     RequestNotBlamed,
 }
 
