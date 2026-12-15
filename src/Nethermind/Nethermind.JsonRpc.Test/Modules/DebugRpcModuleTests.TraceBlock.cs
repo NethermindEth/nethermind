@@ -1654,6 +1654,11 @@ public partial class DebugRpcModuleTests
                 yield return new TestCaseData(tracer, null, false, filtered)
                     .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_bare_{tracer}_{filtered}");
 
+            yield return new TestCaseData("", null, true, filtered)
+                .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_bare_opcode_{filtered}");
+            yield return new TestCaseData(script, null, true, filtered)
+                .SetName($"{nameof(Debug_traceBlockByNumber_buffered_mux_execution_deadline)}_bare_javascript_{filtered}");
+
             foreach (bool nested in new[] { false, true })
             {
                 foreach ((string child, string name, bool rawSupported) in graphs)
