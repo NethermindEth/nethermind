@@ -68,6 +68,9 @@ public interface IBlocksConfig : IConfig
     [ConfigItem(Description = "Concurrency for speculative mempool pre-warming (runs in the idle gap between blocks). Default (0) is half of PreWarmStateConcurrency, to leave cores for RPC.", DefaultValue = "0", HiddenFromDocs = true)]
     int MempoolPreWarmConcurrency { get; set; }
 
+    [ConfigItem(Description = "Take the sender of a block's transaction from the transaction pool's copy instead of recovering it from the signature.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool SendersFromTxPool { get; set; }
+
     [ConfigItem(Description = "Read the code of the contracts a block access list names on background threads ahead of execution. Requires PreWarming.", DefaultValue = "false", HiddenFromDocs = true)]
     bool PrefetchBlockAccessListCode { get; set; }
 

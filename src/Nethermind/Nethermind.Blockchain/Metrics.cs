@@ -62,6 +62,10 @@ public static class Metrics
     public static long PrewarmHandoffs { get; set; }
 
     [CounterMetric]
+    [Description("Block transaction senders taken from the transaction pool instead of recovered from the signature")]
+    public static long SendersFromTxPool;
+
+    [CounterMetric]
     [Description("Mempool pre-warm sessions a block stopped between passes, without waiting for them to end")]
     public static long PrewarmSpeculativeStopsWithoutWaiting { get; set; }
 
