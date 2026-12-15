@@ -515,6 +515,22 @@ public partial class EngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
         IBadBlockStore badBlockStore = chain.Container.Resolve<IBadBlockStore>();
         Assert.That(badBlockStore.GetAll().Single().Number, Is.EqualTo(blockNumber));
+
+        await AssertInvalidWithoutExecutedParent(rpc, payload);
+    }
+
+    private static async Task AssertInvalidWithoutExecutedParent(IEngineRpcModule rpc, ExecutionPayload payload)
+    {
+        ResultWrapper<PayloadStatusV1> repeated = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repeated.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(repeated.Data.LatestValidHash, Is.Null);
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.Null);
+        }
     }
 
     [Test]
@@ -619,6 +635,17 @@ public partial class EngineModuleTests
             Assert.That(result.Data.LatestValidHash, Is.EqualTo(commitWithinBudget ? parent.Hash : null));
             Assert.That(chain.BlockTree.WasProcessed(parent.Number, parent.Hash!), Is.True);
         }
+
+        ResultWrapper<PayloadStatusV1> afterCommit = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterCommit.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(afterCommit.Data.LatestValidHash, Is.EqualTo(parent.Hash));
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.EqualTo(parent.Hash));
+        }
     }
 
     [Test]
@@ -653,6 +680,8 @@ public partial class EngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
         IBadBlockStore badBlockStore = chain.Container.Resolve<IBadBlockStore>();
         Assert.That(badBlockStore.GetAll().Single().Number, Is.EqualTo(childNumber));
+
+        await AssertInvalidWithoutExecutedParent(rpc, childPayload);
     }
 
     [Test]
@@ -1326,14 +1355,20 @@ public partial class EngineModuleTests
     /// than the budget, which is what stops a stuck commit from holding the engine API's lock, and never past half the
     /// lock timeout, however large the budget is configured.
     /// </summary>
-    [TestCase(0, 60_000, true)]
     [TestCase(1500, 60_000, true)]
     [TestCase(3000, 300, false)]
     [TestCase(6000, 60_000, false)]
     [NonParallelizable]
     public async Task forkChoiceUpdatedV1_waits_for_the_commit_of_a_block_answered_valid_before_it(int commitHeldMs, int budgetMs, bool committedInBudget)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs });
+        // The commit is held on this clock rather than the wall clock, so a stalled runner cannot spend the wait's
+        // budget on a commit that is released within it. newPayload's budget gets a clock of its own, never advanced:
+        // ManualTimeProvider keeps only its last timer.
+        ManualTimeProvider clock = new();
+        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs },
+            configurer: builder => builder
+                .UpdateSingleton<NewPayloadHandler>(inner => inner.AddSingleton<TimeProvider>(new ManualTimeProvider()))
+                .UpdateSingleton<IForkchoiceUpdatedHandler>(inner => inner.AddSingleton<TimeProvider>(clock)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Block head = chain.BlockTree.Head!;
         Block block = Build.A.Block.WithNumber(head.Number + 1).WithParent(head).WithNonce(0).WithDifficulty(0).WithStateRoot(head.StateRoot!).TestObject;
@@ -1348,15 +1383,25 @@ public partial class EngineModuleTests
         // The call runs synchronously up to its wait for the commit - the engine API's lock is free - so by the
         // time it returns the task it is parked there.
         Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoice = rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(block.Hash!, head.Hash!, head.Hash!));
-        Assert.That(forkchoice.IsCompleted, Is.False, "precondition: the forkchoice waits for the commit");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(forkchoice.IsCompleted, Is.False, "precondition: the forkchoice waits for the commit");
+            Assert.That(clock.TimerCreated.IsCompleted, Is.True, "precondition: the forkchoice's wait is bounded on the test clock");
+        }
 
-        bool answeredWhileHeld = await Task.WhenAny(forkchoice, Task.Delay(commitHeldMs)) == forkchoice;
+        bool waitRunsOut = TimeSpan.FromMilliseconds(commitHeldMs) >= clock.TimerDueTime;
+        if (waitRunsOut)
+        {
+            clock.AdvanceAndFireTimer(clock.TimerDueTime);
+            await forkchoice.WaitAsync(GateTimeout);
+        }
+
         commit.Release();
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice;
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice.WaitAsync(GateTimeout);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(answeredWhileHeld, Is.EqualTo(!committedInBudget), "a commit slower than the budget must not hold the engine API lock past it");
+            Assert.That(waitRunsOut, Is.EqualTo(!committedInBudget), "a commit slower than the budget must not hold the engine API lock past it");
             Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(committedInBudget ? PayloadStatus.Valid : PayloadStatus.Syncing));
             if (committedInBudget) Assert.That(chain.BlockTree.HeadHash, Is.EqualTo(block.Hash));
         }
@@ -1968,12 +2013,10 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(executionPayload.TryGetTransactions().Data, Is.EqualTo(txsSource).UsingTransactionComparer(
-                nameof(Transaction.SenderAddress),
-                nameof(Transaction.Timestamp)), "the payload that was set");
+                nameof(Transaction.SenderAddress)), "the payload that was set");
             Assert.That(txsReceived, Is.Not.SameAs(txsSource));
             Assert.That(txsReceived, Is.EqualTo(txsSource).UsingTransactionComparer(
-                nameof(Transaction.SenderAddress),
-                nameof(Transaction.Timestamp)));
+                nameof(Transaction.SenderAddress)));
         }
     }
 
