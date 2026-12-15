@@ -515,6 +515,22 @@ public partial class EngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
         IBadBlockStore badBlockStore = chain.Container.Resolve<IBadBlockStore>();
         Assert.That(badBlockStore.GetAll().Single().Number, Is.EqualTo(blockNumber));
+
+        await AssertInvalidWithoutExecutedParent(rpc, payload);
+    }
+
+    private static async Task AssertInvalidWithoutExecutedParent(IEngineRpcModule rpc, ExecutionPayload payload)
+    {
+        ResultWrapper<PayloadStatusV1> repeated = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repeated.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(repeated.Data.LatestValidHash, Is.Null);
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.Null);
+        }
     }
 
     [Test]
@@ -695,6 +711,17 @@ public partial class EngineModuleTests
             Assert.That(result.Data.LatestValidHash, Is.EqualTo(commitWithinBudget ? parent.Hash : null));
             Assert.That(chain.BlockTree.WasProcessed(parent.Number, parent.Hash!), Is.True);
         }
+
+        ResultWrapper<PayloadStatusV1> afterCommit = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterCommit.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(afterCommit.Data.LatestValidHash, Is.EqualTo(parent.Hash));
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.EqualTo(parent.Hash));
+        }
     }
 
     [Test]
@@ -729,6 +756,8 @@ public partial class EngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
         IBadBlockStore badBlockStore = chain.Container.Resolve<IBadBlockStore>();
         Assert.That(badBlockStore.GetAll().Single().Number, Is.EqualTo(childNumber));
+
+        await AssertInvalidWithoutExecutedParent(rpc, childPayload);
     }
 
     [Test]
@@ -2060,12 +2089,10 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(executionPayload.TryGetTransactions().Data, Is.EqualTo(txsSource).UsingTransactionComparer(
-                nameof(Transaction.SenderAddress),
-                nameof(Transaction.Timestamp)), "the payload that was set");
+                nameof(Transaction.SenderAddress)), "the payload that was set");
             Assert.That(txsReceived, Is.Not.SameAs(txsSource));
             Assert.That(txsReceived, Is.EqualTo(txsSource).UsingTransactionComparer(
-                nameof(Transaction.SenderAddress),
-                nameof(Transaction.Timestamp)));
+                nameof(Transaction.SenderAddress)));
         }
     }
 

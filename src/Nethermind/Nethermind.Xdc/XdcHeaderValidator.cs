@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
@@ -35,10 +36,32 @@ public class XdcHeaderValidator(
             return false;
         }
 
-        ExtraFieldsV2? extraFields = xdcHeader.ExtraConsensusData;
+        if (xdcHeader.ExtraData.Length > XdcConstants.MaxExtraDataSize)
+        {
+            error = $"ExtraData length {xdcHeader.ExtraData.Length} exceeds {XdcConstants.MaxExtraDataSize} bytes.";
+            return false;
+        }
+
+        ExtraFieldsV2? extraFields;
+        try
+        {
+            extraFields = xdcHeader.ExtraConsensusData;
+        }
+        catch (RlpReaderException e)
+        {
+            error = $"Malformed consensus data in header ExtraData: {e.Message}";
+            return false;
+        }
+
         if (extraFields is null)
         {
             error = "Header ExtraData doesn't contain required consensus data.";
+            return false;
+        }
+
+        if (extraFields.QuorumCert?.ProposedBlockInfo is null || extraFields.QuorumCert.Signatures is null)
+        {
+            error = "Header ExtraData contains an incomplete quorum certificate.";
             return false;
         }
 
@@ -108,6 +131,21 @@ public class XdcHeaderValidator(
 
     // Extra consensus data is validated in SealValidator
     protected override bool ValidateExtraData(BlockHeader header, IReleaseSpec spec, bool isUncle, ref string? error) => true;
+
+    /// <remarks>
+    /// Before EIP-1559 the reference client requires the base fee to be absent. A non-zero value is rejected here;
+    /// an explicit zero is not re-encoded by <see cref="RLP.XdcHeaderDecoder"/>, so it fails the header hash check.
+    /// </remarks>
+    protected override bool Validate1559(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
+    {
+        if (!spec.IsEip1559Enabled && !header.BaseFeePerGas.IsZero)
+        {
+            error = $"Base fee {header.BaseFeePerGas} is not allowed before EIP-1559.";
+            return false;
+        }
+
+        return base.Validate1559(header, parent, spec, ref error);
+    }
 
     protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
     {

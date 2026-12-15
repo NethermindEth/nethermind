@@ -233,7 +233,7 @@ public class GloasColumnReqRespTests
     {
         Channel channel = new();
         _ = ServeAsync(channel.Reverse, served);
-        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRangeProtocol(Spec, new DataColumnSidecarPool(), null!).DialAsync(channel, null!, new(request, Gloas: true));
+        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRangeProtocol(Spec, new DataColumnSidecarPool(), null!).DialAsync(channel, ReqRespTestChannel.Context(), new(request, Gloas: true));
         return read.Gloas;
     }
 
@@ -241,7 +241,7 @@ public class GloasColumnReqRespTests
     {
         Channel channel = new();
         _ = ServeAsync(channel.Reverse, served);
-        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).DialAsync(channel, null!, new(request, Gloas: true));
+        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).DialAsync(channel, ReqRespTestChannel.Context(), new(request, Gloas: true));
         return read.Gloas;
     }
 

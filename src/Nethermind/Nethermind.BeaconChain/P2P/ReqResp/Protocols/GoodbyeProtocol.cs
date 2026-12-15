@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.Libp2p.Core;
 
 namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
@@ -38,9 +37,8 @@ public sealed class GoodbyeProtocol : SingleChunkProtocol<Uint64Request, ulong>
     public override async Task<ulong> DialAsync(IChannel downChannel, ISessionContext context, Uint64Request request)
     {
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        using CancellationTokenSource cts = StartTimeout(RespTimeout);
-        await WriteRequestAndEofAsync(downChannel, stream, Eth2PingProtocol.EncodeUint64(request.Value), cts.Token);
+        using ChannelStreamAdapter stream = new(downChannel);
+        await WriteRequestAndEofAsync(downChannel, stream, Eth2PingProtocol.EncodeUint64(request.Value), RespTimeout, InvocationCancellation(context));
         return request.Value;
     }
 }
