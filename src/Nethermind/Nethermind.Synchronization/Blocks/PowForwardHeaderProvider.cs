@@ -302,6 +302,8 @@ public class PowForwardHeaderProvider(
                     if (!CheckAncestorJump(bestPeer, headersSpan[0], ref _currentNumber)) continue;
                 }
 
+                // Only a batch that connects to our chain can be returned to the caller.
+                ValidateSeals(headers, cancellation, forceAll: true);
                 IOwnedReadOnlyList<BlockHeader> result = headers;
                 headers = null; // The caller owns it from here.
                 return result;
@@ -373,7 +375,6 @@ public class PowForwardHeaderProvider(
             // its peer-chosen Number picks the Ethash epoch, whose cache is then built synchronously
             // (gigabytes, or billions of seed-hash rounds) before anything else could reject the response.
             ValidateBatchConsistency(peer, headers.AsSpan(), currentNumber);
-            ValidateSeals(headers, cancellation, forceAll: true);
             return headers;
         }
         catch
