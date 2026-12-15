@@ -15,6 +15,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -101,6 +102,109 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
         UInt256 value = default;
         return reader.TryGetStorageRaw(owner, slot, ref value);
+    }
+
+    [Test]
+    public void NodeExists_reports_only_present_mismatched_nodes()
+    {
+        using FlatTestContainer container = CreateContainer(_persistence);
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        ValueHash256 hash = ValueKeccak.Compute(data);
+        ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
+
+        bool exists = store.NodeExists(null, path, hash, out bool mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.False);
+        }
+
+        store.SaveNode(null, path, hash, data);
+
+        exists = store.NodeExists(null, path, hash, out mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.True);
+            Assert.That(mayHaveMismatchedNode, Is.False);
+        }
+
+        exists = store.NodeExists(null, path, staleHash, out mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.True);
+        }
+    }
+
+    [Test]
+    public void NodeExistsOrRemoveMismatchedNode_rechecks_and_removes_only_a_persistent_mismatch()
+    {
+        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        ValueHash256 hash = ValueKeccak.Compute(data);
+        ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
+        using (FlatTestContainer container = CreateContainer(_persistence))
+        {
+            container.Resolve<FlatTreeSyncStore>().SaveNode(null, path, hash, data);
+        }
+
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence recordingPersistence = new(_persistence, batch);
+        using FlatTestContainer recording = CreateContainer(recordingPersistence);
+        FlatTreeSyncStore store = recording.Resolve<FlatTreeSyncStore>();
+
+        bool matchingNodeExists = store.NodeExistsOrRemoveMismatchedNode(null, path, hash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matchingNodeExists, Is.True);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(1));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.Zero);
+            Assert.That(batch.SetStateTrieNodeCalls, Is.Empty, "a matching node must not open a write");
+        }
+
+        bool mismatchRemoved = store.NodeExistsOrRemoveMismatchedNode(null, path, staleHash);
+        Assert.That(batch.SetStateTrieNodeCalls, Has.Count.EqualTo(1));
+        (TreePath Path, byte[] Rlp) removal = batch.SetStateTrieNodeCalls.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mismatchRemoved, Is.False);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(2));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.EqualTo(1));
+            Assert.That(removal.Path, Is.EqualTo(path));
+            Assert.That(removal.Rlp, Is.Empty);
+        }
+
+        TreePath absentPath = path.Append(0);
+        bool absentNode = store.NodeExistsOrRemoveMismatchedNode(null, absentPath, staleHash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(absentNode, Is.False);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(3));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.EqualTo(1));
+            Assert.That(batch.SetStateTrieNodeCalls, Has.Count.EqualTo(1), "an absent node must not be written");
+        }
+    }
+
+    [Test]
+    public void DefaultNodeExists_overload_is_conservative_for_legacy_stores()
+    {
+        LegacyTreeSyncStore legacy = new();
+        ITreeSyncStore store = legacy;
+
+        bool exists = store.NodeExists(null, TreePath.Empty, TestItem.KeccakA.ValueHash256, out bool mayHaveMismatchedNode);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.True);
+        }
+
+        bool removedMismatchedNode = store.NodeExistsOrRemoveMismatchedNode(null, TreePath.Empty, TestItem.KeccakA.ValueHash256);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removedMismatchedNode, Is.False);
+            Assert.That(legacy.RemoveMismatchedNodeCalls, Is.EqualTo(1));
+        }
     }
 
     [Test]
@@ -462,6 +566,182 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         Assert.That(batch.SelfDestructRangeCalls, selfDestructsTheRange ? Is.Not.Empty : Is.Empty);
     }
 
+    public enum SavedUnderRemovedBranch
+    {
+        Nothing,
+        AccountLeafBelow,
+        StorageWithoutAccountLeaf,
+        AccountLeafAbove,
+    }
+
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.Nothing, new[] { 2 })]
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.AccountLeafBelow, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.StorageWithoutAccountLeaf, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.AccountLeafAbove, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", true, SavedUnderRemovedBranch.AccountLeafBelow, new[] { 2, 5 })]
+    [TestCase("a0a0a0a", false, SavedUnderRemovedBranch.Nothing, new[] { 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })]
+    [TestCase("a0a0a0a0a", false, SavedUnderRemovedBranch.AccountLeafBelow, new[] { 2, 5 })]
+    public void SaveNode_deletes_the_children_a_node_RemoveMismatchedNode_took_out_had_or_got_since_that_the_new_branch_lacks(
+        string branchPath, bool removedIsExtension, SavedUnderRemovedBranch savedUnderRemovedBranch, int[] deletedChildren)
+    {
+        TreePath path = TreePath.FromHexString(branchPath);
+        byte[] removedBranch = removedIsExtension ? Extension(path, 2) : Branch(path, 0b0110);
+        byte[] newBranch = Branch(path, 0b1010);
+        using (FlatTestContainer container = CreateContainer(_persistence))
+        {
+            container.Resolve<FlatTreeSyncStore>().SaveNode(null, path, ValueKeccak.Compute(removedBranch), removedBranch);
+        }
+
+        FakeWriteBatch batch = new();
+        using FlatTestContainer recording = CreateContainer(new BatchRecordingPersistence(_persistence, batch));
+        FlatTreeSyncStore store = recording.Resolve<FlatTreeSyncStore>();
+        store.RemoveMismatchedNode(null, path, ValueKeccak.Compute(newBranch));
+        // The recording batch keeps the removal from the db.
+        using (IPersistence.IWriteBatch dbBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            dbBatch.SetStateTrieNode(path, default);
+        }
+
+        Hash256 account = new(("0x" + branchPath + "5").PadRight(66, '0'));
+        switch (savedUnderRemovedBranch)
+        {
+            case SavedUnderRemovedBranch.AccountLeafBelow:
+                SaveAccountLeaf(store, account, depth: path.Length + 1);
+                break;
+            case SavedUnderRemovedBranch.StorageWithoutAccountLeaf:
+                SaveSlotLeaf(store, account);
+                break;
+            case SavedUnderRemovedBranch.AccountLeafAbove:
+                SaveAccountLeaf(store, account, depth: path.Length - 1);
+                break;
+        }
+
+        batch.SelfDestructRangeCalls.Clear();
+
+        store.SaveNode(null, path, ValueKeccak.Compute(newBranch), newBranch);
+
+        Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(path, call.FromPath, call.ToPath)), Is.EqualTo(deletedChildren));
+    }
+
+    [Test]
+    public void SaveNode_uses_conservative_deletion_when_removed_branch_tracker_is_full()
+    {
+        using FlatTestContainer recording = CreateRemovedBranchTracker(true, out FlatTreeSyncStore store, out FakeWriteBatch batch, out TreePath[] paths);
+
+        TreePath untrackedPath = paths[^1];
+        DeleteStateNode(untrackedPath);
+        batch.SelfDestructRangeCalls.Clear();
+
+        byte[] replacement = Branch(untrackedPath, children: 0b0010);
+        store.SaveNode(null, untrackedPath, ValueHash(replacement), replacement);
+
+        int[] conservativeChildren = [.. Enumerable.Range(0, 16).Where(static child => child != 1)];
+        Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(untrackedPath, call.FromPath, call.ToPath)), Is.EqualTo(conservativeChildren));
+    }
+
+    [Test]
+    public void SaveNode_keeps_existing_removed_branch_tracking_when_full_and_reclaims_consumed_slot()
+    {
+        using FlatTestContainer recording = CreateRemovedBranchTracker(false, out FlatTreeSyncStore store, out FakeWriteBatch batch, out TreePath[] paths);
+
+        TreePath trackedPath = paths[0];
+        byte[] updatedRemovedBranch = Branch(trackedPath, children: 0b0100);
+        SetStateNode(trackedPath, updatedRemovedBranch);
+        store.RemoveMismatchedNode(null, trackedPath, ValueHash(Branch(trackedPath, children: 0b1000)));
+
+        Hash256 descendantAccount = new(("0x" + BranchPathText(0) + "5").PadRight(66, '0'));
+        SaveAccountLeaf(store, descendantAccount, depth: trackedPath.Length + 1);
+
+        DeleteStateNode(trackedPath);
+        batch.SelfDestructRangeCalls.Clear();
+        byte[] trackedReplacement = Branch(trackedPath, children: 0b0010);
+        store.SaveNode(null, trackedPath, ValueHash(trackedReplacement), trackedReplacement);
+
+        Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(trackedPath, call.FromPath, call.ToPath)), Is.EqualTo(new[] { 2, 5 }));
+
+        TreePath newlyTrackedPath = paths[^1];
+        byte[] differentBranch = Branch(newlyTrackedPath, children: 0b0100);
+        store.RemoveMismatchedNode(null, newlyTrackedPath, ValueHash(differentBranch));
+        DeleteStateNode(newlyTrackedPath);
+        batch.SelfDestructRangeCalls.Clear();
+
+        byte[] newlyTrackedReplacement = Branch(newlyTrackedPath, children: 0b0010);
+        store.SaveNode(null, newlyTrackedPath, ValueHash(newlyTrackedReplacement), newlyTrackedReplacement);
+
+        Assert.That(batch.SelfDestructRangeCalls, Is.Empty);
+    }
+
+    /// <summary>The children of the branch at the path whose ranges [from, to] covers.</summary>
+    private static IEnumerable<int> ChildrenIn(TreePath path, ValueHash256 from, ValueHash256 to)
+    {
+        for (int child = new TreePath(from, 64)[path.Length]; child <= new TreePath(to, 64)[path.Length]; child++) yield return child;
+    }
+
+    private FlatTestContainer CreateRemovedBranchTracker(bool trackOverflowPath, out FlatTreeSyncStore store, out FakeWriteBatch batch, out TreePath[] paths)
+    {
+        paths = [.. Enumerable.Range(0, FlatTreeSyncStore.MaxRemovedBranchCount + 1).Select(BranchPath)];
+        SeedStateBranches(paths, children: 0b0010);
+
+        batch = new FakeWriteBatch();
+        FlatTestContainer recording = CreateContainer(new BatchRecordingPersistence(_persistence, batch));
+        store = recording.Resolve<FlatTreeSyncStore>();
+        int pathsToTrack = trackOverflowPath ? paths.Length : FlatTreeSyncStore.MaxRemovedBranchCount;
+        for (int i = 0; i < pathsToTrack; i++)
+        {
+            TreePath path = paths[i];
+            byte[] differentBranch = Branch(path, children: 0b0100);
+            store.RemoveMismatchedNode(null, path, ValueHash(differentBranch));
+        }
+
+        return recording;
+    }
+
+    private void SeedStateBranches(TreePath[] paths, ushort children)
+    {
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        foreach (TreePath path in paths) batch.SetStateTrieNode(path, Branch(path, children));
+    }
+
+    private void SetStateNode(in TreePath path, byte[] rlp)
+    {
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        batch.SetStateTrieNode(path, rlp);
+    }
+
+    private void DeleteStateNode(in TreePath path)
+    {
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        batch.SetStateTrieNode(path, default);
+    }
+
+    private static TreePath BranchPath(int index) => TreePath.FromHexString(BranchPathText(index));
+
+    private static string BranchPathText(int index) => index.ToString("x8");
+
+    private static ValueHash256 ValueHash(byte[] rlp) => ValueKeccak.Compute(rlp);
+
+    /// <summary>The branch at the path with a hashed leaf under each child in the mask.</summary>
+    private static byte[] Branch(TreePath path, ushort children)
+    {
+        TrieNode branch = TrieNodeFactory.CreateBranch();
+        for (int i = 0; i < 16; i++)
+        {
+            if ((children & (1 << i)) != 0) branch[i] = TrieNodeFactory.CreateLeaf([0], new byte[33]);
+        }
+
+        return Encode(path, branch);
+    }
+
+    /// <summary>The extension at the path whose key starts with the nibble, over a hashed leaf.</summary>
+    private static byte[] Extension(TreePath path, byte nibble) =>
+        Encode(path, TrieNodeFactory.CreateExtension([nibble, 0], TrieNodeFactory.CreateLeaf([0], new byte[33])));
+
+    private static byte[] Encode(TreePath path, TrieNode node)
+    {
+        node.ResolveKey(NullTrieNodeResolver.Instance, ref path);
+        return node.FullRlp.ToArray()!;
+    }
+
     private static readonly byte[] StorageNodeRlp = [0xc2, 0x80, 0x80];
     private static readonly TreePath[] StorageNodePaths = [TreePath.FromHexString("1"), TreePath.FromHexString("1111111111111111")];
 
@@ -489,6 +769,23 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         TreePath resolvePath = path;
         leaf.ResolveKey(NullTrieNodeResolver.Instance, ref resolvePath);
         return (path, leaf.FullRlp.ToArray()!);
+    }
+
+    private sealed class LegacyTreeSyncStore : ITreeSyncStore
+    {
+        public int RemoveMismatchedNodeCalls { get; private set; }
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => false;
+
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => RemoveMismatchedNodeCalls++;
+
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) { }
+
+        public void EnsureStorageEmpty(in ValueHash256 address) { }
+
+        public void FinalizeSync(BlockHeader pivotHeader) { }
+
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => null!;
     }
 
     [Test]
@@ -555,9 +852,20 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
 
     private sealed class BatchRecordingPersistence(IPersistence inner, FakeWriteBatch batch) : IPersistence
     {
-        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None) => inner.CreateReader(flags);
+        public int ReaderCount { get; private set; }
+        public int WriteBatchCount { get; private set; }
 
-        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) => batch;
+        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None)
+        {
+            ReaderCount++;
+            return inner.CreateReader(flags);
+        }
+
+        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None)
+        {
+            WriteBatchCount++;
+            return batch;
+        }
 
         public void Flush() => inner.Flush();
 

@@ -378,9 +378,9 @@ public partial class BlockTreeTests
                 return this;
             }
 
-            public ScenarioBuilder SuggestBlocksUsingChainLevels(int maxCount = 2, long maxHeaderNumber = long.MaxValue)
+            public ScenarioBuilder SuggestBlocksUsingChainLevels(int maxCount = 2)
             {
-                BlockHeader[] headers = _chainLevelHelper!.GetNextHeaders(maxCount, maxHeaderNumber, 0)!;
+                BlockHeader[] headers = _chainLevelHelper!.GetNextHeaders(maxCount, 0)!;
                 while (headers is not null && headers.Length > 1)
                 {
                     for (int i = 1; i < headers.Length; ++i)
@@ -392,7 +392,7 @@ public partial class BlockTreeTests
                         Assert.That(AddBlockResult.Added == insertResult, Is.True, $"BeaconBlock {beaconBlock!.ToString(Block.Format.FullHashAndNumber)} result {insertResult}");
                     }
 
-                    headers = _chainLevelHelper!.GetNextHeaders(maxCount, maxHeaderNumber, 0)!;
+                    headers = _chainLevelHelper!.GetNextHeaders(maxCount, 0)!;
                 }
 
                 return this;
@@ -583,7 +583,7 @@ public partial class BlockTreeTests
 
             public ScenarioBuilder AssertChainLevelHelperLength(int count)
             {
-                Assert.That(_chainLevelHelper!.GetNextHeaders(1000, 1000)!.Length, Is.EqualTo(count));
+                Assert.That(_chainLevelHelper!.GetNextHeaders(1000)!.Length, Is.EqualTo(count));
 
                 return this;
             }

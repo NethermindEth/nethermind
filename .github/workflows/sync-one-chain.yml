@@ -68,6 +68,10 @@ on:
         type: string
         required: false
         default: ""
+      cl_args:
+        type: string
+        required: false
+        default: ""
 
 env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
@@ -183,6 +187,7 @@ jobs:
           cl_image: ${{ inputs.cl_image }}
           checkpoint_sync_url: ${{ inputs.checkpoint_sync_url }}
           nethermind_args: ${{ inputs.nethermind_args }}
+          cl_args: ${{ inputs.cl_args }}
           tests_token: ${{ steps.gh-app.outputs.token }}
           mainnet_consensus_url: ${{ secrets.MAINNET_CONSENSUS_URL }}
           mainnet_execution_url: ${{ secrets.MAINNET_EXECUTION_URL }}

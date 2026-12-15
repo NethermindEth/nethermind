@@ -25,7 +25,6 @@ using Nethermind.Core.Timers;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
@@ -122,7 +121,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(_handler.Name, Is.EqualTo("eth62"));
                 Assert.That(_handler.ProtocolVersion, Is.EqualTo(62));
                 Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(8));
-                Assert.That(_handler.IncludeInTxPool, Is.True);
                 Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
                 Assert.That(_handler.HeadHash, Is.Null);
                 Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -305,6 +303,17 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             Assert.Throws<SubprotocolException>(
                 () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth62MessageCode.GetBlockHeaders }));
+        }
+
+        [Test]
+        public void Disconnects_peer_sending_start_block_selector_above_32_bytes()
+        {
+            HandleIncomingStatusMessage();
+            byte[] bytes = Bytes.FromHexString("e5a10102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021010201");
+            using DisposableByteBuffer packet = Unpooled.WrappedBuffer(bytes).AsDisposable();
+
+            Assert.Throws<RlpLimitException>(() => HandleZeroMessage(packet, Eth62MessageCode.GetBlockHeaders));
+            _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
         }
 
         [Test]
@@ -1143,15 +1152,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             await Assert.ThrowsAsync<TaskCanceledException>(async () => await request1);
             await Assert.ThrowsAsync<TaskCanceledException>(async () => await request2);
-        }
-
-        [Test]
-        public void Add_remove_listener()
-        {
-            static void HandlerOnSubprotocolRequested(object sender, ProtocolEventArgs e) { }
-
-            _handler.SubprotocolRequested += HandlerOnSubprotocolRequested;
-            _handler.SubprotocolRequested -= HandlerOnSubprotocolRequested;
         }
 
         private static Transaction[] BuildTransactionsWithEqualSerializedLength(int txCount, int dataSize)

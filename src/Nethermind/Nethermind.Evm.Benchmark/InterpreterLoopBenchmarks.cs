@@ -126,6 +126,7 @@ namespace Nethermind.Evm.Benchmark
                 new StackAccessTracker(),
                 _stateProvider.TakeSnapshot()))
             {
+                vmState.MarkTopLevelStackEphemeral(_virtualMachine);
                 _virtualMachine.ExecuteTransaction<OffFlag>(vmState, _stateProvider, _tracer);
             }
 

@@ -16,8 +16,8 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.ForkChoice;
 using Nethermind.BeaconChain.Test.Types;
+using Nethermind.BeaconChain.Test.ValidatorApi;
 using Nethermind.BeaconChain.Types;
-using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -46,13 +46,14 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
     public HttpClient Client { get; private set; } = null!;
     public PeerManager? PeerManager { get; }
 
-    private BeaconApiTestHost(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, bool withPeerManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IBeaconNodeValidatorApi? validatorApi, ConfigSpecOverrides? configSpecOverrides)
+    private BeaconApiTestHost(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, bool withPeerManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IValidatorApis? validatorApis, ConfigSpecOverrides? configSpecOverrides)
     {
         Spec = spec;
+        validatorApis ??= Substitute.For<IValidatorApis>();
         Db = db ?? new MemColumnsDb<BeaconChainDbColumns>();
         Timestamper = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime);
         StatusHolder = new BeaconChainStatusHolder(spec, Timestamper);
-        Store = new BeaconChainStore(Db, forkAwareStore ? spec : null);
+        Store = new BeaconChainStore(Db, forkAwareStore ? spec : BeaconTestServices.FuluSpec);
         Clock = new SlotClock(spec, Timestamper);
         BeaconChainConfig chainConfig = new();
         LocalMetadataSource metadataSource = new();
@@ -67,14 +68,14 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         apiConfig.Host = "127.0.0.1";
         apiConfig.Port = 0;
         Host = new BeaconApiHost(apiConfig, spec, configSpecOverrides ?? ConfigSpecOverrides.For(spec, chainConfig), StatusHolder, Clock, Store,
-            metadataSource, engine ?? new NoOpEngineDriver(), new NoOpProcessExitSource(), logManager ?? LimboLogs.Instance, validatorApi ?? Substitute.For<IBeaconNodeValidatorApi>(), new(), peerManager: PeerManager, forkChoiceSnapshots: forkChoiceSnapshots, headSnapshots: headSnapshots, driver: driver);
+            metadataSource, engine ?? new NoOpEngineDriver(), new NoOpProcessExitSource(), logManager ?? LimboLogs.Instance, validatorApis, validatorApis, validatorApis, validatorApis, new(), peerManager: PeerManager, forkChoiceSnapshots: forkChoiceSnapshots, headSnapshots: headSnapshots, driver: driver);
     }
 
     public static async Task<BeaconApiTestHost> StartAsync(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
         IColumnsDb<BeaconChainDbColumns>? db = null, BeaconApiConfig? apiConfig = null, ILogManager? logManager = null, bool withPeerManager = false, HeadSnapshotHolder? headSnapshots = null,
-        IEngineDriver? engine = null, bool forkAwareStore = true, BeaconChainService? driver = null, IBeaconNodeValidatorApi? validatorApi = null, ConfigSpecOverrides? configSpecOverrides = null)
+        IEngineDriver? engine = null, bool forkAwareStore = true, BeaconChainService? driver = null, IValidatorApis? validatorApis = null, ConfigSpecOverrides? configSpecOverrides = null)
     {
-        BeaconApiTestHost host = new(spec, forkChoiceSnapshots, db, apiConfig, logManager, withPeerManager, headSnapshots, engine, forkAwareStore, driver, validatorApi, configSpecOverrides);
+        BeaconApiTestHost host = new(spec, forkChoiceSnapshots, db, apiConfig, logManager, withPeerManager, headSnapshots, engine, forkAwareStore, driver, validatorApis, configSpecOverrides);
         await host.Host.StartAsync(CancellationToken.None);
         host.Client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{host.Host.Port}"), Timeout = TimeSpan.FromSeconds(30) };
         return host;

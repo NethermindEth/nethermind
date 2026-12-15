@@ -9,7 +9,6 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
-using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 
 namespace Nethermind.Merge.Plugin.BlockProduction;
@@ -19,7 +18,7 @@ public class BlockImprovementContext : IBlockImprovementContext
     private readonly SharedCancellationTokenSource _improvementCancellation;
     private CancellationTokenSource? _timeOutCancellation;
     private CancellationTokenSource? _linkedCancellation;
-    private readonly FeesTracer _feesTracer = new();
+    private readonly PayloadImprovementTracer _feesTracer;
     private volatile BlockProductionSnapshot _best;
     private int _disposed;
 
@@ -38,6 +37,7 @@ public class BlockImprovementContext : IBlockImprovementContext
     {
         _improvementCancellation = cts;
         _best = new(currentBestBlock, currentBlockFees);
+        _feesTracer = new(_best, cts);
         StartDateTime = startDateTime;
 
         _linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
@@ -55,21 +55,22 @@ public class BlockImprovementContext : IBlockImprovementContext
 
     public BlockProductionSnapshot Best => _best;
 
+    internal BlockMarginalWatermark? ArrivalWatermark { get; private set; }
+
     private Block? SetCurrentBestBlock(Task<Block?> task)
     {
         if (task.IsCompletedSuccessfully)
         {
             Block? block = task.Result;
+            ArrivalWatermark = _feesTracer.DiscardedWatermark;
             if (block is not null)
             {
                 UInt256 fees = _feesTracer.Fees;
                 BlockProductionSnapshot best = _best;
-                if (best.CurrentBestBlock is null ||
-                    fees > best.BlockFees ||
-                    (fees == best.BlockFees && block.GasUsed > best.CurrentBestBlock.GasUsed))
+                if (_feesTracer.Improves(block.GasUsed))
                 {
                     // Only update block if block has actually improved.
-                    TrySetBest(new(block, fees), best);
+                    if (TrySetBest(new(block, fees), best)) ArrivalWatermark = (block as BlockToProduce)?.ArrivalWatermark;
                 }
             }
         }

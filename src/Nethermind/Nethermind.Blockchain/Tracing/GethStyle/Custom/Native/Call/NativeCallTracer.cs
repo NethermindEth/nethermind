@@ -308,9 +308,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         {
             EvmExceptionType errorType = _error.Value;
             MarkFrameFailed(firstCallFrame, errorType);
-            if (errorType == EvmExceptionType.Revert && error is not TransactionSubstate.Revert)
+            if (errorType == EvmExceptionType.Revert)
             {
-                firstCallFrame.RevertReason = ValidateRevertReason(error);
+                // The error text already holds the decoded reason, except "revert", which reads the same for
+                // undecodable data and for a decoded Error("revert"); only then, or with no text, decode the output.
+                if (error is null or TransactionSubstate.Revert)
+                    ProcessRevertReason(firstCallFrame, output);
+                else
+                    firstCallFrame.RevertReason = error;
             }
         }
 
@@ -575,7 +580,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
                 if (revertOutput.Length >= 4)
                 {
-                    ProcessRevertReason(callFrame, revertOutput);
+                    ProcessRevertReason(callFrame, revertOutput.Span);
                 }
             }
         }
@@ -585,19 +590,18 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         }
     }
 
-    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlyMemory<byte> output)
+    /// <summary>Sets the reason decoded from <c>Error(string)</c> or <c>Panic(uint256)</c> revert data, and none
+    /// for any other data.</summary>
+    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlySpan<byte> output)
     {
-        ReadOnlySpan<byte> span = output.Span;
-        string errorMessage;
         try
         {
-            errorMessage = TransactionSubstate.GetErrorMessage(span);
+            callFrame.RevertReason = TransactionSubstate.GetErrorMessage(output);
         }
         catch
         {
-            errorMessage = TransactionSubstate.EncodeErrorMessage(span);
+            callFrame.RevertReason = null;
         }
-        callFrame.RevertReason = ValidateRevertReason(errorMessage);
     }
 
     private static void ClearFailedLogs(NativeCallTracerCallFrame callFrame, bool parentFailed)
@@ -614,7 +618,4 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             ClearFailedLogs(childCallFrame, failed);
         }
     }
-
-    private static string? ValidateRevertReason(string? errorMessage) =>
-        errorMessage?.StartsWith("0x") == false ? errorMessage : null;
 }

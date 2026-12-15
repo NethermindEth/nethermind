@@ -62,6 +62,7 @@ public class XdcModule : Module
             .AddDecorator<IGenesisBuilder, XdcGenesisBuilder>()
             .AddScoped<IBlockProcessor, XdcBlockProcessor>()
             .AddKeyedScoped<BlockProcessor, XdcTransactionTraceBlockProcessor>(TransactionTraceModule.BlockProcessorKey)
+            .AddSingleton<IBlockExecutionContextFactory, XdcBlockExecutionContextFactory>()
 
             .Add<StartXdcBlockProducer>()
             .AddSingleton<XdcBlockProducerFactory>()
@@ -207,6 +208,9 @@ public class XdcModule : Module
         IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnv)
     {
         IXdcReleaseSpec spec = (XdcReleaseSpec)specProvider.GetFinalSpec();
-        return new MasternodeVotingContract(spec.MasternodeVotingContract, readOnlyTxProcessingEnv);
+        return new MasternodeVotingContract(spec.MasternodeVotingContract, readOnlyTxProcessingEnv, VotingContractCandidatesSlot);
     }
+
+    /// <summary>The storage slot of the <c>candidates</c> array in this chain's validator contract.</summary>
+    protected virtual ulong VotingContractCandidatesSlot => MasternodeVotingContract.MainnetCandidatesSlot;
 }

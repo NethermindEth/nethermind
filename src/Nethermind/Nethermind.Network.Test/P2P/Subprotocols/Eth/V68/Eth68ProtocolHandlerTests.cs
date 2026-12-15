@@ -22,7 +22,6 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
-using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66;
@@ -31,6 +30,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -111,7 +111,6 @@ public class Eth68ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth68"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(68));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(17));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -154,7 +153,7 @@ public class Eth68ProtocolHandlerTests
 
         HandleIncomingStatusMessage();
         Action action = () => HandleZeroMessage(msg, Eth68MessageCode.NewPooledTransactionHashes);
-        Assert.That(action, Throws.TypeOf<SubprotocolException>());
+        Assert.That(action, Throws.TypeOf<RlpReaderException>());
     }
 
 
@@ -1165,7 +1164,7 @@ public class Eth68ProtocolHandlerTests
     }
 
     [TestCase(0, (byte)TxType.Legacy)]
-    [TestCase(100, (byte)TxType.DepositTx)]
+    [TestCase(100, 0x7E)]
     [TestCase(100, byte.MaxValue)]
     public void Should_request_when_announcement_shape_is_invalid(int size, byte type)
     {

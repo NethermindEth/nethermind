@@ -172,7 +172,6 @@ public class TransactionTests
     [TestCase(TxType.Blob, false, TestName = "Blob")]
     [TestCase(TxType.SetCode, false, TestName = "SetCode")]
     [TestCase(TxType.FrameTx, true, TestName = "FrameTx")]
-    [TestCase(TxType.DepositTx, false, TestName = "DepositTx")]
     public void SupportsFrames_PerTxType_MatchesExpectation(TxType txType, bool expected)
     {
         Transaction transaction = new() { Type = txType };
@@ -220,7 +219,7 @@ public class TransactionTests
     }
 
     [Test]
-    public void CopyTo_WithFrameFields_CopiesFrames()
+    public void Copies_keep_independent_frame_fields_after_pool_return([Values] bool shallow)
     {
         Transaction source = new()
         {
@@ -228,14 +227,42 @@ public class TransactionTests
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, default)],
             FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[65])],
         };
-        Transaction destination = new();
-
-        source.CopyTo(destination);
+        source.NonceKeys = [1];
+        source.FrameCalldataStats = (2, 3);
+        Transaction destination = shallow ? source.ShallowCopy() : new();
+        if (!shallow) source.CopyTo(destination);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(destination.Frames, Is.SameAs(source.Frames), nameof(Transaction.Frames));
-            Assert.That(destination.FrameSignatures, Is.SameAs(source.FrameSignatures), nameof(Transaction.FrameSignatures));
+            Assert.That(destination.Frames, Is.SameAs(source.Frames));
+            Assert.That(destination.FrameSignatures, Is.SameAs(source.FrameSignatures));
+            destination.Frames = null;
+            Assert.That(source.Frames, Is.Not.Null);
+            Assert.That(new Transaction.PoolPolicy().Return(source), Is.True);
+            Assert.That(source.NonceKeys, Is.Null);
+            Assert.That(source.FrameCalldataStats, Is.EqualTo((0, 0)));
+            Assert.That(destination.NonceKeys, Is.Not.Null);
+            Assert.That(destination.FrameCalldataStats, Is.EqualTo((2, 3)));
+        }
+    }
+
+    [Test]
+    public void CopyTo_and_pool_return_preserve_then_clear_generic_extension_data()
+    {
+        object extensionData = new();
+        Transaction source = new() { ExtensionData = extensionData, IsSystemTransaction = true };
+        Transaction copy = new();
+
+        source.CopyTo(copy);
+        bool returned = new Transaction.PoolPolicy().Return(source);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(returned, Is.True);
+            Assert.That(copy.ExtensionData, Is.SameAs(extensionData));
+            Assert.That(copy.IsSystemTransaction, Is.True);
+            Assert.That(source.ExtensionData, Is.Null);
+            Assert.That(source.IsSystemTransaction, Is.False);
         }
     }
 

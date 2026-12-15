@@ -539,6 +539,17 @@ namespace Nethermind.Trie
             Keccak = GenerateKey(tree, ref path, bufferPool, canBeParallel);
         }
 
+        public void ResolveExpectedKey(ITrieNodeResolver resolver, ref TreePath path, Hash256 expected)
+        {
+            Hash256? actual = Keccak ?? GenerateKey(resolver, ref path);
+            if (actual != expected)
+            {
+                throw new InvalidOperationException($"Persisted node at {path} has hash {actual}, expected {expected}.");
+            }
+
+            Keccak = expected;
+        }
+
         public Hash256? GenerateKey(ITrieNodeResolver tree, ref TreePath path,
             ICappedArrayPool? bufferPool = null, bool canBeParallel = true)
         {
@@ -570,7 +581,6 @@ namespace Nethermind.Trie
             CappedArray<byte> rlp = ReadRlp();
             if (rlp.IsNull || IsDirty)
             {
-                CappedArray<byte> oldRlp = rlp.IsNotNull ? rlp : CappedArray<byte>.Empty;
                 CappedArray<byte> fullRlp;
                 if (IsBranch)
                 {
@@ -585,12 +595,12 @@ namespace Nethermind.Trie
                 }
                 else
                 {
-                    fullRlp = RlpEncode(tree, ref path, bufferPool, canBeParallel);
+                    fullRlp = IsLeaf ? TrieNodeDecoder.EncodeLeaf(this, bufferPool) : RlpEncode(tree, ref path, bufferPool, canBeParallel);
                 }
 
-                if (oldRlp.IsNotNullOrEmpty)
+                if (bufferPool is not null && rlp.IsNotNullOrEmpty)
                 {
-                    bufferPool.SafeReturn(oldRlp);
+                    bufferPool.Return(in rlp);
                 }
 
                 WriteRlp(rlp = fullRlp);
@@ -921,6 +931,24 @@ namespace Nethermind.Trie
         {
             TrieNode trieNode = Clone();
             trieNode.Key = key;
+            return trieNode;
+        }
+
+        public TrieNode CloneForReadOnly(ITrieNodeResolver resolver, in TreePath path, Hash256 keccak)
+        {
+            CappedArray<byte> fullRlp = FullRlp;
+            if (fullRlp.IsNull)
+            {
+                // // this happens in SyncProgressResolver
+                // throw new InvalidAsynchronousStateException("Read only trie store is trying to read a transient node.");
+                return new TrieNode(NodeType.Unknown, keccak);
+            }
+
+            // AsSpan forces an owned copy via the ReadOnlySpan ctor overload: FullRlp may be
+            // pool-backed and returned to the pool while this read-only clone is still in use.
+            TrieNode trieNode = new(NodeType.Unknown, keccak, fullRlp.AsSpan());
+            trieNode.ResolveNode(resolver, path);
+            trieNode.Keccak = keccak;
             return trieNode;
         }
 
