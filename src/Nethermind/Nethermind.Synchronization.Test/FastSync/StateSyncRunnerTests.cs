@@ -688,7 +688,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             {
                 verified.Add(pivot);
                 return !failVerification;
-            }));
+            })));
         IStateSyncRunner runner = container.Resolve<IStateSyncRunner>();
 
         InvalidOperationException? failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
