@@ -121,10 +121,46 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
-    public void Alternating_mapping_reads_survive_collisions_writes_and_restore([Values(1, 4)] int stride)
+    public void Alternating_mapping_reads_survive_collisions_writes_and_restore([Values(0, 1, 4)] int stride)
     {
         using Context ctx = new(useFlat);
         WorldState provider = BuildStorageProvider(ctx);
+        (StorageCell a, StorageCell b) = ReadAlternatingMappingSlots(ctx, provider, stride);
+
+        // A bucket hit returns before the last-read memo moves; a collision disables the buckets.
+        provider.Get(a, out _);
+        object lastStorage = GetPrivateField(provider._persistentStorageProvider, "_lastStorage");
+        Assert.That(GetPrivateField(lastStorage, "_lastReadIndex"), Is.EqualTo(stride == 1 ? b.Index : a.Index));
+
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.Set(a, 33);
+        provider.Get(a, out UInt256 updated);
+        provider.Restore(snapshot);
+        provider.Get(b, out _);
+        provider.Get(a, out UInt256 restored);
+        Assert.That((updated, restored), Is.EqualTo(((UInt256)33, (UInt256)11)));
+    }
+
+    [Test]
+    public void Alternating_mapping_reads_do_not_survive_a_commit_without_roots([Values] bool write)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        (StorageCell a, StorageCell b) = ReadAlternatingMappingSlots(ctx, provider, stride: 1);
+        if (write) provider.Set(a, 33);
+        provider.Commit(Frontier.Instance, commitRoots: false);
+
+        provider.Get(b, out _);
+        provider.Get(a, out UInt256 current);
+        provider.GetOriginal(a, out UInt256 original);
+        UInt256 expected = write ? 33u : 11u;
+        Assert.That((current, original), Is.EqualTo((expected, expected)));
+    }
+
+    /// <summary>Reads two mapping-like slots in turn until both fill their read buckets.</summary>
+    /// <remarks>Stride 1 puts the slots in different buckets; strides 0 and 4 make them collide.</remarks>
+    private static (StorageCell A, StorageCell B) ReadAlternatingMappingSlots(Context ctx, WorldState provider, int stride)
+    {
         StorageCell a = new(ctx.Address1, new UInt256(1, 0, 0, 1));
         StorageCell b = new(ctx.Address1, new UInt256((ulong)stride + 1, 0, 0, 2));
         provider.Set(a, 11);
@@ -139,13 +175,7 @@ public partial class StorageProviderTests(bool useFlat)
             Assert.That((first, second), Is.EqualTo(((UInt256)11, (UInt256)22)));
         }
 
-        Snapshot snapshot = provider.TakeSnapshot();
-        provider.Set(a, 33);
-        provider.Get(a, out UInt256 updated);
-        provider.Restore(snapshot);
-        provider.Get(b, out _);
-        provider.Get(a, out UInt256 restored);
-        Assert.That((updated, restored), Is.EqualTo(((UInt256)33, (UInt256)11)));
+        return (a, b);
     }
 
     [Test]

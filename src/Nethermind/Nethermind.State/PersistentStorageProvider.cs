@@ -1585,7 +1585,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                 nuint bit = (nuint)1 << (SmallSlotCount + bucket);
                 if ((_readMask & bit) != 0)
                 {
-                    // Stop filling on a collision so a scan does not continually replace all four entries.
+                    // On a collision, drop the buckets and stop filling them until invalidation, so a scan does not keep replacing them.
                     _readMask = (_readMask & SmallSlotMask) | MappedReadsDisabled;
                 }
                 else
