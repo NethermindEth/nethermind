@@ -14,11 +14,15 @@ public class MergeUnclesValidator(
     private readonly IPoSSwitcher _poSSwitcher = poSSwitcher;
     private readonly IUnclesValidator _preMergeUnclesValidator = preMergeUnclesValidator;
 
-    public bool Validate(BlockHeader header, BlockHeader[] uncles)
+    public bool Validate(BlockHeader header, BlockHeader[] uncles) =>
+        Validate(header, uncles, out _);
+
+    public bool Validate(BlockHeader header, BlockHeader[] uncles, out string? error)
     {
+        error = null;
         if (_poSSwitcher.IsPostMerge(header))
             return true;
 
-        return _preMergeUnclesValidator.Validate(header, uncles);
+        return _preMergeUnclesValidator.Validate(header, uncles, out error);
     }
 }

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Configuration;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -18,6 +21,17 @@ namespace Nethermind.Blockchain.Test.Consensus
     [Parallelizable(ParallelScope.All)]
     public class ClefSignerTests
     {
+        [Test]
+        public void Invalid_signer_url_error_omits_the_value(
+            [Values("https://user:password@localhost:85x0", "https://user:password@local host:8550")] string url)
+        {
+            ContainerBuilder builder = new();
+            builder.RegisterModule(new ClefSignerModule(new MiningConfig { Signer = url }));
+
+            Assert.That(() => builder.Build().Dispose(),
+                Throws.TypeOf<ConfigurationErrorsException>().With.Message.Not.Contains("password"));
+        }
+
         [Test]
         public void Sign_SigningHash_RequestHasCorrectParameters()
         {

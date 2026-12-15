@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Nethermind.Api;
+using Nethermind.Consensus;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
@@ -288,6 +289,20 @@ namespace Nethermind.Config.Test
                 Assert.That(path.ValueForLog(false), Is.EqualTo("private-db"));
                 Assert.That(path.ValueForLog(true), Is.EqualTo("[redacted]"));
                 Assert.That(nonDefaults, Has.None.Matches<NonDefaultConfigValue>(static x => x.Category == "KeyStore" && x.Name == nameof(IKeyStoreConfig.PasswordFiles)));
+            }
+        }
+
+        [Test]
+        public void Mining_signer_is_available_only_through_typed_config()
+        {
+            const string url = "https://user:password@localhost:8550";
+            IConfigProvider provider = Provider(("Mining.Signer", url));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(provider.GetConfig<IMiningConfig>().Signer, Is.EqualTo(url));
+                Assert.That(provider.GetRawValue("Mining", nameof(IMiningConfig.Signer)), Is.Null);
+                Assert.That(NonDefaultKeys(provider), Does.Not.Contain("Mining.Signer"));
             }
         }
 
