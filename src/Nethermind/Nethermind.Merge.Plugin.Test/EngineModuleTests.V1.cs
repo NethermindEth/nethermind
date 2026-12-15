@@ -563,6 +563,8 @@ public partial class EngineModuleTests
         }
     }
 
+    protected virtual bool GenesisSealFitsExecutionPayload => true;
+
     [Test]
     public async Task executePayloadV1_stored_genesis_is_not_a_foreign_zero_height_payload()
     {
@@ -577,14 +579,23 @@ public partial class EngineModuleTests
 
         ExecutionPayload payload = ExecutionPayload.Create(genesis);
         TryCalculateHash(payload, out Hash256? hash);
-        Assert.That(hash, Is.EqualTo(genesis.Hash));
 
         ResultWrapper<PayloadStatusV1> result = await rpc.engine_newPayloadV1(payload);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(genesis.Number, Is.Zero);
-            Assert.That(result.Data.ValidationError ?? string.Empty, Does.Not.Contain("block number 0 is reserved for genesis"));
+            if (GenesisSealFitsExecutionPayload)
+            {
+                Assert.That(hash, Is.EqualTo(genesis.Hash));
+                Assert.That(result.Data.ValidationError ?? string.Empty, Does.Not.Contain("block number 0 is reserved for genesis"));
+            }
+            else
+            {
+                Assert.That(hash, Is.Not.EqualTo(genesis.Hash));
+                Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(result.Data.ValidationError, Does.StartWith("Invalid block hash"));
+            }
             Assert.That(chain.Container.Resolve<IBadBlockStore>().GetAll(), Is.Empty);
         }
     }
@@ -605,6 +616,7 @@ public partial class EngineModuleTests
         {
             Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
             Assert.That(result.Data.PayloadStatus.LatestValidHash, Is.Null);
+            Assert.That(result.Data.PayloadStatus.ValidationError, Does.Contain("block number 0 is reserved for genesis"));
             Assert.That(cache.HeadBlockHash, Is.EqualTo(before));
         }
     }
