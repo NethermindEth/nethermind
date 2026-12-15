@@ -291,10 +291,12 @@ public class PeerPoolTests
         ISession session = Substitute.For<ISession>();
         ISession attachedSession = Substitute.For<ISession>();
         bool? lockHeldOnDisconnect = null;
+        ISession? sessionOnDisconnect = null;
         session.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
             .Do(_ =>
             {
                 lockHeldOnDisconnect = Monitor.IsEntered(peer.SessionLock);
+                sessionOnDisconnect = incoming ? peer.InSession : peer.OutSession;
                 if (attachedDuringDisconnect) SetSession(attachedSession);
             });
         SetSession(session);
@@ -304,6 +306,7 @@ public class PeerPoolTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lockHeldOnDisconnect, Is.False);
+            Assert.That(sessionOnDisconnect, Is.SameAs(session), "the disconnect handlers still find the removed session on the peer");
             Assert.That(incoming ? peer.InSession : peer.OutSession, Is.EqualTo(attachedDuringDisconnect ? attachedSession : null));
             Assert.That(incoming ? peer.OutSession : peer.InSession, Is.Null);
             attachedSession.DidNotReceiveWithAnyArgs().MarkDisconnected(default, default, default!);

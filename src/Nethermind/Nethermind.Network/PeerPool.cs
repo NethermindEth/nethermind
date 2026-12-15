@@ -205,7 +205,7 @@ namespace Nethermind.Network
             outSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
             lock (peer.SessionLock)
             {
-                // A session attached meanwhile stays on the peer, so its own disconnect still deactivates the peer.
+                // A session attached meanwhile stays on the peer; the removal event below drops the peer's active entry.
                 if (peer.InSession == inSession) peer.InSession = null;
                 if (peer.OutSession == outSession) peer.OutSession = null;
             }

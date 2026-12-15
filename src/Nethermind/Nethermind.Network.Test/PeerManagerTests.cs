@@ -1404,9 +1404,17 @@ namespace Nethermind.Network.Test
             }
         }
 
+        // One method per case: the assertion reads the process-wide Metrics.PeerCount, which any other active peer in the
+        // assembly changes, and a [NonParallelizable] on a parameterized method does not isolate it (nunit/nunit#3371).
         [Test]
         [NonParallelizable]
-        public async Task Will_connect_and_disconnect_on_peer_management([Values] bool reconnectDuringRemoval)
+        public Task Will_connect_and_disconnect_on_peer_management() => AssertConnectAndDisconnectOnPeerManagement(false);
+
+        [Test]
+        [NonParallelizable]
+        public Task Will_connect_and_disconnect_on_peer_management_with_reconnect_during_removal() => AssertConnectAndDisconnectOnPeerManagement(true);
+
+        private static async Task AssertConnectAndDisconnectOnPeerManagement(bool reconnectDuringRemoval)
         {
             await using Context ctx = new();
             int disconnections = 0;
