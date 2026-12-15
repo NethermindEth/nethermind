@@ -183,8 +183,13 @@ public class StartupTreeFixerTests
         Assert.That(result, Is.EqualTo(BlockVisitOutcome.None));
     }
 
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task Fixer_should_not_suggest_beacon_blocks([Values] bool headerOnly, [Values] bool onlyBeaconBody)
+    [TestCase(false, false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, true)]
+    [MaxTime(Timeout.MaxTestTime)]
+    public async Task Fixer_should_not_suggest_beacon_blocks(bool headerOnly, bool onlyBeaconBody, bool ordinaryFirst)
     {
         BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead;
         BlockTree tree = builder.TestObject;
@@ -201,13 +206,14 @@ public class StartupTreeFixerTests
         BlockTreeInsertHeaderOptions options = headerOnly
             ? BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded | BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.NotOnMainChain
             : BlockTreeInsertHeaderOptions.BeaconBlockInsert;
+        if (ordinaryFirst) tree.SuggestBlock(block2);
         tree.Insert(beaconBlock2, BlockTreeInsertBlockOptions.SaveHeader, options);
         if (onlyBeaconBody)
         {
             tree.SuggestHeader(block2.Header);
             tree.SuggestBlock(block3);
         }
-        else
+        else if (!ordinaryFirst)
         {
             tree.SuggestBlock(block2);
         }
