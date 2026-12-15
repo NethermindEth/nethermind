@@ -1543,6 +1543,13 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         bool admissionResolved = false;
         try
         {
+            // A goodbye or ban can arrive while the dial waits for the gate or between simultaneous-dial redials.
+            if (IsBanned(peerId) || IsCoolingDownAfterGoodbye(peerId))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Not dialing {address}: banned or cooling down after a goodbye since the dial was queued");
+                return new DialOutcome(false);
+            }
+
             started?.Invoke();
             session = await _p2p.DialPeerAsync(Multiaddress.Decode(address), token);
             // The dial returns before the agent probe has answered, and may hand back a session that

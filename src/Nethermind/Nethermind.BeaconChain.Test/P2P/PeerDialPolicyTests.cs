@@ -380,6 +380,50 @@ public class PeerDialPolicyTests
         }
     }
 
+    [Test]
+    [CancelAfter(90_000)]
+    public async Task A_queued_dial_is_dropped_when_its_peer_says_goodbye_while_it_waits(CancellationToken token)
+    {
+        Node local = CreateNode();
+        Node queuedRemote = CreateNode();
+        SetMatchingStatus(local, queuedRemote);
+        using BlockingStatusSource hanging = new(local.StatusHolder);
+        Node hangingRemote = CreateNode(hanging);
+        local.Config.MaxConcurrentOutboundDials = 1;
+        try
+        {
+            await hangingRemote.P2P.StartAsync(token);
+            await queuedRemote.P2P.StartAsync(token);
+            await local.P2P.StartAsync(token);
+            string queuedAddress = LoopbackAddress(queuedRemote.P2P);
+            // Only a known, dialing or static peer's goodbye starts a cooldown.
+            local.Config.StaticPeers = queuedAddress;
+            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+
+            Task<bool> holdsSlot = manager.TryAddPeerAsync(LoopbackAddress(hangingRemote.P2P), token);
+            await hanging.Entered.WaitAsync(token);
+            Task<bool> waitsForSlot = manager.TryAddPeerAsync(queuedAddress, token);
+            // Lets the second dial pass its up-front checks and queue for the slot; were it slower, those checks would refuse it alike.
+            await Task.Delay(500, token);
+            manager.OnGoodbyeReceived(queuedRemote.P2P.LocalPeerId!, GoodbyeReason.TooManyPeers);
+            hanging.Release();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(await holdsSlot, Is.True);
+                Assert.That(await waitsForSlot, Is.False, "a dial queued before the goodbye still dialed the peer");
+                Assert.That(queuedRemote.P2P.SessionCountForTest, Is.Zero);
+            }
+        }
+        finally
+        {
+            hanging.Release();
+            await local.DisposeAsync();
+            await hangingRemote.DisposeAsync();
+            await queuedRemote.DisposeAsync();
+        }
+    }
+
     private static Hash256 Root(int fill) => fill == 0 ? Hash256.Zero : new Hash256(Enumerable.Repeat((byte)fill, Hash256.Size).ToArray());
 
     private static async Task<bool> EventuallyAsync(Func<bool> condition, TimeSpan bound, CancellationToken token)
