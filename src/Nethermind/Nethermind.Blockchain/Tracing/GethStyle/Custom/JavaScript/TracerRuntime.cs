@@ -69,6 +69,7 @@ internal sealed partial class TracerRuntime : IDisposable
     private const string GethLegacySuffix = "Legacy";
     private const string BigIntegerJavaScript = "_bigInteger.js";
     private const string StringifyResultJavaScript = "_stringifyResult.js";
+    private const string CollectionLimitsJavaScript = "_collectionLimits.js";
     private const string CreateUint8ArrayCode = "(function (U) {return function (length) {return new U(length);};})(Uint8Array)";
     // Element assignment coerces like Uint8Array.from without calling anything a tracer script can replace.
     private const string ToUint8ArrayCode = "(function (U) {return function (values) {var n = values.length, bytes = new U(n); for (var i = 0; i < n; i++) bytes[i] = values[i]; return bytes;};})(Uint8Array)";
@@ -121,6 +122,11 @@ internal sealed partial class TracerRuntime : IDisposable
             : throw new FileNotFoundException($"JavaScript tracer helper '{StringifyResultJavaScript}' is missing from {TracersPath}"));
 
     public V8Script ToUint8Array => GetScript(nameof(ToUint8ArrayCode), ToUint8ArrayCode);
+
+    internal V8Script CollectionLimits => GetScript(CollectionLimitsJavaScript,
+        _builtInSources.Value.TryGetValue(CollectionLimitsJavaScript, out string? code)
+            ? code
+            : throw new FileNotFoundException($"JavaScript tracer helper '{CollectionLimitsJavaScript}' is missing from {TracersPath}"));
 
     /// <summary>
     /// Compiles the tracer given as inline code or as the name of a tracer shipped under <c>Data/JSTracers</c>.

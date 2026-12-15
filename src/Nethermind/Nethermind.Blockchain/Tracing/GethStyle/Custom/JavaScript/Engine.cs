@@ -131,6 +131,7 @@ public partial class Engine : IDisposable
         _createUint8Array = V8Engine.Evaluate(_runtime.CreateUint8Array);
         _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
         _toUint8Array = V8Engine.Evaluate(_runtime.ToUint8Array);
+        V8Engine.Execute(_runtime.CollectionLimits);
     }
 
     /// <summary>

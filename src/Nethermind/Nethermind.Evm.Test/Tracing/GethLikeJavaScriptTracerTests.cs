@@ -59,12 +59,45 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("[{ DUP1: 1 }]", "[{\"DUP1\":1}]")]
     [TestCase("({ Foo: [{ BarBaz: 1 }] })", "{\"Foo\":[{\"BarBaz\":1}]}")]
     [TestCase("({ a: undefined, b: 1, value: undefined, error: undefined })", "{\"b\":1}")]
+    [TestCase("[3, 1, 2].sort()", "[1,2,3]")]
+    [TestCase("[1, [2, [3]]].flat(2)", "[1,2,3]")]
+    [TestCase("[1, 2].flatMap(function (x) { return [x, x]; })", "[1,1,2,2]")]
+    [TestCase("[1].concat([2], 3)", "[1,2,3]")]
+    [TestCase("Array.from('ab')", "[\"a\",\"b\"]")]
+    [TestCase("Object.keys('ab')", "[\"0\",\"1\"]")]
+    [TestCase("'a,b'.split(',')", "[\"a\",\"b\"]")]
+    [TestCase("'aXbX'.match(/X/g)", "[\"X\",\"X\"]")]
+    [TestCase("'ab'.replace(/a/, 'c')", "\"cb\"")]
+    [TestCase("[1, 2].values().toArray()", "[1,2]")]
+    [TestCase("new Array(1 << 20).fill(0).length", "1048576")]
     public void Javascript_results_match_json_stringify(string expression, string expected)
     {
         using Engine engine = new(Shanghai.Instance);
         dynamic tracer = engine.CreateTracer("{result:function(){return " + expression + ";}}");
         object result = tracer.result();
         Assert.That(JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
+    }
+
+    [TestCase("new Array(n).fill(0)")]
+    [TestCase("Array.from({ length: n })")]
+    [TestCase("var a = []; a.length = n; a.copyWithin(1, 0)")]
+    [TestCase("var a = []; a.length = n; a.splice(0, 0, 1)")]
+    [TestCase("var a = []; a.length = n; a.indexOf(1)")]
+    [TestCase("[new Array(n)].flat()")]
+    [TestCase("[0].flatMap(function () { return new Array(n); })")]
+    [TestCase("[].concat(new Array(n))")]
+    [TestCase("new Array((1 << 16) + 1).sort()")]
+    [TestCase("'x'.repeat(n).split('')")]
+    [TestCase("'x'.repeat(n).match(/x/g)")]
+    [TestCase("/x/g[Symbol.match]('x'.repeat(n))")]
+    [TestCase("Object.keys('x'.repeat(n))")]
+    [TestCase("Object.keys(new Uint8Array(n))")]
+    [TestCase("new Array(n).values().toArray()")]
+    public void Javascript_collection_builtins_refuse_lengths_over_the_limit(string expression)
+    {
+        using Engine engine = new(Shanghai.Instance);
+        dynamic tracer = engine.CreateTracer("{result:function(){var n = (1 << 20) + 1; " + expression + ";}}");
+        Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit"));
     }
 
     [TestCase(false, 0)]
@@ -3054,7 +3087,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     // outcomes fails the test.
     private const string BurstingTracer = @"{
                     hoard: [],
-                    step: function(log, db) { for (var i = 0; i < 40; i++) this.hoard.push(new Array(30000000).fill(i + 0.5)); },
+                    step: function(log, db) { for (var i = 0; i < 1200; i++) this.hoard.push(new Array(1000000).fill(i + 0.5)); },
                     fault: function(log, db) { },
                     result: function(ctx, db) { return this.hoard.length; }
                 }";
@@ -3071,7 +3104,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
                             this.live = [];
                             for (var i = 0; i < 15; i++) this.live.push(new Array(1000000).fill(i + 0.5));
                         }
-                        var garbage = new Array(2000000).fill(1.5);
+                        var garbage = [new Array(1000000).fill(1.5), new Array(1000000).fill(1.5)];
                     },
                     fault: function(log, db) { },
                     result: function(ctx, db) { return this.steps; }
