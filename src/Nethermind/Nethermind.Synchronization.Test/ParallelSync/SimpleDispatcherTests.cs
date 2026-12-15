@@ -101,30 +101,36 @@ public class SimpleDispatcherTests
     private const int PeerCount = 8;
 
     private static SimpleDispatcher<TestBatch> CreateDispatcher(
-        TestFeed feed, ISyncDownloader<TestBatch> downloader, TestSyncPeerPool peerPool, int allocateTimeoutMs = 1) =>
+        TestFeed feed, ISyncDownloader<TestBatch> downloader, TestSyncPeerPool peerPool, int allocateTimeoutMs = 1, bool limitedByPeersOnly = false) =>
         new(
             feed,
             downloader,
             new StaticPeerAllocationStrategyFactory<TestBatch>(FirstFree.Instance),
             AllocationContexts.Snap,
+            limitedByPeersOnly,
             peerPool,
             new TestSyncConfig { MaxProcessingThreads = MaxThreads, SyncDispatcherAllocateTimeoutMs = allocateTimeoutMs },
             LimboLogs.Instance);
 
     // Isolated, as the sibling allocation test: its waits run on the thread pool, which parallel fixtures in this
     // assembly starve for longer than the 30 s budget on the slow lanes.
-    [Test, NonParallelizable, CancelAfter(30_000)]
-    public async Task In_flight_dispatches_exceed_processing_threads_up_to_the_cap_and_run_drains_them_all(CancellationToken cancellationToken)
+    [TestCase(false)]
+    [TestCase(true)]
+    [NonParallelizable, CancelAfter(30_000)]
+    public async Task In_flight_dispatches_exceed_processing_threads_up_to_the_cap_and_run_drains_them_all(bool limitedByPeersOnly, CancellationToken cancellationToken)
     {
-        TestFeed feed = new(totalRequests: PeerCount);
+        const int totalRequests = 2 * PeerCount;
+        // Limited by peers only, every peer serves a request at once; otherwise the in-flight cap stops below the peer count.
+        int expectedInFlight = limitedByPeersOnly ? PeerCount : InFlightCap;
+        TestFeed feed = new(totalRequests);
         BlockingDownloader downloader = new();
         await using TestSyncPeerPool peerPool = new(PeerCount);
 
-        Task runTask = CreateDispatcher(feed, downloader, peerPool).Run(cancellationToken);
+        Task runTask = CreateDispatcher(feed, downloader, peerPool, limitedByPeersOnly: limitedByPeersOnly).Run(cancellationToken);
 
         // With the network wait not holding a processing slot, dispatches overlap beyond
         // MaxProcessingThreads up to the in-flight cap.
-        await downloader.WaitForStarted(InFlightCap, cancellationToken);
+        await downloader.WaitForStarted(expectedInFlight, cancellationToken);
         Assert.That(downloader.Started, Is.GreaterThan(MaxThreads));
 
         // Run must not return while dispatches are in flight, and despite free peers no dispatch
@@ -135,7 +141,7 @@ public class SimpleDispatcherTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first, Is.Not.SameAs(runTask));
-            Assert.That(downloader.Started, Is.EqualTo(InFlightCap));
+            Assert.That(downloader.Started, Is.EqualTo(expectedInFlight));
         }
 
         downloader.ReleaseAll();
@@ -143,8 +149,8 @@ public class SimpleDispatcherTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(feed.HandledCount, Is.EqualTo(PeerCount));
-            Assert.That(peerPool.FreedCount, Is.EqualTo(PeerCount));
+            Assert.That(feed.HandledCount, Is.EqualTo(totalRequests));
+            Assert.That(peerPool.FreedCount, Is.EqualTo(totalRequests));
         }
     }
 
@@ -308,6 +314,40 @@ public class SimpleDispatcherTests
     }
 
     [Test, CancelAfter(30_000)]
+    public async Task Limited_by_peers_only_a_response_waiting_for_a_processing_slot_keeps_its_peer(CancellationToken cancellationToken)
+    {
+        TestFeed feed = new(totalRequests: InFlightCap);
+        feed.LockHandleResponse();
+        BlockingDownloader downloader = new();
+        downloader.ReleaseAll();
+        await using TestSyncPeerPool peerPool = new(peerCount: 1);
+
+        Task runTask = CreateDispatcher(feed, downloader, peerPool, limitedByPeersOnly: true).Run(cancellationToken);
+
+        try
+        {
+            // Every processing slot is taken, so the next response keeps the only peer and no further download starts.
+            while (feed.CurrentlyHandling < MaxThreads || downloader.Started < MaxThreads + 1)
+            {
+                await Task.Delay(10, cancellationToken);
+            }
+            await Task.Delay(200, cancellationToken);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(downloader.Started, Is.EqualTo(MaxThreads + 1));
+                Assert.That(peerPool.AvailablePeers, Is.Zero);
+            }
+        }
+        finally
+        {
+            feed.UnlockHandleResponse();
+        }
+        await runTask.WaitAsync(cancellationToken);
+
+        Assert.That(peerPool.FreedCount, Is.EqualTo(InFlightCap));
+    }
+
+    [Test, CancelAfter(30_000)]
     public async Task Peers_are_freed_while_responses_wait_for_a_processing_slot(CancellationToken cancellationToken)
     {
         TestFeed feed = new(totalRequests: InFlightCap);
@@ -463,6 +503,7 @@ public class SimpleDispatcherTests
             Substitute.For<ISyncDownloader<TestRequest>>(),
             Substitute.For<IPeerAllocationStrategyFactory<TestRequest>>(),
             AllocationContexts.State,
+            limitedByPeersOnly: false,
             peerPool,
             new TestSyncConfig(),
             LimboLogs.Instance);

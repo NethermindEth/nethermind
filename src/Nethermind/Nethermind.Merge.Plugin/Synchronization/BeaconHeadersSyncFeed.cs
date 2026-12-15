@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Blockchain;
@@ -26,19 +25,19 @@ namespace Nethermind.Merge.Plugin.Synchronization;
 
 public sealed class BeaconHeadersSyncFeed(
     IPoSSwitcher poSSwitcher,
-    IBlockTree? blockTree,
-    ISyncPeerPool? syncPeerPool,
-    ISyncConfig? syncConfig,
-    ISyncReport? syncReport,
-    IPivot? pivot,
+    IBlockTree blockTree,
+    ISyncPeerPool syncPeerPool,
+    ISyncConfig syncConfig,
+    ISyncReport syncReport,
+    IPivot pivot,
     IInvalidChainTracker invalidChainTracker,
     ILogManager logManager,
-    IChainLevelInfoRepository? chainLevelInfoRepository,
-    IHeaderStore? headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, poSSwitcher, logManager, chainLevelInfoRepository, headerStore, alwaysStartHeaderSync: true)
+    IChainLevelInfoRepository chainLevelInfoRepository,
+    IHeaderStore headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, poSSwitcher, logManager, chainLevelInfoRepository, headerStore)
 {
-    private readonly IPoSSwitcher _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
+    private readonly IPoSSwitcher _poSSwitcher = poSSwitcher;
     private readonly IInvalidChainTracker _invalidChainTracker = invalidChainTracker;
-    private readonly IPivot _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
+    private readonly IPivot _pivot = pivot;
     private readonly Lock _pivotLock = (pivot as IBeaconPivot)?.HeaderSyncLock ?? new();
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconHeadersSyncFeed>();
     private bool _chainMerged;
@@ -62,14 +61,9 @@ public sealed class BeaconHeadersSyncFeed(
     protected override ulong TotalBlocks => _pivotNumber - HeadersDestinationNumber + 1;
 
     protected override ProgressLogger HeadersSyncProgressLoggerReport => _syncReport.BeaconHeaders;
-    public override string FeedName => nameof(BeaconHeadersSyncFeed);
 
-    protected override SyncMode ActivationSyncModes { get; }
-        = SyncMode.BeaconHeaders;
-
-    public override bool IsMultiFeed => true;
-
-    public override AllocationContexts Contexts => AllocationContexts.Headers;
+    /// <summary>Whether the beacon pivot changed since <see cref="HeadersSyncFeed.InitializeFeed"/>.</summary>
+    public bool PivotChanged => _pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash;
 
     private ulong ExpectedPivotNumber =>
         _pivot.PivotParentHash is not null ? _pivot.PivotNumber - 1 : _pivot.PivotNumber;
@@ -103,41 +97,31 @@ public sealed class BeaconHeadersSyncFeed(
                           $"lowestInsertedBlockHeader: {lowestInserted?.ToString(BlockHeader.Format.FullHashAndNumber)}, pivotNumber: {_pivotNumber}, pivotDestination: {_pivot.PivotDestinationNumber}");
     }
 
-    protected override void FinishAndCleanUp()
-    {
-        // make feed dormant as there may be more header syncs when there is a new beacon pivot
-        FallAsleep();
-        PostFinishCleanUp();
-    }
+    /// <remarks>Prepares nothing once the pivot changed, as the sync is then restarted.</remarks>
     protected override HeadersSyncBatch? PrepareRequest(int? requestSize, CancellationToken cancellationToken, out bool needsRequestSize)
     {
         lock (_pivotLock)
         {
-            ResetForChangedPivot();
-            return base.PrepareRequest(requestSize, cancellationToken, out needsRequestSize);
+            needsRequestSize = false;
+            return PivotChanged ? null : base.PrepareRequest(requestSize, cancellationToken, out needsRequestSize);
         }
     }
 
-    public override SyncResponseHandlingResult HandleResponse(HeadersSyncBatch? batch, PeerInfo? peer = null)
+    /// <remarks>Ignores the response once the pivot changed, as the new pivot sets the lowest inserted header itself.</remarks>
+    public override SyncResponseHandlingResult HandleResponse(HeadersSyncBatch batch, PeerInfo? peer = null)
     {
         lock (_pivotLock)
         {
-            ResetForChangedPivot();
-            return base.HandleResponse(batch, peer!);
+            if (!PivotChanged) return base.HandleResponse(batch, peer);
+
+            batch.Dispose();
+            return SyncResponseHandlingResult.Ignored;
         }
     }
 
     public override void InitializeFeed()
     {
         lock (_pivotLock)
-        {
-            base.InitializeFeed();
-        }
-    }
-
-    private void ResetForChangedPivot()
-    {
-        if (_pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash)
         {
             base.InitializeFeed();
         }

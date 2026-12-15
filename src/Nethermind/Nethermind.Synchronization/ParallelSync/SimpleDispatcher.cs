@@ -32,6 +32,8 @@ namespace Nethermind.Synchronization.ParallelSync;
 /// but holds its in-flight slot until its response is handled, so transient response memory is
 /// capped at roughly the in-flight limit × max response size, and that limit stops growing once
 /// responses have to wait for a processing slot.
+/// When limited by peers only, there is no in-flight limit: a dispatch instead keeps its peer
+/// until its response has a processing slot, so the peers available bound the requests in flight.
 /// <see cref="Run"/> returns only after every
 /// in-flight dispatch has completed — including when cancelled — because callers treat that
 /// return as the sole barrier before resetting or finalizing feed state.
@@ -41,6 +43,7 @@ public class SimpleDispatcher<T>(
     ISyncDownloader<T> downloader,
     IPeerAllocationStrategyFactory<T> strategyFactory,
     AllocationContexts contexts,
+    bool limitedByPeersOnly,
     ISyncPeerPool peerPool,
     ISyncConfig syncConfig,
     ILogManager logManager) where T : class
@@ -63,7 +66,8 @@ public class SimpleDispatcher<T>(
         int maxThreads = syncConfig.MaxProcessingThreads == 0
             ? Environment.ProcessorCount
             : syncConfig.MaxProcessingThreads;
-        using InFlightLimit inFlightLimit = new(maxThreads);
+        int initialInFlight = limitedByPeersOnly ? int.MaxValue : InFlightRequestsPerProcessingThread * maxThreads;
+        using InFlightLimit inFlightLimit = new(maxThreads, initialInFlight);
 
         // Counts the Run loop itself plus every in-flight DoDispatch; the loop releases its
         // slot once it stops producing so the drain cannot complete while dispatches remain.
@@ -164,7 +168,8 @@ public class SimpleDispatcher<T>(
         CancellationToken token)
     {
         long dispatchTime = Stopwatch.GetTimestamp();
-        using (allocation)
+        bool processingWasIdleAtLimit;
+        try
         {
             Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 1, static (_, count) => count + 1);
             try
@@ -193,14 +198,20 @@ public class SimpleDispatcher<T>(
             }
             Metrics.SyncDispatcherDispatchTimeMicros.Observe(
                 Stopwatch.GetElapsedTime(dispatchTime).TotalMicroseconds, new StringLabel(_feedName));
+
+            if (!limitedByPeersOnly) allocation.Dispose();
+            if (token.IsCancellationRequested) return;
+
+            long waitTime = Stopwatch.GetTimestamp();
+            processingWasIdleAtLimit = await inFlightLimit.WaitForProcessingSlot();
+            Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(
+                Stopwatch.GetElapsedTime(waitTime).TotalMicroseconds, new StringLabel(_feedName));
+        }
+        finally
+        {
+            allocation.Dispose();
         }
 
-        if (token.IsCancellationRequested) return;
-
-        long waitTime = Stopwatch.GetTimestamp();
-        bool processingWasIdleAtLimit = await inFlightLimit.WaitForProcessingSlot();
-        Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(
-            Stopwatch.GetElapsedTime(waitTime).TotalMicroseconds, new StringLabel(_feedName));
         try
         {
             if (!token.IsCancellationRequested
@@ -264,14 +275,14 @@ public class SimpleDispatcher<T>(
     /// Limits in-flight dispatches by how well processing keeps up with the downloads.
     /// </summary>
     /// <remarks>
-    /// Starts at <see cref="InFlightRequestsPerProcessingThread"/> per processing thread. It grows by one after a
+    /// Starts at <paramref name="initialInFlight"/>. It grows by one after a
     /// useful response that found a processing slot idle while the limit held requests back; a timeout or bad
     /// response must not add load. It shrinks by one, never below its start, when a dispatch ends with more
     /// responses waiting than there are processing threads.
     /// </remarks>
-    private sealed class InFlightLimit(int processingThreads) : IDisposable
+    private sealed class InFlightLimit(int processingThreads, int initialInFlight) : IDisposable
     {
-        private readonly SemaphoreSlim _inFlightSlots = new(InFlightRequestsPerProcessingThread * processingThreads);
+        private readonly SemaphoreSlim _inFlightSlots = new(initialInFlight);
         private readonly SemaphoreSlim _processingSlots = new(processingThreads, processingThreads);
         private int _waitingResponses;
         private int _addedInFlightSlots;
