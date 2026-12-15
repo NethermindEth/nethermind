@@ -23,7 +23,7 @@ namespace Nethermind.TxPool.Filters
         public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
             bool isLocal = (handlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
-            if (isLocal)
+            if (isLocal || tx.Transaction.IsFree())
             {
                 return AcceptTxResult.Accepted;
             }
@@ -31,7 +31,7 @@ namespace Nethermind.TxPool.Filters
             bool isEip1559Enabled = state.HeadSpec.IsEip1559Enabled;
             UInt256 affordableGasPrice = tx.Transaction.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee);
             // Don't accept zero fee txns even if pool is empty as will never run
-            if (isEip1559Enabled && !_thereIsPriorityContract && !tx.Transaction.IsFree() && affordableGasPrice.IsZero)
+            if (isEip1559Enabled && !_thereIsPriorityContract && affordableGasPrice.IsZero)
             {
                 Metrics.PendingTransactionsTooLowFee++;
                 if (_logger.IsTrace) _logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, too low payable gas price with options {handlingOptions} from {new StackTrace()}");

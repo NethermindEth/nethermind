@@ -99,6 +99,8 @@ public class XdcModule : Module
             // forensics handler
             .AddSingleton<IForensicsProcessor, NullForensicsProcessor>()
 
+            .AddDecorator<ITxSender, XdcTxSender>()
+
             // Validators
             .AddSingleton<IBlockValidator, XdcBlockValidator>()
             .AddSingleton<IHeaderValidator, XdcHeaderValidator>()
@@ -194,6 +196,7 @@ public class XdcModule : Module
             ctx.Resolve<FrameTxWidthLedger>(),
             ctx.Resolve<ITxGossipPolicy>(),
             [
+                new FreeSpecialTransactionFilter(),
                 new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), blockTree, specProvider),
                 new BlackListedAddressFilter(chainHeadInfoProvider, specProvider, logManager),
                 new MinGasPriceFilter(chainHeadInfoProvider, specProvider, logManager)
