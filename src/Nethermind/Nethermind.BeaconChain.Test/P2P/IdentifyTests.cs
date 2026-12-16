@@ -480,7 +480,7 @@ public class IdentifyTests
     [CancelAfter(10_000)]
     public async Task Passing_inbound_status_does_not_allow_identify_push_before_admission(CancellationToken token)
     {
-        PeerManager? manager = null;
+        BeaconPeerManager? manager = null;
         PeerSessionNodes.Node local = PeerSessionNodes.Create(peerPool: new(() => manager ?? throw new InvalidOperationException()));
         await using BeaconP2P host = local.P2P;
         manager = local.CreatePeerManager();

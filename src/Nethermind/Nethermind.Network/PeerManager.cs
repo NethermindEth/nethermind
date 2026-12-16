@@ -186,7 +186,7 @@ namespace Nethermind.Network
         private void PeerPoolOnPeerRemoved(object? sender, PeerEventArgs e)
         {
             e.Peer.IsAwaitingConnection = false;
-            _peerPool.ActivePeers.TryRemove(e.Peer.Node.Id, out Peer _);
+            RemoveActivePeer(e.Peer.Node.Id, "peer removed");
         }
 
         public void Start()

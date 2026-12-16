@@ -40,10 +40,10 @@ public class GossipTopicsTests
     [Test]
     public void Next_rotation_returns_the_next_digest_or_null_when_none_is_scheduled()
     {
-        (ulong epoch, byte[] digest) = GossipTopics.NextRotation(Spec, 412_672)!.Value;
+        (ulong epoch, ForkDigest digest) = GossipTopics.NextRotation(Spec, 412_672)!.Value;
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(epoch, Is.EqualTo(419_072ul), "BPO2 follows BPO1");
-        Assert.That(digest, Is.EqualTo(Bytes.FromHexString("0x8c9f62fe")), "BPO2 digest");
+        Assert.That(digest.ToArray(), Is.EqualTo(Bytes.FromHexString("0x8c9f62fe")), "BPO2 digest");
         Assert.That(GossipTopics.NextRotation(Spec, 419_072), Is.Null, "nothing scheduled after BPO2");
     }
 

@@ -8099,7 +8099,6 @@ public class Eth72ProtocolHandlerTests
         Transaction tx = mempoolTx.Transaction;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
         return mempoolTx;
     }
