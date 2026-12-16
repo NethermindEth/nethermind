@@ -438,8 +438,8 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
             Assert.That(StorageKeys(bal, Eip8282Constants.BuilderExitRequestPredeployAddress), Is.EqualTo(4 + 16 * 3));
             if (eip8483)
             {
-                Assert.That(StorageKeys(bal, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress), Is.EqualTo(4 + 1024 * 5));
-                Assert.That(StorageKeys(bal, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress), Is.EqualTo(4 + 1024 * 4));
+                Assert.That(StorageKeys(bal, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress), Is.EqualTo(3 + 1024 * 5));
+                Assert.That(StorageKeys(bal, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress), Is.EqualTo(3 + 1024 * 4));
             }
         }
         await AssertValidates(chain, block);

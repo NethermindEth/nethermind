@@ -52,9 +52,9 @@ public class ExecutionProcessorTests
     private static readonly TestExecutionRequest[] _executionDepositRequests = [TestItem.ExecutionRequestA, TestItem.ExecutionRequestB, TestItem.ExecutionRequestC];
     private static readonly TestExecutionRequest[] _executionWithdrawalRequests = [TestItem.ExecutionRequestD, TestItem.ExecutionRequestE, TestItem.ExecutionRequestF];
     private static readonly TestExecutionRequest[] _executionConsolidationRequests = [TestItem.ExecutionRequestG, TestItem.ExecutionRequestH, TestItem.ExecutionRequestI];
-    // EIP-8483 records: source_address ++ validator_pubkey ++ pq_data, with 72 bytes of pq_data for a validator and 36 for a builder.
-    private const int PqValidatorRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 72;
-    private const int PqBuilderRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 36;
+    // EIP-8483 records: source_address ++ validator_pubkey ++ pq_data, with 80 bytes of validator pq_data plus a sweep threshold, and 40 bytes of builder pq_data.
+    private const int PqValidatorRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 80 + 2;
+    private const int PqBuilderRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 40;
     private static readonly byte[] PqValidatorRegistrations = [.. Enumerable.Range(0, 2 * PqValidatorRegistrationSize).Select(static i => (byte)i)];
     private static readonly byte[] PqBuilderRegistrations = [.. Enumerable.Range(0, PqBuilderRegistrationSize).Select(static i => (byte)(0xff - i))];
     private static readonly byte[] BuilderExits = [.. Enumerable.Range(0, ExecutionRequestExtensions.BuilderExitRequestsBytesSize).Select(static i => (byte)(0x80 + i))];
@@ -203,8 +203,9 @@ public class ExecutionProcessorTests
         foreach ((Address address, AccessList.StorageKeysEnumerable storageKeys) in accessList)
         {
             hintedAddresses.Add(address);
-            Assert.That(storageKeys, Is.EqualTo(new UInt256[] { 0, 1, 2, 3 }),
-                $"{address} must have its excess, count, queue head and queue tail words hinted");
+            bool pqQueue = address == spec.Eip8483ValidatorContractAddress || address == spec.Eip8483BuilderContractAddress;
+            UInt256[] expectedKeys = pqQueue ? [0, 2, 3] : [0, 1, 2, 3];
+            Assert.That(storageKeys, Is.EqualTo(expectedKeys), $"{address} must have its queue header words hinted");
         }
 
         Assert.That(hintedAddresses, Is.EquivalentTo(expectedAddresses));

@@ -28,7 +28,7 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
     private const ulong GasLimit = Eip8037Constants.SystemCallGasLimit;
 
     // EIP-7002 WITHDRAWAL_REQUEST_QUEUE_STORAGE_OFFSET: the slots below it hold the excess, count, queue head and
-    // queue tail words. The EIP-7251, EIP-8282 and EIP-8483 queue contracts keep the same four words in the same slots.
+    // queue tail words. The EIP-7251 and EIP-8282 queues share this layout; EIP-8483 leaves the count slot unused.
     private const ulong QueueStorageOffset = 4;
 
     // Canonical ABI layout of the EIP-6110 `DepositEvent(bytes,bytes,bytes,bytes,bytes)` log data: five head
@@ -155,18 +155,19 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
         if (spec.PqRegistrationRequestsEnabled)
         {
             (Address validatorRegistrations, Address builderRegistrations) = PqRegistrationContracts(spec);
-            AddQueueContract(builder, validatorRegistrations);
-            AddQueueContract(builder, builderRegistrations);
+            AddQueueContract(builder, validatorRegistrations, hasCount: false);
+            AddQueueContract(builder, builderRegistrations, hasCount: false);
             hasContract = true;
         }
 
         return hasContract ? builder.Build() : null;
 
-        static void AddQueueContract(AccessList.Builder builder, Address queueContract)
+        static void AddQueueContract(AccessList.Builder builder, Address queueContract, bool hasCount = true)
         {
             builder.AddAddress(queueContract);
             for (ulong slot = 0; slot < QueueStorageOffset; slot++)
             {
+                if (slot == 1 && !hasCount) continue;
                 UInt256 index = slot;
                 builder.AddStorage(in index);
             }

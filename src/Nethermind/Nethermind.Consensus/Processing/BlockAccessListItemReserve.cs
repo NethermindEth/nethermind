@@ -17,7 +17,7 @@ namespace Nethermind.Consensus.Processing;
 /// </summary>
 /// <remarks>
 /// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282, EIP-8483) spend no block gas. Withdrawals add
-/// one item per new recipient. Each queue adds its address and four header words, plus the slots of records queued
+/// one item per new recipient. Each queue adds its address and header words, plus the slots of records queued
 /// before the block, up to its per-block maximum.
 /// </remarks>
 public static class BlockAccessListItemReserve
@@ -75,9 +75,9 @@ public static class BlockAccessListItemReserve
         if (spec.PqRegistrationRequestsEnabled)
         {
             reserve += Queue(state, blockAccessList, spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
-                Eip8483Constants.PqValidatorRegistrationCodeHash, MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots);
+                Eip8483Constants.PqValidatorRegistrationCodeHash, MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots, headerSlots: 3);
             reserve += Queue(state, blockAccessList, spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
-                Eip8483Constants.PqBuilderRegistrationCodeHash, MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots);
+                Eip8483Constants.PqBuilderRegistrationCodeHash, MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots, headerSlots: 3);
         }
 
         return reserve;
@@ -96,7 +96,7 @@ public static class BlockAccessListItemReserve
     }
 
     private static long Queue(IWorldState state, GeneratedBlockAccessList blockAccessList, Address? contract, Address canonicalAddress,
-        in ValueHash256 canonicalCodeHash, int maxPerBlock, int slotsPerRecord)
+        in ValueHash256 canonicalCodeHash, int maxPerBlock, int slotsPerRecord, int headerSlots = QueueFixedItems - 1)
     {
         if (contract is null) return 0;
 
@@ -110,7 +110,7 @@ public static class BlockAccessListItemReserve
         }
 
         // The fixed words are counted even when already present; the bound only needs to be an upper one.
-        long reserve = QueueFixedItems - 1 + dequeued * slotsPerRecord;
+        long reserve = headerSlots + dequeued * slotsPerRecord;
         if (!blockAccessList.HasAccount(contract)) reserve++;
         return reserve;
     }
