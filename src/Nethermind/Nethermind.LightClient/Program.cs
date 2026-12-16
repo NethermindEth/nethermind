@@ -95,6 +95,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     {
         Layout = "${date:format=dd MMM HH\\:mm\\:ss} | ${message} ${exception:format=message}",
     };
+    consoleTarget.UseNLog5RowColors();
     loggingConfiguration.AddTarget(consoleTarget);
     loggingConfiguration.LoggingRules.Add(new LoggingRule("Microsoft.*", NLog.LogLevel.Warn, NLog.LogLevel.Fatal, consoleTarget) { Final = true });
     loggingConfiguration.LoggingRules.Add(new LoggingRule("System.*", NLog.LogLevel.Warn, NLog.LogLevel.Fatal, consoleTarget) { Final = true });

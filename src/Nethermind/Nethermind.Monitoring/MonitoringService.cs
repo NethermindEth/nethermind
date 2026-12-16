@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Api.Monitoring;
 using Nethermind.Logging;
@@ -142,15 +141,34 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     internal static AuthenticationHeaderValue CreateBasicAuthHeader(string username, string password) =>
         new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
 
+    internal static string GetGroup(string pushGatewayUrl, string defaultGroup)
+    {
+        if (!Uri.TryCreate(pushGatewayUrl, UriKind.Absolute, out Uri uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return defaultGroup;
+        }
+
+        // Uri normalizes %2D to a hyphen. Only a literal hyphen separates the group from the key.
+        ReadOnlySpan<char> url = uri.OriginalString.AsSpan().Trim();
+        int end = url.IndexOfAny('?', '#');
+        if (end >= 0) url = url[..end];
+        int slash = url.LastIndexOf('/');
+        if (slash < uri.Scheme.Length + 3 || url.Contains('\\')) return defaultGroup;
+
+        ReadOnlySpan<char> segment = url[(slash + 1)..];
+        int separator = segment.IndexOf('-');
+        // MetricPusher appends this label directly to the request path. Keep reserved characters escaped.
+        return separator > 0 ? segment[..separator].ToString() : defaultGroup;
+    }
+
     public void AddMetricsUpdateAction(Action callback) => _metricsController.AddMetricsUpdateAction(callback);
 
     public string Description => "Monitoring service";
 
     private Options GetOptions(IMetricsConfig config)
     {
-        string endpoint = _pushGatewayUrl?.Split("/").Last();
-        string group = endpoint?.Contains('-', StringComparison.Ordinal) == true
-            ? endpoint.Split("-")[0] : config.MonitoringGroup;
+        string group = GetGroup(_pushGatewayUrl, config.MonitoringGroup);
         string instance = _nodeName.Replace("enode://", string.Empty).Split("@")[0];
 
         return new(config.MonitoringJob, group, instance);

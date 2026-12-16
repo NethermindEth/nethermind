@@ -456,6 +456,42 @@ public partial class FrameTxProcessorTests
             $"streamed:{streamed}{System.Environment.NewLine}buffered:{buffered}");
     }
 
+    [Test]
+    public void ParityTrace_CollidingCreation_WritesNullVmTrace([Values] bool afterCall)
+    {
+        string buffered = BufferedParityJson(ParityTraceStreamMode.Replay, Transactions());
+        TearDown();
+        Setup();
+        string streamed = StreamedParityJson(ParityTraceStreamMode.Replay, Transactions());
+
+        using JsonDocument document = JsonDocument.Parse(streamed);
+        using JsonDocument expected = JsonDocument.Parse(buffered);
+        JsonElement traces = document.RootElement;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces.GetArrayLength(), Is.EqualTo(afterCall ? 2 : 1));
+            if (afterCall) Assert.That(traces[0].GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(traces[afterCall ? 1 : 0].GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(JsonElement.DeepEquals(traces, expected.RootElement), Is.True);
+        }
+
+        Transaction[] Transactions()
+        {
+            PrivateKey sender = TestItem.PrivateKeys[20];
+            DeployContract(sender.Address, [], 1.Ether);
+            ulong nonce = afterCall ? 1UL : 0UL;
+            DeployContract(ContractAddress.From(sender.Address, nonce), [0x00]);
+            Transaction create = Build.A.Transaction.WithNonce(nonce).WithCode([0x00])
+                .WithGasLimit(200_000).WithGasPrice(1).SignedAndResolved(sender).TestObject;
+            if (!afterCall) return [create];
+
+            DeployContract(Observer, [0x60, 0x01, 0x00]);
+            Transaction call = Build.A.Transaction.WithNonce(0).WithTo(Observer)
+                .WithGasLimit(200_000).WithGasPrice(1).SignedAndResolved(sender).TestObject;
+            return [call, create];
+        }
+    }
+
     /// <summary>A legacy call, a frame transaction, then another legacy call, each running code.</summary>
     private Transaction[] MixedBlockTxs()
     {

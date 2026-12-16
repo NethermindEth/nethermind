@@ -127,6 +127,7 @@ public partial class Engine : IDisposable
         V8Engine.AddHostObject(nameof(toContract), toContract);
         V8Engine.AddHostObject(nameof(toContract2), toContract2);
 
+        V8Engine.Execute("delete globalThis.WebAssembly;");
         _bigInteger = V8Engine.Evaluate(_runtime.BigInteger);
         _createUint8Array = V8Engine.Evaluate(_runtime.CreateUint8Array);
         _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
