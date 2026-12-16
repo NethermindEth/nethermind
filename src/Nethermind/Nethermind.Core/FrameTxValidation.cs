@@ -719,6 +719,7 @@ public static class FrameTxValidation
         }
 
         ulong baseGas = (ulong)Eip8141Constants.IntrinsicGasCost + keyedNonceAccessCost;
+        // EIP-8141 calldata_floor_gas: FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * sum(len(rlp(frame))); EIP-8250 adds its nonce cost and calldata.
         floorGas = spec.IsEip7623Enabled ? baseGas + contentBytes * Eip8141Constants.FloorGasPerByte : 0;
         intrinsicGas = baseGas
                        + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
