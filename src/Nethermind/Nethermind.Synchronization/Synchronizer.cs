@@ -111,7 +111,7 @@ namespace Nethermind.Synchronization
 
                 if (syncConfig.FastSync)
                 {
-                    StartFastSyncComponents();
+                    StartForwardFastSync();
 
                     _fastSyncTask = RunFastSync(gateToken);
                 }
@@ -195,7 +195,7 @@ namespace Nethermind.Synchronization
             });
         }
 
-        private void StartFastSyncComponents() =>
+        private void StartForwardFastSync() =>
             fastSyncComponent.Dispatcher.Start(_syncCancellation!.Token).ContinueWith(t =>
             {
                 if (t.IsFaulted)
