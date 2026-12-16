@@ -145,8 +145,6 @@ namespace Nethermind.TxPool
 
         public void ForgetRejectedBlobTransaction(Hash256 hash) => _hashCache.DeleteFromCurrentBlock(hash);
 
-        public bool ForgetInvalidBlobProofs(Hash256 hash) => _hashCache.TryDeleteInvalidBlobProofs(hash);
-
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void RecordUnrecoverableReorgedBlobTx(Transaction blobTx, Block previousBlock)
         {

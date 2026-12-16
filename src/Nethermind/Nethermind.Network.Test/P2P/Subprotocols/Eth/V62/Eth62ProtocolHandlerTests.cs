@@ -959,36 +959,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             }
         }
 
-        [Test]
-        public void Blob_transaction_forgets_an_invalid_blob_proofs_verdict_before_its_only_submission([Values] bool frameTx)
-        {
-            MempoolTransaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
-            if (frameTx)
-            {
-                tx.Type = TxType.FrameTx;
-                tx.Frames = [];
-                tx.Transaction.FrameSignatures = [];
-                tx.Hash = tx.Transaction.CalculateHash();
-            }
-
-            Hash256 hash = tx.Hash!;
-            _transactionPool.ForgetInvalidBlobProofs(hash).Returns(true);
-            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
-            using TestEth62ProtocolHandler handler = new(
-                _session, _svc, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager, RunImmediatelyScheduler.Instance, _transactionPool, _gossipPolicy,
-                LimboLogs.Instance, _txGossipPolicy);
-
-            handler.HandleSlowPublic(new ArrayPoolList<MempoolTransaction>(1) { tx }, CancellationToken.None);
-
-            Received.InOrder(() =>
-            {
-                _transactionPool.ForgetInvalidBlobProofs(hash);
-                _transactionPool.SubmitTx(tx, TxHandlingOptions.None);
-            });
-            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
-        }
-
         private sealed class TestEth62ProtocolHandler(
             ISession session,
             IMessageSerializationService serializer,
