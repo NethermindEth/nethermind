@@ -422,11 +422,10 @@ namespace Nethermind.Evm.TransactionProcessing
 
         /// <summary>The code a transaction's message call to <paramref name="recipient"/> runs, before any delegation is followed.</summary>
         /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts, whatever code its account holds.</remarks>
-        private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress)
-        {
-            CodeInfo codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
-            return ProtocolVerifiers.IsActive(recipient, spec) ? ProtocolVerifiers.HaltingCode : codeInfo;
-        }
+        private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress) =>
+            ProtocolVerifiers.IsActive(recipient, spec)
+                ? ProtocolVerifiers.GetHaltingCode(recipient, WorldState, out delegationAddress)
+                : ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult ExecuteEvmTransaction(
@@ -1522,10 +1521,7 @@ namespace Nethermind.Evm.TransactionProcessing
                             // EIP-7928: decorator fast-path skips world-state reads; record explicitly.
                             WorldState.AddAccountRead(delegationAddress);
 
-                            if (!ProtocolVerifiers.IsActive(recipient, spec))
-                            {
-                                codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
-                            }
+                            codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
                         }
                     }
                     else

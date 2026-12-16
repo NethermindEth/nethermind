@@ -40,6 +40,9 @@ public sealed class FrameTxValidationTracer(
     /// <see cref="Instruction.SLOAD"/> is included only so <c>_inRecentRootCode</c> is current before <c>LoadOperationStorage</c> reads it.</remarks>
     public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0080_0000_0000, 0xD477_0000_0000_0000);
 
+    // Only the pool's expiry check needs Keccak. Verifier address lookups also run in guest dispatch.
+    private static readonly ValueHash256 ExpiryVerifierCodeHash = ValueKeccak.Compute(Eip8141Constants.ExpiryVerifierCode);
+
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     private readonly long _deadline = Deadline(timeProvider ?? TimeProvider.System, timeout);
@@ -180,7 +183,7 @@ public sealed class FrameTxValidationTracer(
             case Instruction.TIMESTAMP:
                 // EIP-8141 permits TIMESTAMP only in the leading canonical expiry frame.
                 if (!_inExpiryFrame || env.CallDepth != 0
-                    || state.GetCodeHash(expiryVerifier) != Eip8141Constants.ExpiryVerifierCodeHash)
+                    || state.GetCodeHash(expiryVerifier) != ExpiryVerifierCodeHash)
                 {
                     Violate("banned opcode TIMESTAMP in validation prefix");
                 }
