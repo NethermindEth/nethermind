@@ -48,6 +48,13 @@ public class ZkGasMeter(
     /// <summary>In-flight ZK gas accumulated for the currently executing transaction.</summary>
     private ulong _txZkGasUsed;
 
+    /// <summary>Rejected charges for this transaction, or a value above any block limit on overflow.</summary>
+    private UInt128 _rejectedGas;
+
+    /// <summary>Whether the transaction, including rejected charges, exceeds the budget left after the anchor.</summary>
+    internal bool ExceedsBudgetAfterAnchor(ulong anchorGas) =>
+        _rejectedGas + _txZkGasUsed + anchorGas > _blockZkGasLimit;
+
     /// <summary>The block ZK gas ceiling enforced by this meter.</summary>
     public ulong BlockZkGasLimit => _blockZkGasLimit;
 
@@ -61,7 +68,11 @@ public class ZkGasMeter(
     public ulong TxZkGasUsed => _txZkGasUsed;
 
     /// <summary>Resets the in-flight ZK gas for the current transaction.</summary>
-    public void ResetTransaction() => _txZkGasUsed = 0;
+    public void ResetTransaction()
+    {
+        _txZkGasUsed = 0;
+        _rejectedGas = 0;
+    }
 
     /// <summary>
     /// Clears all per-block accounting so the meter can be reused for the next block
@@ -70,7 +81,7 @@ public class ZkGasMeter(
     public void ResetBlock()
     {
         _blockZkGasUsed = 0;
-        _txZkGasUsed = 0;
+        ResetTransaction();
         IsLimitExceeded = false;
     }
 
@@ -116,7 +127,7 @@ public class ZkGasMeter(
     /// </summary>
     public void CancelTransaction()
     {
-        _txZkGasUsed = 0;
+        ResetTransaction();
         IsLimitExceeded = false;
     }
 
@@ -154,7 +165,7 @@ public class ZkGasMeter(
     /// <para>
     /// When this method returns <c>false</c>, <c>_txZkGasUsed</c> is intentionally <em>not</em>
     /// updated. The opcode has already executed inside the EVM (the tracer charges after
-    /// execution), so its ZK cost was consumed but is not reflected in the tracked total.
+    /// execution), so <c>_rejectedGas</c> tracks the rejected cost for the post-anchor budget check.
     /// <see cref="CommitTransaction"/> enforces this by refusing to commit when
     /// <see cref="IsLimitExceeded"/> is set. Call <see cref="CancelTransaction"/> to discard
     /// the in-flight total and reset the flag.
@@ -165,6 +176,7 @@ public class ZkGasMeter(
         // Compute charge = rawGas * multiplier with overflow check
         if (multiplier > 0 && rawGas > ulong.MaxValue / multiplier)
         {
+            _rejectedGas = (UInt128)ulong.MaxValue + 1;
             IsLimitExceeded = true;
             return false;
         }
@@ -175,6 +187,7 @@ public class ZkGasMeter(
         ulong nextTx = _txZkGasUsed + charge;
         if (nextTx < _txZkGasUsed) // overflow
         {
+            _rejectedGas = (UInt128)ulong.MaxValue + 1;
             IsLimitExceeded = true;
             return false;
         }
@@ -183,6 +196,7 @@ public class ZkGasMeter(
         ulong projectedBlock = _blockZkGasUsed + nextTx;
         if (projectedBlock < _blockZkGasUsed || projectedBlock > _blockZkGasLimit)
         {
+            _rejectedGas += charge;
             IsLimitExceeded = true;
             return false;
         }

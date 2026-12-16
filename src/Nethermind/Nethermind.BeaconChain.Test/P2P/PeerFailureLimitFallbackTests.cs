@@ -103,8 +103,7 @@ public class PeerFailureLimitFallbackTests
         IBeaconSyncPeer offered = AddPeer(manager, "Offered", PeerFailureReason.RequestFailed, Limit + 3);
         if (reason == Unoffered.SessionClosed)
         {
-            LocalPeer.Session session = new(node.P2P.LocalPeerForTest!);
-            session.State.RemoteAddress = Multiformats.Address.Multiaddress.Decode($"/ip4/127.0.0.1/tcp/1/p2p/{new Identity().PeerId}");
+            LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(node.P2P);
             await session.DisconnectAsync();
             AddPeer(manager, "Closed", PeerFailureReason.RequestFailed, Limit, session: session);
         }
@@ -179,7 +178,7 @@ public class PeerFailureLimitFallbackTests
         }
 
         Assert.That(manager.GetBestPeers(anchorSlot + 1), Has.Count.EqualTo(2), "test setup: every peer is at the limit");
-        RangeSync sync = new(new SelectedByManager(manager, served), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new SelectedByManager(manager, served), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ulong> imported = [];
         await foreach (ForkedSignedBeaconBlock block in sync.Run(anchorRoot, anchorSlot, () => targetSlot, token))
