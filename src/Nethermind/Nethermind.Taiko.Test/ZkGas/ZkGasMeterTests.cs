@@ -279,6 +279,7 @@ public class ZkGasMeterTests
         {
             Assert.That(meter.TxZkGasUsed, Is.EqualTo(0UL));
             Assert.That(meter.IsLimitExceeded, Is.False);
+            Assert.That(meter.ExceedsBudgetAfterAnchor(0), Is.False);
         }
     }
 
@@ -333,7 +334,7 @@ public class ZkGasMeterTests
     [Test]
     public void ChargeOpcode_Treats_Multiplication_Overflow_As_LimitExceeded()
     {
-        ZkGasMeter meter = MeterWithAlethiaTables();
+        ZkGasMeter meter = MeterWithAlethiaTables(blockZkGasLimit: ulong.MaxValue);
         byte opcode = 0x01; // ADD, multiplier = 19
         ulong overflowRawGas = ulong.MaxValue / ZkGasTestSchedules.OpcodeMultipliers.Span[opcode] + 1;
 
@@ -342,6 +343,7 @@ public class ZkGasMeterTests
         {
             Assert.That(result, Is.False);
             Assert.That(meter.IsLimitExceeded, Is.True);
+            Assert.That(meter.ExceedsBudgetAfterAnchor(0), Is.True);
         }
     }
 
@@ -395,6 +397,7 @@ public class ZkGasMeterTests
         {
             Assert.That(second, Is.False);
             Assert.That(meter.IsLimitExceeded, Is.True);
+            Assert.That(meter.ExceedsBudgetAfterAnchor(0), Is.True);
         }
     }
 

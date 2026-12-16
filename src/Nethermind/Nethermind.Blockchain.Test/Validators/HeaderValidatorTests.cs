@@ -64,6 +64,24 @@ public class HeaderValidatorTests
         _blockTree.SuggestBlock(_block);
     }
 
+    [Test]
+    public void Rejects_nonzero_base_fee_before_London([Values] bool orphaned)
+    {
+        BlockHeader header = _block.Header;
+        header.BaseFeePerGas = UInt256.One;
+        header.Hash = header.CalculateHash();
+
+        bool valid = orphaned
+            ? _validator.ValidateOrphaned(header, out string? error)
+            : _validator.Validate(header, _parentBlock.Header, false, out error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, UInt256.One)));
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Valid_when_valid()
     {
