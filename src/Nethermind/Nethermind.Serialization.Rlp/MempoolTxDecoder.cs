@@ -48,6 +48,8 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         Transaction? decoded = null;
         txDecoder.DecodeTransaction(txType, payload, ref wrapperItems, ref decoded, rlpBehaviors | RlpBehaviors.ExcludeHashes, default);
         Transaction decodedTransaction = decoded!;
+        // A frame tx travels in the wrapper only when it carries blobs; refuse any other before it gets a hash.
+        if (txType is TxType.FrameTx && !decodedTransaction.CarriesBlobs) ThrowUnexpectedSidecar(txType);
 
         ShardBlobNetworkWrapper wrapper = ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapperItems, rlpBehaviors);
         bodyReader.ExitSequence(in wrapperItems, wrapperLength, rlpBehaviors);
@@ -164,7 +166,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     private static int GetPayloadContentLength(Transaction transaction) => transaction.Type switch
     {
         TxType.Blob => BlobTxDecoder.GetContentLength(transaction, forSigning: false),
-        TxType.FrameTx => FrameTxDecoder.GetContentLength(transaction, forSigning: false),
+        TxType.FrameTx when transaction.CarriesBlobs => FrameTxDecoder.GetContentLength(transaction, forSigning: false),
         _ => ThrowUnexpectedSidecar(transaction.Type)
     };
 
@@ -174,5 +176,5 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
 
     [DoesNotReturn, StackTraceHidden]
     private static int ThrowUnexpectedSidecar(TxType txType) =>
-        throw new RlpReaderException($"{txType} transaction cannot carry a {nameof(ShardBlobNetworkWrapper)}");
+        throw new RlpReaderException($"{txType} transaction without blobs cannot carry a {nameof(ShardBlobNetworkWrapper)}");
 }
