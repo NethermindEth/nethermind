@@ -160,7 +160,6 @@ namespace Nethermind.TxPool
                 Transaction = new LightTransaction(tx)
                 {
                     Frames = transaction.Frames,
-                    FrameSignatures = transaction.FrameSignatures,
                     FrameCalldataStats = transaction.FrameCalldataStats,
                 },
                 NetworkWrapper = null

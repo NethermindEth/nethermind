@@ -432,7 +432,10 @@ public static partial class EvmInstructions
     {
 
         public static ref readonly UInt256 Operation(VirtualMachine<TGasPolicy> vm)
-            => ref vm.BlockExecutionContext.Header.BaseFeePerGas;
+        {
+            ref readonly BlockExecutionContext context = ref vm.BlockExecutionContext;
+            return ref context.HasBaseFeeOverride ? ref context.BaseFeeOverride : ref context.Header.BaseFeePerGas;
+        }
     }
 
     /// <summary>

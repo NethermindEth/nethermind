@@ -25,7 +25,7 @@ public partial class ECRecoverPrecompile : IPrecompile<ECRecoverPrecompile>
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
 
-    public ulong BaseGasCost(IReleaseSpec releaseSpec) => 3000UL;
+    public ulong BaseGasCost(IReleaseSpec releaseSpec) => releaseSpec.IsEip8151Enabled ? Eip8151Constants.EcRecoverBaseGasCost : 3000UL;
 
     // RunInternal zero-pads short inputs to InputLength, so trailing zeros are insignificant.
     // Trimming them normalizes e.g. a 64-byte input and its 128-byte zero-padded equivalent to the same key.

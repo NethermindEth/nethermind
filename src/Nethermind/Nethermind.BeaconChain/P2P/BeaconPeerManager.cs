@@ -32,7 +32,7 @@ namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Admits, maintains and prunes static, discovered and inbound peers within the configured peer band.</summary>
 /// <remarks>Gossipsub scores disappear on disconnect. BanRecord retains per-peer-id fault history across sessions; ManagedPeer is session-local.</remarks>
-public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
+public class BeaconPeerManager : IBeaconPeerManager
 {
     // Generous: a slow peer hammered by range-sync batches can rack up transient timeouts
     // without being useless, and dialable mainnet peers are scarce.
@@ -58,7 +58,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(30);
 
     // Below MinPeerCount, maintenance (static-peer reconnect) runs on this
-    // shorter cadence instead: the one lever PeerManager itself owns for "more aggressive" behaviour
+    // shorter cadence instead: the one lever BeaconPeerManager itself owns for "more aggressive" behaviour
     // while under-peered. Discovery's own candidate pacing is a different component's concern.
     private static readonly TimeSpan UnderPeeredMaintenanceInterval = TimeSpan.FromSeconds(5);
 
@@ -181,7 +181,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <param name="timestamper">The clock the request-failure decay reads; the system clock when omitted.</param>
     /// <param name="store">The canonical index a peer's older finalized checkpoint is checked against; without it only our own finalized epoch is checked.</param>
     /// <param name="spec">The epoch length for that check.</param>
-    public PeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager, BeaconDiscovery? discovery = null, ITimestamper? timestamper = null,
+    public BeaconPeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager, BeaconDiscovery? discovery = null, ITimestamper? timestamper = null,
         BeaconChainStore? store = null, BeaconChainSpec? spec = null)
     {
         _store = store;
@@ -190,7 +190,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _p2p = p2p;
         _config = config;
         _statusSource = statusSource;
-        _logger = logManager.GetClassLogger<PeerManager>();
+        _logger = logManager.GetClassLogger<BeaconPeerManager>();
         _discovery = discovery;
         _dialHistory = discovery?.DialHistory ?? new PeerDialHistory(_timestamper);
         _localCustody = new DiscoveryNodeCustodySource(discovery);
@@ -204,9 +204,10 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <inheritdoc/>
     public event Action<IBeaconSyncPeer>? PeerAdmitted;
 
-    /// <summary>The number of connected, status-exchanged peers.</summary>
+    /// <inheritdoc/>
     public int PeerCount => _peers.Count;
 
+    /// <inheritdoc/>
     public async Task Run(CancellationToken token)
     {
         using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -816,7 +817,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         return admitted;
     }
 
-    /// <summary>Dials discovered candidates, at most <see cref="IBeaconChainConfig.MaxConcurrentOutboundDials"/> at once, while the pool has room; returns once every dial has ended.</summary>
+    /// <inheritdoc/>
     public Task DialDiscoveredPeersAsync(IAsyncEnumerable<BeaconPeerCandidate> candidates, CancellationToken token)
         => ScheduleDialsAsync(candidates, Math.Max(1, _config.MaxConcurrentOutboundDials), WaitForAdmissionCapacityAsync, DialCandidateAsync,
             (candidate, e) => { if (_logger.IsDebug) _logger.Debug($"Dialing discovered beacon chain peer {candidate.Multiaddress} failed: {DescribeFailure(e)}"); }, token);
@@ -2186,7 +2187,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         // Runs the removal at once when the session closed before this call; the registration ends with the session's token.
         peer.Session.Closed.Register(static state =>
         {
-            (PeerManager manager, ManagedPeer closed) = ((PeerManager, ManagedPeer))state!;
+            (BeaconPeerManager manager, ManagedPeer closed) = ((BeaconPeerManager, ManagedPeer))state!;
             manager.RemoveClosedSession(closed);
         }, (this, peer));
         return _peers.TryGetValue(peer.Id, out ManagedPeer? held) && ReferenceEquals(held, peer);
@@ -2414,7 +2415,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         public int ConsecutiveGoodbyes;
     }
 
-    private sealed class ManagedPeer(PeerManager manager, BeaconP2P p2p, string address, string peerId, ISession session, PeerDirection direction, string? agentVersion, string? enr) : IBeaconSyncPeer
+    private sealed class ManagedPeer(BeaconPeerManager manager, BeaconP2P p2p, string address, string peerId, ISession session, PeerDirection direction, string? agentVersion, string? enr) : IBeaconSyncPeer
     {
         private readonly object _requestFailureLock = new();
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _requestSlots = new(StringComparer.Ordinal);
@@ -2509,14 +2510,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
         /// <summary>Ends a refresh <see cref="TryClaimStatusRefresh"/> claimed, whether it ran, failed or was cancelled while queued.</summary>
         public void ReleaseStatusRefresh() => Volatile.Write(ref _statusRefreshClaimed, 0);
-        /// <summary>The libp2p peer id this session was dialed as (see <see cref="PeerManager.ExtractPeerId"/>).</summary>
+        /// <summary>The libp2p peer id this session was dialed as (see <see cref="BeaconPeerManager.ExtractPeerId"/>).</summary>
         public string PeerId { get; } = peerId;
         /// <summary>Which side opened the session, as the libp2p layer saw it happen.</summary>
         public PeerDirection Direction { get; } = direction;
         /// <summary>The identify agent string, <c>null</c> when the peer left the probe unanswered.</summary>
         public string? AgentVersion { get; } = agentVersion;
         /// <summary>The discv5 ENR text this peer was discovered with; <c>null</c> for a static peer or
-        /// an inbound session (see <see cref="PeerManager.TryAddPeerAsync"/>'s optional ENR parameter).</summary>
+        /// an inbound session (see <see cref="BeaconPeerManager.TryAddPeerAsync"/>'s optional ENR parameter).</summary>
         public string? Enr { get; } = enr;
         private int _rejectedGossip;
         private long _rejectedGossipSinceTicks;
@@ -2669,7 +2670,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             return Interlocked.Increment(ref _consecutiveFailures);
         }
 
-        /// <summary>Whether this peer left the pool because its session closed (see <see cref="PeerManager.RemoveClosedSession"/>).</summary>
+        /// <summary>Whether this peer left the pool because its session closed (see <see cref="BeaconPeerManager.RemoveClosedSession"/>).</summary>
         public bool RemovedOnClose
         {
             get

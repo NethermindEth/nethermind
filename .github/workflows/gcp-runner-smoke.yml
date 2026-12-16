@@ -23,7 +23,7 @@ on:
 
 jobs:
   inspect:
-    runs-on: ${{ fromJSON(format('["gcp-broker","id=smoke-{0}","machine={1}","lssd={2}","model={3}","duration=40m"]', github.run_id, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model)) }}
+    runs-on: ${{ fromJSON(format('["gcp-broker","id=smoke-{0}",{1},{2},"model={3}","duration=40m","zones=listed"]', github.run_id, toJSON(format('machine={0}', inputs.machine_type)), toJSON(format('lssd={0}', inputs.local_ssd_count)), inputs.provisioning_model)) }}
     timeout-minutes: 15
     steps:
       - name: Machine shape
