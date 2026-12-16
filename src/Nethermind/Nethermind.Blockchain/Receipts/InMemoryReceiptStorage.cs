@@ -96,11 +96,12 @@ namespace Nethermind.Blockchain.Receipts
 
         public void EnsureCanonical(Block block)
         {
-            TxReceipt[] txReceipts = Get(block);
+            Hash256 blockHash = block.GetOrCalculateHash();
+            TxReceipt[] txReceipts = Get(blockHash);
             for (int i = 0; i < txReceipts.Length; i++)
             {
                 TxReceipt txReceipt = txReceipts[i];
-                txReceipt.BlockHash = block.Hash;
+                txReceipt.BlockHash = blockHash;
                 if (txReceipt.TxHash is not null) _transactions[txReceipt.TxHash] = txReceipt;
             }
         }
@@ -112,7 +113,7 @@ namespace Nethermind.Blockchain.Receipts
             _blockNumbers.TryRemove(blockHash, out _);
             foreach (Transaction tx in block.Transactions)
             {
-                if (tx.Hash is not null) _transactions.TryRemove(tx.Hash, out _);
+                _transactions.TryRemove(tx.Hash ?? tx.CalculateHash(), out _);
             }
         }
 
