@@ -174,5 +174,5 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
 
     [DoesNotReturn, StackTraceHidden]
     private static int ThrowUnexpectedSidecar(TxType txType) =>
-        throw new RlpReaderException($"{txType} transaction cannot carry a {nameof(ShardBlobNetworkWrapper)}");
+        throw new RlpReaderException($"{txType} transaction without blobs cannot carry a {nameof(ShardBlobNetworkWrapper)}");
 }

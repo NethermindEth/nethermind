@@ -255,6 +255,10 @@ public partial class MempoolTxDecoderTests
             .SetName("Legacy transaction with sidecar");
         yield return new TestCaseData(new MempoolTransaction(FrameTxDecoderTests.CreateFrameTx(), blobTx.NetworkWrapper))
             .SetName("Frame transaction without blobs with sidecar");
+        Transaction emptyHashes = FrameTxDecoderTests.CreateFrameTx();
+        emptyHashes.BlobVersionedHashes = [];
+        yield return new TestCaseData(new MempoolTransaction(emptyHashes, blobTx.NetworkWrapper))
+            .SetName("Frame transaction with empty blob hashes with sidecar");
     }
 
     private static IEnumerable<TestCaseData> OverLimitWrapperCases()
