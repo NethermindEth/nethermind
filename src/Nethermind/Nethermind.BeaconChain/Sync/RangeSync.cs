@@ -144,7 +144,23 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
             // A peer may answer ResourceUnavailable below its earliest slot (phase0/p2p-interface.md); slots under it are taken as empty and block linkage still checks that.
             ulong from = Math.Max(nextSlot, peer.EarliestAvailableSlot);
             ulong count = Math.Min(batchSize, target - from + 1);
-            (IReadOnlyList<ForkedSignedBeaconBlock> Blocks, Hash256[] Roots, bool Linked)? batch = await FetchAndVerifyBatchAsync(peer, from, count, lastRoot, lastParentRoot, fallback is not null || skippedOnWordOf is not null || from != lastSlot + 1 || lastSupplier != peer.Id, token, superseded);
+            (IReadOnlyList<ForkedSignedBeaconBlock> Blocks, Hash256[] Roots, bool Linked)? batch;
+            try
+            {
+                batch = await FetchAndVerifyBatchAsync(peer, from, count, lastRoot, lastParentRoot, fallback is not null || skippedOnWordOf is not null || from != lastSlot + 1 || lastSupplier != peer.Id, token, superseded);
+            }
+            catch (PeerRequestBudgetExhaustedException e)
+            {
+                // Our own pacing says nothing about the peer or the chain, so the position, failure count and batch size stay.
+                if (_logger.IsDebug) _logger.Debug($"Blocks [{from}, {from + count}) by range not requested: {e.Message}; retrying");
+                if (beforeRetry is not null)
+                {
+                    await beforeRetry(token);
+                }
+                await Task.Delay(RetryDelay, token);
+                continue;
+            }
+
             if (batch is { Linked: false } alternative && (fallback is not null || alternative.Blocks[0].ParentRoot == lastParentRoot))
             {
                 bool? signed = VerifyBlockSignature is { } verify ? await verify(alternative.Blocks[0]) : null;
@@ -307,7 +323,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
         {
             batch = await peer.RequestBlocksByRangeAsync(startSlot, count, token);
         }
-        catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+        catch (Exception e) when (e is not PeerRequestBudgetExhaustedException && (e is not OperationCanceledException || !token.IsCancellationRequested))
         {
             superseded.ThrowIfCancellationRequested();
             // BeaconBlocksByRange: the blocks a reply delivered before it failed are a prefix of it, kept like a limited reply and checked for linkage below.

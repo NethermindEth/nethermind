@@ -19,7 +19,7 @@ namespace Nethermind.Blockchain.Visitors
         bool PreventsAcceptingNewBlocks { get; }
 
         /// <summary>
-        /// Allows for setting total difficulty if this value is missing (null or zero).
+        /// Allows setting missing total difficulty (null or zero) on non-beacon entries. Beacon entries are skipped even when their parent is stored.
         /// </summary>
         bool CalculateTotalDifficultyIfMissing => false;
 

@@ -108,6 +108,7 @@ public class NodeRecordSigner(IEcdsa? ethereumEcdsa, PrivateKey? privateKey = nu
 
         NodeRecord nodeRecord = new();
         ReadOnlySpan<byte> previousKey = default;
+        bool hasPreviousKey = false;
 
         if (!NextItemFits(fields)) return null;
         ReadOnlySpan<byte> sigBytes = fields.DecodeByteArraySpan(RlpLimit.L65);
@@ -121,11 +122,12 @@ public class NodeRecordSigner(IEcdsa? ethereumEcdsa, PrivateKey? privateKey = nu
             if (!NextItemFits(fields)) return null;
             ReadOnlySpan<byte> key = fields.DecodeByteArraySpan();
             if (!NextItemFits(fields)) return null;
-            if (previousKey.Length != 0 && key.SequenceCompareTo(previousKey) <= 0)
+            if (hasPreviousKey && key.SequenceCompareTo(previousKey) <= 0)
             {
                 throw new RlpReaderException("ENR keys must be sorted and unique.");
             }
             previousKey = key;
+            hasPreviousKey = true;
 
             switch (key.Length)
             {

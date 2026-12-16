@@ -888,6 +888,8 @@ public class GuestDispatchDifferentialTests
     public void Eip7979_subroutines_match_across_tables(string hex, EvmExceptionType expected)
     {
         IReleaseSpec spec = new Bogota { IsEip7979Enabled = true };
+        // A guest whose fork range lacks EIP-7979 compiles no subroutine handlers, so every table must reject them alike.
+        if (!SpecFlags.ConstEip7979) expected = EvmExceptionType.BadInstruction;
         byte[] code = Convert.FromHexString(hex);
         const ulong gas = 100_000;
         Outcome reference = Run(gas, [], 0, new CodeInfo(code), Table.Traced, spec);

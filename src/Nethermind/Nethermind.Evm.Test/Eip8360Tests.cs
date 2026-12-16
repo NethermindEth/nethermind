@@ -912,6 +912,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Setcodefrom_rejects_a_tcreate_account_as_its_source()
     {
         byte[] init = Prepare.EvmCode.ForInitOf(ReturnWord(Prepare.EvmCode.PushData(42))).Done;
@@ -933,6 +934,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Setcodefrom_in_tcreate_initcode_lasts_until_finalization()
     {
         InstallCode(Library, ReturnWord(Prepare.EvmCode.PushData(42)));
