@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac;
+using Autofac.Builder;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Xdc.Spec;
@@ -250,6 +252,23 @@ internal class XdcStateSyncSnapshotManagerTests
         (IXdcStateSyncSnapshotManager manager, _) = CreateSubnetStateSyncSnapshotManager(blockTree, gapHeader, null);
 
         Assert.That(() => manager.StoreSnapshot(gapHeader), Throws.InvalidOperationException);
+    }
+
+    [Test]
+    public void Container_OnSubnetOnly_DecoratesTheStateSyncSnapshotManager([Values] bool subnet)
+    {
+        using IContainer container = new ContainerBuilder()
+            .AddModule(subnet ? new XdcSubnetModule() : new XdcModule())
+            .AddSingleton<ISpecProvider>(Substitute.For<ISpecProvider>())
+            .AddSingleton<IEpochSwitchManager>(Substitute.For<IEpochSwitchManager>())
+            .AddSingleton<IBlockTree>(Substitute.For<IBlockTree>())
+            .AddSingleton<ISnapshotManager>(Substitute.For<ISnapshotManager>())
+            .AddSingleton<IMasternodeVotingContract>(Substitute.For<IMasternodeVotingContract>())
+            .Build(ContainerBuildOptions.IgnoreStartableComponents);
+
+        Assert.That(
+            container.Resolve<IXdcStateSyncSnapshotManager>(),
+            subnet ? Is.TypeOf<SubnetStateSyncSnapshotManager>() : Is.TypeOf<XdcStateSyncSnapshotManager>());
     }
 
     private static XdcSubnetBlockHeader AddGapBlock(IBlockTree blockTree, ulong number, Address[] candidates, Address[] penalties)

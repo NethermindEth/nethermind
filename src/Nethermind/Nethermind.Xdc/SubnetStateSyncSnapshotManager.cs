@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Blockchain;
+using Nethermind.Core;
 using Nethermind.Xdc.Types;
 
 namespace Nethermind.Xdc;
@@ -43,10 +44,10 @@ internal sealed class SubnetStateSyncSnapshotManager(
                 throw new InvalidOperationException(
                     $"Sync pivot {pivotHeader.Number} is a subnet gap block, whose snapshot needs the header after it. Use a sync pivot that is not a gap block.");
 
-            if (blockTree.FindHeader(gapBlockHeader.Number + 1) is null)
+            if (blockTree.FindHeader(gapBlockHeader.Number + 1) is not { } gapPlusOneHeader)
                 return null;
 
-            StoreSnapshot(gapBlockHeader);
+            StoreSnapshot(gapBlockHeader, gapPlusOneHeader);
         }
 
         return [];
@@ -57,13 +58,16 @@ internal sealed class SubnetStateSyncSnapshotManager(
     /// The gap+1 header is not in the block tree, does not follow the gap block, or holds candidates or penalties that
     /// are not a list of addresses.
     /// </exception>
-    public void StoreSnapshot(XdcBlockHeader gapBlockHeader)
+    public void StoreSnapshot(XdcBlockHeader gapBlockHeader) =>
+        StoreSnapshot(gapBlockHeader, blockTree.FindHeader(gapBlockHeader.Number + 1));
+
+    private void StoreSnapshot(XdcBlockHeader gapBlockHeader, BlockHeader? gapPlusOneHeader)
     {
         if (gapBlockHeader.Hash is not { } gapBlockHash
-            || blockTree.FindHeader(gapBlockHeader.Number + 1) is not XdcSubnetBlockHeader gapPlusOneHeader
-            || gapPlusOneHeader.ParentHash != gapBlockHash
-            || gapPlusOneHeader.NextValidatorsAddress is not { } candidates
-            || gapPlusOneHeader.PenaltiesAddress is not { } penalties)
+            || gapPlusOneHeader is not XdcSubnetBlockHeader subnetGapPlusOneHeader
+            || subnetGapPlusOneHeader.ParentHash != gapBlockHash
+            || subnetGapPlusOneHeader.NextValidatorsAddress is not { } candidates
+            || subnetGapPlusOneHeader.PenaltiesAddress is not { } penalties)
             throw new InvalidOperationException(
                 $"Cannot store the subnet snapshot for gap block {gapBlockHeader.Number}: the header after it is missing or malformed.");
 
