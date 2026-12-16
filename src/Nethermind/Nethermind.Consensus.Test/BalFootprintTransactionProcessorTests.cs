@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.IO;
 using System.Threading;
 using Autofac;
 using Nethermind.Blockchain;
@@ -15,10 +16,12 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
@@ -27,6 +30,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
@@ -62,6 +66,8 @@ public class BalFootprintTransactionProcessorTests
         OtherBalance,
         SenderWithCode,
         SecondTransaction,
+        // A failure other than an undeclared access is not a run that does not hold.
+        ParentReadFails,
     }
 
     [Test]
@@ -115,7 +121,7 @@ public class BalFootprintTransactionProcessorTests
         BlockAccessListBasedWorldState balState = new(parent, LimboLogs.Instance);
         balState.SetBlockAccessIndex(balIndex);
         balState.Setup(block, coverage);
-        balState.SetParentReader(parent);
+        balState.SetParentReader(scenario == Case.ParentReadFails ? new FailingParentReader(parent) : parent);
         TracedAccessWorldState traced = new(balState, parallel: true) { ReadCoverage = coverage };
         BlockAccessListAtIndex slice = new() { Index = balIndex };
         traced.SetGeneratingBlockAccessList(slice);
@@ -130,6 +136,12 @@ public class BalFootprintTransactionProcessorTests
         BlockReceiptsTracer tracer = new();
         tracer.StartNewBlockTrace(block);
         tracer.StartNewTxTrace(tx);
+        if (scenario == Case.ParentReadFails)
+        {
+            Assert.That(() => processor.Process(tx, tracer, ExecutionOptions.Commit), Throws.InstanceOf<IOException>());
+            return;
+        }
+
         TransactionResult result = processor.Process(tx, tracer, ExecutionOptions.Commit);
         tracer.EndTxTrace();
 
@@ -220,6 +232,11 @@ public class BalFootprintTransactionProcessorTests
         return new TransactionFootprint(tx, accounts, slots, effects, in receipt, in result, default);
     }
 
+    private sealed class FailingParentReader(IWorldState state) : WorldStateDecorator(state)
+    {
+        public override ref readonly ValueHash256 GetCodeHash(Address address) => throw new IOException("The parent state cannot be read.");
+    }
+
     private static StateEffect AccountEffect(EffectKind kind, Address address, UInt256 value = default, ulong nonce = 0)
     {
         StateEffect effect = new() { Kind = kind, Cell = new StorageCell(address, default), Value = value };
@@ -229,8 +246,33 @@ public class BalFootprintTransactionProcessorTests
 }
 
 /// <summary>Runs recorded the way the mempool pass records them, under a spec with block access lists.</summary>
-public class BalFootprintRecordingTests() : PrewarmerHandoffTestBase(Amsterdam.Instance)
+[TestFixtureSource(nameof(Specs))]
+public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTestBase(spec)
 {
+    private static readonly IReleaseSpec[] Specs = [Amsterdam.Instance, new OverridableReleaseSpec(Amsterdam.Instance) { IsEip8151Enabled = true }];
+
+    /// <summary>Logs whether its ecRecover call of the block's coinbase signature succeeds, given gas for a warm recovery only.</summary>
+    private static readonly Address CoinbaseRecoverer = new("0x00000000000000000000000000000000004e4d20");
+
+    /// <remarks>The ecRecover base cost, then the EIP-8151 warm access and code read of the recovered account.</remarks>
+    private const long WarmRecoveryGas = 3000 + 2 * (long)GasCostOf.WarmStateRead;
+
+    protected override void DeployGenesis(IWorldState worldState)
+    {
+        byte[] code = Prepare.EvmCode
+            .StoreDataInMemory(0, RecoveryInput(TestItem.PrivateKeyF))
+            .PushData(32).PushData(128).PushData(128).PushData(0)
+            .PushData(PrecompiledAddresses.ECRecover)
+            .PushData(WarmRecoveryGas)
+            .Op(Instruction.STATICCALL)
+            .PushData(0).Op(Instruction.MSTORE)
+            .PushData(32).PushData(0).Op(Instruction.LOG0)
+            .Op(Instruction.STOP)
+            .Done;
+        worldState.CreateAccount(CoinbaseRecoverer, 0);
+        worldState.InsertCode(CoinbaseRecoverer, Keccak.Compute(code), code, Spec);
+    }
+
     /// <summary>
     /// The processor sets the sender's nonce, together with the deferred gas debit, rather than incrementing it, so every
     /// run carries a nonce set.
@@ -287,6 +329,48 @@ public class BalFootprintRecordingTests() : PrewarmerHandoffTestBase(Amsterdam.I
             Assert.That(reused.SpentGas, Is.EqualTo(executed.SpentGas), "spent gas");
             Assert.That(reused.BlockGasUsed, Is.EqualTo(executed.BlockGasUsed), "block gas");
         }
+    }
+
+    /// <summary>
+    /// Under EIP-8151 the recovery of the block's coinbase signature pays a warm access in the block, but a cold one in
+    /// the mempool run, which recorded another coinbase. The run spends the same gas and changes the same state, and only
+    /// its log differs, so it must not be taken over.
+    /// </summary>
+    [Test]
+    public void A_run_whose_recovery_ran_out_of_gas_on_a_cold_coinbase_is_not_taken_over()
+    {
+        Transaction tx = Call(TestItem.PrivateKeyA, 0, CoinbaseRecoverer, gasLimit: 1_000_000);
+        Block block = BuildBlock(tx);
+        MempoolFootprints recorded = new(Parent);
+        BlockHeader predicted = block.Header.Clone();
+        predicted.Beneficiary = recorded.Coinbase;
+        recorded.Record(Record(tx, predicted), predicted, Spec);
+
+        block.BlockAccessList = ListOfExecution(block);
+        TransactionFootprint?[]? adapted = recorded.AdaptTo(block, Spec, out int count);
+        BalFootprints? footprints = adapted is null ? null : new BalFootprints(block, adapted);
+
+        Slice executed = ExecuteAtIndex(block, static (processor, _) => processor);
+        Slice reused = ExecuteAtIndex(block, (processor, traced) => new BalFootprintTransactionProcessor(processor, traced, () => footprints, LimboLogs.Instance));
+
+        AssertSameReceipts([reused.Receipt], [executed.Receipt]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed.Receipt.Logs![0].Data[^1], Is.EqualTo((byte)1), "the block's warm coinbase lets the recovery succeed");
+            Assert.That(count, Is.EqualTo(Spec.IsEip8151Enabled ? 0 : 1), "adapted runs");
+            Assert.That(reused.Changes, Is.EqualTo(executed.Changes), "slice");
+        }
+    }
+
+    private static byte[] RecoveryInput(PrivateKey key)
+    {
+        ValueHash256 message = ValueKeccak.Compute("EIP-8151"u8);
+        Signature signature = new Ecdsa().Sign(key, in message);
+        byte[] input = new byte[128];
+        message.Bytes.CopyTo(input);
+        input[63] = (byte)signature.V;
+        signature.Bytes.CopyTo(input.AsSpan(64));
+        return input;
     }
 
     private sealed record Slice(TransactionResult Result, byte[] Changes, TxReceipt Receipt, ulong SpentGas, ulong BlockGasUsed);
