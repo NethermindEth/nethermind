@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core.Threading;
 using NUnit.Framework;
@@ -137,5 +140,147 @@ public class TrieCommitMetricsTests
         TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
 
         Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateTail), Is.EqualTo((0L, 0L, 0L)));
+    }
+
+    // A transaction of another processor's thread straddles this window's start: its hint is before the start, its
+    // attribution after it.
+    [Test]
+    public void Source_split_never_exceeds_the_late_hints_of_the_window()
+    {
+        using StepThread window = new();
+        using StepThread other = new();
+        long mark = other.Run(static () =>
+        {
+            long started = TrieCommitMetrics.MarkTransactionStart();
+            TrieCommitMetrics.IncrementLateAccountHint();
+            return started;
+        });
+        TrieCommitMetrics.Counters start = window.Run(OpenWindow);
+        other.Run(() => TrieCommitMetrics.AddTransactionLateHints(mark, TrieCommitMetrics.HintSource.Executed));
+        TrieCommitMetrics.Counters delta = window.Run(() => TrieCommitMetrics.Read().Since(in start));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(delta.LateReplayedMempool + delta.LateReplayedBlock + delta.LateExecuted,
+                Is.LessThanOrEqualTo(delta.LateAccountHints + delta.LateSlotHints));
+            Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateExecuted, delta.LateTail), Is.EqualTo((0L, 0L, 0L, 0L)));
+        }
+    }
+
+    [Test]
+    public void Window_and_marks_of_another_processor_stay_out_of_the_window()
+    {
+        using StepThread window = new();
+        using StepThread other = new();
+        TrieCommitMetrics.Counters start = window.Run(OpenWindow);
+        window.Run(static () => Transaction(TrieCommitMetrics.HintSource.Executed, accounts: 1, slots: 0));
+        other.Run(static () =>
+        {
+            OpenWindow();
+            Transaction(TrieCommitMetrics.HintSource.ReplayedBlock, accounts: 0, slots: 1);
+        });
+        TrieCommitMetrics.Counters delta = window.Run(() => TrieCommitMetrics.Read().Since(in start));
+
+        // The totals are process-wide, so the tail since this window's transaction has the other thread's hint too.
+        Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateReplayedMempool, delta.LateReplayedBlock, delta.LateExecuted, delta.LateTail),
+            Is.EqualTo((1L, 1L, 0L, 0L, 1L, 2L)));
+    }
+
+    [Test]
+    public void Window_without_marks_keeps_its_start_when_another_window_opens()
+    {
+        using StepThread window = new();
+        using StepThread other = new();
+        TrieCommitMetrics.Counters start = window.Run(OpenWindow);
+        window.Run(TrieCommitMetrics.IncrementLateAccountHint);
+        other.Run(static () =>
+        {
+            OpenWindow();
+            TrieCommitMetrics.IncrementLateSlotHint();
+        });
+        TrieCommitMetrics.Counters delta = window.Run(() => TrieCommitMetrics.Read().Since(in start));
+
+        Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateTail), Is.EqualTo((1L, 1L, 2L)));
+    }
+
+    // The window's ring is full, so a mark that reached it would move the tail's start to the window's second transaction.
+    [Test]
+    public void Marks_of_a_thread_without_a_window_do_not_reach_another_window()
+    {
+        using StepThread window = new();
+        using StepThread other = new();
+        TrieCommitMetrics.Counters start = window.Run(OpenWindow);
+        window.Run(static () =>
+        {
+            Transaction(TrieCommitMetrics.HintSource.Executed, accounts: 1, slots: 0);
+            for (int i = 1; i < TrieCommitMetrics.TailTransactions; i++) Transaction(TrieCommitMetrics.HintSource.Executed, accounts: 0, slots: 0);
+        });
+        other.Run(static () => Transaction(TrieCommitMetrics.HintSource.ReplayedMempool, accounts: 0, slots: 1));
+        TrieCommitMetrics.Counters delta = window.Run(() => TrieCommitMetrics.Read().Since(in start));
+
+        Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateReplayedMempool, delta.LateExecuted, delta.LateTail),
+            Is.EqualTo((1L, 1L, 0L, 1L, 2L)));
+    }
+
+    // As the slow-block capture opens its window.
+    private static TrieCommitMetrics.Counters OpenWindow() => TrieCommitMetrics.BeginWindow();
+
+    private static void Transaction(TrieCommitMetrics.HintSource source, int accounts, int slots)
+    {
+        long mark = TrieCommitMetrics.MarkTransactionStart();
+        for (int i = 0; i < accounts; i++) TrieCommitMetrics.IncrementLateAccountHint();
+        for (int i = 0; i < slots; i++) TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.AddTransactionLateHints(mark, source);
+    }
+
+    /// <summary>
+    /// A new thread flagged as block processing, running each step when asked and waiting for it, so the steps of two such
+    /// threads interleave in the order the test gives.
+    /// </summary>
+    private sealed class StepThread : IDisposable
+    {
+        private readonly BlockingCollection<Action> _steps = [];
+        private readonly Thread _thread;
+
+        public StepThread()
+        {
+            _thread = new Thread(() =>
+            {
+                ProcessingThread.IsBlockProcessingThread = true;
+                foreach (Action step in _steps.GetConsumingEnumerable()) step();
+            });
+            _thread.IsBackground = true;
+            _thread.Start();
+        }
+
+        public void Run(Action step) => Run<bool>(() =>
+        {
+            step();
+            return true;
+        });
+
+        public T Run<T>(Func<T> step)
+        {
+            TaskCompletionSource<T> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _steps.Add(() =>
+            {
+                try
+                {
+                    done.SetResult(step());
+                }
+                catch (Exception ex)
+                {
+                    done.SetException(ex);
+                }
+            });
+            return done.Task.GetAwaiter().GetResult();
+        }
+
+        public void Dispose()
+        {
+            _steps.CompleteAdding();
+            _thread.Join();
+            _steps.Dispose();
+        }
     }
 }

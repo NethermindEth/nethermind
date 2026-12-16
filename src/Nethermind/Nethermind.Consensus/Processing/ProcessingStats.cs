@@ -190,10 +190,10 @@ namespace Nethermind.Consensus.Processing
             }
 
             // The commit-time trie counters follow the SlowBlocks logger's Warn level. A negative threshold returns above,
-            // leaving them as they were; nothing turns them off at the end of the window.
+            // leaving them as they were; nothing turns them off at the end of the window. The window's source split and
+            // transaction marks are this thread's, so UpdateStats reads the end before the report leaves the thread.
             Evm.TrieCommitMetrics.SetEnabled(_slowBlockLogger.IsWarn);
-            Evm.TrieCommitMetrics.BeginWindow();
-            _startTrieCommit = Evm.TrieCommitMetrics.Read();
+            _startTrieCommit = Evm.TrieCommitMetrics.BeginWindow();
 
             // Read MainThread* to exclude background prewarmer activity from per-block deltas
             // (cross-client metrics must reflect only the block-processing flow's reads/writes).

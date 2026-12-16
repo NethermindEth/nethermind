@@ -14,7 +14,11 @@ namespace Nethermind.Evm;
 /// <remarks>
 /// The counting methods do not check the switch themselves: the production callers check <see cref="IsEnabled"/> before they
 /// count, so they count nothing until <see cref="SetEnabled"/> turns the counting on, and while it is off each counted site
-/// reads at most one static flag. The counters are process-wide and not exported as metrics.
+/// reads at most one static flag. The counters are not exported as metrics. They are process-wide, except the source split
+/// of the late hints and the start of the tail: each thread keeps its own split, and the window it opened with
+/// <see cref="BeginWindow"/> keeps its own transaction marks, so another processor in the process cannot add to the split or
+/// move the start of the tail. That processor's late hints still add to the totals and to the tail, which counts every late
+/// hint since its start.
 /// </remarks>
 public static class TrieCommitMetrics
 {
@@ -58,15 +62,16 @@ public static class TrieCommitMetrics
         public long LateAccountHints;
         /// <summary>Slot warm-ups first asked for by the block-processing thread, also those the warmer's queue rejected.</summary>
         public long LateSlotHints;
-        /// <summary>The late hints the block-processing thread made while it applied a transaction replayed from a mempool run.</summary>
+        /// <summary>The late hints the reading thread made while it applied a transaction replayed from a mempool run.</summary>
         public long LateReplayedMempool;
-        /// <summary>The late hints the block-processing thread made while it applied a transaction replayed from a run during the block.</summary>
+        /// <summary>The late hints the reading thread made while it applied a transaction replayed from a run during the block.</summary>
         public long LateReplayedBlock;
-        /// <summary>The late hints the block-processing thread made while it executed a transaction, also after a replay that fell back.</summary>
+        /// <summary>The late hints the reading thread made while it executed a transaction, also after a replay that fell back.</summary>
         public long LateExecuted;
         /// <summary>
-        /// The late hints since the start of the <see cref="TailTransactions"/>th-last marked outer transaction of the window,
-        /// or of its first one; the whole window when no transaction is marked.
+        /// The late hints since the start of the <see cref="TailTransactions"/>th-last outer transaction the reading thread
+        /// marked in its window, or of its first one; the whole window when it marked none. The start is the reading
+        /// thread's; the hints since it are counted process-wide.
         /// </summary>
         public long LateTail;
         /// <summary>Slots the idle early storage pass wrote; approximate, as a pass still running at block end can add after the read.</summary>
@@ -125,18 +130,22 @@ public static class TrieCommitMetrics
     private static long _stateBulkSetTicks;
     private static long _lateAccountHints;
     private static long _lateSlotHints;
-    private static long _lateReplayedMempool;
-    private static long _lateReplayedBlock;
-    private static long _lateExecuted;
     private static long _earlyApplied;
     private static long _earlyReused;
     private static long _earlyRestored;
     private static long _earlyAbandoned;
 
-    // The late-hint total at the start of each of the last outer transactions, in a ring; written by the block-processing thread.
-    private static readonly long[] _transactionMarks = new long[TailTransactions];
-    private static int _transactions;
-    private static long _windowStartLateHints;
+    // The late hints of the transactions this thread ran, by source; per thread, as only the thread that ran a transaction
+    // adds its hints and the window on that thread reads them.
+    [ThreadStatic] private static long _lateReplayedMempool;
+    [ThreadStatic] private static long _lateReplayedBlock;
+    [ThreadStatic] private static long _lateExecuted;
+
+    // The window this thread opened: the late-hint total at the start of each of its last outer transactions, in a ring that
+    // BeginWindow allocates; how many it marked; and the late-hint total of its start counters.
+    [ThreadStatic] private static long[]? _transactionMarks;
+    [ThreadStatic] private static int _transactions;
+    [ThreadStatic] private static long _windowStartLateHints;
 
     // The late hints this thread made in its current transaction, and how deep its transactions nest (an adapter can wrap
     // another one); per thread, so the hints of other threads and of an enclosing transaction are not counted again.
@@ -201,16 +210,17 @@ public static class TrieCommitMetrics
     private static long LateHints => Volatile.Read(ref _lateAccountHints) + Volatile.Read(ref _lateSlotHints);
 
     /// <summary>Marks the start of a transaction on the block-processing thread.</summary>
+    /// <remarks>An outer transaction enters the tail of the thread's window; a thread that never opened one keeps no marks.</remarks>
     /// <returns>The mark to pass to <see cref="AddTransactionLateHints"/> when the transaction ends.</returns>
     public static long MarkTransactionStart()
     {
-        if (_transactionDepth++ == 0) _transactionMarks[(uint)_transactions++ % TailTransactions] = LateHints;
+        if (_transactionDepth++ == 0 && _transactionMarks is { } marks) marks[(uint)_transactions++ % TailTransactions] = LateHints;
         long enclosing = _transactionLateHints;
         _transactionLateHints = 0;
         return enclosing;
     }
 
-    /// <summary>Adds the late hints this thread made since <paramref name="mark"/> to those of <paramref name="source"/>.</summary>
+    /// <summary>Adds the late hints this thread made since <paramref name="mark"/> to this thread's count of <paramref name="source"/>.</summary>
     /// <remarks>A transaction run inside another one (an adapter wrapping another) keeps its hints to itself.</remarks>
     public static void AddTransactionLateHints(long mark, HintSource source)
     {
@@ -220,28 +230,42 @@ public static class TrieCommitMetrics
         if (hints == 0) return;
         switch (source)
         {
-            case HintSource.ReplayedMempool: Interlocked.Add(ref _lateReplayedMempool, hints); break;
-            case HintSource.ReplayedBlock: Interlocked.Add(ref _lateReplayedBlock, hints); break;
-            default: Interlocked.Add(ref _lateExecuted, hints); break;
+            case HintSource.ReplayedMempool: _lateReplayedMempool += hints; break;
+            case HintSource.ReplayedBlock: _lateReplayedBlock += hints; break;
+            default: _lateExecuted += hints; break;
         }
     }
 
-    /// <summary>Starts a stats window on the block-processing thread, forgetting the transaction marks.</summary>
-    /// <remarks>Also forgets, on the calling thread, a transaction that never ended, as one whose block was rejected by an exception.</remarks>
-    public static void BeginWindow()
+    /// <summary>Starts a stats window on the calling thread, forgetting its transaction marks.</summary>
+    /// <remarks>
+    /// The window's source split and transaction marks are this thread's own, so the same thread reads the end with
+    /// <see cref="Read"/>.
+    /// Also forgets, on this thread, a transaction that never ended, as one whose block was rejected by an exception.
+    /// </remarks>
+    /// <returns>The start counters, whose late-hint totals are the tail's start while no transaction is marked.</returns>
+    public static Counters BeginWindow()
     {
+        _transactionMarks ??= new long[TailTransactions];
         _transactions = 0;
-        _windowStartLateHints = LateHints;
         _transactionLateHints = 0;
         _transactionDepth = 0;
+        Counters start = Read();
+        _windowStartLateHints = start.LateAccountHints + start.LateSlotHints;
+        start.LateTail = 0;
+        return start;
     }
 
-    /// <summary>The totals, with <see cref="Counters.LateTail"/> for the current window.</summary>
+    /// <summary>
+    /// The process-wide totals, with the calling thread's cumulative source split of the late hints and the
+    /// <see cref="Counters.LateTail"/> of its window.
+    /// </summary>
     public static Counters Read()
     {
+        long lateAccountHints = Volatile.Read(ref _lateAccountHints);
+        long lateSlotHints = Volatile.Read(ref _lateSlotHints);
         int transactions = _transactions;
         long tailStart = transactions == 0 ? _windowStartLateHints
-            : _transactionMarks[transactions >= TailTransactions ? (uint)transactions % TailTransactions : 0];
+            : _transactionMarks![transactions >= TailTransactions ? (uint)transactions % TailTransactions : 0];
         return new Counters
         {
             WriteBatches = Volatile.Read(ref _writeBatches),
@@ -252,12 +276,12 @@ public static class TrieCommitMetrics
             StorageLoads = Volatile.Read(ref _storageLoads.Value),
             StorageLoadTicks = Volatile.Read(ref _storageLoadTicks.Value),
             MainThreadLoadTicks = Volatile.Read(ref _mainThreadLoadTicks.Value),
-            LateAccountHints = Volatile.Read(ref _lateAccountHints),
-            LateSlotHints = Volatile.Read(ref _lateSlotHints),
-            LateReplayedMempool = Volatile.Read(ref _lateReplayedMempool),
-            LateReplayedBlock = Volatile.Read(ref _lateReplayedBlock),
-            LateExecuted = Volatile.Read(ref _lateExecuted),
-            LateTail = LateHints - tailStart,
+            LateAccountHints = lateAccountHints,
+            LateSlotHints = lateSlotHints,
+            LateReplayedMempool = _lateReplayedMempool,
+            LateReplayedBlock = _lateReplayedBlock,
+            LateExecuted = _lateExecuted,
+            LateTail = lateAccountHints + lateSlotHints - tailStart,
             EarlyApplied = Volatile.Read(ref _earlyApplied),
             EarlyReused = Volatile.Read(ref _earlyReused),
             EarlyRestored = Volatile.Read(ref _earlyRestored),
