@@ -203,7 +203,7 @@ public sealed class SyncCommitteeApi(
     /// <returns>Why the message was not published, or <c>null</c>.</returns>
     private string? Publish(SyncCommitteeMessage message, ulong subnets)
     {
-        byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(message.Slot));
+        ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(message.Slot));
         byte[] compressed = Snappy.CompressToArray(SyncCommitteeMessage.Encode(message));
         for (int subnet = 0; subnet < SyncCommitteeContribution.SubnetCount; subnet++)
         {

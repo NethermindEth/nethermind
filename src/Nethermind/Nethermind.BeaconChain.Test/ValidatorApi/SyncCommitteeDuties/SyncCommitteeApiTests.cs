@@ -135,7 +135,7 @@ public class SyncCommitteeApiTests
         SyncCommitteeContribution first = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None);
         SyncCommitteeContribution second = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 1, HeadRoot, CancellationToken.None);
 
-        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
         bool accepted = refusal is null;
         (string, byte[])[] published =
         [
@@ -335,9 +335,8 @@ public class SyncCommitteeApiTests
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Store.EnsureSchemaVersion();
-        Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
-        node.Gossip.Start(topicId => topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : topics[topicId] = new GossipDigestWindowTests.RecordingTopic(), digest);
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        node.Gossip.SubscribeDigest(digest);
         node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong sequence = node.Metadata.Current.SeqNumber;
         ulong periodEnd = (SyncPeriod + 1) * Presets.EpochsPerSyncCommitteePeriod;
@@ -365,7 +364,7 @@ public class SyncCommitteeApiTests
         Assert.That(node.Heads.CaptureState, Is.True, "checking a joined subnet's messages needs the head state");
 
         ((ulong[], ulong[], ulong[], ulong), bool) SyncAdvertised() =>
-            (Advertised(node, topics, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(topics, digest, GossipTopics.SyncCommitteeContributionAndProof));
+            (Advertised(node, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(node, digest, GossipTopics.SyncCommitteeContributionAndProof));
     }
 
     [Test]
@@ -373,21 +372,18 @@ public class SyncCommitteeApiTests
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Store.EnsureSchemaVersion();
-        Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
         string[] names = [GossipTopics.SyncCommitteeTopicNames[0], GossipTopics.SyncCommitteeContributionAndProof];
-        bool fails = true;
-        node.Gossip.Start(
-            topicId => fails && topicId == GossipTopics.Topic(digest, names[1]) ? throw new InvalidOperationException() : topics[topicId] = new GossipDigestWindowTests.RecordingTopic(),
-            digest);
+        node.Gossip.SubscribeDigest(digest);
         node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
 
         node.SyncSubnets.Add(0, HeadEpoch + 1);
+        node.FailingTopic = GossipTopics.Topic(digest, names[1]);
         Assert.That(() => node.SyncSubnets.Update(HeadEpoch), Throws.InvalidOperationException);
-        fails = false;
+        node.FailingTopic = null;
         node.SyncSubnets.Update(stillWanted ? HeadEpoch : HeadEpoch + 1);
 
-        Assert.That(names.Select(name => IsJoined(topics, digest, name)), Is.All.EqualTo(stillWanted));
+        Assert.That(names.Select(name => IsJoined(node, digest, name)), Is.All.EqualTo(stillWanted));
     }
 
     private static byte[]? Encoded(SyncCommitteeContribution? contribution) => contribution is null ? null : SyncCommitteeContribution.Encode(contribution);
@@ -400,19 +396,19 @@ public class SyncCommitteeApiTests
     }
 
     /// <summary>The subnets of <paramref name="topicNames"/> joined on <paramref name="digest"/>, set in <paramref name="metadataBits"/> and in the ENR entry <paramref name="enrKey"/>, and the metadata sequence number.</summary>
-    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest,
+    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, ForkDigest digest,
         string[] topicNames, BitArray metadataBits, string enrKey)
     {
         IEnumerable<ulong> subnets = Enumerable.Range(0, topicNames.Length).Select(static subnet => (ulong)subnet);
         BitArray? enr = node.Discovery.LocalNodeRecord.GetObj<Syncnets>(enrKey)?.ToBitArray();
-        return ([.. subnets.Where(subnet => IsJoined(topics, digest, topicNames[subnet]))],
+        return ([.. subnets.Where(subnet => IsJoined(node, digest, topicNames[subnet]))],
             [.. subnets.Where(subnet => metadataBits[(int)subnet])],
             [.. subnets.Where(subnet => enr?[(int)subnet] == true)],
             node.Metadata.Current.SeqNumber);
     }
 
-    private static bool IsJoined(Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest, string topicName) =>
-        topics.TryGetValue(GossipTopics.Topic(digest, topicName), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed;
+    private static bool IsJoined(ValidatorNode node, ForkDigest digest, string topicName) =>
+        node.Topics.TryGetValue(GossipTopics.Topic(digest, topicName), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed;
 
     /// <summary>
     /// <see cref="HeadState"/> with a current sync committee whose first subcommittee holds validators 0 to 31 at four positions each, and

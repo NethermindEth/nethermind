@@ -14,8 +14,8 @@ public class InboundViolationReportingTests
     [Test]
     public async Task A_violation_is_recorded_against_a_connected_peer_that_selection_leaves_out(CancellationToken token)
     {
-        PeerManager? manager = null;
-        PeerSessionNodes.Node listener = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => manager!));
+        BeaconPeerManager? manager = null;
+        PeerSessionNodes.Node listener = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconPeerManager>(() => manager!));
         PeerSessionNodes.Node remote = PeerSessionNodes.Create();
         await using BeaconP2P listenerHost = listener.P2P;
         await using BeaconP2P remoteHost = remote.P2P;
@@ -30,18 +30,18 @@ public class InboundViolationReportingTests
         }
 
         Assert.That(manager.GetBestPeers(0), Is.Empty, "test setup: selection leaves the peer out");
-        long before = PeerManager.FailuresReportedForTest(peer);
+        long before = BeaconPeerManager.FailuresReportedForTest(peer);
 
         listenerHost.ReportRequestViolation(remoteHost.LocalPeerId ?? throw new InvalidOperationException("not started"), "bytes after the request");
 
-        Assert.That(PeerManager.FailuresReportedForTest(peer), Is.EqualTo(before + 1));
+        Assert.That(BeaconPeerManager.FailuresReportedForTest(peer), Is.EqualTo(before + 1));
     }
 
     [Test]
     public async Task A_violation_by_a_peer_that_is_not_connected_is_not_recorded_against_a_connected_one(CancellationToken token)
     {
-        PeerManager? manager = null;
-        PeerSessionNodes.Node listener = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => manager!));
+        BeaconPeerManager? manager = null;
+        PeerSessionNodes.Node listener = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconPeerManager>(() => manager!));
         PeerSessionNodes.Node remote = PeerSessionNodes.Create();
         PeerSessionNodes.Node stranger = PeerSessionNodes.Create();
         await using BeaconP2P listenerHost = listener.P2P;
@@ -53,12 +53,12 @@ public class InboundViolationReportingTests
         manager = listener.CreatePeerManager();
         Assert.That(await manager.TryAddPeerAsync(PeerSessionNodes.LoopbackAddressText(remoteHost), token), Is.True);
         IBeaconSyncPeer connected = manager.GetBestPeers(0).Single();
-        long before = PeerManager.FailuresReportedForTest(connected);
+        long before = BeaconPeerManager.FailuresReportedForTest(connected);
         PeerId strangerId = strangerHost.LocalPeerId ?? throw new InvalidOperationException("not started");
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(manager.TryReportInboundViolation(strangerId, "bytes after the request"), Is.False);
         Assert.DoesNotThrow(() => listenerHost.ReportRequestViolation(strangerId, "bytes after the request"));
-        Assert.That(PeerManager.FailuresReportedForTest(connected), Is.EqualTo(before));
+        Assert.That(BeaconPeerManager.FailuresReportedForTest(connected), Is.EqualTo(before));
     }
 }

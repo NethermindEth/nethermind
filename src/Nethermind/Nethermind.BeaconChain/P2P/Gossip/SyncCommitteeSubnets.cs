@@ -22,7 +22,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>
 /// </remarks>
-public sealed class SyncCommitteeSubnets(GossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, ILogManager logManager)
+public sealed class SyncCommitteeSubnets(IGossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, ILogManager logManager)
 {
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeSubnets>();
     private readonly Lock _lock = new();

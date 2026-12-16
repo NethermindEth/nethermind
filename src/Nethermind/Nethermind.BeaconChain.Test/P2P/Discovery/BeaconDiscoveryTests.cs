@@ -887,7 +887,7 @@ public class BeaconDiscoveryTests
 
         Assert.That(EnrForkId.TryDecode(forkId.Encode(), out EnrForkId? decoded), Is.True);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(forkId.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
+        Assert.That(forkId.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
         Assert.That(forkId.NextForkVersion, Is.EqualTo(Bytes.FromHexString(expectedNextVersion)));
         Assert.That(forkId.NextForkEpoch, Is.EqualTo(expectedNextEpoch));
         Assert.That(decoded, Is.EqualTo(forkId));
@@ -939,7 +939,7 @@ public class BeaconDiscoveryTests
         TestContext.Progress.WriteLine($"Local ENR: {discovery.LocalNodeRecord}");
 
         ulong currentEpoch = BeaconChainSpec.Mainnet.GetEpoch(BeaconChainSpec.Mainnet.GetSlotAtTime(Timestamper.Default.UnixTime.Seconds));
-        byte[] currentDigest = ForkDigest.Compute(BeaconChainSpec.Mainnet, currentEpoch);
+        byte[] currentDigest = ForkDigest.Compute(BeaconChainSpec.Mainnet, currentEpoch).ToArray();
         List<BeaconPeerCandidate> candidates = [];
         try
         {

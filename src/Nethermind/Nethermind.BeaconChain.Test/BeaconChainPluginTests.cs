@@ -70,6 +70,22 @@ public class BeaconChainPluginTests
     }
 
     [Test]
+    [CancelAfter(60_000)]
+    public async Task Plugin_wiring_subscribes_gossip_on_the_libp2p_host_once_it_has_started(CancellationToken token)
+    {
+        await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
+        IGossipRouter router = container.Resolve<IGossipRouter>();
+        BeaconP2P p2p = container.Resolve<BeaconP2P>();
+        ForkDigest digest = ForkDigest.Compute(BeaconChainSpec.Mainnet, 0);
+
+        Assert.That(() => router.SubscribeDigest(digest), Throws.InvalidOperationException);
+        await p2p.StartAsync(token);
+        router.SubscribeDigest(digest);
+
+        Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), subscribe: false).IsSubscribed);
+    }
+
+    [Test]
     public async Task Gossipsub_runs_the_StrictNoSign_policy()
     {
         using IContainer container = BeaconChainTestContainer.Builder().Build();
@@ -97,7 +113,7 @@ public class BeaconChainPluginTests
         List<string> missing = [];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
             string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
             for (ulong subnet = 0; subnet < Eip7594DasConstants.DataColumnSidecarSubnetCount; subnet++)
             {
@@ -163,7 +179,7 @@ public class BeaconChainPluginTests
     {
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Discv5Port = 0 }).Build();
         BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
-        PeerManager peerManager = container.Resolve<PeerManager>();
+        BeaconPeerManager peerManager = container.Resolve<BeaconPeerManager>();
 
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 

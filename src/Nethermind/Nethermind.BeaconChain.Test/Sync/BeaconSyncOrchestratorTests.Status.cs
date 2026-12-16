@@ -5,7 +5,6 @@ using Autofac;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -290,7 +289,7 @@ public partial class BeaconSyncOrchestratorTests
         ColumnBackfill? columnBackfill = backfilledFrom is { } from
             ? new ColumnBackfill(store, pool, rangeSync, peers, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(null), LimboLogs.Instance) { CompleteFrom = from }
             : null;
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             spec,
             store,
@@ -299,7 +298,7 @@ public partial class BeaconSyncOrchestratorTests
             peers,
             rangeSync,
             slotClock,
-            new GossipRouter(spec, slotClock, LimboLogs.Instance),
+            BeaconTestServices.CreateGossipRouter(spec, slotClock),
             statusHolder,
             logManager ?? LimboLogs.Instance,
             columnPool: pool,
