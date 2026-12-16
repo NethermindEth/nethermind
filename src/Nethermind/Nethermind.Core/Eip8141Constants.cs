@@ -17,6 +17,7 @@ public static class Eip8141Constants
     public const long IntrinsicGasCost = 12_000;
     public const long PerFrameGasCost = 475;
     public const ulong FloorGasPerByte = 64;
+    public const ulong ProofFloorGasPerByte = 48;
     public const ulong Secp256k1VerifierGasCost = 3_000;
     public const ulong P256VerifierGasCost = 6_900;
     public const ulong LeanSphincsVerifierGasCost = 21_200;
@@ -71,6 +72,11 @@ public static class Eip8141Constants
         }
         return false;
     }
+
+    /// <summary>Whether a proof frame's proof is floor-priced at <see cref="ProofFloorGasPerByte"/>: its target is a
+    /// protocol verifier EIP-8141 itself defines. An EIP that adds a verifier specifies its own rate.</summary>
+    public static bool IsProofFloorPriced(TxFrame frame) =>
+        frame.IsProof && (frame.Target == Secp256k1VerifierAddress || frame.Target == LeanSphincsVerifierAddress);
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 

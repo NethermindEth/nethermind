@@ -1021,13 +1021,14 @@ public class Eip8141ScenarioTests
 
     private static ulong FloorGas(Transaction tx)
     {
-        ulong contentBytes = 0;
+        ulong floorGas = (ulong)Eip8141Constants.IntrinsicGasCost;
         foreach (TxFrame frame in tx.Frames!)
         {
-            contentBytes += (ulong)frame.EncodedLength;
+            ulong proofBytes = Eip8141Constants.IsProofFloorPriced(frame) ? (ulong)frame.Proof.Length : 0;
+            floorGas += Eip8141Constants.FloorGasPerByte * ((ulong)frame.EncodedLength - proofBytes) + Eip8141Constants.ProofFloorGasPerByte * proofBytes;
         }
 
-        return (ulong)Eip8141Constants.IntrinsicGasCost + Eip8141Constants.FloorGasPerByte * contentBytes;
+        return floorGas;
     }
 
     /// <summary>The transaction's gross frame gas: the per-frame receipts summed, before refunds and the floor.</summary>

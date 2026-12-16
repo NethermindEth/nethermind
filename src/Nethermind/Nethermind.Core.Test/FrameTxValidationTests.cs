@@ -749,13 +749,27 @@ public class FrameTxValidationTests
         }
     }
 
-    /// <summary>EIP-8141 sums <c>len(rlp(frame))</c> over every frame, so a proof frame's encoding, proof included,
-    /// is priced at the floor rate.</summary>
-    [Test]
-    public void TryCalculateGasBudget_CalldataFloor_PricesTheProofFrameEncoding()
+    private static IEnumerable<TestCaseData> ProofFrameFloorCases()
+    {
+        yield return new TestCaseData(Eip8141Constants.Secp256k1VerifierAddress, 65 * 48UL + 97 * 64UL)
+            .SetName("CalldataFloor_ProtocolVerifierProofAtProofRate");
+        yield return new TestCaseData(Eip8141Constants.LeanSphincsVerifierAddress, 65 * 48UL + 97 * 64UL)
+            .SetName("CalldataFloor_LeanSphincsVerifierProofAtProofRate");
+        yield return new TestCaseData(Eip8141Constants.P256VerifierAddress, 162 * 64UL)
+            .SetName("CalldataFloor_VerifierOfAnotherEipAtFloorRate");
+        yield return new TestCaseData(TestItem.AddressC, 162 * 64UL)
+            .SetName("CalldataFloor_ContractVerifierProofAtFloorRate");
+        yield return new TestCaseData(null, 142 * 64UL)
+            .SetName("CalldataFloor_SenderVerifierProofAtFloorRate");
+    }
+
+    /// <summary>EIP-8141 sums <c>len(rlp(frame))</c> over every frame at the floor rate, except the proof of a
+    /// protocol verifier it defines, which it prices at <c>PROOF_FLOOR_GAS_PER_BYTE</c>.</summary>
+    [TestCaseSource(nameof(ProofFrameFloorCases))]
+    public void TryCalculateGasBudget_CalldataFloor_PricesTheProofFrameEncoding(Address? verifier, ulong expectedFrameFloor)
     {
         IReleaseSpec spec = FloorPricedSpec();
-        TxFrame proofFrame = ProofFrame();
+        TxFrame proofFrame = new(FrameMode.Proof, FrameFlags.None, verifier, 3_100, UInt256.Zero, ProofData(0x01, 0x00));
         Transaction tx = CreateValidFrameTx(t => t.Frames = [proofFrame, SelfVerifyFrame()]);
         Transaction withoutProof = CreateValidFrameTx(t => t.Frames = [SelfVerifyFrame()]);
 
@@ -765,9 +779,8 @@ public class FrameTxValidationTests
 #pragma warning restore NUnit2045
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(proofFrame.EncodedLength, Is.EqualTo(162));
-            Assert.That(floorGas - floorGasWithoutProof, Is.EqualTo(Eip8141Constants.FloorGasPerByte * 162));
-            Assert.That(floorGas, Is.EqualTo((ulong)Eip8141Constants.IntrinsicGasCost + Eip8141Constants.FloorGasPerByte * EncodedFrameBytes(tx)));
+            Assert.That(proofFrame.Proof.Length, Is.EqualTo(65));
+            Assert.That(floorGas - floorGasWithoutProof, Is.EqualTo(expectedFrameFloor));
         }
     }
 

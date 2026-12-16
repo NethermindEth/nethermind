@@ -679,6 +679,7 @@ public static class FrameTxValidation
 
         ulong tokens = 0;
         ulong contentBytes = 0;
+        ulong verifierProofBytes = 0;
         ulong totalFrameGas = 0;
         ulong totalStateGas = 0;
         ulong valueTransferCost = 0;
@@ -691,6 +692,10 @@ public static class FrameTxValidation
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
             contentBytes += (ulong)frame.EncodedLength;
+            if (Eip8141Constants.IsProofFloorPriced(frame))
+            {
+                verifierProofBytes += (ulong)frame.Proof.Length;
+            }
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
             ulong accumulated = totalFrameGas + frameGas;
@@ -719,8 +724,12 @@ public static class FrameTxValidation
         }
 
         ulong baseGas = (ulong)Eip8141Constants.IntrinsicGasCost + keyedNonceAccessCost;
-        // EIP-8141 calldata_floor_gas: FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * sum(len(rlp(frame))); EIP-8250 adds its nonce cost and calldata.
-        floorGas = spec.IsEip7623Enabled ? baseGas + contentBytes * Eip8141Constants.FloorGasPerByte : 0;
+        // EIP-8141 calldata_floor_gas: FRAME_TX_INTRINSIC_COST + sum(frame_floor_gas(frame)), with a protocol verifier's proof at PROOF_FLOOR_GAS_PER_BYTE; EIP-8250 adds its nonce cost and calldata.
+        floorGas = spec.IsEip7623Enabled
+            ? baseGas
+              + (contentBytes - verifierProofBytes) * Eip8141Constants.FloorGasPerByte
+              + verifierProofBytes * Eip8141Constants.ProofFloorGasPerByte
+            : 0;
         intrinsicGas = baseGas
                        + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
                        + valueTransferCost
