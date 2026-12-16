@@ -41,6 +41,7 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Facade.Eth.RpcTransaction;
@@ -3528,6 +3529,111 @@ public class TraceRpcModuleTests
 
         JToken? slot = JToken.Parse(response)["result"]?["stateDiff"]?[TestItem.AddressD.ToString()]?["storage"]?["0x" + 0.ToString("x64")];
         Assert.That((string?)slot?["*"]?["to"], Is.EqualTo("0x" + 7.ToString("x64")), response);
+    }
+
+    [Test]
+    public void State_override_tracer_applies_the_overrides_once_for_the_call_only()
+    {
+        IOverridableCodeInfoRepository codeInfoRepository = Substitute.For<IOverridableCodeInfoRepository>();
+        StateOverrideBlockTracer tracer = new(NullBlockTracer.Instance, Substitute.For<IWorldState>(), codeInfoRepository, CallOverride, Prague.Instance);
+        Transaction call = Build.A.Transaction.TestObject;
+        tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(call).TestObject);
+
+        List<int> applications = [];
+        foreach (Transaction? tx in new[] { null, Build.A.Transaction.TestObject, call, call })
+        {
+            tracer.StartNewTxTrace(tx);
+            tracer.EndTxTrace();
+            // Each application starts by resetting the precompile overrides.
+            applications.Add(codeInfoRepository.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IOverridableCodeInfoRepository.ResetPrecompileOverrides)));
+        }
+
+        Assert.That(applications, Is.EqualTo(new[] { 0, 0, 1, 1 }));
+    }
+
+    [Test]
+    public async Task Trace_call_fails_when_the_call_is_not_traced([Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        TraceRpcModule module = BuildModuleTracingWith(context, streaming, static (block, tracer) =>
+        {
+            tracer.StartNewBlockTrace(block);
+            tracer.EndBlockTrace();
+        }, out _);
+
+        Assert.That(() => TraceCallWithOverride(module, streaming), Throws.InvalidOperationException.With.Message.Contains("were not applied"));
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Trace_call_timeout_before_the_call_leaves_the_overrides_unapplied([Values] bool duringSystemCalls, [Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        try
+        {
+            TraceRpcModule module = BuildModuleTracingWith(context, streaming, (block, tracer) =>
+            {
+                tracer.StartNewBlockTrace(block);
+                // The block's system calls run here, without a transaction tracer.
+                timeout.Cancel();
+                tracer.StartNewTxTrace(block.Transactions[0]);
+            }, out IOverridableCodeInfoRepository codeInfoRepository);
+            if (!duringSystemCalls) timeout.Cancel();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => TraceCallWithOverride(module, streaming), Throws.InstanceOf<OperationCanceledException>());
+                Assert.That(codeInfoRepository.ReceivedCalls(), Is.Empty, "the overrides were applied");
+            }
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
+    }
+
+    private static Dictionary<Address, AccountOverride> CallOverride => new() { [TestItem.AddressC] = new AccountOverride { Nonce = 7 } };
+
+    /// <summary>A module whose <c>trace_call</c> block is traced by <paramref name="trace"/> over state that applies the
+    /// overrides through <paramref name="codeInfoRepository"/>.</summary>
+    private static TraceRpcModule BuildModuleTracingWith(Context context, bool streaming, Action<Block, IBlockTracer> trace, out IOverridableCodeInfoRepository codeInfoRepository)
+    {
+        ITracer tracer = Substitute.For<ITracer>();
+        tracer.When(static t => t.Trace(Arg.Any<Block>(), Arg.Any<IBlockTracer>())).Do(c => trace(c.Arg<Block>(), c.Arg<IBlockTracer>()));
+        IOverridableCodeInfoRepository repository = codeInfoRepository = Substitute.For<IOverridableCodeInfoRepository>();
+        IOverridableEnv<TraceRpcModule.BlockProcessingComponents> env = Substitute.For<IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>();
+        env.TryBuildAndOverride(default, default, default, default, out _).ReturnsForAnyArgs(c =>
+        {
+            c[4] = new Scope<TraceRpcModule.BlockProcessingComponents>(new(tracer, Substitute.For<IWorldState>(), repository), Substitute.For<IDisposable>());
+            return true;
+        });
+
+        return new TraceRpcModule(
+            Substitute.For<IReceiptFinder>(),
+            env,
+            context.Blockchain.BlockTree,
+            new JsonRpcConfig { EnableTracingStreamMode = streaming },
+            Substitute.For<IBlockchainBridge>(),
+            context.Blockchain.SpecProvider,
+            Substitute.For<ITxValidator>(),
+            Substitute.For<IBlocksConfig>(),
+            NullPrefixStateSeedSource.Instance,
+            LimboLogs.Instance);
+    }
+
+    private static void TraceCallWithOverride(TraceRpcModule module, bool streaming)
+    {
+        using ResultWrapper<ParityTxTraceFromReplay> result = module.trace_call(
+            new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB }, ["trace"], BlockParameter.Latest, CallOverride);
+        if (streaming)
+        {
+            ArrayBufferWriter<byte> buffer = new();
+            using Utf8JsonWriter writer = new(buffer);
+            ((ParityTxTraceFromReplayStreamingResult)result.Data).WriteAsJson(writer);
+        }
     }
 
     /// <summary>The output of a <c>trace_call</c> to <paramref name="contract"/>, checked against that of <c>eth_call</c>.</summary>

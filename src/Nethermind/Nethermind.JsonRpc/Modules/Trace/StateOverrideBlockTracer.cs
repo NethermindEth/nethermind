@@ -23,24 +23,28 @@ internal sealed class StateOverrideBlockTracer(
     Dictionary<Address, AccountOverride> stateOverride,
     IReleaseSpec spec) : IBlockTracer
 {
-    private ulong _blockNumber;
+    private Block _block = null!;
+
+    /// <summary>Whether the overrides were applied for the call.</summary>
+    public bool IsApplied { get; private set; }
 
     public bool IsTracingRewards => inner.IsTracingRewards;
 
     public void StartNewBlockTrace(Block block)
     {
-        _blockNumber = block.Number;
+        _block = block;
         inner.StartNewBlockTrace(block);
     }
 
     public ITxTracer StartNewTxTrace(Transaction? tx)
     {
-        if (tx is not null)
+        if (!IsApplied && tx is not null && _block.Transactions is [Transaction call, ..] && ReferenceEquals(tx, call))
         {
-            worldState.ApplyStateOverrides(codeInfoRepository, stateOverride, spec, _blockNumber, merkleize: false);
+            worldState.ApplyStateOverrides(codeInfoRepository, stateOverride, spec, _block.Number, merkleize: false);
 
             // The processor loaded the nonce before the overrides applied.
             if (tx.SenderAddress is { } sender && sender != Address.SystemUser) tx.Nonce = worldState.GetNonce(sender);
+            IsApplied = true;
         }
 
         return inner.StartNewTxTrace(tx);

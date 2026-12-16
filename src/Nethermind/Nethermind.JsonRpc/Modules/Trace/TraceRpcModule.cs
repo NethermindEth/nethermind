@@ -347,7 +347,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
                         parityTypes, ParityTraceStreamMode.Replay, includeTxHash: false,
                         writer, pipeWriter, ct, specProvider: specProvider);
                     using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverride(header);
-                    TraceConstructedBlock(env.Component, block, streamingTracer.WithCancellation(ct), isSigned, stateOverride);
+                    TraceConstructedBlock(env.Component, block, streamingTracer, ct, isSigned, stateOverride);
                 },
                 runBuffered: () =>
                 {
@@ -790,7 +790,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
         {
             using RentedTimeout timeout = jsonRpcConfig.RentTimeout();
             CancellationToken cancellationToken = timeout.Token;
-            TraceConstructedBlock(components, block, parityTracer.WithCancellation(cancellationToken), isSigned, stateOverride);
+            TraceConstructedBlock(components, block, parityTracer, cancellationToken, isSigned, stateOverride);
             return parityTracer.BuildResult();
         }
 
@@ -798,26 +798,37 @@ namespace Nethermind.JsonRpc.Modules.Trace
         /// Traces constructed <paramref name="block"/>: a signed transaction runs with its own nonce, which the processor
         /// validates with its other state checks, while an unsigned call is traced as eth_call runs it.
         /// </summary>
-        private void TraceConstructedBlock(BlockProcessingComponents components, Block block, IBlockTracer blockTracer, bool isSigned, Dictionary<Address, AccountOverride>? stateOverride = null)
+        /// <exception cref="InvalidOperationException">The block's call was not traced, so its state overrides were not applied.</exception>
+        private void TraceConstructedBlock(BlockProcessingComponents components, Block block, IBlockTracer blockTracer, CancellationToken cancellationToken, bool isSigned, Dictionary<Address, AccountOverride>? stateOverride = null)
         {
+            StateOverrideBlockTracer? overrideTracer = null;
             if (stateOverride is not null)
             {
-                blockTracer = new StateOverrideBlockTracer(blockTracer, components.WorldState, components.CodeInfoRepository, stateOverride, specProvider.GetSpec(block.Header));
+                blockTracer = overrideTracer = new StateOverrideBlockTracer(blockTracer, components.WorldState, components.CodeInfoRepository, stateOverride, specProvider.GetSpec(block.Header));
             }
+
+            // Outermost, so a timeout during the block's system calls stops the call before its overrides are applied.
+            blockTracer = blockTracer.WithCancellation(cancellationToken);
 
             if (isSigned)
             {
                 components.Tracer.ExecuteSigned(block, blockTracer);
-                return;
+            }
+            else
+            {
+                try
+                {
+                    components.Tracer.Trace(block, blockTracer);
+                }
+                catch (InvalidTransactionException e)
+                {
+                    throw new RejectedCallException(e);
+                }
             }
 
-            try
+            if (overrideTracer is { IsApplied: false })
             {
-                components.Tracer.Trace(block, blockTracer);
-            }
-            catch (InvalidTransactionException e)
-            {
-                throw new RejectedCallException(e);
+                throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
             }
         }
 
@@ -1003,7 +1014,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
         private void TraceBlockStreaming(Block block, ParityLikeBlockTracer tracer, CancellationToken ct)
         {
             using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverride(block.Header);
-            TraceConstructedBlock(env.Component, block, tracer.WithCancellation(ct), isSigned: false);
+            TraceConstructedBlock(env.Component, block, tracer, ct, isSigned: false);
         }
 
         private void ExecuteBlockStreaming(BlockHeader baseHeader, Block block, ParityLikeBlockTracer tracer, CancellationToken ct, IReleaseSpec? specOverride = null, int transactionIndex = -1)
