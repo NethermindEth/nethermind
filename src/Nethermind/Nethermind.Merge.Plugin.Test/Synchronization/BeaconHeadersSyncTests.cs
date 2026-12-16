@@ -316,6 +316,35 @@ public class BeaconHeadersSyncTests
         Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
     }
 
+    [Test]
+    public async Task Runner_stops_when_cancelled_while_the_mode_stays_active()
+    {
+        Context ctx = new() { SyncConfig = new SyncConfig { FastSync = true } };
+        ctx.SetupRemoteBlockTreeOfLength(111);
+        ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(50));
+        using CancellationTokenSource cancellation = new();
+        // Cancels while a request is prepared, so the dispatcher returns without throwing and leaves headers to download.
+        ctx.PeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                return Task.FromResult<int?>(10);
+            });
+        SyncMode currentMode = SyncMode.BeaconHeaders;
+        BeaconHeadersSyncRunner runner = CreateRunner(ctx, () => currentMode, Substitute.For<ISyncDownloader<HeadersSyncBatch>>(), onPassStarting: static () => { });
+
+        Task run = Task.Run(() => runner.Run(cancellation.Token));
+        try
+        {
+            Assert.That(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(ctx.Feed.IsFinished, Is.False);
+        }
+        finally
+        {
+            currentMode = SyncMode.None;
+        }
+    }
+
     [Test, CancelAfter(30_000)]
     public async Task Synchronizer_dispose_waits_for_the_beacon_headers_runner(CancellationToken cancellationToken)
     {
