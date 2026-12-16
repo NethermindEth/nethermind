@@ -268,6 +268,23 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     public void AddStorageChange(in StorageCell storageCell, in UInt256 before, in UInt256 after)
         => AddStorageChange(storageCell.Address, in storageCell.Index, in before, in after);
 
+    /// <summary>Records a slot's transaction prestate known before its first write; a revert undoes it.</summary>
+    /// <remarks>
+    /// After a creation wipes pre-block storage, the prestate also marks a slot the transaction wrote, so a reverted
+    /// write must not leave it behind.
+    /// </remarks>
+    public void SeedPreTxStorage(Address address, in UInt256 key, in UInt256 value)
+    {
+        AccountChangesAtIndex accountChanges = RecordReadAndGet(address);
+        if (!accountChanges.SeedPreTxStorage(in key, in value)) return;
+
+        _changes.Add(new Change(slot: key)
+        {
+            Account = accountChanges,
+            Type = ChangeType.PreTxStorage,
+        });
+    }
+
     public void AddStorageRead(in StorageCell storageCell) => AddStorageRead(storageCell.Address, storageCell.Index);
 
     public void AddStorageRead(Address address, in UInt256 key) => RecordStorageReadAndGet(address, in key);
@@ -348,6 +365,9 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
                     break;
                 case ChangeType.PreBlockStorageWipe:
                     accountChanges.PreBlockStorageWipe = (PreBlockStorageWipe)change.PreviousValue.u0;
+                    break;
+                case ChangeType.PreTxStorage:
+                    accountChanges.RemovePreTxStorage(change.Slot);
                     break;
                 case ChangeType.BalanceChange:
                     accountChanges.BalanceChange = change.HasPrevious
@@ -452,6 +472,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
         StorageChange = 3,
         AccountExistence = 4,
         PreBlockStorageWipe = 5,
+        PreTxStorage = 6,
     }
 
     private readonly struct Change(in UInt256 previousValue = default, in UInt256 slot = default)

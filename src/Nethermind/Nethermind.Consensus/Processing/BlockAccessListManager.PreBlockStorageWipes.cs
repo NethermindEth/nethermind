@@ -55,7 +55,8 @@ public partial class BlockAccessListManager
     /// </summary>
     /// <remarks>
     /// After the wipe, every write seeds the slot's prestate with its pre-block value, so a written slot without a change
-    /// ends the transaction with that value. A slot that was only read has no prestate and stays wiped.
+    /// ends the transaction with that value. A slot that was only read, or whose writes were reverted, has no prestate
+    /// and stays wiped.
     /// </remarks>
     private void CollectWriteBacks(AccountChangesAtIndex account, uint index)
     {

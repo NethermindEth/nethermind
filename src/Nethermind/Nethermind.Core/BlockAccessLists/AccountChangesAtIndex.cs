@@ -271,14 +271,24 @@ public class AccountChangesAtIndex(Address address)
     }
 
     /// <summary>Records a slot's transaction prestate known before its first write, such as one hidden by a storage clear.</summary>
-    public void SeedPreTxStorage(in UInt256 key, in UInt256 value)
+    /// <returns>Whether the slot had no prestate before.</returns>
+    public bool SeedPreTxStorage(in UInt256 key, in UInt256 value)
     {
         ref StorageSlot slot = ref GetOrAddSlot(in key);
-        if (slot.HasPreTx) return;
+        if (slot.HasPreTx) return false;
 
         slot.PreTx = value;
         slot.HasPreTx = true;
         slot.JournalEpoch = ulong.MaxValue;
+        return true;
+    }
+
+    /// <summary>Undoes <see cref="SeedPreTxStorage"/> for a slot.</summary>
+    internal void RemovePreTxStorage(in UInt256 key)
+    {
+        ref StorageSlot slot = ref FindSlot(in key);
+        slot.PreTx = default;
+        slot.HasPreTx = false;
     }
 
     /// <summary>Reads the captured transaction-prestate value for a slot, if one was recorded this transaction.</summary>
