@@ -728,7 +728,8 @@ public partial class BeaconSyncOrchestratorTests
         ulong preRotationSlot = (Bpo2Epoch - 1) * Spec.SlotsPerEpoch + 2;
         Dictionary<string, FakeTopic> topics = [];
         Func<string, ITopic> getTopic = id => topics[id] = new FakeTopic(recordMessages: false);
-        Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot, getTopic: getTopic);
+        HeadSnapshotHolder snapshots = new();
+        Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot, getTopic: getTopic, headSnapshots: snapshots);
         ForkDigest bpo1Digest = ForkDigest.Compute(Spec, Bpo2Epoch - 1);
         ForkDigest bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
 
@@ -736,11 +737,15 @@ public partial class BeaconSyncOrchestratorTests
 
         await harness.Orchestrator.ProcessSlotAsync(preRotationSlot, CancellationToken.None);
         ForkDigest digestBeforeBoundary = harness.Orchestrator.CurrentGossipDigest;
+        StatusMessageV2 statusBeforeBoundary = snapshots.Current!.Status;
         await harness.Orchestrator.ProcessSlotAsync(Bpo2Epoch * Spec.SlotsPerEpoch, CancellationToken.None);
+        await harness.Orchestrator.RunHeadStepAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(digestBeforeBoundary, Is.EqualTo(bpo1Digest), "no rotation before the boundary");
         Assert.That(harness.Orchestrator.CurrentGossipDigest, Is.EqualTo(bpo2Digest), "digest rotated at the BPO epoch");
+        Assert.That(statusBeforeBoundary.ForkDigest, Is.EqualTo(bpo1Digest.ToArray()), "a status published before the boundary keeps its digest");
+        Assert.That(snapshots.Current!.Status.ForkDigest, Is.EqualTo(bpo2Digest.ToArray()), "the next published status carries the rotated digest");
         Assert.That(topics.Keys, Does.Contain(GossipTopics.Topic(bpo2Digest, GossipTopics.BeaconBlock)), "router re-subscribed on the new digest");
         Assert.That(harness.Importer.Ticks, Does.Contain(preRotationSlot).And.Contain(Bpo2Epoch * Spec.SlotsPerEpoch), "fork-choice ticked per slot");
         Assert.That(harness.Engine.FcuCalls, Has.Count.EqualTo(1), "the head FCU is sent once; the unchanged head is not re-sent on the next tick");

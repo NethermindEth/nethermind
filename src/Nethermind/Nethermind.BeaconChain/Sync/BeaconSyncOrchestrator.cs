@@ -272,6 +272,7 @@ public sealed class BeaconSyncOrchestrator(
     private long _headStepMs;
     private int _pendingCount;
     private ForkDigest _currentDigest;
+    private byte[]? _digestBytes;
     private (ulong Epoch, ForkDigest Digest)? _nextRotation;
     private (ForkDigest Digest, bool Gloas)[] _gossipDigests = [];
     private ulong _reconciledEpoch;
@@ -520,6 +521,7 @@ public sealed class BeaconSyncOrchestrator(
 
         ulong epoch = slotClock.CurrentEpoch;
         _currentDigest = GossipTopics.CurrentDigest(spec, epoch);
+        _digestBytes = null;
         _nextRotation = GossipTopics.NextRotation(spec, epoch);
 
         importer.OnSlotTick(slotClock.CurrentSlot);
@@ -527,7 +529,7 @@ public sealed class BeaconSyncOrchestrator(
         if (engine is EngineDriver driver) driver.IsCatchingUp = () => IsForkchoiceHeadCatchingUp;
         StatusMessageV2 anchorStatus = new()
         {
-            ForkDigest = _currentDigest.ToArray(),
+            ForkDigest = _digestBytes ??= _currentDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = _anchorCheckpointEpoch,
             HeadRoot = anchorRoot,
@@ -2869,7 +2871,7 @@ public sealed class BeaconSyncOrchestrator(
         statusHolder.ExecutionInSync = executionInSync;
         StatusMessageV2 headStatus = new()
         {
-            ForkDigest = _currentDigest.ToArray(),
+            ForkDigest = _digestBytes ??= _currentDigest.ToArray(),
             FinalizedRoot = head.Finalized.Root,
             FinalizedEpoch = finalizedEpoch,
             HeadRoot = head.HeadRoot,
@@ -3013,6 +3015,7 @@ public sealed class BeaconSyncOrchestrator(
         if (_nextRotation is { } rotation && epoch >= rotation.Epoch)
         {
             _currentDigest = rotation.Digest;
+            _digestBytes = null;
             _nextRotation = GossipTopics.NextRotation(spec, rotation.Epoch);
             discovery.UpdateLocalEnr();
             if (_logger.IsInfo) _logger.Info($"Rotated beacon gossip fork digest to 0x{rotation.Digest} at epoch {epoch}");
