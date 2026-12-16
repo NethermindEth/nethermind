@@ -55,7 +55,6 @@ internal sealed class AuRaBlockProducerEnvFactory(
     TxAuRaFilterBuilders txAuRaFilterBuilders,
     [KeyFilter(IProtectedPrivateKey.NodeKey)] IProtectedPrivateKey protectedPrivateKey,
     ICryptoRandom cryptoRandom,
-    ITimestamper timestamper,
     IStateReader stateReader,
     AuRaGasLimitOverrideFactory gasLimitOverrideFactory,
     ILogManager logManager)
@@ -155,7 +154,7 @@ internal sealed class AuRaBlockProducerEnvFactory(
 
         if (needSigner)
         {
-            TxSealer transactionSealer = new(engineSigner, timestamper);
+            TxSealer transactionSealer = new(engineSigner);
             txSource = new GeneratedTxSource(txSource, transactionSealer, stateReader, logManager);
         }
 
