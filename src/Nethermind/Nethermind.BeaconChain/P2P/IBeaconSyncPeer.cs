@@ -21,7 +21,7 @@ public enum PeerFailureReason
     /// <summary>The underlying session or channel is already gone; every further request would fail too.</summary>
     SessionClosed,
 
-    /// <summary>A request timed out while no request to any peer was answered, so it does not count against this peer.</summary>
+    /// <summary>A request timed out while no request to any peer was answered, or was not sent as it would exceed the peer's rate limit, so it does not count against this peer.</summary>
     RequestNotBlamed,
 }
 
@@ -95,30 +95,6 @@ public interface IBeaconSyncPeer
     void ReportFailure(PeerFailureReason reason, string? detail = null);
 }
 
-/// <summary>The pool of sync-usable peers maintained by the peer manager.</summary>
-public interface IBeaconSyncPeerPool
-{
-    /// <summary>Returns peers advertising a head at or past <paramref name="minHeadSlot"/>, best head first, leaving out peers whose requests keep failing while any other peer is usable and listing peers that just failed a request after the others (see <see cref="IBeaconSyncPeer.ReportFailure"/>).</summary>
-    IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot);
-
-    /// <summary>Raised once a peer is admitted and its custody is known, so a waiter can ask it without waiting for its next poll; never raised by a pool that does not implement it.</summary>
-    event Action<IBeaconSyncPeer>? PeerAdmitted
-    {
-        add { }
-        remove { }
-    }
-
-    /// <summary>Tells the pool the chain has reached at least <paramref name="slot"/>, so peers whose last <c>status</c> head is behind it are asked again; ignored by a pool that does not implement it.</summary>
-    /// <remarks>A pool may then return from <see cref="GetBestPeers"/> a peer whose last status is behind the slot asked for, when that status could not be refreshed.</remarks>
-    /// <param name="reason">Why the node believes the chain is past its peers, for the log.</param>
-    void RefreshStatusesBehind(ulong slot, string reason) { }
-
-    /// <summary>Asks again for the <c>status</c> of peers whose last head is behind <paramref name="slot"/>, without claiming the chain has reached it; ignored by a pool that does not implement it.</summary>
-    /// <remarks>Unlike <see cref="RefreshStatusesBehind"/>, a peer whose status then cannot be refreshed is not offered past its last head: the slot may be empty.</remarks>
-    /// <param name="reason">Why the statuses are asked for, for the log.</param>
-    void RefreshStatusesBelow(ulong slot, string reason) { }
-}
-
 /// <summary>Connection direction of a tracked beacon chain peer.</summary>
 public enum PeerDirection
 {
@@ -128,7 +104,7 @@ public enum PeerDirection
 
 /// <summary>Connection state of a tracked beacon chain peer, matching the Beacon API's
 /// <c>node/peers</c> state set. Not every value is necessarily reachable through every
-/// <see cref="IPeerDirectory"/> implementation - see the implementer's own documentation.</summary>
+/// <see cref="IBeaconPeerManager"/> implementation - see the implementer's own documentation.</summary>
 public enum PeerConnectionState
 {
     Disconnected,
@@ -155,16 +131,3 @@ public readonly record struct PeerRecord(
     string LastKnownMultiaddr,
     string? AgentVersion,
     string? Enr);
-
-/// <summary>Read-only peer directory the Beacon API's <c>node/peers</c> endpoints need. Kept separate
-/// from <see cref="IBeaconSyncPeerPool"/> so a range-sync consumer does not have to depend on
-/// API-shaped surface it never reads.</summary>
-public interface IPeerDirectory
-{
-    /// <summary>Every peer this implementer currently knows about.</summary>
-    IReadOnlyList<PeerRecord> Peers { get; }
-
-    /// <summary>Looks up one peer by its libp2p peer id. Returns <c>false</c> for an empty id or an
-    /// id this implementer has no record of - never a record for an unresolved identity.</summary>
-    bool TryGetPeer(string peerId, out PeerRecord peer);
-}

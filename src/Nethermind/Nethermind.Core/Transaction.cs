@@ -258,8 +258,6 @@ namespace Nethermind.Core
             }
         }
 
-        public UInt256 Timestamp { get; set; }
-
         public int DataLength => Data.Length;
 
         public AccessList? AccessList { get; set; } // eip2930
@@ -282,17 +280,43 @@ namespace Nethermind.Core
         /// </summary>
         public AuthorizationTuple[]? AuthorizationList { get; set; }
 
+        private sealed class FrameData
+        {
+            public TxFrame[]? Frames;
+            public TxFrameSignature[]? FrameSignatures;
+            public UInt256[]? NonceKeys;
+            public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
+
+            public FrameData Copy() => (FrameData)MemberwiseClone();
+        }
+
+        private FrameData? _frameData;
+
         /// <summary>
         /// List of frames of a frame transaction.
         /// https://eips.ethereum.org/EIPS/eip-8141
         /// </summary>
-        public TxFrame[]? Frames { get; set; }
+        public TxFrame[]? Frames
+        {
+            get => _frameData?.Frames;
+            set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).Frames = value;
+            }
+        }
 
         /// <summary>
         /// List of protocol-validated signatures available to a frame transaction.
         /// https://eips.ethereum.org/EIPS/eip-8141
         /// </summary>
-        public TxFrameSignature[]? FrameSignatures { get; set; }
+        public TxFrameSignature[]? FrameSignatures
+        {
+            get => _frameData?.FrameSignatures;
+            set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).FrameSignatures = value;
+            }
+        }
 
         /// <summary>The EIP-8141 expiry deadline recovered from storage, for a transaction reloaded without
         /// its frames. Null for every in-memory transaction, which carries the deadline in its frames.</summary>
@@ -308,11 +332,25 @@ namespace Nethermind.Core
         /// </summary>
         /// <remarks><see langword="null"/> for the EIP-8141 envelope, whose single nonce is the sender's
         /// linear account nonce — the domain EIP-8250 selects with the empty key set.</remarks>
-        public UInt256[]? NonceKeys { get; set; }
+        public UInt256[]? NonceKeys
+        {
+            get => _frameData?.NonceKeys;
+            set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).NonceKeys = value;
+            }
+        }
 
         /// <summary>Zero and non-zero byte counts of EIP-8250's <c>nonce_calldata</c>, priced in addition to frame and
         /// signature data. In-memory only; set from the canonical encoding rather than recomputed.</summary>
-        public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats { get; set; }
+        public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats
+        {
+            get => _frameData?.FrameCalldataStats ?? default;
+            set
+            {
+                if (value != default || _frameData is not null) (_frameData ??= new()).FrameCalldataStats = value;
+            }
+        }
 
         /// <summary>
         /// Service transactions are free. The field added to handle baseFee validation after 1559
@@ -364,7 +402,6 @@ namespace Nethermind.Core
             builder.AppendLine($"{indent}Signature: {Signature?.Bytes.ToHexString()}");
             builder.AppendLine($"{indent}V:         {Signature?.V}");
             builder.AppendLine($"{indent}ChainId:   {Signature?.ChainId}");
-            builder.AppendLine($"{indent}Timestamp: {Timestamp}");
 
             if (AccessList is not null)
             {
@@ -413,7 +450,6 @@ namespace Nethermind.Core
                 obj.Data = default;
                 obj.SenderAddress = default;
                 obj.Signature = default;
-                obj.Timestamp = default;
                 obj.AccessList = default;
                 obj.MaxFeePerBlobGas = default;
                 obj.MaxFee = default;
@@ -421,10 +457,7 @@ namespace Nethermind.Core
                 obj.IsServiceTransaction = default;
                 obj._size = default;
                 obj.AuthorizationList = default;
-                obj.Frames = default;
-                obj.FrameSignatures = default;
-                obj.NonceKeys = default;
-                obj.FrameCalldataStats = default;
+                obj._frameData = null;
 
                 return true;
             }
@@ -462,7 +495,6 @@ namespace Nethermind.Core
             tx.Data = Data;
             tx.SenderAddress = SenderAddress;
             tx.Signature = Signature;
-            tx.Timestamp = Timestamp;
             tx.AccessList = AccessList;
             tx.MaxFeePerBlobGas = MaxFeePerBlobGas;
             tx.MaxFee = MaxFee;
@@ -470,10 +502,7 @@ namespace Nethermind.Core
             tx.IsServiceTransaction = IsServiceTransaction;
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
-            tx.Frames = Frames;
-            tx.FrameSignatures = FrameSignatures;
-            tx.NonceKeys = NonceKeys;
-            tx.FrameCalldataStats = FrameCalldataStats;
+            tx._frameData = _frameData?.Copy();
         }
 
         /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>
@@ -488,7 +517,9 @@ namespace Nethermind.Core
             {
                 // The pre-hash memory has a single owner, so it is hashed and released here rather than shared.
                 CalculateHashInternal();
-                return (Transaction)MemberwiseClone();
+                Transaction copy = (Transaction)MemberwiseClone();
+                copy._frameData = _frameData?.Copy();
+                return copy;
             }
         }
     }
