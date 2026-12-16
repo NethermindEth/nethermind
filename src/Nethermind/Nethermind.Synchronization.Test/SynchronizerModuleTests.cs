@@ -292,7 +292,7 @@ public class SynchronizerModuleTests
             container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FullSyncFeed)),
             container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed)),
             container.Resolve<IStateSyncRunner>(),
-            container.ResolveNamed<SyncFeedComponent<HeadersSyncBatch>>(nameof(HeadersSyncFeed)),
+            container.ResolveNamed<IHeadersSyncRunner>(nameof(HeadersSyncRunner)),
             container.Resolve<IOldBlocksSyncRunner>(),
             container.Resolve<MallocTrimmer>(),
             container.Resolve<IProcessExitSource>())
