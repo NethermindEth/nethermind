@@ -555,8 +555,8 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_empty()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[],\"id\":67}"));
     }
 
@@ -564,8 +564,8 @@ public partial class EthRpcModuleTests
     public async Task Eth_uninstall_filter()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-        string serialized2 = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":true,\"id\":67}"));
     }
 
@@ -573,13 +573,14 @@ public partial class EthRpcModuleTests
     public async Task Eth_uninstall_filter_returns_false_for_unknown_id([Values] bool uninstalledBefore)
     {
         using Context ctx = await Context.Create();
+        string filterId = "0x0";
         if (uninstalledBefore)
         {
-            _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-            _ = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+            filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+            _ = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         }
 
-        string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+        string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":false,\"id\":67}"));
     }
 
@@ -610,7 +611,38 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Eth_uninstall_filter_overflow_int()
+    public async Task Eth_new_filter_ids_cannot_be_guessed_from_each_other(
+        [Values("eth_newFilter", "eth_newBlockFilter", "eth_newPendingTransactionFilter")] string method)
+    {
+        using Context ctx = await Context.Create();
+        UInt256 first = await NewFilterId(ctx.Test, method);
+        UInt256 second = await NewFilterId(ctx.Test, method);
+        UInt256 neighbour = second - 1;
+
+        string changes = await ctx.Test.TestEthRpc("eth_getFilterChanges", neighbour.ToHexString(true));
+        string uninstall = await ctx.Test.TestEthRpc("eth_uninstallFilter", neighbour.ToHexString(true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Not.EqualTo(first + 1), "ids are not sequential");
+            Assert.That(changes, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"filter not found\"},\"id\":67}"));
+            Assert.That(uninstall, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":false,\"id\":67}"));
+            Assert.That(await ctx.Test.TestEthRpc("eth_getFilterChanges", first.ToHexString(true)), Does.Contain("\"result\""), "the first filter is still installed");
+        }
+    }
+
+    private static async Task<string> NewFilter(TestRpcBlockchain chain, string method) =>
+        (await NewFilterId(chain, method)).ToHexString(true);
+
+    private static async Task<UInt256> NewFilterId(TestRpcBlockchain chain, string method)
+    {
+        object[] parameters = method == "eth_newFilter" ? [new { fromBlock = "latest" }] : [];
+        using JsonRpcResponse response = await RpcTest.TestRequest(chain.EthRpcModule, method, parameters);
+        return RpcTest.AssertSuccess<UInt256?>(response)!.Value;
+    }
+
+    [Test]
+    public async Task Eth_uninstall_filter_returns_false_for_id_above_int_range()
     {
         using Context ctx = await Context.Create();
         string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0xd003d345df");
@@ -621,9 +653,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_with_block()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
         await ctx.Test.AddBlock();
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
 
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[\"0x166781de9c5f3328b7fc59c32e1dd1ec892021d95578258004ee221863a817a0\"],\"id\":67}"), serialized2.Replace("\"", "\\\""));
     }
@@ -675,9 +707,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_with_tx()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newPendingTransactionFilter");
+        string filterId = await NewFilter(ctx.Test, "eth_newPendingTransactionFilter");
         ctx.Test.AddTransactions(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyD).TestObject);
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
 
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[\"0x190d9a78dbc61b1856162ab909976a1b28ba4a41ee041341576ea69686cd3b29\"],\"id\":67}"), serialized2.Replace("\"", "\\\""));
     }
@@ -3034,6 +3066,25 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, true);
 
         Assert.That(JToken.Parse(serialized).SelectToken("result.error")?.Value<string>(), Is.EqualTo(expected), serialized);
+    }
+
+    [Test]
+    public async Task Eth_createAccessList_reports_non_convergence_with_a_state_override([Values] bool optimize)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{TestItem.AddressB}}","gas":"0x100000"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>(
+            $$$"""{"{{{TestItem.AddressB}}}":{"code":"0x5a5400"}}""");
+
+        string response = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, optimize);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(-32000), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.EndWith("Access list did not converge within the iteration limit."), response);
+        }
     }
 
     [Test]

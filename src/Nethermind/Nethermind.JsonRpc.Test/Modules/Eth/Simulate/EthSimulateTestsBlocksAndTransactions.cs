@@ -582,6 +582,42 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [Test]
+    public async Task Simulate_uses_the_default_zero_address_for_an_omitted_withdrawal_address()
+    {
+        const string PayloadJson = """{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{"index":"0x0","validatorIndex":"0x0","amount":"0x1"}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(PayloadJson)
+            ?? throw new AssertionException("Expected a simulate payload.");
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
+        Withdrawal withdrawal = result.Data.Single().Withdrawals?.Single() ?? throw new AssertionException("Expected a withdrawal.");
+        Assert.That(withdrawal.Address, Is.EqualTo(Address.Zero));
+    }
+
+    [Test]
+    public async Task Simulate_rejects_null_withdrawals(
+        [Values("null", """{"index":"0x0","validatorIndex":"0x0","address":null,"amount":"0x1"}""",
+            """{"index":"0x0","validatorIndex":"0x0","address":"0x00000000000000000000000000000000000000aa","amount":"0x1"},null""")] string withdrawal,
+        [Values] bool cancun)
+    {
+        string payloadJson = $$"""{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{{withdrawal}}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(payloadJson)!;
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(cancun ? Cancun.Instance : London.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.NullWithdrawal));
+        }
+    }
+
     [TestCase(3, 2, "too many calls: 4 > 3", TestName = "Test_eth_simulateV1_total_calls_above_cap_returns_error")]
     [TestCase(4, 1, "too many calls in block: 2 > 1", TestName = "Test_eth_simulateV1_block_calls_above_cap_returns_error")]
     [TestCase(4, 2, null, TestName = "Test_eth_simulateV1_calls_at_caps_are_accepted")]
@@ -3514,13 +3550,15 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>
-    /// Regression test: without validation the blob base fee is zero unless <c>blobBaseFee</c> overrides it; with
-    /// validation it is the EIP-4844 fee, here the minimum since <c>excessBlobGas</c> is zero.
+    /// Regression test: with or without validation the blob base fee is the EIP-4844 fee, here the minimum since
+    /// <c>excessBlobGas</c> is zero, unless <c>blobBaseFee</c> overrides it (execution-apis#1068). A blob call
+    /// without a blob fee cap pays no blob fee but still reads the block's fee.
     /// </summary>
-    [TestCase(false, null, 0, TestName = "validation=false reads a zero blob base fee")]
-    [TestCase(false, 2, 2, TestName = "validation=false reads the blobBaseFee override")]
-    [TestCase(true, null, 1, TestName = "validation=true reads the EIP-4844 blob base fee")]
-    public async Task eth_simulateV1_blob_base_fee_follows_validation_mode(bool validation, int? blobBaseFee, int expected)
+    [TestCase(false, null, 1, false, TestName = "validation=false reads the EIP-4844 blob base fee")]
+    [TestCase(false, null, 1, true, TestName = "validation=false reads the EIP-4844 blob base fee in a zero-cap blob call")]
+    [TestCase(false, 2, 2, false, TestName = "validation=false reads the blobBaseFee override")]
+    [TestCase(true, null, 1, false, TestName = "validation=true reads the EIP-4844 blob base fee")]
+    public async Task eth_simulateV1_blob_base_fee_follows_validation_mode(bool validation, int? blobBaseFee, int expected, bool zeroCapBlobCall)
     {
         Address blobBaseFeeProbe = new("0xc200000000000000000000000000000000000000");
         // BLOBBASEFEE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
@@ -3542,14 +3580,25 @@ public class EthSimulateTestsBlocksAndTransactions
                     },
                     Calls =
                     [
-                        new EIP1559TransactionForRpc
-                        {
-                            From = TestItem.AddressA,
-                            To = blobBaseFeeProbe,
-                            MaxFeePerGas = 1_000_000_000,
-                            MaxPriorityFeePerGas = 0,
-                            GasPrice = null
-                        }
+                        zeroCapBlobCall
+                            ? new BlobTransactionForRpc
+                            {
+                                From = TestItem.AddressA,
+                                To = blobBaseFeeProbe,
+                                MaxFeePerGas = 1_000_000_000,
+                                MaxPriorityFeePerGas = 0,
+                                MaxFeePerBlobGas = 0,
+                                BlobVersionedHashes = [ValidBlobVersionedHash],
+                                GasPrice = null
+                            }
+                            : new EIP1559TransactionForRpc
+                            {
+                                From = TestItem.AddressA,
+                                To = blobBaseFeeProbe,
+                                MaxFeePerGas = 1_000_000_000,
+                                MaxPriorityFeePerGas = 0,
+                                GasPrice = null
+                            }
                     ]
                 }
             ],
@@ -3565,20 +3614,23 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    private static readonly byte[] ValidBlobVersionedHash = Bytes.FromHexString("0x0100000000000000000000000000000000000000000000000000000000000000");
+
     /// <summary>
-    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero or omitted
-    /// <c>maxFeePerBlobGas</c> is accepted and pays no blob fee.
+    /// Regression test: without validation a blob call with a zero or omitted <c>maxFeePerBlobGas</c> is accepted
+    /// and pays no blob fee, though the block's blob base fee is not zero, while a positive cap pays the block's
+    /// EIP-4844 fee, here the minimum since <c>excessBlobGas</c> is zero.
     /// </summary>
-    [Test]
-    public async Task eth_simulateV1_charges_no_blob_fee_without_validation([Values] bool blobFeeCapOmitted)
+    [TestCase(null, 0ul, TestName = "omitted blob fee cap pays no blob fee")]
+    [TestCase(0, 0ul, TestName = "zero blob fee cap pays no blob fee")]
+    [TestCase(1, Eip4844Constants.GasPerBlob, TestName = "positive blob fee cap pays the EIP-4844 blob fee")]
+    public async Task eth_simulateV1_charges_blob_fee_without_validation(int? maxFeePerBlobGas, ulong expectedBlobFee)
     {
         UInt256 initialBalance = 1.Ether;
         Address balanceProbe = new("0xc200000000000000000000000000000000000000");
 
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
 
-        byte[] validHash = new byte[32];
-        validHash[0] = 0x01;
         // PUSH20 <AddressA> BALANCE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
         byte[] probeBytecode = Bytes.Concat(Bytes.FromHexString("0x73"), TestItem.AddressA.Bytes, Bytes.FromHexString("0x315f5260205ff3"));
         SimulatePayload<TransactionForRpc> payload = new()
@@ -3601,8 +3653,8 @@ public class EthSimulateTestsBlocksAndTransactions
                             To = TestItem.AddressC,
                             MaxFeePerGas = 0,
                             MaxPriorityFeePerGas = 0,
-                            MaxFeePerBlobGas = blobFeeCapOmitted ? null : 0,
-                            BlobVersionedHashes = [validHash],
+                            MaxFeePerBlobGas = (UInt256?)maxFeePerBlobGas,
+                            BlobVersionedHashes = [ValidBlobVersionedHash],
                             GasPrice = null
                         },
                         new EIP1559TransactionForRpc
@@ -3623,7 +3675,55 @@ public class EthSimulateTestsBlocksAndTransactions
         using (Assert.EnterMultipleScope())
         {
             Assert.That(calls.Select(static c => c.Error), Is.All.Null);
-            Assert.That(new UInt256(calls[1].ReturnData, isBigEndian: true), Is.EqualTo(initialBalance));
+            Assert.That(new UInt256(calls[1].ReturnData, isBigEndian: true), Is.EqualTo(initialBalance - expectedBlobFee));
+        }
+    }
+
+    /// <summary>
+    /// Regression test: without validation a positive <c>maxFeePerBlobGas</c> below the block's blob base fee is
+    /// still rejected.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_rejects_blob_fee_cap_below_blob_base_fee_without_validation()
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { BlobBaseFee = 2 },
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 1.Ether } }
+                    },
+                    Calls =
+                    [
+                        new BlobTransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = TestItem.AddressC,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            MaxFeePerBlobGas = 1,
+                            BlobVersionedHashes = [ValidBlobVersionedHash],
+                            GasPrice = null
+                        }
+                    ]
+                }
+            ],
+            Validation = false
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InsufficientFunds));
+            Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.InsufficientFunds));
         }
     }
 
@@ -3825,6 +3925,7 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task eth_simulateV1_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
     {
         Address precompile = new(BalPrecompileOverrideCases.Origin);

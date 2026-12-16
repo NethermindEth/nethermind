@@ -162,15 +162,15 @@ public static class BlobCellsHelper
     }
 
     /// <summary>
-    /// Recovers complete blobs and canonical cell proofs from previously verified sparse cells.
+    /// Recovers blobs from verified sparse cells and verifies the supplied proofs for missing cells.
     /// </summary>
     /// <remarks>
-    /// This method validates array shape but deliberately does not repeat KZG verification. Callers must only pass
+    /// Only proofs for missing cells are checked here. Callers must only pass
     /// cells that were verified against <see cref="ShardBlobNetworkWrapper.Commitments"/> before being retained.
     /// </remarks>
     /// <param name="wrapper">A V1 wrapper containing at least 64 verified cells for every blob.</param>
-    /// <param name="recoveredWrapper">The wrapper containing complete blobs and recovered proofs on success.</param>
-    /// <returns><c>true</c> when all blobs were recovered.</returns>
+    /// <param name="recoveredWrapper">The wrapper containing complete blobs and verified proofs on success.</param>
+    /// <returns><c>true</c> when all blobs were recovered. An invalid proof for a missing cell returns <c>false</c>.</returns>
     public static bool TryRecoverBlobsFromVerifiedCells(
         ShardBlobNetworkWrapper wrapper,
         out ShardBlobNetworkWrapper recoveredWrapper)
@@ -206,8 +206,7 @@ public static class BlobCellsHelper
         }
 
         byte[][] blobs = new byte[blobCount][];
-        const int proofsPerBlobLength = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
-        byte[] proofs = new byte[blobCount * proofsPerBlobLength];
+        BlobCellMask missing = BlobCellMask.Full.Except(wrapper.CellMask);
         using ArrayPoolSpan<ulong> indices = new(cellsPerBlob);
 
         int indexPosition = 0;
@@ -221,7 +220,7 @@ public static class BlobCellsHelper
         {
             for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
             {
-                if (!TryRecoverSingleBlob(cells, indices, blobIndex, cellsPerBlob, blobs, proofs, proofsPerBlobLength, setup))
+                if (!TryRecoverSingleBlob(wrapper, indices, blobIndex, blobs, missing, setup))
                 {
                     return false;
                 }
@@ -237,7 +236,7 @@ public static class BlobCellsHelper
                     return;
                 }
 
-                if (!TryRecoverSingleBlob(cells, indices, blobIndex, cellsPerBlob, blobs, proofs, proofsPerBlobLength, setup))
+                if (!TryRecoverSingleBlob(wrapper, indices, blobIndex, blobs, missing, setup))
                 {
                     Volatile.Write(ref failed, 1);
                 }
@@ -252,7 +251,6 @@ public static class BlobCellsHelper
         recoveredWrapper = wrapper with
         {
             Blobs = blobs,
-            Proofs = proofs,
             CellMask = BlobCellMask.Empty,
             Cells = null,
         };
@@ -260,15 +258,15 @@ public static class BlobCellsHelper
     }
 
     private static bool TryRecoverSingleBlob(
-        byte[][] cells,
+        ShardBlobNetworkWrapper wrapper,
         ReadOnlySpan<ulong> indices,
         int blobIndex,
-        int cellsPerBlob,
         byte[][] blobs,
-        byte[] proofs,
-        int proofsPerBlobLength,
+        BlobCellMask missing,
         nint setup)
     {
+        int cellsPerBlob = indices.Length;
+        byte[][] cells = wrapper.Cells!;
         using ArrayPoolSpan<byte> inputCells = new(cellsPerBlob * Ckzg.BytesPerCell);
         using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
 
@@ -281,13 +279,27 @@ public static class BlobCellsHelper
                     inputCells.Slice(cellPosition * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
             }
 
-            Ckzg.RecoverCellsAndKzgProofs(
-                recoveredCells,
-                proofs.AsSpan(blobIndex * proofsPerBlobLength, proofsPerBlobLength),
-                indices,
-                inputCells,
-                cellsPerBlob,
-                setup);
+            if (!KzgPolynomialCommitments.TryRecoverCells(recoveredCells, indices, inputCells, setup)) return false;
+
+            int count = missing.Count;
+            if (count > 0)
+            {
+                using ArrayPoolSpan<byte> commitments = new(count * Ckzg.BytesPerCommitment);
+                using ArrayPoolSpan<byte> proofs = new(count * Ckzg.BytesPerProof);
+                Span<ulong> missingIndices = stackalloc ulong[count];
+                Span<byte> missingCells = inputCells.Slice(0, count * Ckzg.BytesPerCell);
+                int i = 0;
+                foreach (int index in missing.EnumerateSetBits())
+                {
+                    missingIndices[i] = (ulong)index;
+                    wrapper.Commitments[blobIndex].CopyTo(commitments.Slice(i * Ckzg.BytesPerCommitment, Ckzg.BytesPerCommitment));
+                    wrapper.GetProofs(blobIndex * Ckzg.CellsPerExtBlob + index).Span.CopyTo(proofs.Slice(i * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
+                    recoveredCells.Slice(index * Ckzg.BytesPerCell, Ckzg.BytesPerCell).CopyTo(missingCells[(i * Ckzg.BytesPerCell)..]);
+                    i++;
+                }
+
+                if (!Ckzg.VerifyCellKzgProofBatch(commitments, missingIndices, missingCells, proofs, count, setup)) return false;
+            }
         }
         catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
         {

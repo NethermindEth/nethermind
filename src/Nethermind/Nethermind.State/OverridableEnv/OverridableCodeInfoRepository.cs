@@ -37,7 +37,7 @@ public class OverridableCodeInfoRepository(
             return vmSpec.IsEip7702Enabled &&
                    !result.IsPrecompile &&
                    !result.IsEmpty &&
-                   ICodeInfoRepository.TryGetDelegatedAddress(result.CodeSpan, out delegationAddress) &&
+                   ICodeInfoRepository.TryGetDelegatedAddress(result.CodeSpan, vmSpec, out delegationAddress) &&
                    followDelegation
                 ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
                 : result;

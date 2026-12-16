@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
@@ -890,6 +891,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
+        if (spec.IsEip7851Enabled && spec.IsEip8141Enabled
+            && frame.Mode == FrameMode.Sender
+            && resolvedTarget == frameContext.Sender
+            && IsSetDelegateCall(frame.Data.Span)
+            && WorldState.GetCodeHash(resolvedTarget) == Keccak.OfAnEmptyString
+            && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null)
+        {
+            return ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, isTracingInstructions, out gasUsed, out stateGasUsed);
+        }
+
         CodeInfo codeInfo = _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out Address? delegation);
         if (delegation is not null)
         {
@@ -1108,12 +1119,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             return key[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
                    && key[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
-                ? EmptySuccess()
+                ? DefaultCodeSuccess()
                 : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
         }
 
         return protocolVerifier.Verify(key, msg, frame.Proof.Span, in frame.ProofDigest.ValueHash256, spec)
-            ? EmptySuccess()
+            ? DefaultCodeSuccess()
             : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
     }
 
@@ -1182,7 +1193,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         gasUsed += (ulong)nonceStateGas;
 
         frameContext.ApplyApproval(in plan, resolvedTarget, WorldState, spec, in accessTracker);
-        return EmptySuccess();
+        return DefaultCodeSuccess();
     }
 
     /// <summary>Whether <paramref name="frame"/>'s data is empty and the transaction proves the claim
@@ -1190,7 +1201,62 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     private static bool ProvesDefaultCodeSignature(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext) =>
         frame.Data.IsEmpty && frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, resolvedTarget, frameContext.SigHash);
 
-    private static TransactionSubstate EmptySuccess() =>
+    private static bool IsSetDelegateCall(ReadOnlySpan<byte> data) =>
+        data.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(data) == Eip8141Constants.SetDelegateSelector;
+
+    /// <summary>
+    /// EIP-8141 default code of a <c>SENDER</c> frame to the codeless sender carrying <c>setDelegate</c>: writes the
+    /// EIP-7851 ECDSA-disabled delegation <c>0xef0101 || delegate</c> for the sender.
+    /// </summary>
+    /// <remarks>
+    /// Reverts when the data is not <c>SET_DELEGATE_SELECTOR || delegate</c>, the delegate is zero, or the transaction does not
+    /// prove the claim <c>(SECP256K1_VERIFIER, sender, sig_hash)</c>. A charge its pool cannot cover halts exceptionally. Charges
+    /// <c>SETSELFDELEGATE_WRITE_GAS</c>, the state gas of the new 23-byte indicator and, if the sender does not exist
+    /// yet, of its account. The delegate is not accessed, and the self-transfer of the frame's value changes no balance.
+    /// </remarks>
+    /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
+    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    {
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        const int addressOffset = Eip8141Constants.SetDelegateDataLength - Address.Size;
+        EvmExceptionType outcome = EvmExceptionType.None;
+        if (data.Length != Eip8141Constants.SetDelegateDataLength
+            || !data[addressOffset..].ContainsAnyExcept((byte)0)
+            || !frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, sender, frameContext.SigHash))
+        {
+            outcome = EvmExceptionType.Revert;
+        }
+        else
+        {
+            long stateCost = TGasPolicy.GetPerAuthBaseStateCost()
+                + (WorldState.IsDeadAccount(sender) ? TGasPolicy.GetNewAccountStateCost() : 0);
+            if (!TGasPolicy.TryConsume(ref frameGas, Eip7851Constants.SetSelfDelegateWriteGas)
+                || !TGasPolicy.TryConsumeStateGas(ref frameGas, stateCost)
+                // EIP-8279: inert until frame transactions carry a BAL meter.
+                || VirtualMachine.TxExecutionContext.BalDataMeter?.TryMeter(Eip8279Constants.DelegationCodeBytes) == false) outcome = EvmExceptionType.OutOfGas;
+            else
+            {
+                WorldState.CreateAccountIfNotExists(sender, UInt256.Zero);
+                _codeInfoRepository.InsertCode(WorldState, Eip7851Constants.CreateEcdsaDisabledDelegation(data[addressOffset..]), sender, spec);
+            }
+        }
+
+        ulong combinedLimit = frame.ExecutionGasLimit.SaturatingAdd(frame.StateGasLimit);
+        if (outcome == EvmExceptionType.None)
+        {
+            gasUsed = TGasPolicy.GetPreRefundGas(in frameGas, combinedLimit);
+            stateGasUsed = Math.Max(0, TGasPolicy.GetStateGasUsed(in frameGas));
+            return DefaultCodeSuccess();
+        }
+
+        // As a VM frame that fails: its state gas is returned, and a halt consumes all its execution gas.
+        TGasPolicy.ResetForHalt(ref frameGas, frame.StateGasLimit > long.MaxValue ? long.MaxValue : (long)frame.StateGasLimit, 0);
+        gasUsed = outcome == EvmExceptionType.Revert ? TGasPolicy.GetPreRefundGas(in frameGas, combinedLimit) : frame.ExecutionGasLimit;
+        stateGasUsed = 0;
+        return new TransactionSubstate(outcome, isTracingInstructions);
+    }
+
+    private static TransactionSubstate DefaultCodeSuccess() =>
         new(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false);
 }
 
