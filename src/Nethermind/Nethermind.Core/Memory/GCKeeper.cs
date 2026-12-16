@@ -20,6 +20,7 @@ public class GCKeeper : IDisposable
     private readonly IGcRegionRuntime _runtime;
     private readonly Action<IThreadPoolWorkItem> _queue;
     private readonly Func<int, CancellationToken, Task<bool>> _delay;
+    private readonly Func<long> _tickCount;
     private NoGCRegion? _region;
     private readonly int _postBlockDelayMs;
     private readonly ILogger _logger;
@@ -39,13 +40,14 @@ public class GCKeeper : IDisposable
         : this(gcStrategy, logManager, GcRegionRuntime.Instance) { }
 
     internal GCKeeper(IGCStrategy gcStrategy, ILogManager logManager, IGcRegionRuntime runtime,
-        Action<IThreadPoolWorkItem>? queue = null, Func<int, CancellationToken, Task<bool>>? delay = null)
+        Action<IThreadPoolWorkItem>? queue = null, Func<int, CancellationToken, Task<bool>>? delay = null, Func<long>? tickCount = null)
     {
         _gcStrategy = gcStrategy;
         _postBlockDelayMs = gcStrategy.PostBlockDelayMs;
         _logger = logManager.GetClassLogger<GCKeeper>();
         _runtime = runtime;
         _delay = delay ?? TaskExtensions.DelaySafe;
+        _tickCount = tickCount ?? (static () => Environment.TickCount64);
         // One outstanding entry bounds pool usage without a dedicated thread for each keeper.
         _queue = queue ?? (static item => ThreadPool.UnsafeQueueUserWorkItem(item, preferLocal: false));
     }
@@ -297,18 +299,18 @@ public class GCKeeper : IDisposable
     private long? _lastGcTimeMs;
     private bool _decommitOverdue;
 
-    private bool TryClaimCollection(CancellationTokenSource pendingGcCts, bool throttle, bool keepCancellable)
+    private int RemainingThrottleMs(long now) =>
+        _lastGcTimeMs is long last ? (int)Math.Max(0, MinMsBetweenCollections + 1 - (now - last)) : 0;
+
+    private bool TryClaimCollection(CancellationTokenSource pendingGcCts, bool throttle, bool keepCancellable, bool bypassThrottle = false)
     {
         lock (_lock)
         {
             if (pendingGcCts.IsCancellationRequested || _runtime.IsActive) return false;
             if (throttle)
             {
-                long timeStamp = Environment.TickCount64;
-                if (_lastGcTimeMs is long lastGcTimeMs && timeStamp - lastGcTimeMs <= MinMsBetweenCollections)
-                {
-                    return false;
-                }
+                long timeStamp = _tickCount();
+                if (!bypassThrottle && RemainingThrottleMs(timeStamp) > 0) return false;
 
                 _lastGcTimeMs = timeStamp;
             }
@@ -474,20 +476,27 @@ public class GCKeeper : IDisposable
                         decommitCheck = CheckDecommit(payloadsSinceDecommit);
                         decommit = decommitCheck.Decision != DecommitDecision.Skip;
                     }
-                    bool collectedBeforeIdleWait = false;
+                    bool claimedBeforeIdleWait = false;
                     if (decommit)
                     {
-                        // Keep the debt pending through a longer idle gap; new payloads cancel this wait.
-                        // Once a payload has cancelled it, payloads may keep coming faster than the gap: the ordinary
-                        // collection still runs first, and under memory pressure the decommit no longer waits for the gap.
                         int remainingIdleMs = DecommitIdleDelayMs - Math.Max(0, postBlockDelayMs);
-                        if (remainingIdleMs > 0 && !(_decommitOverdue && decommitCheck.Decision == DecommitDecision.Pressure))
+                        bool urgent = _decommitOverdue && decommitCheck.Decision == DecommitDecision.Pressure;
+                        if (urgent)
                         {
-                            if (_decommitOverdue && TryClaimCollection(pendingGcCts, throttle, keepCancellable: true))
+                            // Wait only for the throttle. The last payload in a burst may be the last chance to decommit.
+                            lock (_lock)
+                            {
+                                remainingIdleMs = throttle ? RemainingThrottleMs(_tickCount()) : 0;
+                            }
+                        }
+
+                        if (remainingIdleMs > 0)
+                        {
+                            if (_decommitOverdue && !urgent && TryClaimCollection(pendingGcCts, throttle, keepCancellable: true))
                             {
                                 if (_logger.IsDebug) _logger.Debug($"Forcing GC collection of gen {generation}, compacting {compacting}");
                                 _runtime.Collect(generation, mode, compacting);
-                                collectedBeforeIdleWait = true;
+                                claimedBeforeIdleWait = true;
                             }
 
                             if (!await _delay(remainingIdleMs, pendingGcCts.Token))
@@ -505,7 +514,7 @@ public class GCKeeper : IDisposable
 
                     // Claim only after all cancellable waits; never hold the gate during runtime collection.
                     // A decommit stays cancellable through its collection: the next payload still calls off the re-commit.
-                    if (!TryClaimCollection(pendingGcCts, throttle && !collectedBeforeIdleWait, keepCancellable: decommit)) return;
+                    if (!TryClaimCollection(pendingGcCts, throttle, keepCancellable: decommit, bypassThrottle: claimedBeforeIdleWait)) return;
 
                     if (_logger.IsDebug) _logger.Debug($"Forcing GC collection of gen {generation}, compacting {compacting}");
                     bool collected = _runtime.Collect(generation, mode, compacting);

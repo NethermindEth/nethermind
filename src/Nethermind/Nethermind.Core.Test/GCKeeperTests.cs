@@ -298,7 +298,80 @@ public class GCKeeperTests
                 (GcLevel.Gen2, GCCollectionMode.Aggressive, GcCompaction.Full),
                 ordinary
             ])));
+
+            CountPayload(keeper, strategy);
+            idleWait.Blocks = true;
+            Task started = idleWait.NextStart;
+            Task pending = keeper.ScheduleGCInternal(throttle: false);
+            await started;
+            keeper.CancelPendingGC();
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(runtime.Collections, Has.Count.EqualTo(cancellations + 2), "a successful decommit resets the overdue flag");
         }
+    }
+
+    [Test]
+    public async Task Repeated_cancelled_waits_throttle_the_ordinary_collection()
+    {
+        IGCStrategy strategy = Substitute.For<IGCStrategy>();
+        strategy.CanStartNoGCRegion().Returns(true);
+        strategy.CollectionsPerDecommit.Returns(1);
+        RegionRuntime runtime = new();
+        IdleWait idleWait = new();
+        using GCKeeper keeper = new(strategy, NullLogManager.Instance, runtime, static _ => { }, idleWait.Delay, static () => 0);
+
+        for (int i = 0; i < 3; i++)
+        {
+            CountPayload(keeper, strategy);
+            Task started = idleWait.NextStart;
+            Task pending = keeper.ScheduleGCInternal(throttle: true);
+            await started;
+            keeper.CancelPendingGC();
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.That(runtime.Collections, Is.EqualTo(new[] { (GcLevel.Gen1, GCCollectionMode.Forced, GcCompaction.No) }));
+    }
+
+    [Test]
+    public async Task Decommit_after_a_burst_waits_for_the_throttle_and_refreshes_it([Values] bool pressure)
+    {
+        IGCStrategy strategy = Substitute.For<IGCStrategy>();
+        strategy.CanStartNoGCRegion().Returns(true);
+        strategy.CollectionsPerDecommit.Returns(2);
+        strategy.DecommitMemoryLoadPercent.Returns(pressure ? 70 : 0);
+        RegionRuntime runtime = new() { MemoryLoadBytes = 80 };
+        IdleWait idleWait = new();
+        long now = 0;
+        async Task<bool> Delay(int ms, CancellationToken token)
+        {
+            if (!await idleWait.Delay(ms, token)) return false;
+            now += ms;
+            return true;
+        }
+
+        using GCKeeper keeper = new(strategy, NullLogManager.Instance, runtime, static _ => { }, Delay, () => now);
+        CountPayload(keeper, strategy);
+        await keeper.ScheduleGCInternal(throttle: true);
+        CountPayload(keeper, strategy);
+        Task started = idleWait.NextStart;
+        Task pending = keeper.ScheduleGCInternal(throttle: true);
+        await started;
+        keeper.CancelPendingGC();
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+        now = pressure ? 1000 : 4000;
+        idleWait.Blocks = false;
+        CountPayload(keeper, strategy);
+        await keeper.ScheduleGCInternal(throttle: true);
+        Assert.That(now, Is.EqualTo(pressure ? 3001 : 7000));
+        now += 1;
+        CountPayload(keeper, strategy);
+        await keeper.ScheduleGCInternal(throttle: true);
+
+        (GcLevel, GCCollectionMode, GcCompaction) ordinary = (GcLevel.Gen1, GCCollectionMode.Forced, GcCompaction.No);
+        Assert.That(runtime.Collections, Is.EqualTo(Enumerable.Repeat(ordinary, pressure ? 1 : 2)
+            .Append((GcLevel.Gen2, GCCollectionMode.Aggressive, GcCompaction.Full))));
     }
 
     [Test]
