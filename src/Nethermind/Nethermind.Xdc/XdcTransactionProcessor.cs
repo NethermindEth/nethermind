@@ -148,9 +148,9 @@ internal class XdcTransactionProcessor(
                     {
                         return TransactionResult.TransactionNonceTooLow;
                     }
-                }
 
-                WorldState.IncrementNonce(tx.SenderAddress);
+                    WorldState.IncrementNonce(tx.SenderAddress);
+                }
             }
 
             return TransactionResult.Ok;
@@ -205,10 +205,14 @@ internal class XdcTransactionProcessor(
     {
         WorldState.Commit(spec, tracer.IsTracingState ? tracer : NullStateTracer.Instance, commitRoots: !spec.IsEip658Enabled);
 
+        LogEntry log = new(tx.To, [], []);
+
         // A call frame that spends no gas: the transaction never enters the EVM, but call tracers expect one.
         if (tracer.IsTracingActions)
         {
             tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress!, tx.To!, tx.Data, ExecutionType.TRANSACTION);
+            if (tracer.IsTracingLogs)
+                tracer.ReportLog(log);
             tracer.ReportActionEnd(tx.GasLimit, ReadOnlyMemory<byte>.Empty);
         }
 
@@ -221,7 +225,6 @@ internal class XdcTransactionProcessor(
                 stateRoot = WorldState.StateRoot;
             }
 
-            LogEntry log = new(tx.To, [], []);
             tracer.MarkAsSuccess(tx.To, 0, [], [log], stateRoot);
         }
 
