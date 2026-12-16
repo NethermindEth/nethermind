@@ -134,7 +134,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             TransactionWithSourceDetails[] calls = blockCall.Calls ?? [];
             request.Calls = calls;
             PrepareState(blockCall, env.WorldState, env.CodeInfoRepository, callHeader.Number, spec);
-            Block callBlock = new(callHeader, AssembleBody(calls, blockCall.BlockOverrides?.Withdrawals, spec));
+            Block callBlock = new(callHeader, AssembleBody(calls, blockCall.BlockOverrides?.Withdrawals, spec, payload.Validation));
 
             request.Validate = payload.Validation;
             request.BlobBaseFeeOverride = spec.IsEip4844Enabled ? blockCall.BlockOverrides?.BlobBaseFee : null;
@@ -181,12 +181,13 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     private static BlockBody AssembleBody(
         TransactionWithSourceDetails[] calls,
         Withdrawal[]? withdrawalOverrides,
-        IReleaseSpec spec)
+        IReleaseSpec spec,
+        bool validate)
     {
         Transaction[] transactions = new Transaction[calls.Length];
         for (int i = 0; i < calls.Length; i++)
         {
-            transactions[i] = CreateTransaction(calls[i]);
+            transactions[i] = CreateTransaction(calls[i], validate);
         }
 
         Withdrawal[]? withdrawals = spec.WithdrawalsEnabled ? withdrawalOverrides ?? [] : null;
@@ -208,13 +209,15 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         return parent;
     }
 
-    private static Transaction CreateTransaction(TransactionWithSourceDetails transactionDetails)
+    private static Transaction CreateTransaction(TransactionWithSourceDetails transactionDetails, bool validate)
     {
         Transaction? transaction = transactionDetails.Transaction;
         transaction.SenderAddress ??= Address.Zero;
 
         if (transaction.SupportsBlobs && transaction.BlobVersionedHashes is null) transaction.BlobVersionedHashes = [];
         if (transaction.AccessList is not null && transaction.AccessList.IsEmpty) transaction.AccessList = null;
+        // Normalize an omitted blob fee cap before RLP hashing; the execution-time override is set separately.
+        if (!validate) BlockchainBridge.GetBlobBaseFeeOverride(transaction, null);
         transaction.Hash ??= transaction.CalculateHash();
 
         return transaction;
