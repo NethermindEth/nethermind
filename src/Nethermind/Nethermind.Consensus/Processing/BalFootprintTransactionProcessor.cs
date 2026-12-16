@@ -60,7 +60,7 @@ internal sealed class BalFootprintTransactionProcessor(
     private BlockHeader? _header;
     private IReleaseSpec? _spec;
 
-    internal int? SuggestedChangeCount { get; set; }
+    internal BlockAccessListValidationIndex? SuggestedValidationIndex { get; set; }
 
     public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options) =>
         options == ExecutionOptions.Commit && TryTakeOver(transaction, txTracer, out TransactionResult result)
@@ -84,12 +84,13 @@ internal sealed class BalFootprintTransactionProcessor(
     private bool TryTakeOver(Transaction tx, ITxTracer txTracer, out TransactionResult result)
     {
         result = default;
-        if (SuggestedChangeCount is not { } listed || _header is not { } header || _spec is not { } spec || footprints() is not { } blockFootprints) return false;
+        if (SuggestedValidationIndex is not { } index || _header is not { } header || _spec is not { } spec || footprints() is not { } blockFootprints) return false;
         if (worldState.GetGeneratingBlockAccessList() is not { Index: > 0 } slice) return false;
 
         uint balIndex = slice.Index;
         if (blockFootprints.Find((int)balIndex - 1, tx, header) is not { } footprint) return false;
 
+        int listed = index.Lanes.ChangeCount((int)balIndex);
         if (Reject(blockFootprints, footprint, tx, txTracer, header, balIndex, listed, out string? detail) is { } reason)
         {
             CountRejection(reason);
@@ -122,7 +123,7 @@ internal sealed class BalFootprintTransactionProcessor(
         return true;
     }
 
-    internal static void CountRejection(string reason)
+    private static void CountRejection(string reason)
     {
         Interlocked.Increment(ref Blockchain.Metrics.BalFootprintRejectionsCount);
         Blockchain.Metrics.BalFootprintRejectionsByReason.Increment(new StringLabel(reason));

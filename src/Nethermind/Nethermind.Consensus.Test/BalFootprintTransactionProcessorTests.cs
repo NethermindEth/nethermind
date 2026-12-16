@@ -55,6 +55,7 @@ public class BalFootprintTransactionProcessorTests
     public enum Case
     {
         Holds,
+        MissingRun,
         StaleRead,
         StaleNonce,
         OtherWrite,
@@ -127,7 +128,7 @@ public class BalFootprintTransactionProcessorTests
         BlockAccessListAtIndex slice = new() { Index = balIndex };
         traced.SetGeneratingBlockAccessList(slice);
 
-        TransactionFootprint run = Run(tx, scenario);
+        TransactionFootprint? run = scenario == Case.MissingRun ? null : Run(tx, scenario);
         BalFootprints footprints = new(block, scenario == Case.SecondTransaction ? [null, run] : [run]);
         using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Spec)).Build();
         using BlockAccessListValidationIndex suggested = BlockAccessListValidationIndex.Build(blockAccessList, block.Header, transactions.Length, new());
@@ -136,7 +137,7 @@ public class BalFootprintTransactionProcessorTests
         CountingProcessor inner = new(worker, intercept: true);
         BalFootprintTransactionProcessor processor = new(inner, traced, () => footprints, LimboLogs.Instance)
         {
-            SuggestedChangeCount = suggested.Lanes.ChangeCount((int)balIndex)
+            SuggestedValidationIndex = suggested
         };
         processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
 
@@ -221,6 +222,7 @@ public class BalFootprintTransactionProcessorTests
     public enum Adaptation { Valid, UnsupportedEffect, OutOfGas }
 
     [Test]
+    [NonParallelizable]
     public void Only_eligible_mempool_runs_are_adapted([Values] Adaptation scenario)
     {
         BlockHeader head = Build.A.BlockHeader.WithNumber(0).TestObject;
@@ -232,9 +234,11 @@ public class BalFootprintTransactionProcessorTests
         // and the VM does not mark that run.
         recorded.Record(Run(tx, Case.Holds, recorded.Coinbase, scenario), block.Header, Spec);
 
+        long rejections = Blockchain.Metrics.BalFootprintRejections;
         TransactionFootprint? adapted = recorded.AdaptTo(block, Spec, LimboTraceLogger.Instance, out int count)?[0];
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(Blockchain.Metrics.BalFootprintRejections, Is.EqualTo(rejections), "adaptation is not a takeover attempt");
             Assert.That(adapted, scenario == Adaptation.Valid ? Is.Not.Null : Is.Null);
             Assert.That(count, Is.EqualTo(scenario == Adaptation.Valid ? 1 : 0));
         }
@@ -546,7 +550,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
             ITransactionProcessor processor = footprints is null ? counted
                 : new BalFootprintTransactionProcessor(counted, traced, () => footprints, LimboLogs.Instance)
                 {
-                    SuggestedChangeCount = index.Lanes.ChangeCount(1)
+                    SuggestedValidationIndex = index
                 };
             processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
             Transaction tx = block.Transactions[0];

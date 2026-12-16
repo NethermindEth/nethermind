@@ -97,11 +97,8 @@ internal sealed class MempoolFootprints(BlockHeader head)
             Transaction tx = transactions[i];
             if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
             TransactionFootprint? footprint = ForBlock(in entry, tx, header, spec, coinbase, forBal: true, out EffectKind? unsupported);
-            if (unsupported is { } kind)
-            {
-                BalFootprintTransactionProcessor.CountRejection("effect");
-                if (logger.IsDebug) logger.Debug($"Executing transaction {hash} at index {i}, its mempool run has unsupported effect {kind}");
-            }
+            if (unsupported is { } kind && logger.IsDebug)
+                logger.Debug($"Skipping mempool run for transaction {hash} at index {i} due to unsupported effect {kind}");
             if (footprint is null) continue;
             (adapted ??= new TransactionFootprint?[transactions.Length])[i] = footprint;
             count++;
