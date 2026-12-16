@@ -20,7 +20,9 @@ internal sealed class OverlayNodeRecordBuffer : INodeRecordBuffer
 
     private readonly INodeRecordBuffer _global;
     private readonly INodeRecordBufferPin _globalPin;
-    private readonly INodeRecordBuffer _local = new PrivateNodeRecordBuffer(LocalGenerationBytes);
+    // Created by the first pin or write, so an overlay that is only read never allocates it.
+    private PrivateNodeRecordBuffer? _local;
+    private bool _disposed;
     private readonly ulong _globalBoundary;
     private readonly ulong _localOffset;
 
@@ -32,13 +34,31 @@ internal sealed class OverlayNodeRecordBuffer : INodeRecordBuffer
         _localOffset = _globalBoundary >> NodeRecordBuffer.OffsetBits << NodeRecordBuffer.OffsetBits;
     }
 
+    private PrivateNodeRecordBuffer Local => Volatile.Read(ref _local) ?? CreateLocal();
+
+    private PrivateNodeRecordBuffer CreateLocal()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        PrivateNodeRecordBuffer local = new(LocalGenerationBytes);
+        PrivateNodeRecordBuffer? existing = Interlocked.CompareExchange(ref _local, local, null);
+        if (existing is null)
+        {
+            // A Dispose that ran before the exchange saw no private buffer, so free this one here; it then rejects its own use.
+            if (Volatile.Read(ref _disposed)) local.Dispose();
+            return local;
+        }
+
+        local.Dispose();
+        return existing;
+    }
+
     /// <inheritdoc/>
-    public INodeRecordBufferPin PinHead() => CombinePin(_local.PinHead(), _globalPin);
+    public INodeRecordBufferPin PinHead() => CombinePin(Local.PinHead(), _globalPin);
 
     /// <inheritdoc/>
     public IDisposable PinAll()
     {
-        IDisposable localPin = _local.PinAll();
+        IDisposable localPin = Local.PinAll();
         try
         {
             return new CompositeDisposable { localPin, _global.PinAll() };
@@ -52,17 +72,25 @@ internal sealed class OverlayNodeRecordBuffer : INodeRecordBuffer
 
     /// <inheritdoc/>
     public bool TryLocate(ulong pointer, out NodeRecord record) =>
-        IsLocal(pointer) ? _local.TryLocate(pointer - _localOffset, out record) : _global.TryLocate(pointer, out record);
+        IsLocal(pointer) ? TryLocateLocal(pointer - _localOffset, out record) : _global.TryLocate(pointer, out record);
+
+    private bool TryLocateLocal(ulong pointer, out NodeRecord record)
+    {
+        if (Volatile.Read(ref _local) is { } local) return local.TryLocate(pointer, out record);
+
+        record = default;
+        return false;
+    }
 
     /// <inheritdoc/>
-    public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => new LocalWriteBatch(_local.StartWriteBatch(alignedTotalLength), _localOffset);
+    public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => new LocalWriteBatch(Local.StartWriteBatch(alignedTotalLength), _localOffset);
 
     /// <inheritdoc/>
     public ulong FindRoot(Hash256? address, in ValueHash256 root, ulong boundary)
     {
-        if (boundary > _globalBoundary)
+        if (boundary > _globalBoundary && Volatile.Read(ref _local) is { } local)
         {
-            ulong pointer = _local.FindRoot(address, root, boundary - _localOffset);
+            ulong pointer = local.FindRoot(address, root, boundary - _localOffset);
             if (pointer != 0) return pointer + _localOffset;
         }
 
@@ -74,13 +102,14 @@ internal sealed class OverlayNodeRecordBuffer : INodeRecordBuffer
     /// <remarks>A root among the global records is not indexed, as that would write to the global buffer.</remarks>
     public void SetRoot(Hash256? address, in ValueHash256 root, ulong rootPointer)
     {
-        if (IsLocal(rootPointer)) _local.SetRoot(address, root, rootPointer - _localOffset);
+        if (IsLocal(rootPointer)) Local.SetRoot(address, root, rootPointer - _localOffset);
     }
 
     /// <summary>Stops new operations; the private records and the global pin are released once every pin of this buffer is.</summary>
     public void Dispose()
     {
-        _local.Dispose();
+        Interlocked.Exchange(ref _disposed, true);
+        Volatile.Read(ref _local)?.Dispose();
         _globalPin.Dispose();
     }
 
