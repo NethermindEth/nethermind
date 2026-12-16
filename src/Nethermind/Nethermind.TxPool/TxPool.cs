@@ -943,6 +943,38 @@ namespace Nethermind.TxPool
             }
         }
 
+        /// <summary>How many blocks' worth of blobs, at the head's maximum, to keep loaded for engine_getBlobs.</summary>
+        private const int BlobWarmUpBlocks = 2;
+        private Task _warmingBestBlobsTask = Task.CompletedTask;
+
+        /// <summary>Loads the full forms of the blob transactions the next blocks are likeliest to include, off the head loop.</summary>
+        private void WarmBestBlobsInBackground()
+        {
+            if (_blobTransactions is not PersistentBlobTxDistinctSortedPool persistent
+                || persistent.Count == 0
+                || !_warmingBestBlobsTask.IsCompleted
+                || _cts.IsCancellationRequested) return;
+
+            ulong maxBlobCount = _specProvider.GetCurrentHeadSpec().MaxBlobCount;
+            int maxBlobs = maxBlobCount > (ulong)int.MaxValue / BlobWarmUpBlocks
+                ? int.MaxValue
+                : (int)(maxBlobCount * (uint)BlobWarmUpBlocks);
+            _warmingBestBlobsTask = Task.Run(() =>
+            {
+                try
+                {
+                    persistent.WarmBestBlobs(maxBlobs, _cts.Token);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                }
+                catch (Exception e)
+                {
+                    if (_logger.IsDebug) _logger.Debug($"Failed to warm the best blob transactions: {e}");
+                }
+            });
+        }
+
         private async Task ProcessNewHeadLoop()
         {
             while (await _headBlocksChannel.Reader.WaitToReadAsync(_cts.Token))
@@ -1036,6 +1068,7 @@ namespace Nethermind.TxPool
 
                         // Subscribers can re-enter the pool, so invoke them after releasing _newHeadLock.
                         TxPoolHeadChanged?.Invoke(this, args.Block);
+                        WarmBestBlobsInBackground();
                         Metrics.TransactionCount = _transactions.Count;
                         Metrics.BlobTransactionCount = _blobTransactions.Count;
                     }
@@ -2033,8 +2066,33 @@ namespace Nethermind.TxPool
             }
         }
 
+        public void NotifyUndelivered(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration) =>
+            _retryCache.Undelivered(in hash, requestHandler, requestGeneration);
+
+        public void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> hashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
+            _retryCache.Undelivered(hashes.Span, requestGenerations.Span, requestHandler);
+
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
+            => NotifyAboutTxCore(in hash, retryHandler, out _);
+
+        public AnnounceResult NotifyAboutTx(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+            => NotifyAboutTxCore(in hash, retryHandler, out requestGeneration);
+
+        private AnnounceResult NotifyAboutTxCore(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
         {
+            requestGeneration = 0;
             if (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)
             {
                 return AnnounceResult.Delayed;
@@ -2042,10 +2100,10 @@ namespace Nethermind.TxPool
 
             if (!_hashCache.Get(in hash) || _hashCache.HasInvalidBlobProofs(in hash))
             {
-                return _retryCache.Announced(in hash, retryHandler);
+                return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
 
-            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler))
+            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler, out requestGeneration))
             {
                 return AnnounceResult.Delayed;
             }
@@ -3429,8 +3487,10 @@ namespace Nethermind.TxPool
             await _retryCache.DisposeAsync();
             await _headProcessing;
             await _revalidationProcessing;
+            await _warmingBestBlobsTask;
             _broadcaster.Dispose();
             (_blobTransactions as IDisposable)?.Dispose();
+            _cts.Dispose();
         }
 
         private void TimerOnElapsed(object? sender, EventArgs e)
