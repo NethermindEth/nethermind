@@ -1027,6 +1027,7 @@ public class HistoryPrunerTests
             Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(expectedOldest));
             Assert.That(metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer) is { } pointer ? RlpCodec.Read(pointer, static (ref RlpReader r) => r.DecodeULong()) : (ulong?)null,
                 Is.EqualTo(restartWithPruning ? expectedOldest : null));
+            if (!pruneFirst && !restartWithPruning) Assert.That(metadataDb.KeyExists(MetadataDbKeys.BlockAccessListPruningDeletePointer), Is.False);
         }
     }
 
