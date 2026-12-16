@@ -124,16 +124,17 @@ public class KBucketTests
         }
     }
 
-    [TestCase(new[] { 0, 1, 2, 3 }, 0, false, new[] { 1, 3 }, true, true)]
-    [TestCase(new[] { 0, 1, 2, 3 }, 0, true, new[] { 1, 2 }, true, true)]
-    [TestCase(new[] { 0, 1 }, 1, false, new[] { 0 }, false, false)]
+    [TestCase(new[] { 0, 1, 2, 3 }, 0, false, true, new[] { 1, 3 }, true, new[] { 2, 3 })]
+    [TestCase(new[] { 0, 1, 2, 3 }, 0, true, true, new[] { 1, 2 }, true, new[] { 2, 3 })]
+    [TestCase(new[] { 0, 1 }, 1, false, false, new[] { 0 }, false, new int[0])]
     public void TryPromote_should_promote_the_newest_accepted_candidate(
         int[] added,
         int removed,
         bool rejectNewest,
+        bool firstPromoteResult,
         int[] expected,
-        bool secondPromoteResult,
-        bool firstPromoteResult)
+        bool secondVacancyPromoteResult,
+        int[] expectedAfterSecondPromotion)
     {
         KBucket<int, int> bucket = new(2);
         AddNodes(bucket, added);
@@ -142,9 +143,13 @@ public class KBucketTests
         Assert.That(bucket.TryPromote(rejectNewest ? static node => node != 3 : null), Is.EqualTo(firstPromoteResult));
         Assert.That(bucket.GetAll().ToHashSet(), Is.EquivalentTo(expected.ToHashSet()));
 
-        // The second promotion reports whether the cache still holds a candidate: a rejected
-        // head is retained, not dropped, so it can be promoted once admitted.
-        Assert.That(bucket.TryPromote(null), Is.EqualTo(secondPromoteResult));
+        // A full bucket or an empty cache rejects promotion without dropping the parked candidate.
+        Assert.That(bucket.TryPromote(null), Is.False);
+        Assert.That(bucket.GetAll().ToHashSet(), Is.EquivalentTo(expected.ToHashSet()));
+
+        Assert.That(bucket.Remove(expected[0]), Is.True);
+        Assert.That(bucket.TryPromote(null), Is.EqualTo(secondVacancyPromoteResult));
+        Assert.That(bucket.GetAll().ToHashSet(), Is.EquivalentTo(expectedAfterSecondPromotion.ToHashSet()));
     }
 
     [Test]

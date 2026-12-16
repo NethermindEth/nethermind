@@ -77,12 +77,17 @@ public class KBucket<TNode, TKadKey>(int k)
 
     /// <summary>
     /// Promotes the most recently cached replacement that <paramref name="canPromote"/> accepts, retaining the
-    /// candidates it rejects.
+    /// candidates it rejects and leaving the cache untouched when the active bucket is full.
     /// </summary>
     /// <param name="canPromote">Admission predicate for a candidate, or <see langword="null"/> to accept the first.</param>
-    /// <returns><see langword="true"/> when a replacement was promoted.</returns>
+    /// <returns>
+    /// <see langword="true"/> when a replacement was promoted; <see langword="false"/> when no candidate was
+    /// accepted or the active bucket is full.
+    /// </returns>
     public bool TryPromote(Func<TNode, bool>? canPromote)
     {
+        if (_items.Count >= k) return false;
+
         foreach ((TKadKey replacementHash, TNode replacement) in _replacement.GetAllWithKey())
         {
             if (canPromote is not null && !canPromote(replacement)) continue;
