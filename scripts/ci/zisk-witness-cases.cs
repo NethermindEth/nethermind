@@ -23,26 +23,28 @@ const int MaxHeaders = 256;
 
 if (args.Length != 1) throw new ArgumentException("usage: zisk-witness-cases.cs <framed input>");
 
-string source = args[0];
-byte[] framed = File.ReadAllBytes(source);
-int dataLength = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(framed));
+var source = args[0];
+var framed = File.ReadAllBytes(source);
+var dataLength = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(framed));
 if (dataLength < SchemaLength + InputFixedLength || dataLength > framed.Length - 8) throw new InvalidDataException("Expected a framed ZisK input.");
-byte[] schema = framed[8..(8 + SchemaLength)];
-byte[] ssz = framed[(8 + SchemaLength)..(8 + dataLength)];
+var schema = framed[8..(8 + SchemaLength)];
+var ssz = framed[(8 + SchemaLength)..(8 + dataLength)];
 
-int requestOffset = Read(ssz, 0);
-int witnessOffset = Read(ssz, 4);
+var requestOffset = Read(ssz, 0);
+var witnessOffset = Read(ssz, 4);
 if (requestOffset != InputFixedLength || witnessOffset < requestOffset || witnessOffset > ssz.Length - WitnessFixedLength)
     throw new InvalidDataException("Unexpected StatelessInput offsets.");
-byte[] head = ssz[..witnessOffset]; // The fixed part and the request, which no case changes.
-byte[] witness = ssz[witnessOffset..];
-int stateOffset = Read(witness, 0), codesOffset = Read(witness, 4), headersOffset = Read(witness, 8);
+var head = ssz[..witnessOffset]; // The fixed part and the request, which no case changes.
+var witness = ssz[witnessOffset..];
+var stateOffset = Read(witness, 0);
+var codesOffset = Read(witness, 4);
+var headersOffset = Read(witness, 8);
 if (stateOffset != WitnessFixedLength || codesOffset < stateOffset || headersOffset < codesOffset || headersOffset > witness.Length)
     throw new InvalidDataException("Unexpected ExecutionWitness offsets.");
 
-List<byte[]> state = Items(witness[stateOffset..codesOffset]);
-List<byte[]> codes = Items(witness[codesOffset..headersOffset]);
-List<byte[]> headers = Items(witness[headersOffset..]);
+var state = Items(witness[stateOffset..codesOffset]);
+var codes = Items(witness[codesOffset..headersOffset]);
+var headers = Items(witness[headersOffset..]);
 if (state.Count < 3 || codes.Count == 0 || headers.Count == 0 || headers.Count >= MaxHeaders)
     throw new InvalidDataException("The input must carry at least three state nodes, a code and fewer than 256 headers.");
 
@@ -63,7 +65,8 @@ Write($"state-node-{MaxNode + 1}", "zeros", Encode([.. state, Filled(MaxNode + 1
 Write($"headers-{MaxHeaders + 1}", "zeros", Encode(state, codes, Padded(headers, MaxHeaders + 1)));
 
 // The offsets of the state list, changed in place.
-int stateList = witnessOffset + stateOffset, stateLength = codesOffset - stateOffset;
+var stateList = witnessOffset + stateOffset;
+var stateLength = codesOffset - stateOffset;
 WriteOffset("state-first-zero", stateList, 0);
 WriteOffset("state-first-unaligned", stateList, Read(ssz, stateList) + 1);
 WriteOffset("state-first-past-end", stateList, stateLength + 4);
@@ -85,12 +88,13 @@ static int Read(byte[] bytes, int offset) => checked((int)BinaryPrimitives.ReadU
 // The items of an SSZ list of variable-size items; checked, as the input is well formed.
 static List<byte[]> Items(byte[] list)
 {
-    List<byte[]> items = [];
+    var items = new List<byte[]>();
     if (list.Length == 0) return items;
-    int count = Read(list, 0) / 4;
-    for (int i = 0; i < count; i++)
+    var count = Read(list, 0) / 4;
+    for (var i = 0; i < count; i++)
     {
-        int start = Read(list, 4 * i), end = i + 1 < count ? Read(list, 4 * (i + 1)) : list.Length;
+        var start = Read(list, 4 * i);
+        var end = i + 1 < count ? Read(list, 4 * (i + 1)) : list.Length;
         if (start < 4 * count || end < start || end > list.Length) throw new InvalidDataException("Malformed SSZ list.");
         items.Add(list[start..end]);
     }
@@ -100,22 +104,24 @@ static List<byte[]> Items(byte[] list)
 
 static byte[] List(List<byte[]> items)
 {
-    using MemoryStream stream = new();
-    int offset = 4 * items.Count;
-    foreach (byte[] item in items)
+    using var stream = new MemoryStream();
+    var offset = 4 * items.Count;
+    foreach (var item in items)
     {
         stream.Write(BitConverter.GetBytes((uint)offset));
         offset += item.Length;
     }
 
-    foreach (byte[] item in items) stream.Write(item);
+    foreach (var item in items) stream.Write(item);
     return stream.ToArray();
 }
 
 byte[] Encode(List<byte[]> stateNodes, List<byte[]> codeList, List<byte[]> headerList)
 {
-    byte[] s = List(stateNodes), c = List(codeList), h = List(headerList);
-    using MemoryStream stream = new();
+    var s = List(stateNodes);
+    var c = List(codeList);
+    var h = List(headerList);
+    using var stream = new MemoryStream();
     stream.Write(head);
     stream.Write(BitConverter.GetBytes((uint)WitnessFixedLength));
     stream.Write(BitConverter.GetBytes((uint)(WitnessFixedLength + s.Length)));
@@ -134,19 +140,19 @@ static List<byte[]> Padded(List<byte[]> items, int count) => [.. items, .. Enume
 
 void WriteOffset(string name, int position, int value)
 {
-    byte[] mutated = (byte[])ssz.Clone();
+    var mutated = (byte[])ssz.Clone();
     BinaryPrimitives.WriteUInt32LittleEndian(mutated.AsSpan(position), (uint)value);
     Write(name, "zeros", mutated);
 }
 
 void Write(string name, string expected, byte[] data)
 {
-    int padded = (SchemaLength + data.Length + 7) & ~7;
-    byte[] file = new byte[8 + padded];
+    var padded = (SchemaLength + data.Length + 7) & ~7;
+    var file = new byte[8 + padded];
     BinaryPrimitives.WriteUInt64LittleEndian(file, (ulong)(SchemaLength + data.Length));
     schema.CopyTo(file, 8);
     data.CopyTo(file, 8 + SchemaLength);
-    string path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(source))!, $"{Path.GetFileNameWithoutExtension(source)}-{name}.ssz");
+    var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(source))!, $"{Path.GetFileNameWithoutExtension(source)}-{name}.ssz");
     File.WriteAllBytes(path, file);
     Console.WriteLine($"{Path.GetFileName(path)} {expected}");
 }
