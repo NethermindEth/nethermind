@@ -100,23 +100,29 @@ namespace Nethermind.Merge.Plugin
                 _logger.Info($"Client started with TTD: {TerminalTotalDifficulty}, TTD reached: {HasEverReachedTerminalBlock()}, Terminal Block Number {_terminalBlockNumber}, FinalTotalDifficulty: {FinalTotalDifficulty}");
         }
 
-        private void LoadFinalTotalDifficulty()
-        {
-            _finalTotalDifficulty = _mergeConfig.FinalTotalDifficultyParsed;
+        private void LoadFinalTotalDifficulty() =>
+            _finalTotalDifficulty = GetFinalTotalDifficulty(_mergeConfig, _syncConfig, _chainSpec, TerminalTotalDifficulty);
 
-            UInt256? terminalTotalDifficulty = TerminalTotalDifficulty;
+        /// <summary>Returns <see cref="FinalTotalDifficulty"/> as the configuration, the sync pivot or the genesis gives it.</summary>
+        /// <remarks>It reads no block, so the total difficulty strategy, which the block tree depends on, can use it.</remarks>
+        public static UInt256? GetFinalTotalDifficulty(IMergeConfig mergeConfig, ISyncConfig syncConfig, ChainSpec chainSpec, UInt256? terminalTotalDifficulty)
+        {
+            UInt256? finalTotalDifficulty = mergeConfig.FinalTotalDifficultyParsed;
+
             if (terminalTotalDifficulty is null)
-                return;
+                return finalTotalDifficulty;
 
             // pivot post TTD, so we know FinalTotalDifficulty
-            if (HasPostTerminalTotalDifficultyPivot(terminalTotalDifficulty.Value))
+            if (HasPostTerminalTotalDifficultyPivot(syncConfig, terminalTotalDifficulty.Value))
             {
-                _finalTotalDifficulty = _syncConfig.PivotTotalDifficultyParsed;
+                finalTotalDifficulty = syncConfig.PivotTotalDifficultyParsed;
             }
-            else if (HasPostTerminalTotalDifficultyGenesis(terminalTotalDifficulty.Value))
+            else if (HasPostTerminalTotalDifficultyGenesis(chainSpec, terminalTotalDifficulty.Value))
             {
-                _finalTotalDifficulty = _chainSpec.Genesis!.Difficulty;
+                finalTotalDifficulty = chainSpec.Genesis!.Difficulty;
             }
+
+            return finalTotalDifficulty;
         }
 
         /// <summary>
@@ -135,18 +141,18 @@ namespace Nethermind.Merge.Plugin
             if (terminalTotalDifficulty is null)
                 return false;
 
-            if (HasPostTerminalTotalDifficultyPivot(terminalTotalDifficulty.Value) || HasPostTerminalTotalDifficultyGenesis(terminalTotalDifficulty.Value))
+            if (HasPostTerminalTotalDifficultyPivot(_syncConfig, terminalTotalDifficulty.Value) || HasPostTerminalTotalDifficultyGenesis(_chainSpec, terminalTotalDifficulty.Value))
                 return true;
 
             // Head is processed and durable, so it remains valid evidence after restart.
             return _blockTree.Head?.Header is { } head && _blockTree.GetTotalDifficulty(head) >= terminalTotalDifficulty;
         }
 
-        private bool HasPostTerminalTotalDifficultyPivot(UInt256 terminalTotalDifficulty) =>
-            _syncConfig.PivotTotalDifficultyParsed != 0 && _syncConfig.PivotTotalDifficultyParsed >= terminalTotalDifficulty;
+        private static bool HasPostTerminalTotalDifficultyPivot(ISyncConfig syncConfig, UInt256 terminalTotalDifficulty) =>
+            syncConfig.PivotTotalDifficultyParsed != 0 && syncConfig.PivotTotalDifficultyParsed >= terminalTotalDifficulty;
 
-        private bool HasPostTerminalTotalDifficultyGenesis(UInt256 terminalTotalDifficulty) =>
-            _chainSpec?.Genesis is not null && _chainSpec.Genesis.Difficulty >= terminalTotalDifficulty;
+        private static bool HasPostTerminalTotalDifficultyGenesis(ChainSpec chainSpec, UInt256 terminalTotalDifficulty) =>
+            chainSpec?.Genesis is not null && chainSpec.Genesis.Difficulty >= terminalTotalDifficulty;
 
         /// <summary>
         /// Records the current head as the terminal block when it qualifies and no terminal metadata is persisted.

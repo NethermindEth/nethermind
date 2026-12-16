@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
-using Nethermind.Consensus;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Int256;
-using NSubstitute;
+using Nethermind.Specs;
+using Nethermind.Specs.ChainSpecStyle;
 using NUnit.Framework;
 
 namespace Nethermind.Merge.Plugin.Test;
@@ -20,9 +18,8 @@ public class MergeTotalDifficultyStrategyTests
     [TestCase(5UL, 0UL, null, ExpectedResult = null, TestName = "{m}(final total difficulty unknown)")]
     public ulong? Anchors_proof_of_stake_blocks_at_the_final_total_difficulty(ulong number, ulong difficulty, ulong? finalTotalDifficulty)
     {
-        IPoSSwitcher poSSwitcher = Substitute.For<IPoSSwitcher>();
-        poSSwitcher.FinalTotalDifficulty.Returns((UInt256?)finalTotalDifficulty);
-        MergeTotalDifficultyStrategy strategy = new(new CumulativeTotalDifficultyStrategy(new SyncConfig()), new Lazy<IPoSSwitcher>(poSSwitcher));
+        MergeConfig mergeConfig = new() { FinalTotalDifficulty = finalTotalDifficulty?.ToString() };
+        MergeTotalDifficultyStrategy strategy = new(new CumulativeTotalDifficultyStrategy(new SyncConfig()), mergeConfig, new SyncConfig(), new ChainSpec(), MainnetSpecProvider.Instance);
 
         return (ulong?)strategy.GetTotalDifficulty(number, TestItem.KeccakA.ValueHash256, difficulty);
     }

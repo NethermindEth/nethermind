@@ -5,13 +5,16 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -375,6 +378,27 @@ namespace Nethermind.Merge.Plugin.Test
             PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
 
             Assert.That(poSSwitcher.HasEverReachedTerminalBlock(), Is.True);
+        }
+
+        [Test]
+        public void Restarts_on_a_proof_of_stake_head_with_no_total_difficulty_looked_up_yet()
+        {
+            TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = BlockHeaderBuilder.DefaultDifficulty };
+            BlockTreeBuilder stored = Build.A.BlockTree(specProvider).WithPostMergeRules().OfChainLength(4);
+            using IContainer container = new ContainerBuilder()
+                .AddModule(new TestNethermindModule())
+                .AddSingleton<ISpecProvider>(specProvider)
+                .AddSingleton<IMergeConfig>(new MergeConfig { FinalTotalDifficulty = BlockHeaderBuilder.DefaultDifficulty.ToString() })
+                .AddSingleton<IPoSSwitcher, PoSSwitcher>()
+                .AddDecorator<ITotalDifficultyStrategy, MergeTotalDifficultyStrategy>()
+                .AddKeyedSingleton<IDb>(DbNames.Blocks, stored.BlocksDb)
+                .AddKeyedSingleton<IDb>(DbNames.Headers, stored.HeadersDb)
+                .AddKeyedSingleton<IDb>(DbNames.BlockNumbers, stored.BlockNumbersDb)
+                .AddKeyedSingleton<IDb>(DbNames.BlockInfos, stored.BlockInfoDb)
+                .AddKeyedSingleton<IDb>(DbNames.Metadata, stored.MetadataDb)
+                .Build();
+
+            Assert.That(container.Resolve<IPoSSwitcher>().HasEverReachedTerminalBlock(), Is.True);
         }
 
         [Test]
