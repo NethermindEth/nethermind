@@ -45,23 +45,22 @@ public partial class GossipRouterTests
             GetMessageId = static message => new MessageId(Eth2MessageId.Compute(message.Topic, message.Data.Span)),
         });
         int verified = 0;
-        GossipTopicSubscriptions subscriptions = new(pubsub, (_, _) => { verified++; return MessageValidity.Ignored; });
-        pubsub.VerifyMessage = subscriptions.Verify;
+        pubsub.VerifyMessage = (_, _) => { verified++; return MessageValidity.Ignored; };
         byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
         GossipRouter gossip = CreateRouter();
         ColumnGossipRouter columns = new(Spec, new SlotClock(Spec, new ManualTimestamper(
             DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot))), LimboLogs.Instance);
         if (column)
         {
-            columns.Start(subscriptions.GetTopic, digest, [0]);
+            columns.Start(topicId => pubsub.GetTopic(topicId), digest, [0]);
         }
         else
         {
-            gossip.Start(subscriptions.GetTopic, digest);
+            gossip.Start(topicId => pubsub.GetTopic(topicId), digest);
         }
 
         string topicId = GossipTopics.Topic(digest, column ? GossipTopics.DataColumnSidecarTopicName(0) : GossipTopics.BeaconBlock);
-        ITopic topic = subscriptions.GetTopic(topicId);
+        ITopic topic = pubsub.GetTopic(topicId);
         (PeerId peer, List<Rpc> sent, Func<Rpc, Task> receive) = await ConnectSubscribedPeer(pubsub, topicId);
         ((IRoutingStateContainer)pubsub).Mesh[topicId].Add(peer);
         sent.Clear();
@@ -95,7 +94,7 @@ public partial class GossipRouterTests
 
         if (getTopic)
         {
-            topic = subscriptions.GetTopic(topicId);
+            topic = pubsub.GetTopic(topicId);
         }
         else
         {
@@ -205,31 +204,47 @@ public partial class GossipRouterTests
         (Task)typeof(PubsubRouter).GetMethod("FlushOutboundAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pubsub, null)!;
 
     [Test]
-    public void Retiring_a_topic_waits_for_the_router_monitor()
+    public async Task A_deferred_verdict_from_before_retirement_cannot_complete_the_message_after_rejoining()
     {
-        using PubsubRouter pubsub = new(new PeerStore(), new PubsubSettings());
-        GossipTopicSubscriptions subscriptions = new(pubsub, static (_, _) => MessageValidity.Ignored);
-        ITopic topic = subscriptions.GetTopic(GossipTopics.Topic(ForkDigest.Compute(Spec, 0), GossipTopics.BeaconBlock));
-        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task retire;
-        lock (pubsub)
+        using PubsubRouter pubsub = new(new PeerStore(), new PubsubSettings
         {
-            retire = Task.Run(() =>
-            {
-                started.SetResult();
-                topic.Unsubscribe();
-            });
+            DefaultSignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign,
+            GetMessageId = static message => new MessageId(Eth2MessageId.Compute(message.Topic, message.Data.Span)),
+        });
+        string topicId = GossipTopics.Topic(ForkDigest.Compute(Spec, 0), GossipTopics.BeaconBlock);
+        ITopic topic = pubsub.GetTopic(topicId);
+        List<Message> validations = [];
+        TaskCompletionSource releaseValidators = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pubsub.VerifyMessage = static (_, _) => MessageValidity.Deferred;
+        pubsub.OnDeferredMessage = (_, message) =>
+        {
+            validations.Add(message);
+            return releaseValidators.Task;
+        };
+        (_, _, Func<Rpc, Task> receive) = await ConnectSubscribedPeer(pubsub, topicId);
+        Rpc publish = new();
+        publish.Publish.Add(new Message { Topic = topicId, Data = ByteString.CopyFrom([1]) });
+
+        try
+        {
+            await receive(publish);
+            Assert.That(pubsub.PendingValidationCount, Is.EqualTo(1));
+            topic.Unsubscribe();
+            Assert.That(pubsub.PendingValidationCount, Is.Zero);
+            topic.Subscribe();
+            await receive(publish.Clone());
+
+            Assert.That(validations, Has.Count.EqualTo(2));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(started.Task.Wait(5_000), Is.True, "the unsubscribe worker did not start");
-                Assert.That(retire.Wait(200), Is.False, "unsubscribing ran while the router's monitor was held");
+                Assert.That(pubsub.CompleteValidation(validations[0], MessageValidity.Accepted), Is.False);
+                Assert.That(pubsub.CompleteValidation(validations[1], MessageValidity.Accepted), Is.True);
+                Assert.That(pubsub.PendingValidationCount, Is.Zero);
             }
         }
-
-        using (Assert.EnterMultipleScope())
+        finally
         {
-            Assert.That(retire.Wait(5_000), Is.True, "unsubscribing did not finish after releasing the monitor");
-            Assert.That(topic.IsSubscribed, Is.False);
+            releaseValidators.SetResult();
         }
     }
 
@@ -408,6 +423,38 @@ public partial class GossipRouterTests
         Assert.That(topics.Keys, Does.Contain(envelopeTopicBpo2), "Gloas topics rotate to the new digest automatically");
         Assert.That(topics[envelopeTopicBpo2].IsSubscribed, Is.True);
         Assert.That(envelopes, Is.Zero);
+    }
+
+    [Test]
+    public void A_topic_joined_by_name_follows_every_pre_Gloas_digest_until_it_is_left()
+    {
+        BeaconChainSpec spec = DataColumnSidecarTestFixture.WithBlobEntry(Sepolia, new BlobScheduleEntry(Sepolia.GloasForkEpoch - 1, 21));
+        byte[][] fuluDigests = [ForkDigest.Compute(spec, spec.GloasForkEpoch - 2), ForkDigest.Compute(spec, spec.GloasForkEpoch - 1)];
+        byte[] gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
+        string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
+        Dictionary<string, FakeTopic> topics = [];
+        GossipRouter router = new(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), LimboLogs.Instance);
+
+        router.JoinTopic(names[0]);
+        router.Start(id => topics[id] = new FakeTopic(), fuluDigests[0]);
+        router.JoinTopic(names[1]);
+        router.JoinTopic(names[1]);
+        router.SubscribeDigest(fuluDigests[1]);
+        router.SubscribeDigest(gloasDigest);
+        bool[] joined = Subscribed();
+        router.LeaveTopic(names[0]);
+        bool[] afterLeaving = Subscribed();
+        router.UnsubscribeDigest(fuluDigests[0]);
+        bool[] afterRotation = Subscribed();
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the start, after it, and on a later digest");
+        Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true }));
+        Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true }));
+        Assert.That(topics.Keys, Has.None.AnyOf(names.Select(name => GossipTopics.Topic(gloasDigest, name)).ToArray()), "not joined on a Gloas digest");
+        Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
+
+        bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
     }
 
     [Test]

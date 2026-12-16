@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers.Binary;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -129,9 +129,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Fixed-size SSZ: aggregator_index (8), the contribution's slot, beacon_block_root, subcommittee_index and aggregation_bits, and three BLS signatures.
     private const int SignedContributionAndProofSize = 8 + 8 + 32 + 8 + SyncCommitteeContribution.SubcommitteeSize / 8 + 3 * BlsSignature.Length;
 
-    // The sync committee topics joined on demand, indexed by their bit in _syncCommitteeTopicBits: each subnet's, then the contribution topic.
-    private static readonly string[] SyncCommitteeAndContributionTopicNames = [.. GossipTopics.SyncCommitteeTopicNames, GossipTopics.SyncCommitteeContributionAndProof];
-    private const int ContributionTopicBit = SyncCommitteeContribution.SubnetCount;
 
     internal const int SeenCacheSize = 2048;
     private const int SeenProposalCacheSize = 1024;
@@ -193,17 +190,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<uint, List<ITopic>> _subscriptions = [];
 
-    // The beacon_attestation_{subnet_id} topics of each subscribed pre-Gloas digest, indexed by subnet; null where not joined.
-    private readonly Dictionary<uint, (byte[] Digest, ITopic?[] Topics)> _attestationTopics = [];
+    // The topics joined on demand on each subscribed pre-Gloas digest, by name.
+    private readonly Dictionary<uint, (byte[] Digest, Dictionary<string, ITopic> Topics)> _joinedTopics = [];
 
-    // The attestation subnets to join; written under _subscriptionLock, read on the network thread.
-    private Attnets _attestationSubnets = Attnets.None;
-
-    // The SyncCommitteeAndContributionTopicNames topics of each subscribed pre-Gloas digest; null where not joined.
-    private readonly Dictionary<uint, (byte[] Digest, ITopic?[] Topics)> _syncCommitteeTopics = [];
-
-    // One bit for each SyncCommitteeAndContributionTopicNames topic to join; written under _subscriptionLock, read on the network thread.
-    private ulong _syncCommitteeTopicBits;
+    // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
+    private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -539,12 +530,12 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             _subscriptions[key] = subscriptions;
             if (fork != BeaconFork.Gloas)
             {
-                ITopic?[] attestationTopics = new ITopic?[GossipTopics.AttestationSubnetCount];
-                _attestationTopics[key] = (forkDigest, attestationTopics);
-                JoinTopics(forkDigest, attestationTopics, GossipTopics.BeaconAttestationTopicNames, Bits(_attestationSubnets));
-                ITopic?[] syncCommitteeTopics = new ITopic?[SyncCommitteeAndContributionTopicNames.Length];
-                _syncCommitteeTopics[key] = (forkDigest, syncCommitteeTopics);
-                JoinTopics(forkDigest, syncCommitteeTopics, SyncCommitteeAndContributionTopicNames, _syncCommitteeTopicBits);
+                Dictionary<string, ITopic> joinedTopics = [];
+                _joinedTopics[key] = (forkDigest, joinedTopics);
+                foreach ((string name, _) in _joinedNames)
+                {
+                    JoinTopic(forkDigest, joinedTopics, name);
+                }
             }
 
             if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
@@ -567,12 +558,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 topic.Unsubscribe();
             }
 
-            foreach (Dictionary<uint, (byte[] Digest, ITopic?[] Topics)> joinedOnDemand in (ReadOnlySpan<Dictionary<uint, (byte[], ITopic?[])>>)[_attestationTopics, _syncCommitteeTopics])
+            if (_joinedTopics.Remove(key, out (byte[] Digest, Dictionary<string, ITopic> Topics) joined))
             {
-                if (!joinedOnDemand.Remove(key, out (byte[] Digest, ITopic?[] Topics) joined)) continue;
-                foreach (ITopic? topic in joined.Topics)
+                foreach (ITopic topic in joined.Topics.Values)
                 {
-                    topic?.Unsubscribe();
+                    topic.Unsubscribe();
                 }
             }
 
@@ -580,69 +570,46 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
     }
 
-    /// <summary>Whether <paramref name="subnet"/> is set in the last <see cref="SetAttestationSubnets"/>.</summary>
-    internal bool IsAttestationSubnetJoined(ulong subnet) => Volatile.Read(ref _attestationSubnets).Contains(subnet);
+    /// <summary>Whether the topic <paramref name="name"/> was joined by <see cref="JoinTopic"/> and not left since.</summary>
+    internal bool IsTopicJoined(string name) => _joinedNames.ContainsKey(name);
 
-    /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topic of each subnet in <paramref name="subnets"/> on every subscribed pre-Gloas digest, and leaves the others.</summary>
-    /// <remarks>Digests subscribed later join the same subnets; before <see cref="Start"/> nothing is joined until then.</remarks>
-    internal void SetAttestationSubnets(Attnets subnets)
+    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest; does nothing where it is already joined.</summary>
+    /// <remarks>Digests subscribed later join it too; before <see cref="Start"/> nothing is joined until then.</remarks>
+    internal void JoinTopic(string name)
     {
         lock (_subscriptionLock)
         {
-            Volatile.Write(ref _attestationSubnets, subnets);
-            foreach ((byte[] digest, ITopic?[] topics) in _attestationTopics.Values)
+            _joinedNames.TryAdd(name, 0);
+            foreach ((byte[] digest, Dictionary<string, ITopic> topics) in _joinedTopics.Values)
             {
-                JoinTopics(digest, topics, GossipTopics.BeaconAttestationTopicNames, Bits(subnets));
+                JoinTopic(digest, topics, name);
             }
         }
     }
 
-    /// <summary>Whether the sync committee topic at <paramref name="index"/> of <see cref="SyncCommitteeAndContributionTopicNames"/> is joined by the last <see cref="SetSyncCommitteeSubnets"/>.</summary>
-    private bool IsSyncCommitteeTopicJoined(int index) => (Volatile.Read(ref _syncCommitteeTopicBits) >> index & 1) != 0;
-
-    /// <summary>
-    /// Joins the <c>sync_committee_{subnet_id}</c> topic of each subnet set in <paramref name="subnets"/>, and while any is set
-    /// <c>sync_committee_contribution_and_proof</c>, on every subscribed pre-Gloas digest, and leaves the others.
-    /// </summary>
-    /// <remarks>
-    /// Checking a contribution needs the head state, which is captured only while a validator client uses the node, so the contribution
-    /// topic is joined only while one of its validators is in the sync committee. Digests subscribed later join the same topics.
-    /// </remarks>
-    internal void SetSyncCommitteeSubnets(Syncnets subnets)
+    /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>
+    internal void LeaveTopic(string name)
     {
         lock (_subscriptionLock)
         {
-            ulong topicBits = subnets.IsEmpty ? 0 : subnets.ToBytes()[0] | 1UL << ContributionTopicBit;
-            Volatile.Write(ref _syncCommitteeTopicBits, topicBits);
-            foreach ((byte[] digest, ITopic?[] topics) in _syncCommitteeTopics.Values)
+            _joinedNames.TryRemove(name, out _);
+            foreach ((_, Dictionary<string, ITopic> topics) in _joinedTopics.Values)
             {
-                JoinTopics(digest, topics, SyncCommitteeAndContributionTopicNames, topicBits);
+                if (!topics.TryGetValue(name, out ITopic? topic)) continue;
+                topic.Unsubscribe();
+                // After the unsubscribe, so the next call tries again when it threw.
+                topics.Remove(name);
             }
         }
     }
 
-    // Subnet n is bit n, as Attnets encodes it.
-    private static ulong Bits(Attnets subnets) => BinaryPrimitives.ReadUInt64LittleEndian(subnets.ToBytes());
-
-    /// <summary>Subscribes the topic of <paramref name="names"/> at each bit set in <paramref name="wanted"/> that <paramref name="topics"/> lacks, and unsubscribes the others.</summary>
-    /// <remarks>Callers hold _subscriptionLock.</remarks>
-    private void JoinTopics(byte[] forkDigest, ITopic?[] topics, string[] names, ulong wanted)
+    // Callers hold _subscriptionLock.
+    private void JoinTopic(byte[] forkDigest, Dictionary<string, ITopic> topics, string name)
     {
-        for (int index = 0; index < topics.Length; index++)
-        {
-            bool join = (wanted >> index & 1) != 0;
-            if (join && topics[index] is null)
-            {
-                ITopic topic = _getTopic!(GossipTopics.Topic(forkDigest, names[index]));
-                topic.Subscribe();
-                topics[index] = topic;
-            }
-            else if (!join && topics[index] is { } joined)
-            {
-                joined.Unsubscribe();
-                topics[index] = null;
-            }
-        }
+        if (topics.ContainsKey(name)) return;
+        ITopic topic = _getTopic!(GossipTopics.Topic(forkDigest, name));
+        topic.Subscribe();
+        topics[name] = topic;
     }
 
     /// <summary>The raw-payload handler for an eth2 gossip topic name of the digest passed to <see cref="Start"/>.</summary>
@@ -772,7 +739,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private MessageValidity HandleAttestation(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
         string name = GossipTopics.BeaconAttestationTopicNames[subnet];
-        if (attestations is not { } validator || gloasTopic || !IsAttestationSubnetJoined(subnet))
+        if (attestations is not { } validator || gloasTopic || !IsTopicJoined(name))
         {
             return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }
@@ -795,7 +762,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private MessageValidity HandleSyncCommitteeMessage(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
         string name = GossipTopics.SyncCommitteeTopicNames[subnet];
-        if (syncCommittee is not { } validator || gloasTopic || !IsSyncCommitteeTopicJoined((int)subnet))
+        if (syncCommittee is not { } validator || gloasTopic || !IsTopicJoined(name))
         {
             return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }
@@ -808,10 +775,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             _seenSyncCommitteeMessages);
     }
 
-    // As for sync committee messages; the topic is joined with the sync committee subnets (SetSyncCommitteeSubnets).
+    // As for sync committee messages; the topic is joined with the sync committee subnets (SyncCommitteeSubnets).
     private MessageValidity HandleContributionAndProof(bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
-        if (syncCommittee is not { } validator || gloasTopic || !IsSyncCommitteeTopicJoined(ContributionTopicBit))
+        if (syncCommittee is not { } validator || gloasTopic || !IsTopicJoined(GossipTopics.SyncCommitteeContributionAndProof))
         {
             return Drop(GossipTopics.SyncCommitteeContributionAndProof, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }

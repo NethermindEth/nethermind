@@ -51,7 +51,7 @@ public class BeaconChainPluginTests
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task Started_libp2p_host_runs_the_gossip_validator_on_every_pubsub_message(CancellationToken token)
+    public async Task Started_libp2p_host_registers_its_gossip_validator(CancellationToken token)
     {
         using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
         await using BeaconP2P p2p = container.Resolve<BeaconP2P>();
@@ -67,12 +67,6 @@ public class BeaconChainPluginTests
             Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Deferred));
             Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).OnDeferredMessage, Is.Not.Null, "a deferred message the router cannot dispatch is dropped");
         }
-
-        ITopic topic = p2p.GetTopic(unknown.Topic);
-        topic.Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = unknown.Topic }), Is.EqualTo(MessageValidity.Throttled));
-        p2p.GetTopic(blockTopic).Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Throttled));
     }
 
     [Test]
@@ -157,6 +151,7 @@ public class BeaconChainPluginTests
         PubsubSettings settings = p2p.PubsubSettingsForTest;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(settings.AutoConnect, Is.False);
         Assert.That(settings.MaxRpcBytes, Is.EqualTo(12_234_442));
         Assert.That(settings.MaxIwantResponseBytes, Is.EqualTo(12_234_442));
         // (64 committees * 16 target aggregators + 512 PTC votes + 128 column subnets + 5 single-message topics) per slot, over 64 slots.

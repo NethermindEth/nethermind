@@ -74,6 +74,8 @@ public static class BlockErrorMessages
     public const string InvalidTotalDifficulty =
         "InvalidTotalDifficulty: Could not be validated.";
 
+    public const string FutureSealParameters = "Seal parameters are ahead of the local clock.";
+
     public const string InvalidSealParameters =
         "InvalidSealParameters: Could not be validated.";
 

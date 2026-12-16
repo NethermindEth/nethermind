@@ -463,8 +463,7 @@ public sealed class BeaconDiscovery(
     }
 
     private static bool IsDialable(IPAddress address, bool allowNonRoutable) =>
-        !IPAddress.Any.Equals(address) && !IPAddress.IPv6Any.Equals(address) && !IPAddress.Broadcast.Equals(address)
-        && !address.IsMulticast && !address.IsSpecialUseAddress
+        !address.IsUnspecified() && !address.IsMulticast && !address.IsSpecialUseAddress
         && (allowNonRoutable || !address.IsLoopbackOrPrivateOrLinkLocal);
 
     /// <summary>Derives the libp2p peer id from a compressed secp256k1 public key.</summary>

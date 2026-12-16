@@ -11,8 +11,9 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// <remarks>
 /// <para>
 /// A subnet is joined as soon as a subscription names it and left at the subscription's <c>until_epoch</c>; when the validator client
-/// subscribes ahead of a period is its choice (altair/validator.md "Sync committee subnet stability"). Joining any subnet also joins
-/// <c>sync_committee_contribution_and_proof</c> (<see cref="GossipRouter.SetSyncCommitteeSubnets"/>).
+/// subscribes ahead of a period is its choice (altair/validator.md "Sync committee subnet stability"). While any subnet is joined,
+/// so is <c>sync_committee_contribution_and_proof</c>: checking a contribution needs the head state, which is captured only while a
+/// validator client uses the node.
 /// </para>
 /// <para>
 /// The joined subnets are advertised in <c>MetaData.syncnets</c>, which takes a new sequence number on every change, and in the ENR
@@ -28,7 +29,8 @@ public sealed class SyncCommitteeSubnets(GossipRouter gossip, LocalMetadataSourc
 
     // The first epoch each subnet is no longer needed in; zero when no subscription named it.
     private readonly ulong[] _untilEpochs = new ulong[SyncCommitteeContribution.SubnetCount];
-    private Syncnets _joined = Syncnets.None;
+    // Null after a change that threw, when the topics joined are not known.
+    private Syncnets? _joined = Syncnets.None;
 
     /// <summary>Records that a local validator needs <paramref name="subnet"/> until <paramref name="untilEpoch"/>, exclusive.</summary>
     /// <remarks>At most one entry is held for each subnet, the latest end asked for.</remarks>
@@ -49,11 +51,23 @@ public sealed class SyncCommitteeSubnets(GossipRouter gossip, LocalMetadataSourc
             }
 
             if (wanted == _joined) return;
-            _joined = wanted;
-            gossip.SetSyncCommitteeSubnets(wanted);
+            _joined = null;
+            for (ulong subnet = 0; subnet < SyncCommitteeContribution.SubnetCount; subnet++)
+            {
+                SetJoined(GossipTopics.SyncCommitteeTopicNames[subnet], _untilEpochs[subnet] > currentEpoch);
+            }
+
+            SetJoined(GossipTopics.SyncCommitteeContributionAndProof, !wanted.IsEmpty);
             metadata.SetSyncnets(wanted);
             discovery.UpdateLocalSyncnets(wanted);
+            _joined = wanted;
             if (_logger.IsDebug) _logger.Debug($"Joined sync committee subnets {wanted} at epoch {currentEpoch}");
         }
+    }
+
+    private void SetJoined(string topicName, bool join)
+    {
+        if (join) gossip.JoinTopic(topicName);
+        else gossip.LeaveTopic(topicName);
     }
 }

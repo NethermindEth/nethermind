@@ -117,7 +117,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(Syncnets.None.With(0));
+        node.Gossip.JoinTopic(GossipTopics.SyncCommitteeTopicNames[0]);
         SyncCommitteeMessage everySubnet = SyncMessage(state, 0, HeadSlot, HeadRoot);
         SyncCommitteeMessage submitted = SyncMessage(state, 2, HeadSlot, HeadRoot);
         switch (flaw)
@@ -190,7 +190,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(Syncnets.None.With(0).With(1).With(2));
+        for (int joinedSubnet = 0; joinedSubnet <= 2; joinedSubnet++) node.Gossip.JoinTopic(GossipTopics.SyncCommitteeTopicNames[joinedSubnet]);
         // Validator 2 is in subcommittee 0 only, validator 0 in every one.
         SyncCommitteeMessage message = SyncMessage(state, 2, HeadSlot, HeadRoot);
         ulong subnet = 0;
@@ -237,7 +237,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(flaw == ContributionFlaw.UnjoinedTopic ? Syncnets.None : Syncnets.None.With(0));
+        if (flaw != ContributionFlaw.UnjoinedTopic) node.Gossip.JoinTopic(GossipTopics.SyncCommitteeContributionAndProof);
         (int[] aggregators, int nonMemberAggregator, int nonAggregator) = SubcommitteeZeroSelection.Value;
         SyncCommitteeContribution contribution = Contribution(state, 0, 2);
         int aggregator = flaw switch { ContributionFlaw.NotAggregator => nonAggregator, ContributionFlaw.NotInSubcommittee => nonMemberAggregator, _ => aggregators[0] };
@@ -280,7 +280,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(Syncnets.None.With(0));
+        node.Gossip.JoinTopic(GossipTopics.SyncCommitteeContributionAndProof);
         int[] aggregators = SubcommitteeZeroSelection.Value.Aggregators;
         SignedContributionAndProof accepted = Signed(state, aggregators[0], Contribution(state, 0, 2));
         SignedContributionAndProof sameAggregator = Signed(state, aggregators[0], Contribution(state, 0, 3));
@@ -366,6 +366,28 @@ public class SyncCommitteeApiTests
 
         ((ulong[], ulong[], ulong[], ulong), bool) SyncAdvertised() =>
             (Advertised(node, topics, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(topics, digest, GossipTopics.SyncCommitteeContributionAndProof));
+    }
+
+    [Test]
+    public void A_sync_committee_subnet_change_that_throws_is_completed_by_the_next_call([Values] bool stillWanted)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        node.Store.EnsureSchemaVersion();
+        Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
+        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        string[] names = [GossipTopics.SyncCommitteeTopicNames[0], GossipTopics.SyncCommitteeContributionAndProof];
+        bool fails = true;
+        node.Gossip.Start(
+            topicId => fails && topicId == GossipTopics.Topic(digest, names[1]) ? throw new InvalidOperationException() : topics[topicId] = new GossipDigestWindowTests.RecordingTopic(),
+            digest);
+        node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
+
+        node.SyncSubnets.Add(0, HeadEpoch + 1);
+        Assert.That(() => node.SyncSubnets.Update(HeadEpoch), Throws.InvalidOperationException);
+        fails = false;
+        node.SyncSubnets.Update(stillWanted ? HeadEpoch : HeadEpoch + 1);
+
+        Assert.That(names.Select(name => IsJoined(topics, digest, name)), Is.All.EqualTo(stillWanted));
     }
 
     private static byte[]? Encoded(SyncCommitteeContribution? contribution) => contribution is null ? null : SyncCommitteeContribution.Encode(contribution);

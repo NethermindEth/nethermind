@@ -13,24 +13,18 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.P2P;
 
-/// <summary>
-/// Verified Gloas execution payload envelopes, serving <c>ExecutionPayloadEnvelopesByRange</c>/<c>ByRoot</c>.
-/// </summary>
+/// <summary>Stored verified Gloas execution payload envelopes, serving <c>ExecutionPayloadEnvelopesByRange</c>/<c>ByRoot</c>.</summary>
 /// <remarks>
-/// With a store, every added envelope is persisted there and reads decode it on demand, so decoded payloads
-/// are not retained in memory and restarts lose nothing the store still retains; the store's
-/// <see cref="BeaconChainStore.PruneExecutionPayloadEnvelopes"/> bounds that retention. Only envelopes
-/// that passed every check, their signature included, may be added: both protocols serve what it holds.
+/// Every added envelope is persisted and reads decode it on demand, so decoded payloads are not retained in memory and
+/// restarts lose nothing the store still retains; the store's <see cref="BeaconChainStore.PruneExecutionPayloadEnvelopes"/>
+/// bounds that retention.
 /// </remarks>
-/// <param name="capacity">The most envelopes held in memory when no store is provided.</param>
-/// <param name="store">Where envelopes are persisted and <see cref="GetCanonical"/> reads the chain from; <c>null</c> keeps envelopes in memory only and serves no range.</param>
-/// <param name="status">Where <see cref="GetCanonical"/> reads the head from; <c>null</c> serves no range.</param>
+/// <param name="store">Where envelopes are persisted and <see cref="GetCanonical"/> reads the chain from.</param>
+/// <param name="status">Where <see cref="GetCanonical"/> reads the head from.</param>
 /// <param name="logManager">Reports stored envelopes that cannot be read.</param>
-public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null, ILogManager? logManager = null)
+public sealed class ExecutionPayloadEnvelopePool(BeaconChainStore store, IBeaconChainStatusSource status, ILogManager logManager) : IExecutionPayloadEnvelopePool
 {
-    private readonly ILogger _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<ExecutionPayloadEnvelopePool>();
-
-    private readonly LruCache<Hash256, SignedExecutionPayloadEnvelope> _byRoot = new(capacity, "execution payload envelopes");
+    private readonly ILogger _logger = logManager.GetClassLogger<ExecutionPayloadEnvelopePool>();
 
     // A corrupt record's header can claim up to MAX_PAYLOAD_SIZE, so each repeat request for it would allocate that much again.
     private readonly LruKeyCache<Hash256> _unreadable = new(256, "unreadable execution payload envelopes");
@@ -40,14 +34,15 @@ public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconC
 
     private readonly LruCache<Hash256, BlockLink> _links = new(1 << 14, "execution payload envelope chain links");
 
-    /// <exception cref="ArgumentException">The envelope has no payload, names a beacon block other than <paramref name="blockRoot"/>, or, with a store, encodes to more than <c>MAX_PAYLOAD_SIZE</c> bytes.</exception>
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentException">The envelope encodes to more than <c>MAX_PAYLOAD_SIZE</c> bytes.</exception>
     public void Add(Hash256 blockRoot, SignedExecutionPayloadEnvelope envelope)
         => Add(blockRoot, envelope, persisted: false);
 
     /// <summary>Makes a verified envelope available, skipping storage only when its importer already persisted it.</summary>
     internal void Add(Hash256 blockRoot, SignedExecutionPayloadEnvelope envelope, bool persisted)
     {
-        if (store is null || persisted)
+        if (persisted)
         {
             _ = BeaconChainStore.GetExecutionPayloadEnvelopeSlot(blockRoot, envelope);
         }
@@ -56,21 +51,16 @@ public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconC
             store.PutExecutionPayloadEnvelope(blockRoot, envelope);
         }
 
-        if (store is null) _byRoot.Set(blockRoot, envelope);
         _unreadable.Delete(blockRoot);
     }
 
     /// <remarks>A stored envelope that cannot be read is reported once and treated as not held, so it is never served, and is not read again until a later <see cref="Add(Hash256, SignedExecutionPayloadEnvelope)"/> replaces it.</remarks>
     public bool TryGet(Hash256 blockRoot, out SignedExecutionPayloadEnvelope? envelope)
     {
-        if (_byRoot.TryGet(blockRoot, out envelope))
-        {
-            return true;
-        }
-
+        envelope = null;
         try
         {
-            if (store is null || _unreadable.Get(blockRoot) || !store.TryGetExecutionPayloadEnvelope(blockRoot, out envelope))
+            if (_unreadable.Get(blockRoot) || !store.TryGetExecutionPayloadEnvelope(blockRoot, out envelope))
             {
                 return false;
             }
@@ -86,7 +76,7 @@ public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconC
         return true;
     }
 
-    /// <summary>The held envelopes of the chain ending at the current head whose block slot is in <c>[startSlot, startSlot + count)</c>, in slot order.</summary>
+    /// <inheritdoc/>
     /// <remarks>
     /// gloas/p2p-interface.md ExecutionPayloadEnvelopesByRange v1: envelopes come from the current fork choice view, never for a
     /// block whose payload the chain treats as empty. A block's payload is on the chain when its child's
@@ -99,7 +89,7 @@ public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconC
     /// payload status of the last requested block unknown while nothing else could be served (<c>ResourceUnavailable</c>).</exception>
     public IEnumerable<SignedExecutionPayloadEnvelope> GetCanonical(ulong startSlot, ulong count)
     {
-        if (store is null || status is null || count == 0)
+        if (count == 0)
         {
             return [];
         }
@@ -180,7 +170,7 @@ public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconC
         Hash256? root;
         for (ulong slot = lastSlot; ; slot--)
         {
-            if (store!.TryGetCanonicalRoot(slot, out root) || slot == startSlot) break;
+            if (store.TryGetCanonicalRoot(slot, out root) || slot == startSlot) break;
         }
 
         if (root is null || root == headRoot) return root;
@@ -210,7 +200,7 @@ public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconC
 
         try
         {
-            if (!store!.TryGetStoredBlock(root, out StoredBlock block))
+            if (!store.TryGetStoredBlock(root, out StoredBlock block))
             {
                 return false;
             }
