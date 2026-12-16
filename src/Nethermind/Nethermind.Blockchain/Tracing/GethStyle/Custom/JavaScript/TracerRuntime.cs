@@ -61,7 +61,7 @@ internal sealed partial class TracerRuntime : IDisposable
     }
 
     private const int MaxOldSpaceMb = 16384;
-    private static readonly UIntPtr HeapSoftLimit = new(128 * 1024 * 1024);
+    private readonly UIntPtr _heapSoftLimit;
 
     private const string TracersPath = "Data/JSTracers/";
     private const string Extension = ".js";
@@ -79,11 +79,13 @@ internal sealed partial class TracerRuntime : IDisposable
     private readonly V8Runtime _runtime;
     private readonly Dictionary<(string Key, bool Pack), V8Script> _scripts = [];
 
-    public TracerRuntime()
+    public TracerRuntime(int runtimeCount = 1)
     {
+        int shares = Math.Max(1, runtimeCount);
+        _heapSoftLimit = (nuint)(128 * 1024 * 1024 / shares);
         _runtime = new V8Runtime(new V8RuntimeConstraints
         {
-            MaxOldSpaceSize = MaxOldSpaceMb
+            MaxOldSpaceSize = MaxOldSpaceMb / shares
         });
 
         try
@@ -97,7 +99,7 @@ internal sealed partial class TracerRuntime : IDisposable
         }
     }
 
-    private void RearmHeapLimit() => _runtime.MaxHeapSize = HeapSoftLimit;
+    private void RearmHeapLimit() => _runtime.MaxHeapSize = _heapSoftLimit;
 
     public V8ScriptEngine CreateScriptEngine(V8ScriptEngineFlags flags) => _runtime.CreateScriptEngine(flags);
 
@@ -152,7 +154,7 @@ internal sealed partial class TracerRuntime : IDisposable
     /// </summary>
     /// <exception cref="ArgumentException">The tracer selector is null.</exception>
     /// <exception cref="InvalidDataException">The tracer code does not compile.</exception>
-    public static TracerRuntime? CreateValidated(string? tracer)
+    public static TracerRuntime? CreateValidated(string? tracer, int runtimeCount)
     {
         if (tracer is null)
         {
@@ -164,7 +166,7 @@ internal sealed partial class TracerRuntime : IDisposable
             return null;
         }
 
-        TracerRuntime runtime = new();
+        TracerRuntime runtime = new(runtimeCount);
         try
         {
             runtime.GetTracerScript(tracer);

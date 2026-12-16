@@ -205,6 +205,45 @@ internal class XdcBlockProcessorTests
         }
     }
 
+    [Test]
+    public async Task Call_UsesXdcBlockExecutionContext([Values("eth_call", "eth_estimateGas", "eth_createAccessList")] string method)
+    {
+        using XdcTestBlockchain chain = await CreateRpcChain();
+        chain.ChangeReleaseSpec(spec =>
+        {
+            spec.IsEip4844Enabled = true;
+            spec.BlobBaseFeeUpdateFraction = Eip4844Constants.DefaultBlobGasPriceUpdateFraction;
+        });
+        // Returns PREVRANDAO and BLOBBASEFEE as two words.
+        byte[] code = Prepare.EvmCode
+            .Op(Instruction.PREVRANDAO)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .Op(Instruction.BLOBBASEFEE)
+            .PushData(32)
+            .Op(Instruction.MSTORE)
+            .PushData(64)
+            .PushData(0)
+            .Op(Instruction.RETURN)
+            .Done;
+
+        IEthRpcModule eth = chain.Container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string response = await RpcTest.TestSerializedRequest(eth, method,
+            new { from = TestItem.AddressA.ToString(), input = code.ToHexString(true), gas = "0x30d40" }, "latest");
+
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+        // eth_createAccessList reports a failed execution inside its result.
+        if (json["result"] is JObject result) Assert.That(result["error"], Is.Null, response);
+        if (method == "eth_call")
+        {
+            byte[] expected = Bytes.Concat(
+                ValueKeccak.Compute(chain.BlockTree.Head!.Number.ToBigEndianSpanWithoutLeadingZeros(out _)).ToByteArray(),
+                new byte[32]);
+            Assert.That((string?)json["result"], Is.EqualTo(expected.ToHexString(true)), response);
+        }
+    }
+
     // The RPC modules need a fork id, which the test chain spec cannot provide.
     private static Task<XdcTestBlockchain> CreateRpcChain() =>
         XdcTestBlockchain.Create(1, configurer: builder => builder.AddSingleton(Substitute.For<IForkInfo>()));
