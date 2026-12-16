@@ -364,6 +364,21 @@ public class Eip8151Tests : VirtualMachineTestsBase
         }
     }
 
+    /// <remarks>
+    /// The frame that calls the precompile goes on, so only the precompile path can report it. A mempool run recorded on
+    /// another coinbase must not be reused when the recovered account is the block's warm coinbase.
+    /// </remarks>
+    [Test]
+    public void Running_out_of_gas_for_the_access_cost_is_reported_as_out_of_gas([Values(0, 1)] int shortfall)
+    {
+        VirtualMachine<EthereumGasPolicy> machine = (VirtualMachine<EthereumGasPolicy>)_processingScope!.Resolve<IVirtualMachine>();
+        machine.BlockContextReads = BlockContextReads.None;
+
+        Run(MeasureEcRecover(Prepare.EvmCode, 0, Instruction.STATICCALL, (long)ColdRecoveryCost - shortfall, ValidInput).Done);
+
+        Assert.That(machine.BlockContextReads, Is.EqualTo(shortfall == 0 ? BlockContextReads.None : BlockContextReads.OutOfGas));
+    }
+
     [Test]
     public void Recovered_address_is_recorded_in_the_block_access_list([Values] bool eip8151Enabled, [Values] bool parallel)
     {
