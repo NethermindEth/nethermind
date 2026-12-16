@@ -5890,6 +5890,8 @@ namespace Nethermind.TxPool.Test
         public void SubmitTx_LocalZeroFeeFrameTx_StillNeedsANonZeroSenderBalance(
             [Values(0, 1)] int balance, [Values] bool systemSender)
         {
+            // A local submission skips FeeTooLowFilter and a zero max cost clears every summed bound, so the
+            // BalanceZeroFilter backstop is all that stands between a zero-fee prefix and a free pool slot.
             Address sender = systemSender ? Address.SystemUser : TestItem.AddressA;
             CreatePoolWithSimulator(FrameTxSimulationResult.Accept(sender));
             EnsureSenderBalance(sender, (UInt256)balance);
