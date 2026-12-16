@@ -140,7 +140,7 @@ public partial class GossipRouterTests
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
 
-        MessageValidity validity = router.HandleBeaconBlock(Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, parentRoot))));
+        MessageValidity validity = router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, parentRoot))));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(store.HasBlock(parentRoot), Is.True, "fixture: the parent is held");
@@ -175,7 +175,7 @@ public partial class GossipRouterTests
         if (wrongTarget) aggregate.Message!.Aggregate!.Data!.Target!.Epoch++;
         if (noParticipants) aggregate.Message!.Aggregate!.AggregationBits = new BitArray(8);
 
-        MessageValidity validity = router.HandleAggregateAndProof(Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate)));
+        MessageValidity validity = router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate)));
 
         AssertVerdict(router, validity, received, GossipDropReason.InvalidField, rejected: !earlyNextSlot);
     }
@@ -266,7 +266,7 @@ public partial class GossipRouterTests
         first.AttestingIndices = indices1;
         second.AttestingIndices = indices2;
 
-        MessageValidity validity = router.HandleAttesterSlashing(Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
+        MessageValidity validity = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
 
         AssertVerdict(router, validity, received, reason, rejected);
     }

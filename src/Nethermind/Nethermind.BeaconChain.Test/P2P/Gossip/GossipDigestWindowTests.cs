@@ -3,6 +3,7 @@
 
 using Autofac;
 using Google.Protobuf;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Test.Spec;
@@ -51,12 +52,13 @@ public class GossipDigestWindowTests
     {
         BeaconChainSpec spec = ExecutionSchedules.SpecForChainId(chainId);
         ManualTimestamper timestamper = new(EpochStart(spec, boundary - 3));
-        using IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper).Build();
+        Dictionary<string, RecordingTopic> topics = [];
+        using IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper)
+            .AddSingleton<IGossipTopicSource>(new TestTopicSource(id => topics[id] = new RecordingTopic())).Build();
         GossipRouter router = container.Resolve<GossipRouter>();
         GossipMessageValidator validator = container.Resolve<GossipMessageValidator>();
         BeaconSyncOrchestrator orchestrator = container.Resolve<BeaconSyncOrchestrator>();
-        Dictionary<string, RecordingTopic> topics = [];
-        router.Start(id => topics[id] = new RecordingTopic(), ForkDigest.Compute(spec, boundary - 3));
+        router.SubscribeDigest(ForkDigest.Compute(spec, boundary - 3));
         ForkDigest[] candidates = [.. Enumerable.Range(-4, 9).Select(offset => ForkDigest.Compute(spec, (ulong)((long)boundary + offset))).Distinct()];
 
         for (ulong epoch = boundary - 3; epoch <= boundary + 3; epoch++)

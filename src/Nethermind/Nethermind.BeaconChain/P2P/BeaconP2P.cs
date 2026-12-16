@@ -45,7 +45,7 @@ namespace Nethermind.BeaconChain.P2P;
 /// <summary>Hosts beacon libp2p TCP/Noise with yamux or mplex, optional QUIC, eth2 req/resp and gossipsub, exposing typed requests and topics.</summary>
 /// <remarks>Persisted secp256k1 identity survives restarts and supplies the discv5 ENR key. Uses eth2 StrictNoSign, Eth2MessageId,
 /// D=8/D_low=6/D_high=12/D_lazy=6, 700 ms heartbeat and two-epoch seen TTL (p2p-interface.md).</remarks>
-public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
+public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher, IGossipTopicSource
 {
     internal static readonly TimeSpan IdentifyTimeout = TimeSpan.FromSeconds(5);
     internal const int MaxIdentifyProtocols = 64;

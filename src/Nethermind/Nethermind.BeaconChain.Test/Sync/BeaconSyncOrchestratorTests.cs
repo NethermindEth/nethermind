@@ -726,12 +726,13 @@ public partial class BeaconSyncOrchestratorTests
     {
         const ulong Bpo2Epoch = 419_072;
         ulong preRotationSlot = (Bpo2Epoch - 1) * Spec.SlotsPerEpoch + 2;
-        Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot);
+        Dictionary<string, FakeTopic> topics = [];
+        Func<string, ITopic> getTopic = id => topics[id] = new FakeTopic(recordMessages: false);
+        Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot, getTopic: getTopic);
         ForkDigest bpo1Digest = ForkDigest.Compute(Spec, Bpo2Epoch - 1);
         ForkDigest bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
 
-        Dictionary<string, FakeTopic> topics = [];
-        harness.Orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
+        harness.Orchestrator.StartGossip(getTopic);
 
         await harness.Orchestrator.ProcessSlotAsync(preRotationSlot, CancellationToken.None);
         ForkDigest digestBeforeBoundary = harness.Orchestrator.CurrentGossipDigest;
@@ -1575,7 +1576,8 @@ public partial class BeaconSyncOrchestratorTests
         HeadSnapshotHolder? headSnapshots = null,
         Func<Hash256, ForkedBeaconState?>? apiStateReader = null,
         Func<CheckpointRef, ForkedBeaconState?>? apiCheckpointStateReader = null,
-        bool? blockSignature = true)
+        bool? blockSignature = true,
+        Func<string, ITopic>? getTopic = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + wallSlot * Spec.SecondsPerSlot).AddSeconds(6);
         ManualTimestamper timestamper = new(now);
@@ -1585,7 +1587,7 @@ public partial class BeaconSyncOrchestratorTests
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
         sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
-        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot));
+        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot), getTopic: getTopic);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);

@@ -99,7 +99,9 @@ public enum GossipDropReason
 /// </param>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
-    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations) : IGossipRouter
+    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
+    // Lazy because the P2P host is built from this router.
+    Lazy<IGossipTopicSource> topicSource) : IGossipRouter
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
@@ -217,9 +219,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly ByteBudget _deferredBytes = new(MaxDeferredBytes, MaxDeferredMessages);
     private readonly List<(ulong Slot, Action Raise, ByteBudget.Charge Charge)> _deferred = [];
     private int _deferredCount;
-
-    private Func<string, ITopic>? _getTopic;
-    private bool _gloasDigest;
 
     // Each event passes the message's pending verdict, which its subscriber gives once the checks left to the import pipeline finish.
 
@@ -447,27 +446,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <inheritdoc/>
-    /// <remarks><paramref name="forkDigest"/> also fixes the fork of the single-digest <c>Handle*</c> overloads and <see cref="HandlerFor(string)"/>.</remarks>
-    public void Start(Func<string, ITopic> getTopic, ForkDigest forkDigest)
-    {
-        lock (_subscriptionLock)
-        {
-            _getTopic = getTopic;
-            _gloasDigest = DigestFork(forkDigest) == BeaconFork.Gloas;
-            SubscribeDigest(forkDigest);
-        }
-    }
-
-    /// <inheritdoc/>
     public void SubscribeDigest(ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
         {
-            if (_getTopic is null)
-            {
-                throw new InvalidOperationException($"{nameof(GossipRouter)} is not started");
-            }
-
             if (_subscriptions.ContainsKey(forkDigest))
             {
                 return;
@@ -478,7 +460,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             BeaconFork fork = DigestFork(forkDigest);
             foreach (string name in fork.GossipTopicNames)
             {
-                ITopic topic = _getTopic(GossipTopics.Topic(forkDigest, name));
+                ITopic topic = topicSource.Value.GetTopic(GossipTopics.Topic(forkDigest, name));
                 topic.Subscribe();
                 subscriptions.Add(topic);
             }
@@ -546,7 +528,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             bool wanted = _attestationSubnets.Contains((ulong)subnet);
             if (wanted && topics[subnet] is null)
             {
-                ITopic topic = _getTopic!(GossipTopics.Topic(forkDigest, GossipTopics.BeaconAttestationTopicNames[subnet]));
+                ITopic topic = topicSource.Value.GetTopic(GossipTopics.Topic(forkDigest, GossipTopics.BeaconAttestationTopicNames[subnet]));
                 topic.Subscribe();
                 topics[subnet] = topic;
             }
@@ -557,18 +539,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             }
         }
     }
-
-    /// <summary>The raw-payload handler for an eth2 gossip topic name of the digest passed to <see cref="Start"/>.</summary>
-    public Action<byte[]> HandlerFor(string name) => HandlerFor(name, _gloasDigest);
-
-    // The fork is bound at subscription, so a message still in flight on a rotated-out topic keeps that topic's type.
-    private Action<byte[]> HandlerFor(string name, bool gloasTopic) => name switch
-    {
-        GossipTopics.BeaconBlock or GossipTopics.BeaconAggregateAndProof or GossipTopics.AttesterSlashing or GossipTopics.ExecutionPayload
-            or GossipTopics.PayloadAttestationMessage =>
-            message => Handle(name, gloasTopic, message),
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
-    };
 
     /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event.</summary>
     /// <returns>
@@ -589,19 +559,12 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
     };
 
-    /// <summary>Handles a <c>beacon_block</c> message on the topic of the digest passed to <see cref="Start"/>.</summary>
-    public MessageValidity HandleBeaconBlock(ReadOnlySpan<byte> message) => HandleBeaconBlock(message, _gloasDigest, GossipVerdict.None);
-
     // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
     private MessageValidity HandleBeaconBlock(ReadOnlySpan<byte> message, bool gloasTopic, GossipVerdict verdict) =>
         Handle(GossipTopics.BeaconBlock, message, verdict,
             payload => DecodeBlock(payload, gloasTopic),
             block => ValidateBlock(block, gloasTopic),
             (block, pending) => BeaconBlockReceived?.Invoke(block, pending));
-
-    /// <summary>Handles a <c>beacon_aggregate_and_proof</c> message on the topic of the digest passed to <see cref="Start"/>.</summary>
-    public MessageValidity HandleAggregateAndProof(ReadOnlySpan<byte> message) =>
-        _gloasDigest ? HandleGloasAggregateAndProof(message, GossipVerdict.None) : HandleFuluAggregateAndProof(message, GossipVerdict.None);
 
     private MessageValidity HandleFuluAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
         Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
@@ -615,10 +578,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Gloas),
             (aggregate, pending) => GloasAggregateAndProofReceived?.Invoke(aggregate, pending),
             MaxSignedAggregateAndProofSizeGloas);
-
-    /// <summary>Handles an <c>attester_slashing</c> message on the topic of the digest passed to <see cref="Start"/>.</summary>
-    public MessageValidity HandleAttesterSlashing(ReadOnlySpan<byte> message) =>
-        _gloasDigest ? HandleGloasAttesterSlashing(message, GossipVerdict.None) : HandleFuluAttesterSlashing(message, GossipVerdict.None);
 
     private MessageValidity HandleFuluAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
         Handle(GossipTopics.AttesterSlashing, message, verdict,

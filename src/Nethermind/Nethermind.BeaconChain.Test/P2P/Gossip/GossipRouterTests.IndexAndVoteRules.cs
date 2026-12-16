@@ -37,7 +37,7 @@ public partial class GossipRouterTests
         first.AttestingIndices = indices1;
         second.AttestingIndices = indices2;
 
-        MessageValidity validity = router.HandleAttesterSlashing(Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
+        MessageValidity validity = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
 
         AssertVerdict(router, validity, received, reason, rejected);
     }

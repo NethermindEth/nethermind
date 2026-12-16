@@ -12,10 +12,12 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.Test;
@@ -68,12 +70,19 @@ internal static class BeaconTestServices
 
     /// <summary>A router over an empty store whose default <paramref name="headers"/> has no fork-choice snapshot, so no block header verifies.</summary>
     public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
-        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null)
+        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null, Func<string, ITopic>? getTopic = null)
     {
         logManager ??= LimboLogs.Instance;
         failedBlocks ??= new FailedBlockRoots();
         return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)));
+            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
     }
+}
+
+/// <summary>Gives the topics <paramref name="getTopic"/> makes, in place of a started P2P host.</summary>
+internal sealed class TestTopicSource(Func<string, ITopic> getTopic) : IGossipTopicSource
+{
+    public ITopic GetTopic(string topicId) => getTopic(topicId);
 }

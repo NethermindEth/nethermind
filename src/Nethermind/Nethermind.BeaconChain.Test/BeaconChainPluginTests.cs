@@ -69,6 +69,22 @@ public class BeaconChainPluginTests
     }
 
     [Test]
+    [CancelAfter(60_000)]
+    public async Task Plugin_wiring_subscribes_gossip_on_the_libp2p_host_once_it_has_started(CancellationToken token)
+    {
+        await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
+        IGossipRouter router = container.Resolve<IGossipRouter>();
+        BeaconP2P p2p = container.Resolve<BeaconP2P>();
+        ForkDigest digest = ForkDigest.Compute(BeaconChainSpec.Mainnet, 0);
+
+        Assert.That(() => router.SubscribeDigest(digest), Throws.InvalidOperationException);
+        await p2p.StartAsync(token);
+        router.SubscribeDigest(digest);
+
+        Assert.That(p2p.GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock)).IsSubscribed);
+    }
+
+    [Test]
     public async Task Gossipsub_runs_the_StrictNoSign_policy()
     {
         using IContainer container = BeaconChainTestContainer.Builder().Build();

@@ -77,9 +77,8 @@ public class AggregatorApiTests
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Store.EnsureSchemaVersion();
-        Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
         ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
-        node.Gossip.Start(topicId => topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : topics[topicId] = new GossipDigestWindowTests.RecordingTopic(), digest);
+        node.Gossip.SubscribeDigest(digest);
         node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong sequence = node.Metadata.Current.SeqNumber;
         // One committee a slot, so each slot's subnet is its position in the epoch.
@@ -90,18 +89,18 @@ public class AggregatorApiTests
         BeaconNodeApiError? beyondNextEpoch = await Refusal(() => node.Aggregator.SubscribeToBeaconCommittees(
             [later, new BeaconCommitteeSubscription(4, 0, 1, BeaconStateAccessors.ComputeStartSlotAtEpoch(HeadEpoch + 2), IsAggregator: true)], CancellationToken.None).AsTask());
         BeaconNodeApiError? committeeOutOfRange = await Refusal(() => node.Aggregator.SubscribeToBeaconCommittees([new BeaconCommitteeSubscription(4, 1, 1, HeadSlot + 1, IsAggregator: true)], CancellationToken.None).AsTask());
-        (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) refused = Advertised(node, topics, digest);
+        (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) refused = Advertised(node, digest);
         await node.Aggregator.SubscribeToBeaconCommittees([soon, later, attestOnly], CancellationToken.None);
-        (ulong[], ulong[], ulong[], ulong) subscribed = Advertised(node, topics, digest);
+        (ulong[], ulong[], ulong[], ulong) subscribed = Advertised(node, digest);
         // A digest subscribed later, here the next BPO one, joins the same subnets.
         ForkDigest laterDigest = GossipTopics.NextRotation(node.Spec, HeadEpoch)!.Value.Digest;
         node.Gossip.SubscribeDigest(laterDigest);
-        ulong[] onLaterDigest = Advertised(node, topics, laterDigest).Topics;
+        ulong[] onLaterDigest = Advertised(node, laterDigest).Topics;
         node.Subnets.Update(HeadSlot + 2);
-        (ulong[], ulong[], ulong[], ulong) afterFirstSlot = Advertised(node, topics, digest);
+        (ulong[], ulong[], ulong[], ulong) afterFirstSlot = Advertised(node, digest);
         node.Subnets.Update(HeadSlot + 5);
-        (ulong[], ulong[], ulong[], ulong) afterLastSlot = Advertised(node, topics, digest);
-        ulong[] onLaterDigestAfterLastSlot = Advertised(node, topics, laterDigest).Topics;
+        (ulong[], ulong[], ulong[], ulong) afterLastSlot = Advertised(node, digest);
+        ulong[] onLaterDigestAfterLastSlot = Advertised(node, laterDigest).Topics;
 
         ulong[] soonSubnet = [(HeadSlot + 1) % Presets.SlotsPerEpoch];
         Attnets longLived = AttestationSubnets.ComputeSubscribedSubnets(node.Discovery.LocalCustody!.NodeId, HeadEpoch);
@@ -225,11 +224,11 @@ public class AggregatorApiTests
     };
 
     /// <summary>The subnets joined on <paramref name="digest"/>, set in <c>MetaData.attnets</c> and in the ENR <c>attnets</c> entry, and the metadata sequence number.</summary>
-    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, ForkDigest digest)
+    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, ForkDigest digest)
     {
         IEnumerable<ulong> subnets = Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Select(static subnet => (ulong)subnet);
         Attnets? enr = node.Discovery.LocalNodeRecord.GetObj<Attnets>("attnets");
-        return ([.. subnets.Where(subnet => topics.TryGetValue(GossipTopics.Topic(digest, GossipTopics.BeaconAttestationTopicNames[subnet]), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed)],
+        return ([.. subnets.Where(subnet => node.Topics.TryGetValue(GossipTopics.Topic(digest, GossipTopics.BeaconAttestationTopicNames[subnet]), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed)],
             [.. subnets.Where(subnet => node.Metadata.Current.Attnets![(int)subnet])],
             [.. subnets.Where(subnet => enr?.Contains(subnet) == true)],
             node.Metadata.Current.SeqNumber);

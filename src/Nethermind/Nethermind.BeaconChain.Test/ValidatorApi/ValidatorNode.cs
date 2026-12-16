@@ -16,12 +16,14 @@ using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.Core;
+using Nethermind.Libp2p.Protocols.Pubsub;
 
 namespace Nethermind.BeaconChain.Test.ValidatorApi;
 
 /// <summary>The validator API as the container wires it, on a wall clock at <paramref name="millisecondsIntoSlot"/> into <paramref name="wallSlot"/>, recording what it publishes.</summary>
-public sealed class ValidatorNode : IDisposable, IGossipPublisher
+public sealed class ValidatorNode : IDisposable, IGossipPublisher, IGossipTopicSource
 {
     private readonly IContainer _container;
 
@@ -33,6 +35,7 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
             .AddSingleton(spec)
             .AddSingleton<ITimestamper>(Clock)
             .AddSingleton<IGossipPublisher>(this)
+            .AddSingleton<IGossipTopicSource>(this)
             .Build();
     }
 
@@ -45,6 +48,8 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
     public List<(string Topic, byte[] Message)> Published { get; } = [];
     /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
     public bool PublishFails { get; set; }
+    /// <summary>The gossip topics asked for so far, by topic string.</summary>
+    internal Dictionary<string, GossipDigestWindowTests.RecordingTopic> Topics { get; } = [];
     public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
     public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
@@ -61,6 +66,9 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
         if (PublishFails) throw new InvalidOperationException("no peers on the topic");
         Published.Add((topicId, data));
     }
+
+    ITopic IGossipTopicSource.GetTopic(string topicId) =>
+        Topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : Topics[topicId] = new GossipDigestWindowTests.RecordingTopic();
 
     public void Dispose() => _container.Dispose();
 }

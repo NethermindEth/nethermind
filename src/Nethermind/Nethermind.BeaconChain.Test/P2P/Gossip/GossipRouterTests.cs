@@ -47,7 +47,7 @@ public partial class GossipRouterTests
         int verified = 0;
         pubsub.VerifyMessage = (_, _) => { verified++; return MessageValidity.Ignored; };
         ForkDigest digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
-        GossipRouter gossip = CreateRouter();
+        GossipRouter gossip = CreateRouter(getTopic: topicId => pubsub.GetTopic(topicId));
         ColumnGossipRouter columns = new(Spec, new SlotClock(Spec, new ManualTimestamper(
             DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot))), LimboLogs.Instance);
         if (column)
@@ -56,7 +56,7 @@ public partial class GossipRouterTests
         }
         else
         {
-            gossip.Start(topicId => pubsub.GetTopic(topicId), digest);
+            gossip.SubscribeDigest(digest);
         }
 
         string topicId = GossipTopics.Topic(digest, column ? GossipTopics.DataColumnSidecarTopicName(0) : GossipTopics.BeaconBlock);
@@ -248,10 +248,10 @@ public partial class GossipRouterTests
         }
     }
 
-    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0)
+    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
-        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot));
+        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot), getTopic: getTopic);
     }
 
     private static byte[] BlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slot, Hash256.Zero)));
@@ -275,7 +275,7 @@ public partial class GossipRouterTests
         string[] names = GossipTopics.SubscribedTopicNames;
         for (int i = 0; i < names.Length; i++)
         {
-            router.HandlerFor(names[i])(Snappy.CompressToArray(payloads[i]));
+            router.Handle(names[i], gloasTopic: false, Snappy.CompressToArray(payloads[i]));
         }
 
         Assert.That(received, Is.EqualTo(payloads), "every message decodes and round-trips through its typed event");
@@ -300,7 +300,7 @@ public partial class GossipRouterTests
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
 
-        router.HandleBeaconBlock(message);
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(received, Is.Zero, "no event for a dropped message");
@@ -319,7 +319,7 @@ public partial class GossipRouterTests
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
 
-        router.HandleBeaconBlock(BlockMessage(CurrentSlot - Spec.SlotsPerEpoch - 1));
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch - 1));
 
         Assert.That(received, Is.EqualTo(1));
     }
@@ -332,8 +332,8 @@ public partial class GossipRouterTests
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
 
-        router.HandleBeaconBlock(BlockMessage(CurrentSlot + 1));
-        router.HandleBeaconBlock(BlockMessage(CurrentSlot - Spec.SlotsPerEpoch));
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1));
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch));
 
         Assert.That(received, Is.EqualTo(2), "the next slot within disparity and an exactly one-epoch-old block are accepted");
     }
@@ -346,8 +346,8 @@ public partial class GossipRouterTests
         router.BeaconBlockReceived += (_, _) => received++;
         byte[] message = BlockMessage(CurrentSlot);
 
-        router.HandleBeaconBlock(message);
-        router.HandleBeaconBlock(message);
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(received, Is.EqualTo(1), "only the first copy raises the event");
@@ -355,18 +355,16 @@ public partial class GossipRouterTests
     }
 
     [Test]
-    public void Start_subscribes_all_topics_and_rotation_moves_them_to_the_new_digest()
+    public void Subscribing_a_digest_subscribes_all_topics_and_rotation_moves_them_to_the_new_digest()
     {
         ForkDigest bpo1Digest = ForkDigest.Compute(Spec, 412_672);
         ForkDigest bpo2Digest = ForkDigest.Compute(Spec, 419_072);
         Dictionary<string, FakeTopic> topics = [];
-        GossipRouter router = CreateRouter();
+        GossipRouter router = CreateRouter(getTopic: id => topics[id] = new FakeTopic());
         int blocks = 0;
         router.BeaconBlockReceived += (_, _) => blocks++;
 
-        Assert.That(() => router.SubscribeDigest(bpo2Digest), Throws.InvalidOperationException, "rotation requires Start");
-
-        router.Start(id => topics[id] = new FakeTopic(), bpo1Digest);
+        router.SubscribeDigest(bpo1Digest);
 
         List<string> expectedTopics = [.. GossipTopics.SubscribedTopicNames.Select(name => GossipTopics.Topic(bpo1Digest, name))];
 
@@ -393,11 +391,11 @@ public partial class GossipRouterTests
         ForkDigest bpo1Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
         ForkDigest bpo2Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch + 1);
         Dictionary<string, FakeTopic> topics = [];
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))));
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), getTopic: id => topics[id] = new FakeTopic());
         int envelopes = 0;
         router.ExecutionPayloadEnvelopeReceived += (_, _) => envelopes++;
 
-        router.Start(id => topics[id] = new FakeTopic(), fuluDigest);
+        router.SubscribeDigest(fuluDigest);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(topics.Keys, Has.None.Contain(GossipTopics.ExecutionPayload), "Gloas topics are not part of the fixed pre-Gloas set");

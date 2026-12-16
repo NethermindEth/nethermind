@@ -29,19 +29,16 @@ public interface IGossipRouter
     /// <summary>Raised with an attestation on a joined subnet that passed every gossip rule, already accepted, in the form fork choice takes.</summary>
     event Action<Attestation>? AttestationReceived;
 
-    /// <summary>Subscribes all gossip topics for <paramref name="forkDigest"/> with topics obtained from <paramref name="getTopic"/> (see <see cref="BeaconP2P.GetTopic"/>).</summary>
-    void Start(Func<string, ITopic> getTopic, ForkDigest forkDigest);
-
     /// <summary>Subscribes all gossip topics for <paramref name="forkDigest"/>, the Gloas-only ones too when it is a Gloas digest; does nothing when they are already subscribed.</summary>
     /// <remarks>Several digests are subscribed at once around a fork digest change (see <see cref="GossipTopics.DigestsAround"/>).</remarks>
-    /// <exception cref="InvalidOperationException"><see cref="Start"/> has not run.</exception>
+    /// <exception cref="InvalidOperationException">The P2P host is not started.</exception>
     void SubscribeDigest(ForkDigest forkDigest);
 
     /// <summary>Unsubscribes the gossip topics of <paramref name="forkDigest"/>; does nothing when none are subscribed.</summary>
     void UnsubscribeDigest(ForkDigest forkDigest);
 
     /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topic of each subnet in <paramref name="subnets"/> on every subscribed pre-Gloas digest, and leaves the others.</summary>
-    /// <remarks>Digests subscribed later join the same subnets; before <see cref="Start"/> nothing is joined until then.</remarks>
+    /// <remarks>Digests subscribed later join the same subnets.</remarks>
     void SetAttestationSubnets(Attnets subnets);
 
     /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event.</summary>

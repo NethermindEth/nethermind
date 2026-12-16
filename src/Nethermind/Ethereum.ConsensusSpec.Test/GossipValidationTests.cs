@@ -250,7 +250,8 @@ public partial class GossipValidationTests
 
     private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
         new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)));
+            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            new Lazy<IGossipTopicSource>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.
     [TestCase("current_time_ms: 12000\nmessages:\n- {offset_ms: 500, message: m, expected: valid}", 12500)]
@@ -310,9 +311,12 @@ public partial class GossipValidationTests
 
     private static bool Routes(GossipRouter router, string topicName)
     {
+        // Attestations are routed, but their vectors are not driven.
+        if (GossipTopics.TryParseBeaconAttestationTopicName(topicName, out _)) return false;
+
         try
         {
-            router.HandlerFor(topicName);
+            router.Handle(topicName, gloasTopic: false, []);
             return true;
         }
         catch (ArgumentOutOfRangeException)

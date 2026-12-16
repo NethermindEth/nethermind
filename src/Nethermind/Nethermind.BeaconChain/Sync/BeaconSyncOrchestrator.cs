@@ -3133,7 +3133,6 @@ public sealed class BeaconSyncOrchestrator(
         GossipStarted = true;
         _getTopic = getTopic;
         RouteGossipEvents();
-        gossipRouter.Start(getTopic, _currentDigest);
         if (!TryStartColumnGossip() && columnRouter is not null && _logger.IsWarn)
         {
             _logger.Warn("No local column custody yet; data column sidecar subnets are subscribed once discovery has one");

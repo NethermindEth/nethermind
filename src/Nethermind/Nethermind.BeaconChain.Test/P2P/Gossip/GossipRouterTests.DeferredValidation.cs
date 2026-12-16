@@ -688,19 +688,19 @@ public partial class GossipRouterTests
 
         int capacity = byBytes ? 3 : 64;
         for (int i = 0; i < capacity; i++)
-            Assert.That(router.HandleBeaconBlock(Message(i)), Is.EqualTo(MessageValidity.Ignored));
+            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(i)), Is.EqualTo(MessageValidity.Ignored));
         byte[] refused = Message(capacity);
-        Assert.That(router.HandleBeaconBlock(refused), Is.EqualTo(MessageValidity.Throttled));
-        Assert.That(router.HandleBeaconBlock(refused), Is.EqualTo(MessageValidity.Throttled), "refusal releases the seen claim");
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled));
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled), "refusal releases the seen claim");
 
         time.UtcNow = time.UtcNow.AddSeconds(Spec.SecondsPerSlot);
         router.ReleaseDueMessages();
-        router.HandleBeaconBlock(refused);
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(raised, Is.EqualTo(capacity + 1));
             time.UtcNow = time.UtcNow.AddSeconds(-(double)Spec.SecondsPerSlot);
-            Assert.That(router.HandleBeaconBlock(Message(capacity + 1)), Is.EqualTo(MessageValidity.Ignored), "draining returns the byte charge");
+            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(capacity + 1)), Is.EqualTo(MessageValidity.Ignored), "draining returns the byte charge");
         }
     }
 
