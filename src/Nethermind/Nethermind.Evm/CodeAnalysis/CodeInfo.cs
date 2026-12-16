@@ -9,6 +9,7 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Int256;
 
@@ -107,6 +108,10 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
         return buffer;
     }
     private Address? _delegatedAddress;
+
+    /// <summary>The address a delegation indicator of either form, EIP-7702 <c>0xef0100</c> or EIP-7851 <c>0xef0101</c>, names.</summary>
+    /// <remarks>Fork-independent, as the instance is cached by code hash: callers gate the <c>0xef0101</c> form with
+    /// <see cref="IsEcdsaDisabledDelegation"/>.</remarks>
     internal Address? DelegatedAddress
     {
         get
@@ -122,14 +127,25 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
                 return delegatedAddress;
             }
 
-            if (!ICodeInfoRepository.TryGetDelegatedAddress(CodeSpan, out Address? parsedAddress))
+            ReadOnlySpan<byte> code = CodeSpan;
+            if (!Eip7851Constants.IsAnyDelegatedCode(code))
             {
                 return null;
             }
 
+            Address parsedAddress = new(code[Eip7702Constants.DelegationHeaderLength..]);
             return Interlocked.CompareExchange(ref _delegatedAddress, parsedAddress, null) ?? parsedAddress;
         }
     }
+
+    /// <summary>Whether the code is an EIP-7851 ECDSA-disabled delegation indicator, <c>0xef0101 || delegate_address</c>.</summary>
+    internal bool IsEcdsaDisabledDelegation => Eip7851Constants.IsEcdsaDisabledDelegatedCode(CodeSpan);
+
+    /// <summary>The delegate this code executes under <paramref name="spec"/>, or <see langword="null"/> when it is not a delegation there.</summary>
+    /// <remarks>A parsed indicator is 23 bytes starting <c>0xef01</c>, so its third byte alone tells the two forms apart.</remarks>
+    internal Address? GetDelegatedAddress(IReleaseSpec spec) =>
+        DelegatedAddress is { } delegated && spec.IsEip7702Enabled
+        && (CodeSpan[Eip7702Constants.DelegationHeaderLength - 1] == 0x00 || spec.IsEip7851Enabled) ? delegated : null;
 
     public IPrecompile? Precompile { get; }
 

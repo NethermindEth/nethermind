@@ -47,8 +47,42 @@ public class BlockValidatorTests
     }
 
 
+    [Test]
+    public void Body_validation_checks_each_uncle_header_hash([Values(0, 1)] int index)
+    {
+        BlockHeader first = Build.A.BlockHeader.WithNumber(1).TestObject;
+        BlockHeader second = Build.A.BlockHeader.WithNumber(2).TestObject;
+        Block block = Build.A.Block.WithUncles(first, second).TestObject;
+        Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body), Is.True);
+
+        block.Uncles[index].Hash = Keccak.Zero;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body, out string? error), Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidUnclesHash));
+            Assert.That(BlockValidator.ValidateUnclesHashMatches(block, out Hash256 calculated), Is.False);
+            Assert.That(calculated, Is.EqualTo(block.Header.UnclesHash));
+        }
+    }
+
+    [Test]
+    public void Suggested_block_checks_stored_uncle_hashes_only_when_requested([Values] bool validateHashes)
+    {
+        BlockValidator validator = new(Always.Valid, Always.Valid, Always.Valid,
+            new TestSingleReleaseSpecProvider(Byzantium.Instance), LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        BlockHeader uncle = Build.A.BlockHeader.WithNumber(1).TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithUncles(uncle).TestObject;
+        uncle.Hash = Keccak.Zero;
+
+        bool valid = validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes);
+
+        Assert.That(valid, Is.EqualTo(!validateHashes), error);
+    }
+
     /// <summary>
-    /// The header hash is the one check <c>validateHashes</c> turns off, so an inverted branch on the way to the
+    /// The header hash is one check <c>validateHashes</c> turns off, so an inverted branch on the way to the
     /// header validator would silently disable it on every path, sync included.
     /// </summary>
     [TestCase(true, false, TestName = "ValidateSuggestedBlock_ValidatingHashes_RejectsAMismatchedHeaderHash")]
