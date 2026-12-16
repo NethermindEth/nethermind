@@ -70,7 +70,7 @@ public class DiscoveryApp : KademliaDiscoveryApp
             return false;
         }
 
-        return Kademlia.AddOrRefresh(reachableNode) is not BucketAddResult.Rejected;
+        return Kademlia.AddOrRefresh(reachableNode) is BucketAddResult.Added or BucketAddResult.Refreshed;
     }
 
     internal static bool TryCreateReachableNode(

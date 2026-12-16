@@ -155,7 +155,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
             }
 
             PreserveDiscoveryState(enrNode, node);
-            return Kademlia.AddOrRefresh(enrNode) is not BucketAddResult.Rejected;
+            return Kademlia.AddOrRefresh(enrNode) is BucketAddResult.Added or BucketAddResult.Refreshed;
         }
         catch (Exception e)
         {
