@@ -182,6 +182,11 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         TKadKey hash = nodeHashProvider.GetHash(node);
         lock (_stateGate)
         {
+            if (routingTable.TryGet(hash, out TNode? retained) && !config.IsSameEndpoint(retained, node))
+            {
+                return;
+            }
+
             RecordFailureUnderGate(hash);
         }
     }

@@ -3,9 +3,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Kademlia;
+using Nethermind.Network.Discovery.Kademlia;
+using Nethermind.Stats.Model;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -204,6 +209,56 @@ public class NodeHealthTrackerTests
 
         Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
         Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
+    }
+
+    [Test]
+    public void OnRequestFailed_ShouldIgnoreFailureForAnotherEndpointOfTheRetainedIdentity()
+    {
+        IPEndPoint retainedEndpoint = new(IPAddress.Parse("192.0.2.11"), 30304);
+        Node retained = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, retainedEndpoint);
+        Node otherEndpoint = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, new IPEndPoint(IPAddress.Parse("192.0.2.12"), 30304));
+        ValueHash256 retainedHash = retained.Id.Hash.ValueHash256;
+        (NodeHealthTracker<PublicKey, Node, ValueHash256> tracker, KBucketTree<Node, ValueHash256> routing) =
+            CreateNodeTracker(failureThreshold: 1);
+        routing.TryAddOrRefresh(retainedHash, retained, out _);
+
+        tracker.OnRequestFailed(otherEndpoint);
+        tracker.OnRequestFailed(otherEndpoint);
+
+        Assert.That(routing.TryGet(retainedHash, out _), Is.True);
+    }
+
+    [Test]
+    public void OnRequestFailed_ShouldEvictRetainedNode_WhenFailureIsAtItsEndpoint()
+    {
+        IPEndPoint retainedEndpoint = new(IPAddress.Parse("192.0.2.11"), 30304);
+        Node retained = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, retainedEndpoint);
+        Node sameEndpoint = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, retainedEndpoint);
+        ValueHash256 retainedHash = retained.Id.Hash.ValueHash256;
+        (NodeHealthTracker<PublicKey, Node, ValueHash256> tracker, KBucketTree<Node, ValueHash256> routing) =
+            CreateNodeTracker(failureThreshold: 1);
+        routing.TryAddOrRefresh(retainedHash, retained, out _);
+
+        tracker.OnRequestFailed(sameEndpoint);
+        tracker.OnRequestFailed(sameEndpoint);
+
+        Assert.That(routing.TryGet(retainedHash, out _), Is.False);
+    }
+
+    private static (NodeHealthTracker<PublicKey, Node, ValueHash256> Tracker, KBucketTree<Node, ValueHash256> Routing) CreateNodeTracker(
+        int failureThreshold)
+    {
+        Node currentNode = new(TestItem.PublicKeyA, "192.0.2.10", 30304, true);
+        KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, [], new DiscoveryConfig());
+        config.NodeRequestFailureThreshold = failureThreshold;
+        FromKeyNodeHashProvider<PublicKey, Node, ValueHash256> nodeHashProvider = new(new PublicKeyKeyOperator());
+        KBucketTree<Node, ValueHash256> routing = new(config, nodeHashProvider, ValueHash256KademliaDistance.Instance);
+        NodeHealthTracker<PublicKey, Node, ValueHash256> tracker = new(
+            config,
+            routing,
+            nodeHashProvider,
+            Substitute.For<IKademliaMessageSender<PublicKey, Node>>());
+        return (tracker, routing);
     }
 
     [Test]
@@ -779,7 +834,11 @@ public class NodeHealthTrackerTests
         public IEnumerable<RoutingTableBucket<int, int>> IterateBuckets() =>
             throw new NotSupportedException();
 
-        public bool TryGet(in int hash, out int node) => throw new NotSupportedException();
+        public bool TryGet(in int hash, out int node)
+        {
+            node = default;
+            return false;
+        }
 
         public void LogDebugInfo() => throw new NotSupportedException();
 

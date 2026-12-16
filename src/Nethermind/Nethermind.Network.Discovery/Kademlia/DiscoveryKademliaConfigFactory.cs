@@ -19,6 +19,8 @@ internal static class DiscoveryKademliaConfigFactory
             RefreshPingTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout),
             RefreshInterval = TimeSpan.FromMilliseconds(discoveryConfig.DiscoveryInterval),
             BootNodes = bootNodes,
+            IsSameEndpoint = static (first, second) =>
+                first.DiscoveryAddress.Equals(second.DiscoveryAddress),
             MergeOnRefresh = static (incoming, existing) =>
             {
                 if (!ReferenceEquals(incoming, existing))

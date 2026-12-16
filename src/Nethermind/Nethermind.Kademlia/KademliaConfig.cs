@@ -73,6 +73,16 @@ public class KademliaConfig<TNode>
     public Func<TNode, TNode, TNode>? MergeOnRefresh { get; set; }
 
     /// <summary>
+    /// Whether two nodes with the same routing key share the endpoint that request failures are charged to.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to treating every pair of nodes as sharing an endpoint, which charges failures by routing key alone.
+    /// The health tracker calls this while serializing routing-table updates, so it must return promptly and must not
+    /// call back into the health tracker or mutate the routing table.
+    /// </remarks>
+    public Func<TNode, TNode, bool> IsSameEndpoint { get; set; } = static (_, _) => true;
+
+    /// <summary>
     /// Admission policy consulted before a node takes a slot in the routing table. Defaults to
     /// <see cref="NullRoutingTableNodeLimiter{TNode}"/>, which admits every node.
     /// </summary>
