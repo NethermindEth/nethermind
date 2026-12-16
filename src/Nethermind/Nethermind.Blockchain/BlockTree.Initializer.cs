@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.IO;
 using Nethermind.Core;
@@ -196,9 +198,10 @@ public partial class BlockTree
     private void LoadBestKnown()
     {
         ulong pivotOrLowest = Math.Max(SyncPivot.BlockNumber, LowestInsertedHeader?.Number ?? 0);
-        ulong left = Head is { Number: > 0 } head
-            ? head.Number
-            : pivotOrLowest.SaturatingSub(1);
+        ulong headNumber = Head?.Number ?? 0;
+        ulong left = headNumber == 0
+            ? pivotOrLowest.SaturatingSub(1)
+            : headNumber;
 
         ulong right = left + BestKnownSearchLimit;
 

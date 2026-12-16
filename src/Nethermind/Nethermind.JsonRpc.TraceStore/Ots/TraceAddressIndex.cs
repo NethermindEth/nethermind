@@ -227,7 +227,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             }
         }
         ct.ThrowIfCancellationRequested();
-        if (_blocks.GenesisHash is not { } genesisHash) return Pause("Genesis block is missing");
+        if (_blocks.GenesisHash is not { } genesisHash) return Pause("Genesis unavailable");
         Checkpoint checkpoint = new(_config.AddressIndexFromBlock, (int)next, genesisHash, block.Hash!, _rewardsIndexed);
         if (!IsCanonical(checkpoint)) return Pause("Canonical chain changed before index write");
         try

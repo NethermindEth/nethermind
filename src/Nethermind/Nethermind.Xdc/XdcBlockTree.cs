@@ -20,17 +20,17 @@ namespace Nethermind.Xdc;
 
 internal class XdcBlockTree(
     IXdcConsensusContext xdcConsensus,
-    IBlockStore? blockStore,
-    IHeaderStore? headerDb,
-    [KeyFilter("blockInfos")] IDb? blockInfoDb,
-    [KeyFilter("metadata")] IDb? metadataDb,
-    IBadBlockStore? badBlockStore,
-    IBlockAccessListStore? balStore,
-    IChainLevelInfoRepository? chainLevelInfoRepository,
-    ISpecProvider? specProvider,
-    ISyncConfig? syncConfig,
-    IStateBoundary? stateBoundary,
-    ILogManager? logManager,
+    IBlockStore blockStore,
+    IHeaderStore headerDb,
+    [KeyFilter("blockInfos")] IDb blockInfoDb,
+    [KeyFilter("metadata")] IDb metadataDb,
+    IBadBlockStore badBlockStore,
+    IBlockAccessListStore balStore,
+    IChainLevelInfoRepository chainLevelInfoRepository,
+    ISpecProvider specProvider,
+    ISyncConfig syncConfig,
+    IStateBoundary stateBoundary,
+    ILogManager logManager,
     BlockTreeMutationLock mutationLock,
     ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {

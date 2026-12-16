@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -133,32 +135,31 @@ namespace Nethermind.Blockchain
         private readonly ulong _genesisBlockNumber;
 
         public BlockTree(
-            IBlockStore? blockStore,
-            IHeaderStore? headerDb,
-            [KeyFilter(DbNames.BlockInfos)] IDb? blockInfoDb,
-            [KeyFilter(DbNames.Metadata)] IDb? metadataDb,
-            IBadBlockStore? badBlockStore,
-            IBlockAccessListStore? balStore,
-            IChainLevelInfoRepository? chainLevelInfoRepository,
-            ISpecProvider? specProvider,
-            ISyncConfig? syncConfig,
-            IStateBoundary? stateBoundary,
-            ILogManager? logManager,
+            IBlockStore blockStore,
+            IHeaderStore headerDb,
+            [KeyFilter(DbNames.BlockInfos)] IDb blockInfoDb,
+            [KeyFilter(DbNames.Metadata)] IDb metadataDb,
+            IBadBlockStore badBlockStore,
+            IBlockAccessListStore balStore,
+            IChainLevelInfoRepository chainLevelInfoRepository,
+            ISpecProvider specProvider,
+            ISyncConfig syncConfig,
+            IStateBoundary stateBoundary,
+            ILogManager logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
         {
-            Logger = logManager?.GetClassLogger<BlockTree>() ?? throw new ArgumentNullException(nameof(logManager));
-            _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
-            _headerStore = headerDb ?? throw new ArgumentNullException(nameof(headerDb));
-            _blockInfoDb = blockInfoDb ?? throw new ArgumentNullException(nameof(blockInfoDb));
-            _metadataDb = metadataDb ?? throw new ArgumentNullException(nameof(metadataDb));
-            _badBlockStore = badBlockStore ?? throw new ArgumentNullException(nameof(badBlockStore));
-            _balStore = balStore ?? throw new ArgumentNullException(nameof(balStore));
-            SpecProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
-            _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
-            _chainLevelInfoRepository = chainLevelInfoRepository ??
-                                        throw new ArgumentNullException(nameof(chainLevelInfoRepository));
-            _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
+            Logger = logManager.GetClassLogger<BlockTree>();
+            _blockStore = blockStore;
+            _headerStore = headerDb;
+            _blockInfoDb = blockInfoDb;
+            _metadataDb = metadataDb;
+            _badBlockStore = badBlockStore;
+            _balStore = balStore;
+            SpecProvider = specProvider;
+            _syncConfig = syncConfig;
+            _chainLevelInfoRepository = chainLevelInfoRepository;
+            _stateBoundary = stateBoundary;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
@@ -327,7 +328,7 @@ namespace Nethermind.Blockchain
 
             foreach (BlockHeader header in headers)
             {
-                BlockInfo blockInfo = new(header.GetOrCalculateHash(), header.TotalDifficulty ?? 0);
+                BlockInfo blockInfo = new(RequireHash(header), header.TotalDifficulty ?? 0);
                 if (!beaconInsert)
                 {
                     if (header.Number > BestKnownNumber)
@@ -399,7 +400,7 @@ namespace Nethermind.Blockchain
             if (!CanInsertBlock(block.Header, insertBlockOptions)) return AddBlockResult.CannotAccept;
 
             _blockStore.Insert(block, writeFlags: blockWriteFlags);
-            _headerStore.InsertBlockNumber(block.GetOrCalculateHash(), block.Number);
+            _headerStore.InsertBlockNumber(RequireHash(block.Header), block.Number);
             _balStore.InsertFromBlock(block);
 
             InsertHeaderIfRequested(block.Header, insertBlockOptions, insertHeaderOptions);
@@ -1098,7 +1099,7 @@ namespace Nethermind.Blockchain
                     continue;
                 }
 
-                if (potentialChild.ParentHash is { } parentHash && parentHashes.Contains(parentHash))
+                if (potentialChild.ParentHash is not null && parentHashes.Contains(potentialChild.ParentHash))
                 {
                     childHashes.Add(potentialChildHash);
                 }
@@ -1148,7 +1149,7 @@ namespace Nethermind.Blockchain
                 }
 
                 ChainLevelInfo? level = LoadLevel(block.Number);
-                int? index = (level?.FindIndex(block.GetOrCalculateHash())) ?? throw new InvalidOperationException($"Cannot mark unknown block {block.ToString(Block.Format.FullHashAndNumber)} as processed");
+                int? index = (level?.FindIndex(RequireHash(block.Header))) ?? throw new InvalidOperationException($"Cannot mark unknown block {block.ToString(Block.Format.FullHashAndNumber)} as processed");
                 BlockInfo info = level.BlockInfos[index.Value];
                 info.WasProcessed = true;
                 _chainLevelInfoRepository.PersistLevel(block.Number, level, batch);
@@ -1968,6 +1969,9 @@ namespace Nethermind.Blockchain
             return chainLevelInfo is null ? (null, null) : (chainLevelInfo.FindBlockInfo(blockHash), chainLevelInfo);
         }
 
+        private static Hash256 RequireHash(BlockHeader header) =>
+            header.Hash ?? throw new InvalidOperationException($"Block header {header.Number} does not have a known hash.");
+
         private ChainLevelInfo? LoadLevel(ulong number, bool forceLoad = true) =>
             number > Math.Max(BestKnownNumber, BestKnownBeaconNumber) && !forceLoad
                 ? null
@@ -2139,7 +2143,7 @@ namespace Nethermind.Blockchain
                 Stack<(BlockHeader Header, bool WasProcessed)> stack = new();
                 while (!current.IsGenesis && !current.IsNonZeroTotalDifficulty())
                 {
-                    (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(current.Number, current.GetOrCalculateHash(), true);
+                    (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(current.Number, RequireHash(current), true);
                     if (level is null || blockInfo is null || blockInfo.TotalDifficulty == 0)
                     {
                         stack.Push((current, blockInfo?.WasProcessed ?? false));
@@ -2157,7 +2161,7 @@ namespace Nethermind.Blockchain
                 if (current.IsGenesis)
                 {
                     current.TotalDifficulty = current.Difficulty;
-                    BlockInfo blockInfo = new(current.GetOrCalculateHash(), current.Difficulty);
+                    BlockInfo blockInfo = new(RequireHash(current), current.Difficulty);
                     blockInfo.WasProcessed = true;
                     UpdateOrCreateLevel(current.Number, blockInfo, keepExistingMetadata: true);
                 }
@@ -2165,10 +2169,10 @@ namespace Nethermind.Blockchain
                 while (stack.TryPop(out (BlockHeader Header, bool WasProcessed) entry))
                 {
                     BlockHeader child = entry.Header;
-                    UInt256 totalDifficulty = current.TotalDifficulty + child.Difficulty ?? throw new InvalidOperationException($"Missing total difficulty of {current}");
+                    UInt256 totalDifficulty = (current.TotalDifficulty + child.Difficulty) ?? throw new InvalidOperationException($"Missing total difficulty on {current}");
                     child.TotalDifficulty = totalDifficulty;
                     // The stored info differs only in total difficulty, which InsertBlockInfo needs to match to keep the processed flag.
-                    BlockInfo blockInfo = new(child.GetOrCalculateHash(), totalDifficulty) { WasProcessed = entry.WasProcessed };
+                    BlockInfo blockInfo = new(RequireHash(child), totalDifficulty) { WasProcessed = entry.WasProcessed };
                     UpdateOrCreateLevel(child.Number, blockInfo, keepExistingMetadata: true);
                     if (Logger.IsTrace)
                         Logger.Trace($"Calculated total difficulty for {child} is {child.TotalDifficulty}");
