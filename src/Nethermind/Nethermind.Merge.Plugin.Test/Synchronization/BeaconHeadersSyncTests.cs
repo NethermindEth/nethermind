@@ -383,7 +383,6 @@ public class BeaconHeadersSyncTests
             downloader,
             Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
             AllocationContexts.Headers,
-            limitedByPeersOnly: true,
             ctx.PeerPool,
             ctx.SyncConfig,
             LimboLogs.Instance);
