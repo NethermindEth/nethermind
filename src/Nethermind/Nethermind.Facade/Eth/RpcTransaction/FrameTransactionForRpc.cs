@@ -76,27 +76,15 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
             Gas = maxGas;
     }
 
-    // EIP-8250 prices the account nonce, which is not known until the call's state overrides have been applied.
-    private sealed class PerGasCall(UInt256 gasPrice, UInt256 blobPrice) : Transaction
+    /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets.</summary>
+    public static void ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
     {
-        public void Reprice(IReleaseSpec spec)
-        {
-            MaxFee = BudgetFor(this, gasPrice, blobPrice, spec);
-            DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(MaxFee, GasLimit);
-        }
-    }
-
-    internal override Transaction CreateTransaction(TxType type, IReleaseSpec? spec) =>
-        spec?.IsEip8250Enabled == true && MaxFee is null && NonceKeys is not { Length: > 0 } && (MaxFeePerGas ?? GasPrice).IsPositive()
-            ? new PerGasCall(MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero) { Type = type }
-            : base.CreateTransaction(type, spec);
-
-    /// <summary>Applies the call's account nonce and updates any fee budget derived from its encoded length.</summary>
-    public static void SetAccountNonce(Transaction tx, ulong nonce, IReleaseSpec spec)
-    {
+        if (KeyedNonceManager.UsesKeyedNonce(tx)) return;
+        ulong nonce = state.GetNonce(tx.SenderAddress ?? Address.Zero);
         if (tx.Nonce == nonce) return;
         tx.Nonce = nonce;
-        if (tx is PerGasCall call) call.Reprice(spec);
+        // EIP-8250 charges for the encoded nonce, which can change after overrides or earlier simulated calls.
+        if (spec.IsEip8250Enabled) request?.ApplyFeeBudget(tx, spec);
     }
 
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
@@ -131,6 +119,9 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
     /// <summary>Prices the transaction's current frame limits at the requested fees, retaining an explicit budget.</summary>
     public void ApplyFeeBudget(Transaction tx, IReleaseSpec? spec)
     {
+        // Block inclusion needs nonce calldata even for an unpriced call or an explicit max_fee.
+        if (spec?.IsEip8250Enabled == true && tx.NonceKeys is not { Length: > Eip8250Constants.MaxNonceKeys })
+            tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         tx.MaxFee = MaxFee ?? BudgetFor(tx, MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero, spec);
         tx.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, tx.GasLimit);
     }
@@ -208,9 +199,6 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         {
             return UInt256.MaxValue;
         }
-
-        // Measured as the processor does before pricing, so max_gas here is the one the budget is checked against.
-        tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
 
         return FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
             ? Price(tx, maxFeePerGas, maxFeePerBlobGas, maxGas)

@@ -619,6 +619,28 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameRpc_SimulatePricesEachOmittedNonceAfterEarlierCalls([Values] bool validation)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        tx.MaxFeePerGas = 1;
+        // The second nonce needs one more RLP byte, so the first call's budget would be too small.
+        Dictionary<string, object> stateOverrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x7f", balance = OneEther } };
+        object block = new { calls = new[] { tx, tx }, stateOverrides, blockOverrides = new { baseFeePerGas = "0x1" } };
+        object payload = new { blockStateCalls = new[] { block }, validation, returnFullTransactionObjects = true };
+
+        string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
+
+        JToken parsed = JToken.Parse(response);
+        Assert.That(parsed["error"], Is.Null, response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parsed.SelectTokens("result[0].transactions[*].nonce").Values<string>(), Is.EqualTo(new[] { "0x7f", "0x80" }), response);
+            Assert.That(parsed.SelectTokens("result[0].calls[*].status").Values<string>(), Is.EqualTo(new[] { "0x1", "0x1" }), response);
+        }
+    }
+
+    [Test]
     public async Task FrameRpc_SimulateValidation_RetainsOtherChecks(
         [Values("nonce", "proofWithoutClaim", "zeroProofKey", "verify")] string invalid, [Values] bool validation)
     {
@@ -822,10 +844,11 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task FrameGas_KeyedSequence_IsIndependentOfAccountNonce([Values("eth_call", "eth_estimateGas")] string method)
+    public async Task FrameGas_KeyedSequence_IsIndependentOfAccountNonce([Values("eth_call", "eth_estimateGas", "eth_createAccessList")] string method)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
         FrameTransactionForRpc tx = UnsignedFrameRequest();
+        if (method == "eth_createAccessList") tx.MaxFeePerGas = 1_000_000_000;
         tx.NonceKeys = [7];
         tx.Nonce = 42;
         byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.TXPARAM).PushData(42).Op(Instruction.EQ)

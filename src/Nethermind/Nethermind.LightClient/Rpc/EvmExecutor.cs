@@ -322,8 +322,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                                 IOverridableCodeInfoRepository codes = environment.Resolve<IOverridableCodeInfoRepository>();
                                 state.ApplyStateOverrides(codes, stateOverrides, spec, callHeader.Number, merkleize: false);
                             }
-                            if (!KeyedNonceManager.UsesKeyedNonce(tx))
-                                FrameTransactionForRpc.SetAccountNonce(tx, state.GetNonce(tx.SenderAddress), spec);
+                            FrameTransactionForRpc.ResolveCallNonce(tx, state, spec, model as FrameTransactionForRpc);
                             ITransactionProcessor processor = environment.Resolve<ITransactionProcessor>();
                             BlockExecutionContext context = blobFeeOverride is { } overriddenFee ? new(callHeader, spec, overriddenFee) : new(callHeader, spec);
                             if (!discovered)
