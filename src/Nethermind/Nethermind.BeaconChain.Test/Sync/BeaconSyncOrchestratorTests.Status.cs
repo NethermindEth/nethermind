@@ -42,7 +42,7 @@ public partial class BeaconSyncOrchestratorTests
         store.SetAnchor(TestItem.KeccakA, 64);
         ulong epoch = Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2 + 3;
         (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder status, _) = CreateStatusHarness(
-            new DataColumnSidecarPool(), 64, epoch * spec.SlotsPerEpoch, forkSpec: spec, backingStore: store);
+            BeaconTestServices.CreateDataColumnSidecarPool(), 64, epoch * spec.SlotsPerEpoch, forkSpec: spec, backingStore: store);
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
         Assert.That(status.CurrentStatus.EarliestAvailableSlot, Is.EqualTo(64UL));
 
@@ -62,7 +62,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Status_advertises_the_slot_covered_by_blocks_and_columns(
         long? columnOffset, long? backfilledOffset, bool young, bool completeBackfill, long? expectedOffset)
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         if (columnOffset is { } column) AddColumn(pool, (ulong)((long)ServeRangeStart + column));
         ulong wallSlot = young ? YoungWallSlot : FuluWallSlot;
         ulong? backfilledFrom = backfilledOffset is { } offset ? (ulong)((long)FuluAnchorSlot + offset) : null;
@@ -82,7 +82,7 @@ public partial class BeaconSyncOrchestratorTests
     [Test]
     public async Task Status_earliest_slot_rises_when_the_pool_evicts_below_it()
     {
-        DataColumnSidecarPool pool = new(1);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(1);
         (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(pool, FuluAnchorSlot, FuluWallSlot);
         AddColumn(pool, ServeRangeStart + 1);
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
@@ -101,7 +101,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong fuluStart = Spec.FuluForkEpoch * Spec.SlotsPerEpoch;
         ulong anchorSlot = fuluStart - 40;
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         AddColumn(pool, fuluStart + 5);
         (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(pool, anchorSlot, pastFulu ? fuluStart + 10 : fuluStart - 1);
 
@@ -113,7 +113,7 @@ public partial class BeaconSyncOrchestratorTests
     [Test]
     public async Task Status_earliest_slot_is_computed_when_the_status_is_read()
     {
-        DataColumnSidecarPool pool = new(1);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(1);
         (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(pool, FuluAnchorSlot, FuluWallSlot);
         AddColumn(pool, ServeRangeStart + 1);
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
@@ -134,7 +134,7 @@ public partial class BeaconSyncOrchestratorTests
         ulong fuluStart = Spec.FuluForkEpoch * Spec.SlotsPerEpoch;
         ulong blobWindowStart = (Spec.FuluForkEpoch + epochsPastFulu - DataAvailabilityBoundary.MinEpochsForBlobSidecarsRequests) * Spec.SlotsPerEpoch;
         ulong anchorSlot = (ulong)((long)blobWindowStart + anchorOffsetFromWindowStart);
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         AddColumn(pool, fuluStart);
         (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(pool, anchorSlot, (Spec.FuluForkEpoch + epochsPastFulu) * Spec.SlotsPerEpoch + 5);
 
@@ -161,7 +161,7 @@ public partial class BeaconSyncOrchestratorTests
             GloasForkVersion = Bytes.FromHexString("0x07000000"),
             Bootnodes = [],
         };
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         AddColumn(pool, 2 * spec.SlotsPerEpoch);
         (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(pool, 0, 10 * spec.SlotsPerEpoch + 5, forkSpec: spec);
 
@@ -174,7 +174,7 @@ public partial class BeaconSyncOrchestratorTests
     [TestCase(new long[] { 10 }, 5UL, TestName = "The advertised slot is served by range with the head below the first held column")]
     public async Task Status_earliest_slot_is_served_by_range(long[] columnSlotOffsets, ulong headOffset)
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         foreach (long offset in columnSlotOffsets)
         {
             AddColumn(pool, (ulong)((long)ServeRangeStart + offset));
@@ -194,7 +194,7 @@ public partial class BeaconSyncOrchestratorTests
         ulong anchorSlot = FuluAnchorSlot + slotInEpoch;
         ulong expectedEpoch = FuluAnchorSlot / Spec.SlotsPerEpoch + (slotInEpoch == 0 ? 0UL : 1UL);
         CheckpointRef storeFinalized = new(Spec.GetEpoch(anchorSlot), TestChain.BuildLinkedChain(anchorSlot).AnchorRoot);
-        (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(new DataColumnSidecarPool(), anchorSlot, FuluWallSlot, finalized: storeFinalized);
+        (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(BeaconTestServices.CreateDataColumnSidecarPool(), anchorSlot, FuluWallSlot, finalized: storeFinalized);
         ulong atStartup = statusHolder.CurrentStatus.FinalizedEpoch;
 
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
@@ -209,7 +209,7 @@ public partial class BeaconSyncOrchestratorTests
     [Test]
     public async Task Head_step_publishes_the_head_root_only_while_the_head_is_full([Values] bool full)
     {
-        (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(new DataColumnSidecarPool(), FuluAnchorSlot, FuluWallSlot, headFull: full);
+        (BeaconSyncOrchestrator orchestrator, BeaconChainStatusHolder statusHolder, _) = CreateStatusHarness(BeaconTestServices.CreateDataColumnSidecarPool(), FuluAnchorSlot, FuluWallSlot, headFull: full);
         statusHolder.Publish(statusHolder.CurrentStatus, TestItem.KeccakB);
 
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
@@ -245,7 +245,7 @@ public partial class BeaconSyncOrchestratorTests
         ulong anchorSlot = gloasSlot - 2 * spec.SlotsPerEpoch;
         ScriptedImporter importer = ImporterWithHead(anchorSlot, spec.SlotsPerEpoch);
         TestLogRecorder logs = new();
-        (BeaconSyncOrchestrator orchestrator, _, _) = CreateStatusHarness(new DataColumnSidecarPool(), anchorSlot, gloasSlot, forkSpec: spec, scriptedImporter: importer, logManager: logs);
+        (BeaconSyncOrchestrator orchestrator, _, _) = CreateStatusHarness(BeaconTestServices.CreateDataColumnSidecarPool(), anchorSlot, gloasSlot, forkSpec: spec, scriptedImporter: importer, logManager: logs);
 
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
         importer.Head = importer.Head with { HeadSlot = gloasSlot };
@@ -269,7 +269,7 @@ public partial class BeaconSyncOrchestratorTests
         BeaconChainSpec spec = BeaconChainSpec.Sepolia;
         ulong gloasSlot = spec.GloasForkEpoch * spec.SlotsPerEpoch;
         TestLogRecorder logs = new();
-        (BeaconSyncOrchestrator orchestrator, _, _) = CreateStatusHarness(new DataColumnSidecarPool(), gloasSlot + 10, gloasSlot + 20, headOffset: 1, forkSpec: spec, logManager: logs);
+        (BeaconSyncOrchestrator orchestrator, _, _) = CreateStatusHarness(BeaconTestServices.CreateDataColumnSidecarPool(), gloasSlot + 10, gloasSlot + 20, headOffset: 1, forkSpec: spec, logManager: logs);
 
         await orchestrator.RunHeadStepAsync(CancellationToken.None);
         await orchestrator.RunHeadStepAsync(CancellationToken.None);

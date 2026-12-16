@@ -54,6 +54,7 @@ public class SpecFlagsTests
         ("Eip6780", "SelfdestructOnlyOnSameTransaction", static s => s.SelfdestructOnlyOnSameTransaction),
         ("Eip7708", nameof(IReleaseSpec.IsEip7708Enabled), static s => s.IsEip7708Enabled),
         ("Eip7805", nameof(IReleaseSpec.IsEip7805Enabled), static s => s.IsEip7805Enabled),
+        ("Eip7851", nameof(IReleaseSpec.IsEip7851Enabled), static s => s.IsEip7851Enabled),
         ("Eip7906", nameof(IReleaseSpec.IsEip7906Enabled), static s => s.IsEip7906Enabled),
         ("Eip7979", nameof(IReleaseSpec.IsEip7979Enabled), static s => s.IsEip7979Enabled),
         ("Eip8037", nameof(IReleaseSpec.IsEip8037Enabled), static s => s.IsEip8037Enabled),
