@@ -463,6 +463,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             ctx.Resolve<ISyncDownloader<SnapSyncBatch>>(),
             ctx.Resolve<IPeerAllocationStrategyFactory<SnapSyncBatch>>(),
             AllocationContexts.Snap,
+            limitedByPeersOnly: false,
             ctx.Resolve<ISyncPeerPool>(),
             ctx.Resolve<ISyncConfig>(),
             ctx.Resolve<ILogManager>()))
@@ -523,6 +524,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             ctx.Resolve<ISyncDownloader<StateSyncBatch>>(),
             ctx.Resolve<IPeerAllocationStrategyFactory<StateSyncBatch>>(),
             AllocationContexts.State,
+            limitedByPeersOnly: false,
             ctx.Resolve<ISyncPeerPool>(),
             ctx.Resolve<ISyncConfig>(),
             ctx.Resolve<ILogManager>()))
@@ -545,6 +547,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             ctx.Resolve<ISyncDownloader<TBatch>>(),
             ctx.Resolve<IPeerAllocationStrategyFactory<TBatch>>(),
             contexts,
+            limitedByPeersOnly: true,
             ctx.Resolve<ISyncPeerPool>(),
             ctx.Resolve<ISyncConfig>(),
             ctx.Resolve<ILogManager>()))
