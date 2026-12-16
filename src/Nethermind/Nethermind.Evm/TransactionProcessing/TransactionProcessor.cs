@@ -234,6 +234,8 @@ namespace Nethermind.Evm.TransactionProcessing
                 TransactionResult result = ExecuteCore(transaction, txTracer, options);
                 if (result.Error == TransactionResult.ErrorType.StateGasInvariantViolated)
                     WorldState.Restore(buildUpSnapshot);
+                else if (result && VirtualMachine.BlockExecutionContext.Spec.IsEip158Enabled)
+                    WorldState.RemoveEmptyAccounts(in buildUpSnapshot);
                 return result;
             }
 
