@@ -4,7 +4,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.Core.Extensions;
 
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
@@ -69,15 +68,15 @@ public static class GossipTopics
     public static readonly string[] BeaconAttestationTopicNames = CreateBeaconAttestationTopicNames();
 
     /// <summary>Builds the full topic string for a fork digest and topic name.</summary>
-    public static string Topic(byte[] forkDigest, string name) => $"/eth2/{forkDigest.ToHexString()}/{name}/ssz_snappy";
+    public static string Topic(ForkDigest forkDigest, string name) => $"/eth2/{forkDigest}/{name}/ssz_snappy";
     /// <summary>Builds the <c>data_column_sidecar_{subnet_id}</c> topic name for a subnet.</summary>
     public static string DataColumnSidecarTopicName(ulong subnetId) => $"{DataColumnSidecarPrefix}{subnetId}";
 
     /// <summary>Splits a topic string of the form <c>/eth2/{fork_digest}/{name}/ssz_snappy</c>.</summary>
     /// <returns><c>false</c> when <paramref name="topic"/> does not have that form.</returns>
-    public static bool TryParse(string topic, [NotNullWhen(true)] out byte[]? forkDigest, [NotNullWhen(true)] out string? name)
+    public static bool TryParse(string topic, out ForkDigest forkDigest, [NotNullWhen(true)] out string? name)
     {
-        forkDigest = null;
+        forkDigest = default;
         name = null;
         // The prefix and suffix share a slash, so a topic shorter than both would slice to a negative length.
         if (topic.Length < TopicPrefix.Length + TopicSuffix.Length
@@ -93,13 +92,13 @@ public static class GossipTopics
             return false;
         }
 
-        byte[] digest = new byte[DigestHexLength / 2];
+        Span<byte> digest = stackalloc byte[ForkDigest.Length];
         if (Convert.FromHexString(rest[..DigestHexLength], digest, out _, out _) != System.Buffers.OperationStatus.Done)
         {
             return false;
         }
 
-        forkDigest = digest;
+        forkDigest = new ForkDigest(digest);
         name = rest[(DigestHexLength + 1)..].ToString();
         return true;
     }
@@ -166,7 +165,7 @@ public static class GossipTopics
 
     private static bool IsDecimal(ReadOnlySpan<char> value) => !value.IsEmpty && !value.ContainsAnyExceptInRange('0', '9');
     /// <summary>The fork digest in effect at <paramref name="epoch"/>.</summary>
-    public static byte[] CurrentDigest(BeaconChainSpec spec, ulong epoch) => ForkDigest.Compute(spec, epoch);
+    public static ForkDigest CurrentDigest(BeaconChainSpec spec, ulong epoch) => ForkDigest.Compute(spec, epoch);
 
     /// <summary>
     /// Epochs at or after <paramref name="fromEpoch"/> at which the fork digest changes: scheduled
@@ -201,16 +200,16 @@ public static class GossipTopics
     /// "Two epochs after the fork, pre-fork topics SHOULD be unsubscribed from". Every fork digest change counts, EIP-7892 BPO
     /// boundaries included. The spec gives no lead time; this node joins the next digest one epoch before it takes effect.
     /// </remarks>
-    public static (byte[] Digest, bool Gloas)[] DigestsAround(BeaconChainSpec spec, ulong epoch)
+    public static (ForkDigest Digest, bool Gloas)[] DigestsAround(BeaconChainSpec spec, ulong epoch)
     {
         ulong first = epoch > EpochsKeptAfterFork ? epoch - EpochsKeptAfterFork : 0;
         // Saturates, so the loop ends without wrapping at the far-future epoch.
         ulong last = epoch > ulong.MaxValue - EpochsJoinedBeforeFork ? ulong.MaxValue : epoch + EpochsJoinedBeforeFork;
-        List<(byte[] Digest, bool Gloas)> digests = [];
+        List<(ForkDigest Digest, bool Gloas)> digests = [];
         for (ulong e = first; ; e++)
         {
-            byte[] digest = ForkDigest.Compute(spec, e);
-            if (digests.Count == 0 || !digests[^1].Digest.AsSpan().SequenceEqual(digest))
+            ForkDigest digest = ForkDigest.Compute(spec, e);
+            if (digests.Count == 0 || digests[^1].Digest != digest)
             {
                 digests.Add((digest, e >= spec.GloasForkEpoch));
             }
@@ -225,7 +224,7 @@ public static class GossipTopics
     }
 
     /// <summary>The next digest rotation strictly after <paramref name="epoch"/>, or <c>null</c> when none is scheduled.</summary>
-    public static (ulong Epoch, byte[] Digest)? NextRotation(BeaconChainSpec spec, ulong epoch)
+    public static (ulong Epoch, ForkDigest Digest)? NextRotation(BeaconChainSpec spec, ulong epoch)
     {
         foreach (ulong rotationEpoch in DigestRotationEpochs(spec, epoch + 1))
         {

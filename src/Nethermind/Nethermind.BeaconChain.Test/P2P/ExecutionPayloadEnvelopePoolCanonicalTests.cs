@@ -323,7 +323,7 @@ internal sealed class EnvelopeChain
         {
             CurrentStatus = new StatusMessageV2
             {
-                ForkDigest = ForkDigest.Compute(Spec, Spec.GloasForkEpoch),
+                ForkDigest = ForkDigest.Compute(Spec, Spec.GloasForkEpoch).ToArray(),
                 FinalizedRoot = Hash256.Zero,
                 FinalizedEpoch = Spec.GloasForkEpoch,
                 HeadRoot = Hash256.Zero,
