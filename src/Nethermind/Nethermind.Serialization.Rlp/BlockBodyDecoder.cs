@@ -356,7 +356,8 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
         try
         {
             KeccakBatch.Hash(block, rangesSpan, hashes);
-            foreach ((int index, int start, int length) in frameTxs ?? [])
+            if (frameTxs is null) return hashes;
+            foreach ((int index, int start, int length) in frameTxs)
             {
                 hashes[index] = FrameTxHash.ComputeValue(block.Slice(start, length));
             }

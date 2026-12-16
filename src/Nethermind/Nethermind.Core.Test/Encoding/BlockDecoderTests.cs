@@ -413,6 +413,21 @@ public class BlockDecoderTests
         }
     }
 
+    [Test]
+    public void Hashing_a_block_without_frame_transactions_allocates_nothing_after_warmup()
+    {
+        Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy).TestObject;
+        byte[] encoded = new BlockDecoder().Encode(block);
+        BlockBodyDecoder.HashTransactionsOfBlock(encoded).Dispose();
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        using ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+
+        Assert.That(allocated, Is.Zero);
+    }
+
     /// <summary>EIP-8141 § Transaction Hash: every path that hashes an encoded block gives a frame transaction its
     /// identifying hash, not the hash of its encoding.</summary>
     [Test]
