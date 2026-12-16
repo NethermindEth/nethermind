@@ -140,7 +140,12 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
             }
 
             if (!covered) accountChanges.AddStorageRead(in storageCell.Index);
-            if (accountChanges.PreBlockStorageWipe == PreBlockStorageWipe.Created) return;
+            if (accountChanges.PreBlockStorageWipe == PreBlockStorageWipe.Created)
+            {
+                // A write that netted back to the pre-block value leaves no change, only that value as the prestate.
+                accountChanges.TryGetPreTxStorage(in storageCell.Index, out value);
+                return;
+            }
         }
         // The decorated state already holds this transaction's writes, so the value needs no change lookup.
         else if (!covered) accountChanges.AddStorageReadUnchecked(in storageCell.Index);
@@ -241,7 +246,8 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         ref int slotHint)
     {
         AssertCurrentStorageValue(in storageCell, in currentValue);
-        if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear) || TryGetStorageBeforeWipe(generatingBlockAccessList, in storageCell, out beforeClear))
+        if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear)
+            || (currentValue != newValue && TryGetStorageBeforeWipe(generatingBlockAccessList, in storageCell, out beforeClear)))
             generatingBlockAccessList.RecordReadAndGet(storageCell.Address).SeedPreTxStorage(in storageCell.Index, in beforeClear);
         generatingBlockAccessList.AddStorageChange(storageCell.Address, in storageCell.Index, in currentValue, in newValue, ref slotHint);
     }
@@ -589,7 +595,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
 
             if (accountChanges.PreBlockStorageWipe == PreBlockStorageWipe.Created)
             {
-                value = default;
+                accountChanges.TryGetPreTxStorage(in storageCell.Index, out value);
                 return;
             }
         }

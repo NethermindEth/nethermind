@@ -22,8 +22,9 @@ namespace Ethereum.Blockchain.Block.Test.StorageOnlyAccounts;
 /// The fixtures were filled with <c>fill --fork Amsterdam</c> on ethereum/execution-specs at d62ed50 from blockchain
 /// tests written for this case, which are not upstream: <c>create_onto_storage_only_account</c> deploys onto the
 /// account with init code that touches no slot, overwrites a stored slot, or reads one,
-/// <c>create_onto_storage_only_account_writes_slot_twice</c> writes a stored slot and then clears it, so the second
-/// write prices against an original value of zero and the list nets it against the value before the creation, and
+/// <c>create_onto_storage_only_account_writes_slot_twice</c> writes a stored slot twice, ending at zero or at its
+/// pre-block value, so the second write prices against an original value of zero and the list nets it against the
+/// value before the creation, and
 /// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next block, so the
 /// post state expects an account with 1 wei and no storage. The parallel layouts must keep every block parallel, with no
 /// sequential retry.

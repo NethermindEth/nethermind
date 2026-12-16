@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -21,6 +22,7 @@ namespace Nethermind.Consensus.Processing;
 public partial class BlockAccessListManager
 {
     private readonly List<(Address Address, uint Index, PreBlockStorageWipe Wipe)> _preBlockStorageWipes = [];
+    private readonly List<(Address Address, uint Index, UInt256 Key, UInt256 Value)> _preBlockStorageWriteBacks = [];
 
     private void OnSliceMerged(BlockAccessListAtIndex slice)
     {
@@ -34,8 +36,26 @@ public partial class BlockAccessListManager
 
         foreach (AccountChangesAtIndex account in slice.AccountChanges)
         {
-            if (account.PreBlockStorageWipe != PreBlockStorageWipe.None)
-                _preBlockStorageWipes.Add((account.Address, slice.Index, account.PreBlockStorageWipe));
+            if (account.PreBlockStorageWipe == PreBlockStorageWipe.None) continue;
+
+            _preBlockStorageWipes.Add((account.Address, slice.Index, account.PreBlockStorageWipe));
+            if (account.PreBlockStorageWipe == PreBlockStorageWipe.Created) CollectWriteBacks(account, slice.Index);
+        }
+    }
+
+    /// <summary>
+    /// Records the slots the creating transaction wrote back to their pre-block value, which the list shows only as reads.
+    /// </summary>
+    /// <remarks>
+    /// After the wipe, every write seeds the slot's prestate with its pre-block value, so a written slot without a change
+    /// ends the transaction with that value. A slot that was only read has no prestate and stays wiped.
+    /// </remarks>
+    private void CollectWriteBacks(AccountChangesAtIndex account, uint index)
+    {
+        foreach (UInt256 key in account.StorageReads)
+        {
+            if (account.TryGetPreTxStorage(in key, out UInt256 value) && !value.IsZero)
+                _preBlockStorageWriteBacks.Add((account.Address, index, key, value));
         }
     }
 
@@ -74,12 +94,19 @@ public partial class BlockAccessListManager
             }
 
             stateProvider.ClearStorage(address);
+            foreach ((Address writer, uint index, UInt256 slotKey, UInt256 value) in _preBlockStorageWriteBacks)
+            {
+                if (index >= firstKept && writer == address) stateProvider.Set(new StorageCell(address, slotKey), value);
+            }
+
             foreach (ReadOnlySlotChanges slot in changes.StorageChanges)
             {
                 StorageChange last = slot.Changes[^1];
                 if (last.Index >= firstKept) stateProvider.Set(new StorageCell(address, slot.Key), last.Value);
             }
         }
+
+        _preBlockStorageWriteBacks.Clear();
     }
 
     private static bool ChangesAccountAt(ReadOnlyAccountChanges changes, uint index)

@@ -407,6 +407,7 @@ public partial class BlockAccessListManager(
         _hasGeneratedRequiredReadAccountMismatch = false;
         _currentGeneratedBlockAccessList = null;
         _preBlockStorageWipes.Clear();
+        _preBlockStorageWriteBacks.Clear();
     }
 
     [DoesNotReturn]
