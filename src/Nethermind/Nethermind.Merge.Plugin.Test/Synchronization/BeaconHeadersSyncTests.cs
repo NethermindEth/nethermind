@@ -668,6 +668,41 @@ public class BeaconHeadersSyncTests
     }
 
     [Test]
+    public async Task Restarts_from_the_pivot_when_a_new_sync_is_forced_for_the_same_pivot()
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        void Answer(HeadersSyncBatch batch)
+        {
+            BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            batch.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(batch);
+        }
+
+        ctx.Feed.InitializeFeed();
+        using (HeadersSyncBatch upper = (await ctx.Feed.PrepareRequest())!)
+        using (HeadersSyncBatch parked = (await ctx.Feed.PrepareRequest())!)
+        {
+            Answer(parked);
+            Assert.That(Dependencies(ctx.Feed), Has.Count.EqualTo(1));
+            Answer(upper);
+        }
+
+        BlockHeader pivot = ctx.RemoteBlockTree.FindHeader(ctx.BeaconPivot.PivotNumber, BlockTreeLookupOptions.None)!;
+        ctx.BeaconPivot.ShouldForceStartNewSync = true;
+        ctx.BeaconPivot.EnsurePivot(pivot);
+        Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(pivot.Hash));
+
+        for (int i = 0; i < 16 && !ctx.Feed.IsFinished; i++)
+        {
+            using HeadersSyncBatch? batch = await ctx.Feed.PrepareRequest();
+            if (batch is not null) Answer(batch);
+        }
+
+        Assert.That(ctx.Feed.IsFinished, Is.True, "beacon header sync completes");
+    }
+
+    [Test]
     public async Task Rejects_a_first_header_with_an_unexpected_hash_at_the_lowest_inserted_number()
     {
         Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);

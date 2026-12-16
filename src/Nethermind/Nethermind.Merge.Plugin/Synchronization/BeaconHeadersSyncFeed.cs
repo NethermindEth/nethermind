@@ -136,7 +136,11 @@ public sealed class BeaconHeadersSyncFeed(
 
     private void ResetForChangedPivot()
     {
-        if (_pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash)
+        // A forced new sync for the same pivot moves the lowest inserted header back to the pivot. The feed must then
+        // start again from the pivot, else a batch parked below the old lowest header is never drained.
+        BlockHeader? lowestInserted = LowestInsertedBlockHeader;
+        bool restartedAtPivot = lowestInserted is not null && lowestInserted.Hash == _pivot.PivotHash && _expectedNextHeader?.Hash256 != lowestInserted.ParentHash;
+        if (_pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash || restartedAtPivot)
         {
             base.InitializeFeed();
         }
