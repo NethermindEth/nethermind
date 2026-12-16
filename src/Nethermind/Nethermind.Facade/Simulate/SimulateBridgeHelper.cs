@@ -216,7 +216,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         if (transaction.SupportsBlobs && transaction.BlobVersionedHashes is null) transaction.BlobVersionedHashes = [];
         if (transaction.AccessList is not null && transaction.AccessList.IsEmpty) transaction.AccessList = null;
         // Normalize an omitted blob fee cap before RLP hashing; the execution-time override is set separately.
-        if (!validate) BlockchainBridge.GetBlobBaseFeeOverride(transaction, null);
+        if (!validate) _ = BlockchainBridge.GetBlobBaseFeeOverride(transaction, null);
         transaction.Hash ??= transaction.CalculateHash();
 
         return transaction;
