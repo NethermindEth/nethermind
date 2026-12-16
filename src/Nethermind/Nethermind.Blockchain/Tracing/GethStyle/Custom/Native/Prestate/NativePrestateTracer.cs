@@ -39,9 +39,9 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     // As in Geth, a storage opcode that fails before it executes reads no slot, so the slot it added is dropped.
     private UInt256? _slotAddedByOperation;
     private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _prestate = [];
-    private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _poststate;
-    private readonly HashSet<AddressAsKey> _createdAccounts;
-    private readonly HashSet<AddressAsKey> _deletedAccounts;
+    private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _poststate = [];
+    private readonly HashSet<AddressAsKey> _createdAccounts = [];
+    private readonly HashSet<AddressAsKey> _deletedAccounts = [];
     // EIP-8360: storage opcodes of these accounts act on transient storage, so they read no state.
     private HashSet<AddressAsKey>? _transientCreates;
     private List<AddressAsKey>? _nonexistentAccounts;
@@ -107,14 +107,9 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         if (_disableStorage)
             instructionMask &= ~((UInt256.One << (int)Instruction.SLOAD) | (UInt256.One << (int)Instruction.SSTORE));
         InstructionMask = instructionMask;
-        if (_diffMode)
-        {
-            _poststate = [];
-            _deletedAccounts = [];
-            _createdAccounts = [];
-        }
 
-        LookupAccount(from!);
+        ArgumentNullException.ThrowIfNull(from);
+        LookupAccount(from);
         if (transaction?.Frames is null)
         {
             Address recipient = to ?? ContractAddress.From(from, _prestate[from].Nonce ?? 0);

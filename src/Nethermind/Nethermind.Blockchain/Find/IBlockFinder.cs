@@ -10,9 +10,9 @@ namespace Nethermind.Blockchain.Find
 {
     public interface IBlockFinder
     {
-        Hash256 HeadHash { get; }
+        Hash256? HeadHash { get; }
 
-        Hash256 GenesisHash { get; }
+        Hash256? GenesisHash { get; }
 
         Hash256? PendingHash { get; }
 
@@ -129,7 +129,7 @@ namespace Nethermind.Blockchain.Find
 
         public Block? FindBlock(ulong blockNumber) => FindBlock(blockNumber, BlockTreeLookupOptions.RequireCanonical);
 
-        public Block? FindGenesisBlock() => FindBlock(GenesisHash, BlockTreeLookupOptions.RequireCanonical);
+        public Block? FindGenesisBlock() => GenesisHash is null ? null : FindBlock(GenesisHash, BlockTreeLookupOptions.RequireCanonical);
 
         public Block? FindHeadBlock() => Head;
 
@@ -152,7 +152,7 @@ namespace Nethermind.Blockchain.Find
 
         public BlockHeader? FindHeader(ulong blockNumber) => FindHeader(blockNumber, BlockTreeLookupOptions.RequireCanonical);
 
-        public BlockHeader FindGenesisHeader() => FindHeader(GenesisHash, BlockTreeLookupOptions.RequireCanonical) ?? throw new Exception("Genesis header could not be found");
+        public BlockHeader FindGenesisHeader() => (GenesisHash is null ? null : FindHeader(GenesisHash, BlockTreeLookupOptions.RequireCanonical)) ?? throw new Exception("Genesis header could not be found");
 
         /// <summary>Finds the header of <see cref="FindEarliestBlock"/>, or <c>null</c> while it is not stored yet.</summary>
         public BlockHeader? FindEarliestHeader() => EarliestBlockNumber switch
@@ -172,7 +172,7 @@ namespace Nethermind.Blockchain.Find
 
         public BlockHeader? FindSafeHeader() => SafeHash is null ? null : FindHeader(SafeHash, BlockTreeLookupOptions.None);
 
-        BlockHeader FindBestSuggestedHeader();
+        BlockHeader? FindBestSuggestedHeader();
 
         public Block? FindBlock(BlockParameter? blockParameter, bool headLimit = false)
         {
@@ -188,7 +188,7 @@ namespace Nethermind.Blockchain.Find
                 BlockParameterType.Earliest => FindEarliestBlock(),
                 BlockParameterType.Finalized => FindFinalizedBlock(),
                 BlockParameterType.Safe => FindSafeBlock(),
-                BlockParameterType.BlockNumber => headLimit && blockParameter.BlockNumber!.Value >= Head.Number
+                BlockParameterType.BlockNumber => headLimit && blockParameter.BlockNumber!.Value >= Head?.Number
                     ? FindLatestBlock()
                     : FindBlock(blockParameter.BlockNumber!.Value,
                         blockParameter.RequireCanonical
@@ -218,7 +218,7 @@ namespace Nethermind.Blockchain.Find
                 BlockParameterType.Earliest => FindEarliestHeader(),
                 BlockParameterType.Finalized => FindFinalizedHeader(),
                 BlockParameterType.Safe => FindSafeHeader(),
-                BlockParameterType.BlockNumber => headLimit && blockParameter.BlockNumber!.Value >= Head.Number
+                BlockParameterType.BlockNumber => headLimit && blockParameter.BlockNumber!.Value >= Head?.Number
                     ? FindLatestHeader()
                     : FindHeader(blockParameter.BlockNumber!.Value,
                         blockParameter.RequireCanonical

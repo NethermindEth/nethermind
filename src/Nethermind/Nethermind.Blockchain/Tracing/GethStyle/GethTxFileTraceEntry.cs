@@ -9,7 +9,7 @@ public class GethTxFileTraceEntry : GethTxTraceEntry
 {
     public ulong? MemorySize { get; set; }
 
-    public Instruction? OpcodeRaw { get; set; }
+    public Instruction OpcodeRaw { get; set; }
 
     internal override void UpdateMemorySize(ulong size)
     {
