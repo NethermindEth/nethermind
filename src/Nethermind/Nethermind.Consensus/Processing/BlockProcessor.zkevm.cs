@@ -3,11 +3,15 @@
 
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
+using Nethermind.State.Proofs;
 
 namespace Nethermind.Consensus.Processing;
 
 public partial class BlockProcessor
 {
+    private partial ReceiptTrie.IBackgroundRoot? StartBackgroundRoot(TxReceipt[] receipts, IReleaseSpec spec) => null;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial bool ShouldCalculateReceiptsInBackground(TxReceipt[] receipts) => false;
 

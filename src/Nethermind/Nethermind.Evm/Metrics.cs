@@ -329,7 +329,7 @@ public partial class Metrics
         Interlocked.Add(ref IsBlockProcessingThread ? ref _mainStateRootTime.Value : ref _otherStateRootTime.Value, ticks);
     }
 
-    [Description("Time spent calculating bloom filters (ticks).")]
+    [Description("Time spent in separate bloom filter passes (ticks).")]
     public static long BloomsTime => _mainBloomsTime.Value + _otherBloomsTime.Value;
     private static CacheLinePaddedLong _mainBloomsTime;
     private static CacheLinePaddedLong _otherBloomsTime;
@@ -341,7 +341,7 @@ public partial class Metrics
         Interlocked.Add(ref IsBlockProcessingThread ? ref _mainBloomsTime.Value : ref _otherBloomsTime.Value, ticks);
     }
 
-    [Description("Time spent calculating receipts root (ticks).")]
+    [Description("Time spent calculating the receipts root, including blooms when computed together (ticks).")]
     public static long ReceiptsRootTime => _mainReceiptsRootTime.Value + _otherReceiptsRootTime.Value;
     private static CacheLinePaddedLong _mainReceiptsRootTime;
     private static CacheLinePaddedLong _otherReceiptsRootTime;

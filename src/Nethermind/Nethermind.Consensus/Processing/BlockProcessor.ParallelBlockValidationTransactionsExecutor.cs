@@ -20,7 +20,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
-using Nethermind.State.Proofs;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -33,7 +32,7 @@ public partial class BlockProcessor
         IBlockAccessListManager balManager,
         ILogManager logManager,
         BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessedEventHandler = null)
-        : IBlockProcessor.IBlockTransactionsExecutor, IReceiptPrefixExecutor,
+        : IBlockProcessor.IBlockTransactionsExecutor,
           BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler
     {
         private readonly ILogger _logger = logManager.GetClassLogger<ParallelBlockValidationTransactionsExecutor>();
@@ -47,16 +46,6 @@ public partial class BlockProcessor
         private int[] _txExecutionOrder = [];
         private TxExecutionSortKey[] _txExecutionSortKeys = [];
         private int _pooledSlotsInUse;
-
-        bool IReceiptPrefixExecutor.CanPrepareReceiptPrefix =>
-            GetType() == typeof(ParallelBlockValidationTransactionsExecutor) && !balManager.Enabled
-            && inner is IReceiptPrefixExecutor { CanPrepareReceiptPrefix: true };
-
-        TxReceipt[] IReceiptPrefixExecutor.ProcessTransactions(Block block, ProcessingOptions options, BlockReceiptsTracer tracer,
-            CancellationToken token, ReceiptTrie.IPreparedRoot root) =>
-            !balManager.Enabled && inner is IReceiptPrefixExecutor executor
-                ? executor.ProcessTransactions(block, options, tracer, token, root)
-                : ProcessTransactions(block, options, tracer, token);
 
         public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext)
         {

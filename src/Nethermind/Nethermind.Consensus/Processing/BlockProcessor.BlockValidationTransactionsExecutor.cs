@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
@@ -13,92 +12,45 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.State.Proofs;
 
 namespace Nethermind.Consensus.Processing;
 
 public partial class BlockProcessor
 {
-    internal interface IReceiptPrefixExecutor
-    {
-        bool CanPrepareReceiptPrefix { get; }
-        TxReceipt[] ProcessTransactions(Block block, ProcessingOptions options, BlockReceiptsTracer tracer,
-            CancellationToken token, ReceiptTrie.IPreparedRoot root);
-    }
-
     public class BlockValidationTransactionsExecutor(
         ITransactionProcessorAdapter transactionProcessor,
         IWorldState stateProvider,
         BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessedEventHandler = null)
-        : IBlockProcessor.IBlockTransactionsExecutor, IReceiptPrefixExecutor
+        : IBlockProcessor.IBlockTransactionsExecutor
     {
         protected IWorldState _stateProvider = stateProvider;
         protected ITransactionProcessedEventHandler? _transactionProcessedEventHandler = transactionProcessedEventHandler;
 
         private ArrayPoolList<long>? _txTimings;
-        private bool _publishedReceipt;
 
         public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext) => transactionProcessor.SetBlockExecutionContext(in blockExecutionContext);
 
-        bool IReceiptPrefixExecutor.CanPrepareReceiptPrefix =>
-            GetType() == typeof(BlockValidationTransactionsExecutor) && _transactionProcessedEventHandler is not { HasSubscribers: true };
-
-        public TxReceipt[] ProcessTransactions(Block block, ProcessingOptions processingOptions, BlockReceiptsTracer receiptsTracer, CancellationToken token) =>
-            ProcessTransactionsCore(block, processingOptions, receiptsTracer, token, null);
-
-        TxReceipt[] IReceiptPrefixExecutor.ProcessTransactions(Block block, ProcessingOptions options, BlockReceiptsTracer tracer,
-            CancellationToken token, ReceiptTrie.IPreparedRoot root) =>
-            ProcessTransactionsCore(block, options, tracer, token, root);
-
-        private TxReceipt[] ProcessTransactionsCore(Block block, ProcessingOptions processingOptions, BlockReceiptsTracer receiptsTracer,
-            CancellationToken token, ReceiptTrie.IPreparedRoot? root)
+        public TxReceipt[] ProcessTransactions(Block block, ProcessingOptions processingOptions, BlockReceiptsTracer receiptsTracer, CancellationToken token)
         {
-            _publishedReceipt = false;
             _txTimings = PerTxTimingCollector.Prepare(block.Transactions.Length);
             try
             {
                 bool shouldValidate = !processingOptions.ContainsFlag(ProcessingOptions.NoValidation);
 
-                int processed = 0;
-                while (root is not null)
+                for (int i = 0; i < block.Transactions.Length; i++)
                 {
-                    int end = root.NextReceiptCount;
-                    if (end >= block.Transactions.Length) break;
-                    int start = processed;
-                    ProcessRange(start, end);
-                    processed = end;
-                    if (_publishedReceipt || receiptsTracer.TxReceipts.Length != end)
+                    token.ThrowIfCancellationRequested();
+                    Transaction currentTx = block.Transactions[i];
+
+                    ProcessTransaction(block, currentTx, i, receiptsTracer, processingOptions);
+
+                    if (shouldValidate && block.Header.GasUsed > block.Header.GasLimit)
                     {
-                        root = null;
-                        break;
-                    }
-
-                    receiptsTracer.TxReceipts[start..end].CopyTo(root.Receipts.AsSpan(start));
-                    root.PublishBatch();
-                }
-
-                ProcessRange(processed, block.Transactions.Length);
-                if (root is null || receiptsTracer.TxReceipts.Length != root.Receipts.Length)
-                    return [.. receiptsTracer.TxReceipts];
-
-                receiptsTracer.TxReceipts[processed..].CopyTo(root.Receipts.AsSpan(processed));
-                return root.Receipts;
-
-                void ProcessRange(int start, int end)
-                {
-                    for (int i = start; i < end; i++)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        Transaction currentTx = block.Transactions[i];
-
-                        ProcessTransaction(block, currentTx, i, receiptsTracer, processingOptions);
-
-                        if (shouldValidate && block.Header.GasUsed > block.Header.GasLimit)
-                        {
-                            ThrowInvalidBlockForGasLimit(block);
-                        }
+                        ThrowInvalidBlockForGasLimit(block);
                     }
                 }
+
+                return [.. receiptsTracer.TxReceipts];
             }
             finally
             {
@@ -126,10 +78,7 @@ public partial class BlockProcessor
             }
             if (!result) ThrowInvalidTransactionException(result, block.Header, currentTx, index);
             if (_transactionProcessedEventHandler is { HasSubscribers: true } handler)
-            {
-                _publishedReceipt = true;
                 handler.OnTransactionProcessed(new TxProcessedEventArgs(index, currentTx, block.Header, receiptsTracer.TxReceipts[index]));
-            }
         }
 
         [DoesNotReturn, StackTraceHidden]

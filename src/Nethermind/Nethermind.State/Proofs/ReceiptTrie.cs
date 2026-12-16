@@ -21,12 +21,8 @@ namespace Nethermind.State.Proofs;
 /// </summary>
 public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
 {
-    internal interface IPreparedRoot : IDisposable
+    internal interface IBackgroundRoot : IDisposable
     {
-        TxReceipt[] Receipts { get; }
-        int NextReceiptCount { get; }
-        void PublishBatch();
-        void StartSuffix();
         (Bloom BlockBloom, Hash256 ReceiptsRoot) WaitForCompletion();
     }
 
