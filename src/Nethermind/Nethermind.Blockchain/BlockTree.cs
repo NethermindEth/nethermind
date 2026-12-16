@@ -1423,23 +1423,7 @@ namespace Nethermind.Blockchain
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            for (ulong j = clearBeaconMainChainStartPoint; j > blockInfos[^1].BlockNumber;)
-            {
-                using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(j, blockInfos[^1].BlockNumber);
-                for (int k = 0; k < levels.Count; k++, j--)
-                {
-                    ChainLevelInfo? level = levels[k];
-                    if (level is not null)
-                    {
-                        for (int i = 0; i < level.BlockInfos.Length; ++i)
-                        {
-                            level.BlockInfos[i].Metadata &= ~BlockMetadata.BeaconMainChain;
-                        }
-
-                        _chainLevelInfoRepository.PersistLevel(j, level, batch);
-                    }
-                }
-            }
+            ClearBeaconLevelsAbove(blockInfos[^1].BlockNumber, clearBeaconMainChainStartPoint, batch);
 
             for (int start = 0; start < blockInfos.Count; start += LevelReadChunk)
             {
@@ -1473,6 +1457,95 @@ namespace Nethermind.Blockchain
                     }
                 }
             }
+        }
+
+        private void ClearBeaconLevelsAbove(ulong head, ulong upperBound, BatchWrite batch)
+        {
+            while (head < upperBound)
+            {
+                ulong highest = head + Math.Min(LevelReadChunk, upperBound - head);
+                using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(highest, head);
+                bool found = false;
+                for (int k = levels.Count - 1; k >= 0; k--)
+                {
+                    head++;
+                    if (levels[k] is not { } level) continue;
+                    found = true;
+                    ClearBeaconMarker(head, level, batch);
+                }
+
+                if (found || upperBound - head <= LevelReadChunk) continue;
+
+                // An unknown count can mean point reads see more keys than local enumeration.
+                long estimate = _blockInfoDb.EstimatedCount;
+                if (estimate > 0 && upperBound - head > (ulong)estimate)
+                {
+                    ClearStoredBeaconLevels(head, upperBound, batch);
+                    return;
+                }
+            }
+        }
+
+        [SkipLocalsInit]
+        private void ClearStoredBeaconLevels(ulong head, ulong upperBound, BatchWrite batch)
+        {
+            if (_blockInfoDb is ISortedKeyValueStore sorted)
+            {
+                // Minimal big-endian keys sort numerically only within a single key width.
+                ReadOnlySpan<byte> first = (head + 1).ToBigEndianSpanWithoutLeadingZeros(out ulong firstBuffer);
+                ReadOnlySpan<byte> last = upperBound.ToBigEndianSpanWithoutLeadingZeros(out ulong lastBuffer);
+                Span<byte> exclusive = stackalloc byte[last.Length + 1];
+                last.CopyTo(exclusive);
+                exclusive[^1] = 0;
+                ReadOnlySpan<byte> endOfLevels = [255, 255, 255, 255, 255, 255, 255, 255, 0];
+                if (first.Length == last.Length)
+                {
+                    Scan(first, exclusive);
+                }
+                else if (last.Length == first.Length + 1 && first.SequenceCompareTo(last) > 0)
+                {
+                    // Wider keys wrap to the front of the sorted range. Visit only the two ends.
+                    Scan([1], exclusive);
+                    Scan(first, endOfLevels);
+                }
+                else
+                {
+                    Scan([1], endOfLevels);
+                }
+
+                void Scan(ReadOnlySpan<byte> start, ReadOnlySpan<byte> end)
+                {
+                    using ISortedView view = sorted.GetViewBetween(start, end, ReadFlags.HintCacheMiss);
+                    while (view.MoveNext()) Visit(view.CurrentKey);
+                }
+            }
+            else
+            {
+                foreach (byte[] key in _blockInfoDb.GetAllKeys()) Visit(key);
+            }
+
+            void Visit(ReadOnlySpan<byte> key)
+            {
+                if (key.Length is 0 or > sizeof(ulong) || key[0] == 0) return;
+                ulong number = key.ToULongFromBigEndianByteArrayWithoutLeadingZeros();
+                if (number > head && number <= upperBound && _chainLevelInfoRepository.LoadLevel(number) is { } stored)
+                {
+                    ClearBeaconMarker(number, stored, batch);
+                }
+            }
+        }
+
+        private void ClearBeaconMarker(ulong number, ChainLevelInfo level, BatchWrite batch)
+        {
+            bool changed = false;
+            foreach (BlockInfo info in level.BlockInfos)
+            {
+                if (!info.IsBeaconMainChain) continue;
+                info.Metadata &= ~BlockMetadata.BeaconMainChain;
+                changed = true;
+            }
+
+            if (changed) _chainLevelInfoRepository.PersistLevel(number, level, batch);
         }
 
         /// <summary>

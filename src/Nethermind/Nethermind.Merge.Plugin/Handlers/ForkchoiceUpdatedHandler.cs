@@ -169,6 +169,12 @@ public class ForkchoiceUpdatedHandler(
 
             if (headBlockHeader is not null)
             {
+                if (headBlockHeader.IsGenesis && forkchoiceState.HeadBlockHash != _blockTree.Genesis?.Hash)
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid {simpleRequestStr} - head is numbered 0 but is not the genesis.");
+                    return ForkchoiceUpdatedV1Result.Invalid(null, "Invalid head: block number 0 is reserved for genesis.");
+                }
+
                 StartNewBeaconHeaderSync(forkchoiceState, headBlockHeader, simpleRequestStr);
                 return ForkchoiceUpdatedV1Result.Syncing;
             }

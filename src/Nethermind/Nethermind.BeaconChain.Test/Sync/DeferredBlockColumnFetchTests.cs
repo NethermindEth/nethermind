@@ -1513,7 +1513,7 @@ public class DeferredBlockColumnFetchTests
         public BeaconChainStore Store => _store;
         public BeaconDiscovery Discovery => _discovery;
         public ImportableBlobBlock Chain { get; } = ImportableBlobBlock.Create();
-        public DataColumnSidecarPool SidecarPool { get; } = new();
+        public DataColumnSidecarPool SidecarPool { get; } = BeaconTestServices.CreateDataColumnSidecarPool();
         /// <summary>Starts at epoch 1, which keeps the epoch-0 block inside the data availability window.</summary>
         public SlotClock Clock { get; private set; } = null!;
         public IBlockImporter Importer { get; private set; } = null!;

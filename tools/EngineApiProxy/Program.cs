@@ -222,6 +222,7 @@ public class Program
         {
             Layout = "${longdate}|${level:uppercase=true}|${message} ${exception:format=tostring}"
         };
+        consoleTarget.UseNLog5RowColors();
 
         // Add console target to configuration
         config.AddTarget(consoleTarget);
@@ -246,8 +247,8 @@ public class Program
             FileName = Path.Combine(logDirectory, logFileName),
             Layout = "${longdate}|${level:uppercase=true}|${logger}|${message} ${exception:format=tostring}",
             CreateDirs = true,
-            ArchiveFileName = Path.Combine(logDirectory, "archive", "proxy.{#}.logs.txt"),
-            ArchiveNumbering = ArchiveNumberingMode.Date,
+            ArchiveFileName = Path.Combine(logDirectory, "archive", "proxy.logs.txt"),
+            ArchiveSuffixFormat = ".{1:yyyyMMdd}",
             ArchiveEvery = FileArchivePeriod.Day,
             MaxArchiveFiles = 7
         };

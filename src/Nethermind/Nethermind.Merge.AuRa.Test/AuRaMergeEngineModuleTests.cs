@@ -50,6 +50,9 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
         return bc;
     }
 
+    // ExecutionPayload has no fields for the AuRa step and signature.
+    protected override bool GenesisSealFitsExecutionPayload => false;
+
     protected override Hash256 ExpectedBlockHash => new("0x990d377b67dbffee4a60db6f189ae479ffb406e8abea16af55e0469b8524cf46");
     private const string _auraWithdrawalContractAddress = "0xbabe2bed00000000000000000000000000000003";
 
