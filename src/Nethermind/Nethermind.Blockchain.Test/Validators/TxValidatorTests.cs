@@ -390,7 +390,6 @@ public class TxValidatorTests
 
         Transaction txWithoutTo = Build.A.Transaction
             .WithType(TxType.Blob)
-            .WithTimestamp(ulong.MaxValue)
             .WithTo(null)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(1)
@@ -400,7 +399,6 @@ public class TxValidatorTests
 
         Transaction txWithTo = Build.A.Transaction
             .WithType(TxType.Blob)
-            .WithTimestamp(ulong.MaxValue)
             .WithTo(TestItem.AddressA)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(1)
@@ -423,7 +421,6 @@ public class TxValidatorTests
     {
         TransactionBuilder<Transaction> txBuilder = Build.A.Transaction
             .WithType(txType)
-            .WithTimestamp(ulong.MaxValue)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(isMaxFeePerBlobGasSet ? 1 : null)
             .WithBlobVersionedHashes(txType == TxType.Blob ? Eip4844Constants.MinBlobsPerTransaction : null)
@@ -442,7 +439,6 @@ public class TxValidatorTests
     {
         Transaction tx = Build.A.Transaction
             .WithType(TxType.Blob)
-            .WithTimestamp(ulong.MaxValue)
             .WithMaxFeePerGas(1)
             .WithMaxFeePerBlobGas(1)
             .WithBlobVersionedHashes(new[] { hash ?? MakeArray(Hash256.Size, KzgPolynomialCommitments.KzgBlobHashVersionV1) })
@@ -1059,7 +1055,6 @@ public class TxValidatorTests
         {
             static TransactionBuilder<Transaction> MakeTestObject(int blobCount = 1) => Build.A.Transaction
                 .WithChainId(TestBlockchainIds.ChainId)
-                .WithTimestamp(ulong.MaxValue)
                 .WithMaxFeePerGas(1)
                 .WithMaxFeePerBlobGas(1)
                 .WithShardBlobTxTypeAndFields(blobCount);

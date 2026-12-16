@@ -368,7 +368,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
 
         [JsonRpcMethod(IsImplemented = true,
             Description = "Reads filter changes",
-            IsSharable = true,
+            IsSharable = false,
             ExampleResponse = "[]")]
         ResultWrapper<IEnumerable<FilterLog>> eth_getFilterLogs([JsonRpcParameter(ExampleValue = "[\"0x9\"]")] UInt256 filterId);
 

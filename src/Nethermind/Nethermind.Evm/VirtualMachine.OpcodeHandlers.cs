@@ -215,7 +215,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.BASEFEE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpBaseFee<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip4844Enabled)
             lookup[(int)Instruction.BLOBHASH] = OpcodeHandler<BlobHashOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-        if (spec.IsEip8141Enabled)
+        if (SpecFlags.Eip8141(spec))
         {
             // APPROVE ends the frame on every path, so it never continues the dispatch chain.
             lookup[(int)Instruction.APPROVE] = TerminatingOpcodeHandler<ApproveOpcode, TTracingInst, TCancelable>();
@@ -228,7 +228,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.SIGPARAM] = OpcodeHandler<SigParamOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.SIGDATACOPY] = OpcodeHandler<SigDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
-        if (spec.IsEip7906Enabled)
+        if (SpecFlags.Eip7906(spec))
         {
             lookup[(int)Instruction.TXTRACE] = OpcodeHandler<TxTraceOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.EVENTDATACOPY] = OpcodeHandler<EventDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
@@ -255,7 +255,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.MSIZE] = OpcodeHandler<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.GAS] = OpcodeHandler<GasOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPDEST] = OpcodeHandler<JumpDestOpcode, TTracingInst, TCancelable>();
-        if (spec.IsEip7979Enabled)
+        if (SpecFlags.Eip7979(spec))
         {
             lookup[(int)Instruction.CALLSUB] = OpcodeHandler<CallSubOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.CALLDEST] = OpcodeHandler<CallDestOpcode, TTracingInst, TCancelable>();
@@ -275,7 +275,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.PUSH1] = OpcodeHandler<PushOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH2] = !TTracingInst.IsActive && spec.IsEip7979Enabled
+        lookup[(int)Instruction.PUSH2] = !TTracingInst.IsActive && SpecFlags.Eip7979(spec)
             ? OpcodeHandler<Push2Opcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
             : OpcodeHandler<Push2Opcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.PUSH3] = OpcodeHandler<PushOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
@@ -365,7 +365,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.RETURN] = TerminatingOpcodeHandler<ReturnOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.RevertOpcodeEnabled)
             lookup[(int)Instruction.REVERT] = TerminatingOpcodeHandler<RevertOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-        if (spec.IsEip5920Enabled)
+        if (SpecFlags.Eip5920(spec))
             lookup[(int)Instruction.PAY] = GetPayHandler<TTracingInst, TBodyTracing, TCancelable>(spec);
 
         lookup[(int)Instruction.INVALID] = TerminatingOpcodeHandler<InvalidOpcode, TTracingInst, TCancelable>();
@@ -766,8 +766,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 :
 #endif
             GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, OffFlag, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec);
-        if (spec.IsEip8298Enabled)
-            lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
+        // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+        // if (SpecFlags.Eip8298(spec))
+        //     lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
+        if (SpecFlags.Eip7851(spec))
+            lookup[(int)Instruction.SETSELFDELEGATE] = OpcodeHandler<SetSelfDelegateOpcode, TTracingInst, TCancelable>();
     }
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
@@ -1488,6 +1491,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionSetCodeFrom<TGasPolicy, TTracingInst, TSpec>(ref stack, ref gas, vm);
+    }
+
+    [SkipLocalsInit]
+    private readonly struct SetSelfDelegateOpcode : IOpcodeBody
+    {
+        public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
+            EvmInstructions.InstructionSetSelfDelegate(ref stack, ref gas, vm);
     }
 
     [SkipLocalsInit]

@@ -22,7 +22,6 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Libp2p.Core;
-using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Pubsub;
@@ -58,7 +57,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     internal static readonly TimeSpan AdmissionMetadataTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(30);
 
-    // Below MinPeerCount, maintenance (static-peer reconnect and health checks) runs on this
+    // Below MinPeerCount, maintenance (static-peer reconnect) runs on this
     // shorter cadence instead: the one lever PeerManager itself owns for "more aggressive" behaviour
     // while under-peered. Discovery's own candidate pacing is a different component's concern.
     private static readonly TimeSpan UnderPeeredMaintenanceInterval = TimeSpan.FromSeconds(5);
@@ -69,6 +68,22 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private const int MaxRedialsAfterSimultaneousDial = 3;
     internal static readonly TimeSpan RedialBackoff = TimeSpan.FromMilliseconds(100);
     internal static readonly TimeSpan MaxGossipRedialDelay = TimeSpan.FromMinutes(1);
+
+    // Teku redials a static peer at most every two minutes (ConnectionManager.computeStaticPeerRetryDelay).
+    internal static readonly TimeSpan StaticPeerMaximumBackoff = TimeSpan.FromMinutes(2);
+
+    // Teku refuses a peer it disconnected for rate limiting for two minutes and restarts that cooldown at every refused
+    // reconnection (DefaultReputationManager); Lighthouse refuses a peer it dropped as one too many for ten minutes.
+    internal static readonly TimeSpan GoodbyeCooldown = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan MaxGoodbyeCooldown = TimeSpan.FromMinutes(30);
+
+    // Below Teku's defaults (P2PConfig: 100 requests, 500 blocks and 500 × NUMBER_OF_COLUMNS data column sidecars a minute),
+    // past which it disconnects with RateLimiting. Teku keys each request by its whole second and keeps it until
+    // floor(T) + 61 s (RateTrackerImpl), so the window spans that plus a margin for latency.
+    internal static readonly TimeSpan RequestBudgetWindow = TimeSpan.FromSeconds(65);
+    internal const int MaxRequestsPerWindow = 90;
+    internal const int MaxBlocksPerWindow = 450;
+    private static long MonotonicTicks() => Environment.TickCount64 * TimeSpan.TicksPerMillisecond;
     private const string PeerIdSeparator = "/p2p/";
 
     // Largest valid multiaddr has 8 slash-separated segments (/ip4/.../udp/.../quic-v1/p2p/...);
@@ -79,6 +94,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     // grow it forever. Deterministic policy, see EvictIfOverCapacity: an entry that is not banned goes first.
     private const int MaxTrackedPeerIds = 8192;
     private const int MaxBanMinutes = 10 * 365 * 24 * 60;
+    private const int MaxGoodbyeDoublings = 8;
 
     // Not a goodbye code: a closed session exchanged no goodbye, so its disconnect record reads "Other".
     private const ulong SessionClosedReason = 0;
@@ -197,6 +213,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _runToken = lifetime.Token;
         Task refresh = RefreshStatusesOnCadenceAsync(lifetime.Token);
         Task health = Task.CompletedTask;
+        long nextHealthCheckAt = 0;
         try
         {
             while (!token.IsCancellationRequested)
@@ -204,11 +221,13 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                 try
                 {
                     await MaintainPeerBandAsync(token);
-                    if (health.IsCompleted)
+                    // Each check sends every peer a status and a ping, which count against its request rate limits however few peers there are.
+                    if (health.IsCompleted && Environment.TickCount64 >= nextHealthCheckAt)
                     {
                         Task completed = health;
                         health = Task.CompletedTask;
                         await completed;
+                        nextHealthCheckAt = Environment.TickCount64 + (long)MaintenanceInterval.TotalMilliseconds;
                         health = CheckHealthRoundAsync(lifetime.Token);
                     }
                 }
@@ -413,7 +432,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         {
             if (!IsConnected(address))
             {
-                await ConnectAsync(address, token, token, backoff: false);
+                await ConnectAsync(address, token, token);
             }
         }
 
@@ -951,6 +970,10 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <remarks>A peer that sent its status first may ask for data before this node's status request to it returns (consensus-specs phase0 p2p-interface "Status").</remarks>
     internal bool IsAdmitted(PeerId peerId) => _admittedById.ContainsKey(peerId) || _statusPassedReserved.ContainsKey(peerId);
 
+    // A provisional Status pass permits data requests, but a Push must follow the initial Identify write for this session.
+    internal bool CanAcceptIdentifyPush(PeerId peerId, CancellationToken connection) =>
+        _admittedById.TryGetValue(peerId, out ManagedPeer? peer) && peer.IdentifyRecorded && peer.Session.Closed == connection;
+
     /// <summary>Records the status <paramref name="peerId"/> sent in its own status request, which this node answered.</summary>
     internal void OnInboundStatus(PeerId peerId, StatusMessageV2 status)
     {
@@ -1148,6 +1171,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         GoodbyeReason.IrrelevantNetwork => "IrrelevantNetwork",
         GoodbyeReason.Fault => "Fault",
         GoodbyeReason.TooManyPeers => "TooManyPeers",
+        GoodbyeReason.RateLimiting => "RateLimiting",
         GoodbyeReason.Banned => "Banned",
         _ => "Other",
     };
@@ -1257,6 +1281,36 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     private TimeSpan BanDuration => TimeSpan.FromMinutes(Math.Clamp(_config.PeerBanMinutes, 0, MaxBanMinutes));
 
+    private bool IsCoolingDownAfterGoodbye(string peerId) =>
+        _peerRecords.TryGetValue(peerId, out BanRecord? record) && _timestamper.UtcNowOffset.UtcTicks < Volatile.Read(ref record.GoodbyeCooldownUntilTicks);
+
+    /// <summary>Holds off dialing a connected, dialing or static peer that sent a goodbye (phase0 p2p-interface.md Goodbye), for longer each time it does so again.</summary>
+    /// <remarks>
+    /// The cooldown starts at <see cref="GoodbyeCooldown"/> and doubles up to <see cref="MaxGoodbyeCooldown"/>; a goodbye more than
+    /// <see cref="MaxGoodbyeCooldown"/> after the previous cooldown ended starts again from the first. A client shutting down asks for none.
+    /// </remarks>
+    internal void OnGoodbyeReceived(PeerId peerId, ulong reason)
+    {
+        string id = peerId.ToString();
+        if (reason == GoodbyeReason.ClientShutdown || !(IsKnown(id) || IsStaticPeer(id) || TryFindClosed(id, out _)))
+        {
+            return;
+        }
+
+        long now = _timestamper.UtcNowOffset.UtcTicks;
+        BanRecord record = GetOrCreateRecord(id);
+        TimeSpan cooldown;
+        lock (record)
+        {
+            if (now - record.GoodbyeCooldownUntilTicks > MaxGoodbyeCooldown.Ticks) record.ConsecutiveGoodbyes = 0;
+            record.ConsecutiveGoodbyes = Math.Min(record.ConsecutiveGoodbyes + 1, MaxGoodbyeDoublings);
+            cooldown = TimeSpan.FromTicks(Math.Min(GoodbyeCooldown.Ticks << (record.ConsecutiveGoodbyes - 1), MaxGoodbyeCooldown.Ticks));
+            Volatile.Write(ref record.GoodbyeCooldownUntilTicks, now + cooldown.Ticks);
+        }
+
+        if (_logger.IsDebug) _logger.Debug($"Beacon chain peer {id} said goodbye ({GoodbyeReasonName(reason)}); not dialing it for {cooldown.TotalMinutes:F0} min");
+    }
+
     /// <summary>Whether the ban on <paramref name="record"/> still holds at <paramref name="now"/>. A ban that has run out is lifted
     /// here together with the fault streak behind it, so a peer that was only slow starts again from a clean history.</summary>
     private bool IsBanActive(BanRecord record, DateTimeOffset now)
@@ -1337,11 +1391,18 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <param name="callerToken">Prevents admission after cancellation, even if the dial completes.</param>
     /// <param name="token">Cancels the dial through caller cancellation or its linked timeout.</param>
     /// <param name="overCeiling">See <see cref="TryReserveAdmissionSlot"/>.</param>
-    /// <param name="backoff">Rejects addresses in dial backoff; configured static peers bypass it.</param>
-    private async Task<bool> ConnectAsync(string address, CancellationToken callerToken, CancellationToken token, string? enr = null, bool overCeiling = false, bool backoff = true)
+    /// <remarks>A configured static peer backs off as a discovered one does, for at most <see cref="StaticPeerMaximumBackoff"/>.</remarks>
+    private async Task<bool> ConnectAsync(string address, CancellationToken callerToken, CancellationToken token, string? enr = null, bool overCeiling = false)
     {
         string peerId = ExtractPeerId(address);
-        if (IsBanned(peerId) || (backoff && !_dialHistory.CanDial(address)))
+        if (string.Equals(peerId, _p2p.LocalPeerId?.ToString(), StringComparison.Ordinal))
+        {
+            if (_logger.IsDebug) _logger.Debug($"Not dialing {address}: it is this node's own peer id");
+            return false;
+        }
+
+        if (IsBanned(peerId) || IsCoolingDownAfterGoodbye(peerId)
+            || !_dialHistory.CanDial(address, IsStaticPeer(peerId) ? StaticPeerMaximumBackoff : PeerDialHistory.MaximumBackoff))
         {
             if (_logger.IsDebug) _logger.Debug($"Refusing to dial banned or cooling down beacon chain peer {peerId}");
             return false;
@@ -1485,6 +1546,13 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         bool admissionResolved = false;
         try
         {
+            // A goodbye or ban can arrive while the dial waits for the gate or between simultaneous-dial redials.
+            if (IsBanned(peerId) || IsCoolingDownAfterGoodbye(peerId))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Not dialing {address}: banned or cooling down after a goodbye since the dial was queued");
+                return new DialOutcome(false);
+            }
+
             started?.Invoke();
             session = await _p2p.DialPeerAsync(Multiaddress.Decode(address), token);
             // The dial returns before the agent probe has answered, and may hand back a session that
@@ -1560,10 +1628,15 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     private async Task<bool> ExchangeStatusAndRecordAsync(string address, string peerId, ISession session, BeaconP2P.SessionInfo info, string? enr, CancellationToken token, DialRecord? dial)
     {
-        ManagedPeer peer = new(this, _p2p, address, peerId, session, info.Direction, info.AgentVersion, enr) { Dial = dial, Identify = info.Identify };
+        ManagedPeer peer = new(this, _p2p, address, peerId, session, info.Direction, info.AgentVersion, enr) { Dial = dial };
         if (!await UpdateStatusAsync(peer, token))
         {
             return false;
+        }
+
+        if (info.Identify is { } identify)
+        {
+            peer.IdentifyRecorded = _p2p.RecordIdentify(session, identify);
         }
 
         // The ceiling reads _peers.Count under the same lock.
@@ -1572,11 +1645,6 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             _peers[address] = peer;
             if (peer.RemotePeerId is { } admittedId) _admittedById[admittedId] = peer;
             Metrics.BeaconChainPeerCount = _peers.Count;
-        }
-
-        if (info.Identify is { } identify)
-        {
-            Volatile.Write(ref peer.IdentifyInfo, _p2p.RecordIdentify(session, identify));
         }
 
         Interlocked.Increment(ref Metrics.PeersConnectedCount);
@@ -1606,9 +1674,8 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     /// <summary>Keeps a gossipsub channel open with an admitted peer while its session lasts; a peer leaves the pool only as its session closes or is closed.</summary>
     /// <remarks>
-    /// The router opens its own channel only to a peer it is told of, which stock identify does and the probe replacing it does not, or in answer
-    /// to the remote's channel; without this, two such nodes never exchange gossip. A channel can end while the session lives, by a reset or the
-    /// remote closing it, and the router then drops the peer, so it is checked every <see cref="GossipChannelCheckInterval"/> and opened again,
+    /// The router answers an incoming stream on an existing session. The peer manager initiates streams after admission.
+    /// A reset or remote EOF can end a stream during a live session, so it is checked every <see cref="GossipChannelCheckInterval"/> and opened again,
     /// waiting longer after each new channel that does not last <see cref="MaxGossipRedialDelay"/> (see <see cref="NextGossipRedialDelay"/>).
     /// Each attempt is closed before the next, so a peer that never completes the negotiation holds at most one.
     /// </remarks>
@@ -1678,7 +1745,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         ISession session = peer.Session;
         try
         {
-            IReadOnlyList<string> protocols = peer.Identify?.Protocols ?? [];
+            IReadOnlyList<string> protocols = peer.KnownProtocols ?? [];
             if (protocols.Contains(PubsubRouter.GossipsubProtocolVersionV13))
             {
                 await session.DialAsync<GossipsubProtocolV13>(token);
@@ -1839,7 +1906,8 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     internal async Task HandleHealthFailureAsync(IBeaconSyncPeer failedPeer, Exception e, long startedAt, CancellationToken token)
     {
-        if (e is OperationCanceledException && token.IsCancellationRequested) return;
+        // A peer we have used up its rate limit on is busy serving us, not failing.
+        if (e is OperationCanceledException && token.IsCancellationRequested || e is PeerRequestBudgetExhaustedException) return;
         ManagedPeer peer = (ManagedPeer)failedPeer;
         // A closed session removes the peer (see RemoveClosedSession) and is never a failure of it; a bad reply sent before it closed still counts.
         if (peer.IsSessionClosed)
@@ -2283,6 +2351,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     /// <summary>Internal so a test can assert ban state without dialing: see <see cref="RecordDisconnect(string,long,long,ulong,string,bool)"/>.</summary>
     internal bool IsBannedForTest(string peerId) => IsBanned(peerId);
+    internal bool IsCoolingDownAfterGoodbyeForTest(string peerId) => IsCoolingDownAfterGoodbye(peerId);
     internal static long MessagesSentForTest(IBeaconSyncPeer peer) => ((ManagedPeer)peer).MessagesSent;
 
     /// <summary>Internal so a test can hold a peer's requests open on a session it controls, without a status exchange.</summary>
@@ -2340,12 +2409,19 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         public long FailuresReported;
         public string? LastDisconnectReason;
         public string? LastDisconnectDetail;
+        /// <summary>UTC ticks until which a goodbye the peer sent holds off dialing it; see <see cref="OnGoodbyeReceived"/>.</summary>
+        public long GoodbyeCooldownUntilTicks;
+        public int ConsecutiveGoodbyes;
     }
 
     private sealed class ManagedPeer(PeerManager manager, BeaconP2P p2p, string address, string peerId, ISession session, PeerDirection direction, string? agentVersion, string? enr) : IBeaconSyncPeer
     {
         private readonly object _requestFailureLock = new();
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _requestSlots = new(StringComparer.Ordinal);
+        private readonly PeerRequestBudget _requestBudget = new(MaxRequestsPerWindow, RequestBudgetWindow, MonotonicTicks);
+        private readonly PeerRequestBudget _blockBudget = new(MaxBlocksPerWindow, RequestBudgetWindow, MonotonicTicks);
+        private readonly PeerRequestBudget _columnBudget = new((long)MaxBlocksPerWindow * Eip7594DasConstants.NumberOfColumns, RequestBudgetWindow, MonotonicTicks);
+        private readonly PeerRequestBudget _envelopeBudget = new(MaxBlocksPerWindow, RequestBudgetWindow, MonotonicTicks);
         private int _requestsInFlight;
         private int _unblamedInARow;
         private volatile bool _heldOutOfSelection;
@@ -2379,20 +2455,19 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         public DialRecord? Dial { get; init; }
         /// <summary>The peer id the session's handshake established, read while the session is open so its removal finds the same key.</summary>
         public PeerId? RemotePeerId { get; } = session.RemotePeerId;
-        /// <summary>The session's verified identify answer, which a session the remote opened keeps only here.</summary>
-        public IdentifyResult? Identify { get; init; }
-        internal PeerStore.PeerInfo? IdentifyInfo;
-        /// <inheritdoc/>
-        public IReadOnlyList<string>? AdvertisedProtocols
+        internal bool IdentifyRecorded { get; set; }
+        internal IReadOnlyList<string>? KnownProtocols
         {
             get
             {
-                if (Identify is null || IsSessionClosed || RemotePeerId is not { } peerId ||
+                if (!IdentifyRecorded || IsSessionClosed || RemotePeerId is not { } peerId ||
                     !manager._admittedById.TryGetValue(peerId, out ManagedPeer? current) || !ReferenceEquals(current, this)) return null;
-                IReadOnlyList<string>? protocols = Volatile.Read(ref IdentifyInfo) is { } info ? info.SupportedProtocols : Identify.Protocols;
-                return protocols is { Count: >= BeaconP2P.MaxIdentifyProtocols } ? null : protocols;
+                return p2p.GetPeerMetadata(peerId)?.SupportedProtocols;
             }
         }
+        /// <inheritdoc/>
+        public IReadOnlyList<string>? AdvertisedProtocols =>
+            KnownProtocols is { Count: < BeaconP2P.MaxIdentifyProtocols } protocols ? protocols : null;
         public StatusMessageV2? Status => _status;
         /// <summary>Whether the libp2p layer has dropped <see cref="Session"/>; every further request to it fails.</summary>
         public bool IsSessionClosed => Session.Closed.IsCancellationRequested;
@@ -2678,10 +2753,15 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         /// <summary>Requests of ours to this peer that are waiting for a slot or running.</summary>
         public int RequestsInFlight => Volatile.Read(ref _requestsInFlight);
 
+        internal Task<T> ExchangeAsync<T>(string protocol, Func<RequestTiming, Task<T>> request, CancellationToken token) =>
+            ExchangeAsync(protocol, null, 0, request, token);
+
         /// <summary>Runs one request to this peer once it holds one of the peer's slots for <paramref name="protocol"/>, and logs its timing at Debug when it ends.</summary>
         /// <remarks>Networking req/resp requesting side limits each protocol to two concurrent requests; a cancelled dial retains its permit until the protocol ends.
+        /// The request then fails with <see cref="PeerRequestBudgetExhaustedException"/> unless it fits the peer's request budget and <paramref name="objectBudget"/> (see <see cref="MaxRequestsPerWindow"/>).
         /// A timeout with no other answer is excused for at most eight consecutive attempts, so a wedged peer can still be reconnected.</remarks>
-        internal async Task<T> ExchangeAsync<T>(string protocol, Func<RequestTiming, Task<T>> request, CancellationToken token)
+        /// <param name="objects">The objects the request asks for, charged to <paramref name="objectBudget"/>.</param>
+        private async Task<T> ExchangeAsync<T>(string protocol, PeerRequestBudget? objectBudget, long objects, Func<RequestTiming, Task<T>> request, CancellationToken token)
         {
             long queuedAt = Stopwatch.GetTimestamp();
             SemaphoreSlim slots = _requestSlots.GetOrAdd(protocol, static _ => new SemaphoreSlim(ReqRespProtocolBase.MaxConcurrentRequests));
@@ -2695,6 +2775,12 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                 {
                     slots.Release();
                     throw new OperationCanceledException(waiting.Token);
+                }
+
+                if (!_requestBudget.TryReserve(1, objectBudget, objects))
+                {
+                    slots.Release();
+                    throw new PeerRequestBudgetExhaustedException($"{protocol} to {Id} would exceed its rate limit");
                 }
             }
             catch (Exception e)
@@ -2758,12 +2844,19 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             Interlocked.Decrement(ref _requestsInFlight);
         }
 
-        private async Task<T> Served<T>(string protocol, Func<RequestTiming, Task<T>> request, CancellationToken token)
+        private async Task<T> Served<T>(string protocol, PeerRequestBudget? objectBudget, long objects, Func<RequestTiming, Task<T>> request, CancellationToken token)
         {
             RecordMessageSent();
-            T response = await ExchangeAsync(protocol, request, token);
+            T response = await ExchangeAsync(protocol, objectBudget, objects, request, token);
             RecordRequestServed();
             return response;
+        }
+
+        private static long ColumnCount(DataColumnsByRootIdentifier[] identifiers)
+        {
+            long count = 0;
+            foreach (DataColumnsByRootIdentifier identifier in identifiers) count += identifier.Columns?.Length ?? 0;
+            return count;
         }
 
         /// <summary>The failure a partial reply carries, so a timeout after some chunks is judged as the timeout it is.</summary>
@@ -2771,40 +2864,40 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             e is PartialBlocksException or PartialSidecarsException ? e.InnerException ?? e : e;
 
         public Task<IReadOnlyList<ForkedSignedBeaconBlock>> RequestBlocksByRangeAsync(ulong startSlot, ulong count, CancellationToken token) =>
-            Served(RequestName.BlocksByRange, timing => p2p.RequestBlocksByRangeAsync(Session, startSlot, count, token, timing), token);
+            Served(RequestName.BlocksByRange, _blockBudget, (long)Math.Min(count, BlocksProtocolBase.MaxRequestBlocks), timing => p2p.RequestBlocksByRangeAsync(Session, startSlot, count, token, timing), token);
 
         public Task<IReadOnlyList<ForkedSignedBeaconBlock>> RequestBlocksByRootAsync(Hash256[] roots, CancellationToken token) =>
-            Served(RequestName.BlocksByRoot, timing => p2p.RequestBlocksByRootAsync(Session, roots, token, timing), token);
+            Served(RequestName.BlocksByRoot, _blockBudget, roots.Length, timing => p2p.RequestBlocksByRootAsync(Session, roots, token, timing), token);
 
         public Task<LightClientBootstrap> RequestLightClientBootstrapAsync(Hash256 root, CancellationToken token) =>
-            Served(RequestName.LightClientBootstrap, timing => p2p.RequestLightClientBootstrapAsync(Session, root, token, timing), token);
+            Served(RequestName.LightClientBootstrap, null, 0, timing => p2p.RequestLightClientBootstrapAsync(Session, root, token, timing), token);
 
         public Task<LightClientUpdate> RequestLightClientUpdateAsync(ulong period, CancellationToken token) =>
-            Served(RequestName.LightClientUpdate, timing => p2p.RequestLightClientUpdateAsync(Session, period, token, timing), token);
+            Served(RequestName.LightClientUpdate, null, 0, timing => p2p.RequestLightClientUpdateAsync(Session, period, token, timing), token);
 
         public Task<LightClientFinalityUpdate> RequestLightClientFinalityAsync(CancellationToken token) =>
-            Served(RequestName.LightClientFinality, timing => p2p.RequestLightClientFinalityAsync(Session, token, timing), token);
+            Served(RequestName.LightClientFinality, null, 0, timing => p2p.RequestLightClientFinalityAsync(Session, token, timing), token);
 
         public Task<LightClientOptimisticUpdate> RequestLightClientOptimisticAsync(CancellationToken token) =>
-            Served(RequestName.LightClientOptimistic, timing => p2p.RequestLightClientOptimisticAsync(Session, token, timing), token);
+            Served(RequestName.LightClientOptimistic, null, 0, timing => p2p.RequestLightClientOptimisticAsync(Session, token, timing), token);
 
         public Task<IReadOnlyList<DataColumnSidecar>> RequestDataColumnSidecarsByRangeAsync(ulong startSlot, ulong count, ulong[] columns, CancellationToken token) =>
-            Served(RequestName.ColumnsByRange, timing => p2p.RequestDataColumnSidecarsByRangeAsync(Session, startSlot, count, columns, token, timing), token);
+            Served(RequestName.ColumnsByRange, _columnBudget, (long)Math.Min(count, BlocksProtocolBase.MaxRequestBlocks) * columns.Length, timing => p2p.RequestDataColumnSidecarsByRangeAsync(Session, startSlot, count, columns, token, timing), token);
 
         public Task<IReadOnlyList<DataColumnSidecar>> RequestDataColumnSidecarsByRootAsync(DataColumnsByRootIdentifier[] identifiers, CancellationToken token) =>
-            Served(RequestName.ColumnsByRoot, timing => p2p.RequestDataColumnSidecarsByRootAsync(Session, identifiers, token, timing), token);
+            Served(RequestName.ColumnsByRoot, _columnBudget, ColumnCount(identifiers), timing => p2p.RequestDataColumnSidecarsByRootAsync(Session, identifiers, token, timing), token);
 
         public Task<IReadOnlyList<DataColumnSidecarGloas>> RequestGloasDataColumnSidecarsByRangeAsync(ulong startSlot, ulong count, ulong[] columns, CancellationToken token) =>
-            Served(RequestName.ColumnsByRange, timing => p2p.RequestGloasDataColumnSidecarsByRangeAsync(Session, startSlot, count, columns, token, timing), token);
+            Served(RequestName.ColumnsByRange, _columnBudget, (long)Math.Min(count, BlocksProtocolBase.MaxRequestBlocks) * columns.Length, timing => p2p.RequestGloasDataColumnSidecarsByRangeAsync(Session, startSlot, count, columns, token, timing), token);
 
         public Task<IReadOnlyList<DataColumnSidecarGloas>> RequestGloasDataColumnSidecarsByRootAsync(DataColumnsByRootIdentifier[] identifiers, CancellationToken token) =>
-            Served(RequestName.ColumnsByRoot, timing => p2p.RequestGloasDataColumnSidecarsByRootAsync(Session, identifiers, token, timing), token);
+            Served(RequestName.ColumnsByRoot, _columnBudget, ColumnCount(identifiers), timing => p2p.RequestGloasDataColumnSidecarsByRootAsync(Session, identifiers, token, timing), token);
 
         public Task<IReadOnlyList<SignedExecutionPayloadEnvelope>> RequestExecutionPayloadEnvelopesByRangeAsync(ulong startSlot, ulong count, CancellationToken token) =>
-            Served(RequestName.EnvelopesByRange, timing => p2p.RequestExecutionPayloadEnvelopesByRangeAsync(Session, startSlot, count, token, timing), token);
+            Served(RequestName.EnvelopesByRange, _envelopeBudget, (long)Math.Min(count, BlocksProtocolBase.MaxRequestBlocks), timing => p2p.RequestExecutionPayloadEnvelopesByRangeAsync(Session, startSlot, count, token, timing), token);
 
         public Task<IReadOnlyList<SignedExecutionPayloadEnvelope>> RequestExecutionPayloadEnvelopesByRootAsync(Hash256[] roots, CancellationToken token) =>
-            Served(RequestName.EnvelopesByRoot, timing => p2p.RequestExecutionPayloadEnvelopesByRootAsync(Session, roots, token, timing), token);
+            Served(RequestName.EnvelopesByRoot, _envelopeBudget, roots.Length, timing => p2p.RequestExecutionPayloadEnvelopesByRootAsync(Session, roots, token, timing), token);
 
         public void ReportFailure(PeerFailureReason reason, string? detail = null) => ReportFailure(reason, detail, ownRequest: true);
 
