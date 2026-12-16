@@ -64,9 +64,15 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
             Task refreshTask = RefreshAsync(toRefresh, refresh, _refreshCancellation.Token);
             _refreshTasks[refreshId] = refreshTask;
-            // A refresh that completed before it was stored cannot remove itself.
-            if (refreshTask.IsCompleted) _refreshTasks.TryRemove(refreshId, out _);
+            _ = ForgetWhenDone(refreshId, refreshTask);
         }
+    }
+
+    // Runs after the task is stored, so a refresh that completes before that cannot leave its task behind.
+    private async Task ForgetWhenDone(long refreshId, Task refreshTask)
+    {
+        await refreshTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        _refreshTasks.TryRemove(refreshId, out _);
     }
 
     private async Task RefreshAsync(TNode toRefresh, KeyValuePair<TKadKey, long> refresh, CancellationToken token)
@@ -115,10 +121,6 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             _isRefreshing.TryRemove(refresh);
-        }
-        finally
-        {
-            _refreshTasks.TryRemove(refresh.Value, out _);
         }
     }
 
