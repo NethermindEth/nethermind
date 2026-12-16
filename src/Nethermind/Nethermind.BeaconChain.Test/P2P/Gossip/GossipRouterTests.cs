@@ -426,6 +426,38 @@ public partial class GossipRouterTests
     }
 
     [Test]
+    public void A_topic_joined_by_name_follows_every_pre_Gloas_digest_until_it_is_left()
+    {
+        BeaconChainSpec spec = DataColumnSidecarTestFixture.WithBlobEntry(Sepolia, new BlobScheduleEntry(Sepolia.GloasForkEpoch - 1, 21));
+        byte[][] fuluDigests = [ForkDigest.Compute(spec, spec.GloasForkEpoch - 2), ForkDigest.Compute(spec, spec.GloasForkEpoch - 1)];
+        byte[] gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
+        string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
+        Dictionary<string, FakeTopic> topics = [];
+        GossipRouter router = new(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), LimboLogs.Instance);
+
+        router.JoinTopic(names[0]);
+        router.Start(id => topics[id] = new FakeTopic(), fuluDigests[0]);
+        router.JoinTopic(names[1]);
+        router.JoinTopic(names[1]);
+        router.SubscribeDigest(fuluDigests[1]);
+        router.SubscribeDigest(gloasDigest);
+        bool[] joined = Subscribed();
+        router.LeaveTopic(names[0]);
+        bool[] afterLeaving = Subscribed();
+        router.UnsubscribeDigest(fuluDigests[0]);
+        bool[] afterRotation = Subscribed();
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the start, after it, and on a later digest");
+        Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true }));
+        Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true }));
+        Assert.That(topics.Keys, Has.None.AnyOf(names.Select(name => GossipTopics.Topic(gloasDigest, name)).ToArray()), "not joined on a Gloas digest");
+        Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
+
+        bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
+    }
+
+    [Test]
     public void Digest_must_be_four_bytes([Values(0, 3, 5)] int length)
     {
         GossipRouter router = CreateRouter();
