@@ -162,7 +162,6 @@ public class TransactionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(transaction.Frames, Is.Null, nameof(Transaction.Frames));
-            Assert.That(transaction.FrameSignatures, Is.Null, nameof(Transaction.FrameSignatures));
         }
     }
 
@@ -225,7 +224,6 @@ public class TransactionTests
         {
             Type = TxType.FrameTx,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, default)],
-            FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[65])],
         };
         source.NonceKeys = [1];
         source.FrameCalldataStats = (2, 3);
@@ -234,8 +232,7 @@ public class TransactionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(destination.Frames, Is.SameAs(source.Frames));
-            Assert.That(destination.FrameSignatures, Is.SameAs(source.FrameSignatures));
+            Assert.That(destination.Frames, Is.SameAs(source.Frames), nameof(Transaction.Frames));
             destination.Frames = null;
             Assert.That(source.Frames, Is.Not.Null);
             Assert.That(new Transaction.PoolPolicy().Return(source), Is.True);

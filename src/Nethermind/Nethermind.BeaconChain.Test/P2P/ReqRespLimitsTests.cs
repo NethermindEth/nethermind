@@ -421,7 +421,7 @@ public class ReqRespLimitsTests
         const int Maximum = 256 * 1024;
         byte[] payload = new byte[exceeds ? Maximum + 1 : Maximum];
         using MemoryStream framed = new();
-        await ReqRespFraming.WriteResponseChunkAsync(framed, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Spec, 0), payload, token);
+        await ReqRespFraming.WriteResponseChunkAsync(framed, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Spec, 0).ToArray(), payload, token);
         ReadOnlyMemory<byte> response = framed.GetBuffer().AsMemory(0, (int)framed.Length);
         IChannel channel = Substitute.For<IChannel>();
         channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
@@ -939,7 +939,7 @@ public class ReqRespLimitsTests
 
     private static Task WriteBlockChunkAsync(Stream stream, SignedBeaconBlock block)
     {
-        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(block.Message!.Slot));
+        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(block.Message!.Slot)).ToArray();
         return ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, contextBytes, SignedBeaconBlock.Encode(block), default);
     }
 

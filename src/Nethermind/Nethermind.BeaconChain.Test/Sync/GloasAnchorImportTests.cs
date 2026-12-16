@@ -91,7 +91,7 @@ public class GloasAnchorImportTests
         EnvelopeServingPeer peer = new("peer", ForkSlot + 2, byRoot: _ => [anchorBlock.Envelope],
             gloasColumnsByRoot: ids => delayedColumns && ++requests == 1 ? []
                 : [.. ids[0].Columns!.Select(c => DataColumnSidecarGloasTestFixture.BuildSidecar(c, ForkSlot, anchorBlock.Root))]);
-        IBeaconSyncPeerPool peers = Substitute.For<IBeaconSyncPeerPool>();
+        IBeaconPeerManager peers = Substitute.For<IBeaconPeerManager>();
         peers.GetBestPeers(Arg.Any<ulong>()).Returns(new IBeaconSyncPeer[] { peer });
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { CheckpointStateFile = files.StateFile })
             .AddSingleton(GloasCheckpointFiles.Spec)
@@ -790,8 +790,8 @@ public class GloasAnchorImportTests
 
     private static BeaconSyncOrchestrator CreateOrchestrator(SignedGloasChain chain, BeaconChainStore store, IEngineDriver engine, SlotClock clock, ColumnGossipRouter? columnRouter = null)
     {
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        return new BeaconSyncOrchestrator(
+        IBeaconPeerManager pool = Substitute.For<IBeaconPeerManager>();
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             chain.Spec,
             store,
@@ -800,12 +800,11 @@ public class GloasAnchorImportTests
             pool,
             new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
             clock,
-            new GossipRouter(chain.Spec, clock, LimboLogs.Instance),
+            BeaconTestServices.CreateGossipRouter(chain.Spec, clock),
             new BeaconChainStatusHolder(chain.Spec, Timestamper.Default),
             LimboLogs.Instance,
-            columnRouter: columnRouter)
-        {
-            GossipStarted = true,
-        };
+            columnRouter: columnRouter);
+        orchestrator.GossipStarted = true;
+        return orchestrator;
     }
 }
