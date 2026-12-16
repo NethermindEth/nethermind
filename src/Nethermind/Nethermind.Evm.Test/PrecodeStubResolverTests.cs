@@ -1446,8 +1446,8 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
         Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
         Type silentFlag = vmType.GetNestedType("SilentInstructionFlag", BindingFlags.NonPublic)!.MakeGenericType(typeof(EthereumGasPolicy));
         MethodInfo generate = vmType.GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
-            .Single(static m => m.Name == "GenerateOpcodeHandlers" && m.GetParameters().Length == 2);
-        nint rawSilentPush1 = Unsafe.As<nint[]>(generate.MakeGenericMethod(silentFlag, typeof(OffFlag)).Invoke(null, [spec, false])!)[(int)Instruction.PUSH1];
+            .Single(static m => m.Name == "GenerateOpcodeHandlers");
+        nint rawSilentPush1 = Unsafe.As<nint[]>(generate.MakeGenericMethod(silentFlag, typeof(OffFlag)).Invoke(null, [spec, false, false])!)[(int)Instruction.PUSH1];
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] rawTraced = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec);
         nint rawAddMod = (nint)rawTraced[(int)Instruction.ADDMOD];
 

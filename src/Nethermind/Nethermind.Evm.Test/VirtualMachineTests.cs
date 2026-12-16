@@ -245,6 +245,43 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
+    /// <summary>
+    /// The tables of a machine that observes halt gas check every fixed-gas charge, so they need handlers of their own
+    /// for the fixed-gas bodies only; every other entry is the handler the ordinary table has, and a traced table, which
+    /// checks every charge anyway, is the same either way.
+    /// </summary>
+    [Test]
+    public unsafe void Charge_checked_tables_differ_only_in_fixed_gas_handlers([Values] bool traced)
+    {
+        IReleaseSpec spec = Osaka.Instance;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] ordinary = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] chargeChecked = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec, checksEveryCharge: true)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, checksEveryCharge: true);
+
+        Instruction[] fixedGas =
+        [
+            Instruction.ADD, Instruction.LT, Instruction.ISZERO, Instruction.AND, Instruction.SHR, Instruction.CALLER,
+            Instruction.CALLDATALOAD, Instruction.POP, Instruction.JUMPDEST, Instruction.PUSH0, Instruction.PUSH1,
+            Instruction.PUSH32, Instruction.DUP1, Instruction.SWAP1,
+        ];
+        Instruction[] otherwise =
+        [
+            Instruction.STOP, Instruction.EXP, Instruction.KECCAK256, Instruction.GAS, Instruction.MLOAD, Instruction.MSTORE,
+            Instruction.SSTORE, Instruction.JUMP, Instruction.JUMPI, Instruction.PUSH2, Instruction.CALL, Instruction.RETURN,
+            Instruction.INVALID,
+        ];
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (Instruction instruction in fixedGas)
+                Assert.That((nint)chargeChecked[(int)instruction], traced ? Is.EqualTo((nint)ordinary[(int)instruction]) : Is.Not.EqualTo((nint)ordinary[(int)instruction]), $"{instruction}");
+            foreach (Instruction instruction in otherwise)
+                Assert.That((nint)chargeChecked[(int)instruction], Is.EqualTo((nint)ordinary[(int)instruction]), $"{instruction}");
+        }
+    }
+
     [Test]
     public unsafe void Opcode_handlers_are_shared_across_cancelable_and_action_tables([Values] bool traced, [Values] bool eip7979)
     {
@@ -272,10 +309,10 @@ public class VirtualMachineTests : VirtualMachineTestsBase
                 ?? throw new AssertionException("VirtualMachine.GenerateOpcodeHandlers was renamed or removed.");
             delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actions =
                 (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
-                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false])!;
+                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false, false])!;
             delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actionsCancelable =
                 (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
-                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false])!;
+                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false, false])!;
 
             AssertNonJumpHandlersShared(actions, actionsCancelable, traced: false, eip7979);
             using (Assert.EnterMultipleScope())

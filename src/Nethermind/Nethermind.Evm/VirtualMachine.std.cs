@@ -26,6 +26,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     // process-wide cache.
     private static readonly ConditionalWeakTable<IReleaseSpec, OpcodeTable> _opcodeTablesBySpec = [];
     private static readonly ConditionalWeakTable<IReleaseSpec, OpcodeTable> _hookedOpcodeTablesBySpec = [];
+    private static readonly ConditionalWeakTable<IReleaseSpec, OpcodeTable> _chargeCheckedOpcodeTablesBySpec = [];
+    private static readonly ConditionalWeakTable<IReleaseSpec, OpcodeTable> _hookedChargeCheckedOpcodeTablesBySpec = [];
 
     private OpcodeTable? _cachedOpcodeTable;
 
@@ -34,10 +36,16 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <see cref="ResetSpecCaches"/> drops it when the spec changes, so it never outlives the block context that chose it.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private OpcodeTable GetOpcodeTable() =>
-        _cachedOpcodeTable ??= HasOpcodeHooks
-            ? _hookedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true))
-            : _opcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable());
+    private OpcodeTable GetOpcodeTable() => _cachedOpcodeTable ??= ResolveOpcodeTable();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private OpcodeTable ResolveOpcodeTable() => (HasOpcodeHooks, ObservesHaltGas) switch
+    {
+        (false, false) => _opcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable()),
+        (true, false) => _hookedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true)),
+        (false, true) => _chargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: false, checksEveryCharge: true)),
+        (true, true) => _hookedChargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true, checksEveryCharge: true)),
+    };
 
     partial void ResetSpecCaches()
     {

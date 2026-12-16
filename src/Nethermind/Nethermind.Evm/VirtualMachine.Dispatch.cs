@@ -269,7 +269,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ResolvesPrecodeStubs<TTracingInst>() && typeof(TTracingInst) != typeof(ActionTracingFlag);
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
+    /// <param name="checksEveryCharge">Whether the fixed-gas bodies check each charge, for a machine that <see cref="ObservesHaltGas"/>.</param>
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks, bool checksEveryCharge = false)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
 
@@ -305,7 +306,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (TracksPrecodeStubs<TTracingInst>())
                 EnsureOpcodeStubResolverInitialized();
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
-                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
+                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks, checksEveryCharge);
             ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
             return handlers;
         }

@@ -703,6 +703,30 @@ public partial class VirtualMachine<TGasPolicy>(
     protected virtual bool HasOpcodeHooks => false;
 
     /// <summary>
+    /// Whether the machine reads how much gas a frame had left when it halted exceptionally, or where it halted.
+    /// </summary>
+    /// <remarks>
+    /// Untraced dispatch charges the fixed cost of the simplest opcodes without checking it and leaves the check to the
+    /// next opcode that charges another way, to a JUMPI, or to the chain's exit. An exceptional halt consumes all of the
+    /// frame's gas, so Ethereum cannot tell which opcode ran out. A machine can: after such a halt
+    /// <see cref="EthereumGasPolicy.UnspentGasBeforeHalt"/> reads zero rather than the gas left at the failed charge, and
+    /// the frame may have run a few more fixed-cost opcodes, which change nothing but its own stack. A machine that reads
+    /// either sets this, and then dispatches to handlers that check every charge, cached apart from the ones the stock
+    /// machines share. A machine other than the stock ones sets it unless it says otherwise, so one that reads the halted
+    /// frames <see cref="OnChildFrameCompleted"/> shows it keeps exact halts without opting in. Read when the machine
+    /// resolves its dispatch table, so it must not change over the machine's lifetime. Traced runs and gas policies
+    /// other than <see cref="EthereumGasPolicy"/> check every charge anyway, as does the zkEVM guest build.
+    /// </remarks>
+    protected virtual bool ObservesHaltGas
+    {
+        get
+        {
+            Type type = GetType();
+            return type != typeof(VirtualMachine<TGasPolicy>) && type != typeof(EthereumVirtualMachine) && type != typeof(VirtualMachine);
+        }
+    }
+
+    /// <summary>
     /// Determines whether the externally owned account call optimization should be skipped.
     /// </summary>
     /// <param name="executionType">The call opcode entering the target.</param>

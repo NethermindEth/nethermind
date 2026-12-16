@@ -109,19 +109,54 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private static bool TablesHaveFastPaths<TTracingInst>() where TTracingInst : struct, IFlag =>
         !TTracingInst.IsActive && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
+    /// <summary>Set only while a table whose fixed-gas bodies check every charge is built; see <see cref="ObservesHaltGas"/>.</summary>
+    /// <remarks>Read by the handler factories, so the hundreds of entries a table build makes need not each pass it on.</remarks>
+    [ThreadStatic]
+    private static bool _buildsChargeCheckedTable;
+
+    /// <param name="spec">The fork whose opcode set the table describes.</param>
+    /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
+    /// <param name="checksEveryCharge">
+    /// Whether the fixed-gas bodies check their charge as they run rather than leave it to the next opcode that charges
+    /// another way, for a machine that <see cref="ObservesHaltGas"/>. Only untraced tables under
+    /// <see cref="GasPolicy.EthereumGasPolicy"/> ever defer the check.
+    /// </param>
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
-        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
+        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false, bool checksEveryCharge = false)
         where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag =>
-        TTracingInst.IsActive
-            ? GenerateOpcodeHandlersCore<TTracingInst, OnFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true)
-            : GenerateOpcodeHandlersCore<TTracingInst, OffFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true);
+        where TCancelable : struct, IFlag
+    {
+        bool outer = _buildsChargeCheckedTable;
+        _buildsChargeCheckedTable = checksEveryCharge;
+        try
+        {
+            return TTracingInst.IsActive
+                ? GenerateOpcodeHandlersCore<TTracingInst, OnFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true)
+                : GenerateOpcodeHandlersCore<TTracingInst, OffFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true);
+        }
+        finally
+        {
+            _buildsChargeCheckedTable = outer;
+        }
+    }
 
     /// <summary>Builds the untraced dispatch table without fast paths, for differential tests comparing fast and plain handlers.</summary>
+    /// <param name="checksEveryCharge">As for <see cref="GenerateOpcodeHandlers{TTracingInst, TCancelable}"/>.</param>
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
-        GeneratePlainOpcodeHandlers<TCancelable>(IReleaseSpec spec)
-        where TCancelable : struct, IFlag =>
-        GenerateOpcodeHandlersCore<OffFlag, OffFlag, TCancelable>(spec, opcodeHooks: false, useFastPaths: false);
+        GeneratePlainOpcodeHandlers<TCancelable>(IReleaseSpec spec, bool checksEveryCharge = false)
+        where TCancelable : struct, IFlag
+    {
+        bool outer = _buildsChargeCheckedTable;
+        _buildsChargeCheckedTable = checksEveryCharge;
+        try
+        {
+            return GenerateOpcodeHandlersCore<OffFlag, OffFlag, TCancelable>(spec, opcodeHooks: false, useFastPaths: false);
+        }
+        finally
+        {
+            _buildsChargeCheckedTable = outer;
+        }
+    }
 
     /// <typeparam name="TBodyTracing">
     /// Normalized instruction-tracing flag (<see cref="OffFlag"/> or <see cref="OnFlag"/>) passed to opcode bodies so
