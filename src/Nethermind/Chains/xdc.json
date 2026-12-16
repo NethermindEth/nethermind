@@ -57,6 +57,14 @@
             "TimeoutSyncThreshold": 3,
             "TimeoutPeriod": 10,
             "MinePeriod": 2
+          },
+          {
+            "MaxMasternodes": 108,
+            "SwitchRound": 17579700,
+            "CertificateThreshold": 0.667,
+            "TimeoutSyncThreshold": 3,
+            "TimeoutPeriod": 60,
+            "MinePeriod": 2
           }
         ],
 

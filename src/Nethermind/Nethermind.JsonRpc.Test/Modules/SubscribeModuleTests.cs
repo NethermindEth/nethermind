@@ -2272,6 +2272,58 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public void RemoveClientSubscriptions_unhooks_the_closed_handler()
+        {
+            SubscriptionManager manager = new(NoopSubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+            ClosedHandlerCountingClient client = new();
+
+            manager.AddSubscription(client, "test");
+            manager.RemoveClientSubscriptions(client);
+            Assert.That(client.ClosedHandlers, Is.Zero);
+
+            manager.AddSubscription(client, "test");
+            Assert.That(client.ClosedHandlers, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void RemoveClientSubscriptions_during_the_first_closed_hook_leaves_no_stale_handler([Values] bool resubscribeDuringHook)
+        {
+            SubscriptionManager manager = new(NoopSubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+            using ManualResetEventSlim releaseFirstHook = new();
+            using ClosedHandlerCountingClient client = new() { FirstHookGate = releaseFirstHook };
+
+            // The time limits only turn a hang into a failure.
+            TimeSpan deadline = TimeSpan.FromMinutes(1);
+            Task subscribe = Task.Run(() => manager.AddSubscription(client, "test"));
+            Thread remover = new(() => manager.RemoveClientSubscriptions(client)) { IsBackground = true };
+            try
+            {
+                if (!client.FirstHookReached.Wait(deadline)) Assert.Fail("The subscriber did not reach the Closed hook.");
+
+                int idReads = client.IdReads;
+                remover.Start();
+                if (!SpinWait.SpinUntil(() => client.IdReads > idReads, deadline)) Assert.Fail("The removal did not read the client id.");
+                // After its only Id read the removal takes the entry without waiting, so its first wait is on the entry's
+                // lock; without that lock it runs to the end.
+                if (!SpinWait.SpinUntil(() => (remover.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, deadline))
+                    Assert.Fail("The removal did not wait or stop.");
+
+                if (resubscribeDuringHook) manager.AddSubscription(client, "test");
+            }
+            finally
+            {
+                releaseFirstHook.Set();
+                Task.WaitAny([subscribe], deadline);
+                if (remover.IsAlive) remover.Join(deadline);
+            }
+
+            if (!subscribe.Wait(TimeSpan.Zero) || remover.IsAlive) Assert.Fail("The subscriber or the removal did not finish.");
+            if (!resubscribeDuringHook) manager.AddSubscription(client, "test");
+
+            Assert.That(client.ClosedHandlers, Is.EqualTo(1));
+        }
+
+        [Test]
         public void AddSubscription_releases_both_slots_when_the_factory_throws()
         {
             ISubscriptionFactory factory = Substitute.For<ISubscriptionFactory>();
@@ -2308,14 +2360,13 @@ namespace Nethermind.JsonRpc.Test.Modules
         [Repeat(20)]
         public async Task Concurrent_add_unsubscribe_and_client_close_do_not_corrupt_the_bag()
         {
-            ISubscriptionFactory factory = Substitute.For<ISubscriptionFactory>();
-            factory
-                .CreateSubscription(Arg.Any<IJsonRpcDuplexClient>(), Arg.Any<string>(), Arg.Any<string?>())
-                .Returns(ci => new NoopSubscription((IJsonRpcDuplexClient)ci[0]));
+            // NSubstitute substitutes are not used here: invoking them from many threads at once intermittently
+            // throws inside their interceptors, which would fail the test without any bug in the manager.
+            SubscriptionFactory factory = new();
+            factory.RegisterSubscriptionType("test", static client => new NoopSubscription(client));
             SubscriptionManager manager = new(factory, new JsonRpcConfig(), LimboLogs.Instance);
 
-            IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
-            client.Id.Returns("concurrent-client");
+            using ClosedHandlerCountingClient client = new();
 
             const int adders = 8;
             const int perAdder = 100;
@@ -2425,6 +2476,55 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Disposed = true;
                 base.Dispose();
             }
+        }
+
+        private sealed class ClosedHandlerCountingClient : IJsonRpcDuplexClient
+        {
+            private readonly Lock _lock = new();
+            private EventHandler? _closed;
+            private int _hooks;
+
+            /// <summary>When set, the first <see cref="Closed"/> add waits for it before it adds the handler.</summary>
+            public ManualResetEventSlim? FirstHookGate { get; init; }
+
+            public ManualResetEventSlim FirstHookReached { get; } = new();
+
+            public int ClosedHandlers
+            {
+                get { lock (_lock) return _closed?.GetInvocationList().Length ?? 0; }
+            }
+
+            private int _idReads;
+
+            public int IdReads => Volatile.Read(ref _idReads);
+
+            public string Id
+            {
+                get
+                {
+                    Interlocked.Increment(ref _idReads);
+                    return "counting-client";
+                }
+            }
+
+            public event EventHandler Closed
+            {
+                add
+                {
+                    if (Interlocked.Increment(ref _hooks) == 1 && FirstHookGate is not null)
+                    {
+                        FirstHookReached.Set();
+                        FirstHookGate.Wait();
+                    }
+
+                    lock (_lock) _closed += value;
+                }
+                remove { lock (_lock) _closed -= value; }
+            }
+
+            public Task<int> SendJsonRpcResult(JsonRpcResult result, CancellationToken cancellationToken = default) => Task.FromResult(0);
+
+            public void Dispose() => FirstHookReached.Dispose();
         }
     }
 }

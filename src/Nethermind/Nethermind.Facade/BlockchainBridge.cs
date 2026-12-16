@@ -65,7 +65,8 @@ namespace Nethermind.Facade
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
         IBlockTimestampMsProvider blockTimestampMsProvider,
-        ICallTransactionProcessorDecorator callProcessorDecorator)
+        ICallTransactionProcessorDecorator callProcessorDecorator,
+        IBlockExecutionContextFactory? blockExecutionContextFactory = null)
         : IBlockchainBridge
     {
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
@@ -348,7 +349,7 @@ namespace Nethermind.Facade
         /// An omitted cap of such a call is set to zero on <paramref name="tx"/>. A frame transaction is priced by its
         /// <c>max_fee</c>, which covers its blob gas.
         /// </summary>
-        private static UInt256? GetBlobBaseFeeOverride(Transaction tx, UInt256? blobBaseFeeOverride)
+        internal static UInt256? GetBlobBaseFeeOverride(Transaction tx, UInt256? blobBaseFeeOverride)
         {
             if (!tx.CarriesBlobs || !(tx.MaxFeePerBlobGas ?? UInt256.Zero).IsZero || (tx.Type == TxType.FrameTx && !tx.MaxFee.IsZero))
                 return blobBaseFeeOverride;
@@ -618,7 +619,7 @@ namespace Nethermind.Facade
                 }
             }
             transaction.Hash = transaction.Type <= TxType.FrameTx ? null : transaction.CalculateHash();
-            return new BlockExecutionContext(blockHeader, releaseSpec, blobBaseFee);
+            return blockExecutionContextFactory?.Create(blockHeader, releaseSpec) ?? new BlockExecutionContext(blockHeader, releaseSpec, blobBaseFee);
         }
 
         /// <summary>Wraps <see cref="TransactionExtensions.GetTipAboveFeeCapError"/> as a <see cref="TransactionResult"/>.</summary>

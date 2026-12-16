@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using Microsoft.Extensions.DependencyInjection;
@@ -147,7 +146,7 @@ public class TrailingRequestBytesLoopbackTests
         (byte[] response, _) = await RequestAsync(server, StatusV2, wire, halfClose: false, token, requester, afterRequest: async (channel, requestToken) =>
         {
             await gate.Entered.WaitAsync(requestToken);
-            await channel.WriteAsync(new ReadOnlySequence<byte>(TrailingBytes(3)), requestToken);
+            await channel.WriteAsync(TrailingBytes(3), requestToken);
             await reported.Task.WaitAsync(requestToken);
             gate.Release();
         });
@@ -180,7 +179,7 @@ public class TrailingRequestBytesLoopbackTests
         byte[] wire = await EncodeAsync(protocolId, 0, token);
         await RequestAsync(server, protocolId, wire, halfClose: false, token, requester, afterResponse: async (channel, requestToken) =>
         {
-            await channel.WriteAsync(new ReadOnlySequence<byte>(TrailingBytes(3)), requestToken);
+            await channel.WriteAsync(TrailingBytes(3), requestToken);
             await reported.Task.WaitAsync(TimeSpan.FromSeconds(3), requestToken);
         });
 

@@ -196,7 +196,7 @@ public class RequestFailureCauseTests
                 late = protocol.DialAsync(channel, ReqRespTestChannel.Context(), abandoned);
                 Assert.That(late.IsCompleted, Is.True, "an abandoned attempt is refused before any channel work");
                 await Assert.CatchAsync<OperationCanceledException>(() => late);
-                ReadResult buffered = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait, token);
+                using ReadResult buffered = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait, token);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(buffered.Data.Length, Is.Zero, "the refused attempt must not send request bytes");
@@ -714,30 +714,6 @@ public class RequestFailureCauseTests
 
     [Test]
     [CancelAfter(30_000)]
-    public async Task Established_session_reads_wait_for_the_library_collection_lock(CancellationToken token)
-    {
-        await using BeaconP2P node = CreateHost(TimeSpan.FromSeconds(15));
-        await node.StartAsync(token);
-        using ManualResetEventSlim reading = new();
-        Task read;
-        bool completedWhileLocked;
-        lock (node.LocalPeerForTest!.Sessions)
-        {
-            read = Task.Run(() =>
-            {
-                reading.Set();
-                return node.TryGetEstablishedSession(node.LocalPeerId!, out _);
-            }, token);
-            Assert.That(reading.Wait(TimeSpan.FromSeconds(5), token), Is.True);
-            completedWhileLocked = SpinWait.SpinUntil(() => read.IsCompleted, TimeSpan.FromMilliseconds(200));
-        }
-
-        await read.WaitAsync(token);
-        Assert.That(completedWhileLocked, Is.False, "the library can be modifying the collection while it holds the lock");
-    }
-
-    [Test]
-    [CancelAfter(30_000)]
     public async Task Status_refresh_checks_finalized_roots_and_keeps_status_fresh([Values] bool conflicting, CancellationToken token)
     {
         Node node = Create();
@@ -896,18 +872,17 @@ public class RequestFailureCauseTests
 
     private static BeaconP2P CreateHost(TimeSpan requestTimeout) =>
         new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(), new BeaconChainStatusHolder(Spec, Timestamper.Default),
-            new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance)
+            new LocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance)
         { RequestTimeout = requestTimeout };
 
     internal static LocalPeer.Session AddWedgedSession(BeaconP2P node)
     {
-        LocalPeer localPeer = node.LocalPeerForTest!;
+        LocalPeer localPeer = node.LocalPeerForTest as LocalPeer ?? throw new AssertionException("The host must be started");
+        StatusProtocolV2 protocol = localPeer.GetProtocol<StatusProtocolV2>()
+            ?? throw new AssertionException("The host must register status");
         LocalPeer.Session session = new(localPeer);
         session.State.RemoteAddress = Multiformats.Address.Multiaddress.Decode($"/ip4/127.0.0.1/tcp/1/p2p/{new Identity().PeerId}");
-        lock (localPeer.Sessions)
-        {
-            localPeer.Sessions.Add(session);
-        }
+        localPeer.CreateConnection(new ProtocolRef(protocol), session, isListener: false, activity: null);
 
         return session;
     }

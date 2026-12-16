@@ -699,7 +699,6 @@ public partial class EngineModuleTests
                 }
                 transactions[txIndex] = Build.A.Transaction.WithNonce(txIndex)
                     .WithType(TxType.Blob)
-                    .WithTimestamp(Timestamper.UnixTime.Seconds)
                     .WithTo(TestItem.AddressB)
                     .WithValue(1.GWei)
                     .WithGasPrice(1.GWei)
