@@ -867,14 +867,27 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (frame.Mode == FrameMode.Verify
             && !Eip8141Constants.IsProtocolVerifier(resolvedTarget)
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
-            && !WorldState.IsContract(resolvedTarget))
+            && RunsDefaultCode(resolvedTarget, spec, out bool delegatesToDefaultAccount, out bool acceptsSecp256k1Claim))
         {
-            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
+            if (delegatesToDefaultAccount)
+            {
+                entryExecution += DefaultAccountAccessCost(in accessTracker, spec);
+                if (entryExecution > frame.ExecutionGasLimit)
+                {
+                    gasUsed = frame.ExecutionGasLimit;
+                    return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
+                }
+
+                WorldState.AddAccountRead(Eip8141Constants.DefaultAccountAddress);
+            }
+
+            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, acceptsSecp256k1Claim, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
             // The entry charge warms the target on this path too; a failing default-code frame is a failing
             // VERIFY frame, which invalidates the transaction, so there is nothing to unwind.
             if (spec.UseHotAndColdStorage && !defaultCode.IsError && !defaultCode.ShouldRevert)
             {
                 accessTracker.WarmUp(resolvedTarget);
+                if (delegatesToDefaultAccount) accessTracker.WarmUp(Eip8141Constants.DefaultAccountAddress);
             }
 
             return defaultCode;
@@ -895,10 +908,24 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             && frame.Mode == FrameMode.Sender
             && resolvedTarget == frameContext.Sender
             && IsSetDelegateCall(frame.Data.Span)
-            && WorldState.GetCodeHash(resolvedTarget) == Keccak.OfAnEmptyString
-            && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null)
+            && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
+            && RunsDefaultCode(resolvedTarget, spec, out bool senderDelegatesToDefaultAccount, out bool senderAcceptsSecp256k1Claim))
         {
-            return ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, isTracingInstructions, out gasUsed, out stateGasUsed);
+            if (senderDelegatesToDefaultAccount && !TGasPolicy.TryConsume(ref frameGas, DefaultAccountAccessCost(in accessTracker, spec)))
+            {
+                gasUsed = frame.ExecutionGasLimit;
+                return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
+            }
+
+            if (senderDelegatesToDefaultAccount) WorldState.AddAccountRead(Eip8141Constants.DefaultAccountAddress);
+            TransactionSubstate setDelegate = ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas,
+                senderDelegatesToDefaultAccount, senderAcceptsSecp256k1Claim, isTracingInstructions, out gasUsed, out stateGasUsed);
+            if (senderDelegatesToDefaultAccount && spec.UseHotAndColdStorage && !setDelegate.IsError && !setDelegate.ShouldRevert)
+            {
+                accessTracker.WarmUp(Eip8141Constants.DefaultAccountAddress);
+            }
+
+            return setDelegate;
         }
 
         CodeInfo codeInfo = _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out Address? delegation);
@@ -1152,7 +1179,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// Execution gas the frame already owes for its target's access, charged before dispatch and known to
     /// fit within <see cref="TxFrame.ExecutionGasLimit"/>.
     /// </param>
-    private TransactionSubstate ExecuteDefaultVerifyCode(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext, IReleaseSpec spec, in StackAccessTracker accessTracker, bool isTracingInstructions, ulong entryExecution, out ulong gasUsed, out long stateGasUsed)
+    /// <param name="acceptsSecp256k1Claim">Whether the target's secp256k1 key may still approve: its code is empty or an EIP-7702 delegation.</param>
+    private TransactionSubstate ExecuteDefaultVerifyCode(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext, IReleaseSpec spec, in StackAccessTracker accessTracker, bool acceptsSecp256k1Claim, bool isTracingInstructions, ulong entryExecution, out ulong gasUsed, out long stateGasUsed)
     {
         gasUsed = entryExecution;
         stateGasUsed = 0;
@@ -1163,7 +1191,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
 
-        if (!ProvesDefaultCodeSignature(frame, resolvedTarget, frameContext))
+        if (!acceptsSecp256k1Claim || !ProvesDefaultCodeSignature(frame, resolvedTarget, frameContext))
         {
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
@@ -1201,6 +1229,32 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     private static bool ProvesDefaultCodeSignature(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext) =>
         frame.Data.IsEmpty && frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, resolvedTarget, frameContext.SigHash);
 
+    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds a
+    /// delegation of either form to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
+    /// <param name="acceptsSecp256k1Claim">Whether the default code accepts the account's secp256k1 claim: not under an EIP-7851
+    /// ECDSA-disabled delegation, whose key EIP-7851 has turned off.</param>
+    private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool delegatesToDefaultAccount, out bool acceptsSecp256k1Claim)
+    {
+        if (!WorldState.IsContract(account))
+        {
+            delegatesToDefaultAccount = false;
+            acceptsSecp256k1Claim = true;
+            return true;
+        }
+
+        ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan;
+        delegatesToDefaultAccount = ICodeInfoRepository.TryGetDelegatedAddress(code, spec, out Address? delegation)
+            && delegation == Eip8141Constants.DefaultAccountAddress;
+        acceptsSecp256k1Claim = delegatesToDefaultAccount && Eip7702Constants.IsDelegatedCode(code);
+        return delegatesToDefaultAccount;
+    }
+
+    /// <summary>The access charge for resolving a delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>, as for any delegate.</summary>
+    private static ulong DefaultAccountAccessCost(in StackAccessTracker accessTracker, IReleaseSpec spec) =>
+        !spec.UseHotAndColdStorage ? 0
+        : accessTracker.IsCold(Eip8141Constants.DefaultAccountAddress) ? TGasPolicy.GetColdAccountAccessCost(spec)
+        : Eip8038Constants.WarmAccess;
+
     private static bool IsSetDelegateCall(ReadOnlySpan<byte> data) =>
         data.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(data) == Eip8141Constants.SetDelegateSelector;
 
@@ -1215,20 +1269,23 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// yet, of its account. The delegate is not accessed, and the self-transfer of the frame's value changes no balance.
     /// </remarks>
     /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
-    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    /// <param name="replacesDelegation">The sender already holds an indicator, which the write replaces without new state, as <c>SETSELFDELEGATE</c> does.</param>
+    /// <param name="acceptsSecp256k1Claim">Whether the sender's secp256k1 key may still authorize the write.</param>
+    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, bool replacesDelegation, bool acceptsSecp256k1Claim, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
         const int addressOffset = Eip8141Constants.SetDelegateDataLength - Address.Size;
         EvmExceptionType outcome = EvmExceptionType.None;
         if (data.Length != Eip8141Constants.SetDelegateDataLength
             || !data[addressOffset..].ContainsAnyExcept((byte)0)
+            || !acceptsSecp256k1Claim
             || !frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, sender, frameContext.SigHash))
         {
             outcome = EvmExceptionType.Revert;
         }
         else
         {
-            long stateCost = TGasPolicy.GetPerAuthBaseStateCost()
+            long stateCost = replacesDelegation ? 0 : TGasPolicy.GetPerAuthBaseStateCost()
                 + (WorldState.IsDeadAccount(sender) ? TGasPolicy.GetNewAccountStateCost() : 0);
             if (!TGasPolicy.TryConsume(ref frameGas, Eip7851Constants.SetSelfDelegateWriteGas)
                 || !TGasPolicy.TryConsumeStateGas(ref frameGas, stateCost)

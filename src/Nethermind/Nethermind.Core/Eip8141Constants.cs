@@ -73,6 +73,9 @@ public static class Eip8141Constants
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 
+    /// <summary>Placeholder <c>DEFAULT_ACCOUNT_ADDRESS</c>: an account delegated here runs the default code, which has no code of its own.</summary>
+    public static readonly Address DefaultAccountAddress = new("0x00000000000000000000000000000000000081dc");
+
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");
 
