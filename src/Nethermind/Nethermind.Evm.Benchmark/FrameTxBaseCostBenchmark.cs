@@ -37,7 +37,8 @@ namespace Nethermind.Evm.Benchmark;
 /// <remarks>Every operation imports blocks freshly decoded from RLP through <see cref="RecoverSignatures"/> and
 /// <see cref="IBranchProcessor.Process"/>, so no recovered sender or signer is reused. <see cref="SerialRecovery"/>
 /// recovers one transaction at a time instead of across all cores, which prices recovery as sequential work the way
-/// gas does. <see cref="Eip1559SenderRecovery"/> times the recovery alone.</remarks>
+/// gas does. <see cref="ColdSenderCache"/> empties the process-wide signer cache before each block, as for transactions
+/// the node never saw on ingress. <see cref="Eip1559SenderRecovery"/> times the recovery alone.</remarks>
 [Config(typeof(FrameTxBaseCostConfig))]
 [MemoryDiagnoser]
 [JsonExporterAttribute.FullCompressed]
@@ -70,6 +71,9 @@ public class FrameTxBaseCostBenchmark
 
     [Params(false, true)]
     public bool SerialRecovery { get; set; }
+
+    [Params(false, true)]
+    public bool ColdSenderCache { get; set; }
 
     private static readonly Address Recipient = new("0x00000000000000000000000000000000000000ba");
     private static readonly byte[] StopCode = [(byte)Instruction.STOP];
@@ -218,6 +222,8 @@ public class FrameTxBaseCostBenchmark
 
     private void Recover(Block block)
     {
+        if (ColdSenderCache) EthereumEcdsaExtensions.ClearSenderCache();
+
         if (!SerialRecovery)
         {
             _recoverSignatures.RecoverData(block);
