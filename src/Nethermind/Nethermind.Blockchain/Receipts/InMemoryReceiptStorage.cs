@@ -102,29 +102,11 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        public void RemoveReceipts(Block block)
-        {
-            _receipts.TryRemove(block.Hash, out _);
-            _blockNumbers.TryRemove(block.Hash, out _);
-            foreach (Transaction tx in block.Transactions)
-            {
-                _transactions.TryRemove(tx.Hash, out _);
-            }
-        }
+        public void RemoveReceipts(Block block) => RemoveReceipts(block.Hash);
 
         /// <summary>Takes the transaction index with it, for the same reason as <see cref="RemoveReceiptsRange"/>. The
         /// number is not needed here: this store is keyed by hash alone.</summary>
-        public void RemoveReceipts(ulong blockNumber, Hash256 blockHash)
-        {
-            _blockNumbers.TryRemove(blockHash, out _);
-            if (_receipts.TryRemove(blockHash, out TxReceipt[]? removed))
-            {
-                foreach (TxReceipt receipt in removed)
-                {
-                    _transactions.TryRemove(receipt.TxHash, out _);
-                }
-            }
-        }
+        public void RemoveReceipts(ulong blockNumber, Hash256 blockHash) => RemoveReceipts(blockHash);
 
         /// <summary>Takes the transaction index with it: unlike the persistent store, nothing sweeps behind this one.
         /// </summary>
@@ -134,13 +116,21 @@ namespace Nethermind.Blockchain.Receipts
             {
                 if (entry.Value < fromInclusive || entry.Value >= toExclusive) continue;
 
-                _blockNumbers.TryRemove(entry.Key, out _);
-                if (_receipts.TryRemove(entry.Key, out TxReceipt[]? removed))
+                RemoveReceipts(entry.Key);
+            }
+        }
+
+        private void RemoveReceipts(Hash256 blockHash)
+        {
+            _blockNumbers.TryRemove(blockHash, out _);
+            if (!_receipts.TryRemove(blockHash, out TxReceipt[]? removed)) return;
+
+            foreach (TxReceipt receipt in removed)
+            {
+                // Another block may contain the same transaction and own its index entry.
+                if (_transactions.TryGetValue(receipt.TxHash, out TxReceipt? indexed) && indexed.BlockHash == blockHash)
                 {
-                    foreach (TxReceipt receipt in removed)
-                    {
-                        _transactions.TryRemove(receipt.TxHash, out _);
-                    }
+                    _transactions.TryRemove(new KeyValuePair<Hash256AsKey, TxReceipt>(receipt.TxHash, indexed));
                 }
             }
         }
