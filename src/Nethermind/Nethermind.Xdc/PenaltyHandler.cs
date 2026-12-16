@@ -9,8 +9,8 @@ using Nethermind.Crypto;
 using Nethermind.Xdc.Spec;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
-using Nethermind.Xdc.Types;
 
 namespace Nethermind.Xdc;
 
@@ -20,24 +20,46 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
 
     public Address[] GetPenalties(XdcBlockHeader header) => epochSwitchManager.GetEpochSwitchInfo(header)?.Penalties ?? [];
 
-    private Address[] GetPreviousPenalties(Hash256 currentHash, IXdcReleaseSpec spec, ulong limit)
+    /// <summary>
+    /// Returns the penalties recorded at the epoch switches of the epoch of <paramref name="currentHash"/> and the
+    /// <paramref name="epochs"/> - 1 epochs before it, newest first.
+    /// </summary>
+    /// <remarks>
+    /// Walks back across epoch switch headers from <paramref name="currentHash"/> rather than searching from the chain
+    /// head, so the result does not depend on how far the head is from the block being validated. It reads only
+    /// headers, so epochs below a fast sync pivot, which have no snapshot, still count. An epoch whose rounds were all
+    /// missed has no switch block and yields no penalties, as in XDPoSChain's <c>GetPreviousPenaltyByHash</c>. The
+    /// sequence ends early when the walk reaches an epoch it cannot look past, for which XDPoSChain also returns no
+    /// penalties.
+    /// </remarks>
+    private IEnumerable<ImmutableArray<Address>> GetPreviousPenalties(Hash256 currentHash, IXdcReleaseSpec spec, ulong epochs)
     {
-        EpochSwitchInfo currentEpochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(currentHash);
-        if (currentEpochSwitchInfo is null) return [];
+        if (tree.FindHeader(currentHash) is not XdcBlockHeader header
+            || epochSwitchManager.FindEpochSwitchHeader(header) is not { } epochSwitchHeader)
+            yield break;
 
-        if (limit == 0) return currentEpochSwitchInfo.Penalties;
+        ulong currentEpoch = GetEpochNumber(epochSwitchHeader, spec);
+        ulong epochNumber = currentEpoch;
+        for (ulong i = 0; i < epochs && i <= currentEpoch; i++)
+        {
+            ulong targetEpoch = currentEpoch - i;
+            while (epochNumber > targetEpoch)
+            {
+                if (epochSwitchHeader.Number <= spec.SwitchBlock
+                    || tree.FindHeader(epochSwitchHeader.ParentHash!, epochSwitchHeader.Number - 1) is not XdcBlockHeader switchParent
+                    || epochSwitchManager.FindEpochSwitchHeader(switchParent) is not { } previousEpochSwitchHeader)
+                    yield break;
 
-        ulong epochNumber = spec.SwitchEpoch + currentEpochSwitchInfo.EpochSwitchBlockInfo.Round / spec.EpochLength;
-        if (epochNumber < limit) return [];
+                epochSwitchHeader = previousEpochSwitchHeader;
+                epochNumber = GetEpochNumber(epochSwitchHeader, spec);
+            }
 
-        BlockRoundInfo results = epochSwitchManager.GetBlockByEpochNumber(epochNumber - limit);
-        if (results is null) return [];
-
-        XdcBlockHeader header = (XdcBlockHeader)tree.FindHeader(results.Hash, results.BlockNumber);
-        if (header?.PenaltiesAddress is null) return [];
-
-        return [.. header.PenaltiesAddress];
+            yield return epochNumber == targetEpoch && epochSwitchHeader.PenaltiesAddress is { } penalties ? penalties : [];
+        }
     }
+
+    private static ulong GetEpochNumber(XdcBlockHeader epochSwitchHeader, IXdcReleaseSpec spec) =>
+        spec.SwitchEpoch + (epochSwitchHeader.ExtraConsensusData?.BlockRound ?? 0) / spec.EpochLength;
 
     public Address[] HandlePenalties(ulong number, Hash256 parentHash, Address[] candidates)
     {
@@ -65,7 +87,8 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
         }
 
         XdcBlockHeader header = (XdcBlockHeader)tree.FindHeader(parentHash, number - 1);
-        IXdcReleaseSpec currentSpec = specProvider.GetXdcSpec(header!);
+        // The V2 config follows the parent's round, while the penalty upgrade is active from the new block's number.
+        IXdcReleaseSpec currentSpec = specProvider.GetXdcSpec(number, header!.ExtraConsensusData?.BlockRound ?? 0);
         Address[] preMasternodes = epochSwitchManager.GetEpochSwitchInfo(parentHash)!.Masternodes;
         HashSet<Address> penalties = [];
 
@@ -87,7 +110,7 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
             ulong comebackHeight = XdcConstants.LimitPenaltyEpochV2 * currentSpec.EpochLength + currentSpec.SwitchBlock;
             if (number > comebackHeight)
             {
-                Address[] prevPenalties = GetPreviousPenalties(parentHash, currentSpec, 0);
+                ImmutableArray<Address> prevPenalties = GetPreviousPenalties(parentHash, currentSpec, 1).FirstOrDefault([]);
                 HashSet<Address> penComebacks = prevPenalties.Intersect(candidates).ToHashSet();
 
                 HashSet<Hash256> blockHashes = [];
@@ -127,11 +150,11 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
             if (number > comebackHeight)
             {
                 Dictionary<Address, ulong> penaltyParolees = [];
-                Address[] lastPenalty = [];
+                ImmutableArray<Address> lastPenalty = [];
 
-                for (ulong i = 0; i < limitPenaltyEpoch; i++)
+                bool isLastEpoch = true;
+                foreach (ImmutableArray<Address> previousPenalties in GetPreviousPenalties(parentHash, currentSpec, limitPenaltyEpoch))
                 {
-                    Address[] previousPenalties = GetPreviousPenalties(parentHash, currentSpec, i);
                     foreach (Address previousPenalty in previousPenalties)
                     {
                         penaltyParolees[previousPenalty] = penaltyParolees.TryGetValue(previousPenalty, out ulong count)
@@ -139,7 +162,8 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
                             : 1;
                     }
 
-                    if (i == 0) lastPenalty = previousPenalties;
+                    if (isLastEpoch) lastPenalty = previousPenalties;
+                    isLastEpoch = false;
                 }
 
                 HashSet<Hash256> blockHashes = [];
