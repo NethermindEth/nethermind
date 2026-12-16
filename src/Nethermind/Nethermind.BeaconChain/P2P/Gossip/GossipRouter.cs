@@ -550,41 +550,124 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// <inheritdoc/>
     public MessageValidity Handle(string name, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source = null) => name switch
     {
-        GossipTopics.BeaconBlock => Handle(new BeaconBlockRules(this, gloasTopic), message, verdict),
-        GossipTopics.BeaconAggregateAndProof => gloasTopic ? Handle(new GloasAggregateAndProofRules(this), message, verdict) : Handle(new FuluAggregateAndProofRules(this), message, verdict),
-        GossipTopics.AttesterSlashing => gloasTopic ? Handle(new GloasAttesterSlashingRules(this), message, verdict) : Handle(new FuluAttesterSlashingRules(this), message, verdict),
-        GossipTopics.ExecutionPayload => Handle(new ExecutionPayloadEnvelopeRules(this), message, verdict),
+        GossipTopics.BeaconBlock => HandleBeaconBlock(message, gloasTopic, verdict),
+        GossipTopics.BeaconAggregateAndProof => gloasTopic ? HandleGloasAggregateAndProof(message, verdict) : HandleFuluAggregateAndProof(message, verdict),
+        GossipTopics.AttesterSlashing => gloasTopic ? HandleGloasAttesterSlashing(message, verdict) : HandleFuluAttesterSlashing(message, verdict),
+        GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
         _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
     };
 
-    /// <summary>Handles an <c>execution_payload</c> message; see <see cref="ExecutionPayloadEnvelopeRules"/>.</summary>
-    public MessageValidity HandleExecutionPayloadEnvelope(ReadOnlySpan<byte> message) => Handle(new ExecutionPayloadEnvelopeRules(this), message, GossipVerdict.None);
+    // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
+    private MessageValidity HandleBeaconBlock(ReadOnlySpan<byte> message, bool gloasTopic, GossipVerdict verdict) =>
+        Handle(GossipTopics.BeaconBlock, message, verdict,
+            payload => DecodeBlock(payload, gloasTopic),
+            block => ValidateBlock(block, gloasTopic),
+            (block, pending) => BeaconBlockReceived?.Invoke(block, pending));
 
+    private MessageValidity HandleFuluAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
+        Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
+            static payload => { SignedAggregateAndProof.Decode(payload, out SignedAggregateAndProof aggregate); return aggregate; },
+            aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Fulu),
+            (aggregate, pending) => AggregateAndProofReceived?.Invoke(aggregate, pending));
+
+    private MessageValidity HandleGloasAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
+        Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
+            static payload => { SignedAggregateAndProofGloas.Decode(payload, out SignedAggregateAndProofGloas aggregate); return aggregate; },
+            aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Gloas),
+            (aggregate, pending) => GloasAggregateAndProofReceived?.Invoke(aggregate, pending),
+            MaxSignedAggregateAndProofSizeGloas);
+
+    private MessageValidity HandleFuluAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
+        Handle(GossipTopics.AttesterSlashing, message, verdict,
+            static payload => { AttesterSlashing.Decode(payload, out AttesterSlashing slashing); return slashing; },
+            slashing => ValidateAttesterSlashing(
+                slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false),
+            (slashing, pending) => AttesterSlashingReceived?.Invoke(slashing, pending));
+
+    private MessageValidity HandleGloasAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
+        Handle(GossipTopics.AttesterSlashing, message, verdict,
+            static payload => { AttesterSlashingGloas.Decode(payload, out AttesterSlashingGloas slashing); return slashing; },
+            slashing => ValidateAttesterSlashing(
+                slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: true),
+            (slashing, pending) => GloasAttesterSlashingReceived?.Invoke(slashing, pending),
+            MaxAttesterSlashingSizeGloas);
+
+    /// <summary>
+    /// Runs every <c>execution_payload</c> rule except the envelope signature, which needs the block's state: an envelope
+    /// passing them, or naming a block not held yet, is raised for the import pipeline to verify, which gives its verdict.
+    /// </summary>
+    public MessageValidity HandleExecutionPayloadEnvelope(ReadOnlySpan<byte> message) => HandleExecutionPayloadEnvelope(message, GossipVerdict.None);
+
+    private MessageValidity HandleExecutionPayloadEnvelope(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
+        Handle(GossipTopics.ExecutionPayload, message, verdict,
+            static payload => { SignedExecutionPayloadEnvelope.Decode(payload, out SignedExecutionPayloadEnvelope envelope); return envelope; },
+            ValidateEnvelope,
+            (envelope, pending) =>
+            {
+                if (ExecutionPayloadEnvelopeReceived is { } consumer)
+                    consumer(envelope, pending);
+                else
+                    pending.Complete(MessageValidity.Throttled);
+            });
+
+    /// <summary>
+    /// Runs every <c>payload_attestation_message</c> rule except the signature (and PTC membership until <see cref="RequiresPtc"/> is set):
+    /// a vote passing them is raised for fork choice to verify, which gives its verdict.
+    /// </summary>
+    /// <remarks>
+    /// The spec IGNOREs a repeat only after a valid vote, but the signature cannot be checked here and each forged vote under a PTC
+    /// member's index would cost fork choice a BLS verify: a pair from each peer is raised at most <see cref="PayloadAttestationVerifyAttempts"/> times
+    /// until <see cref="MarkPayloadAttestationVerified"/> records a vote that verified, and none once <see cref="MarkPayloadAttestationRejected"/> records a vote of the peer for the slot.
+    /// </remarks>
     private MessageValidity HandlePayloadAttestationMessage(ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source)
     {
         // Direct callers still need throttle callbacks to return their verification budget when the vote queue is full.
         if (ReferenceEquals(verdict, GossipVerdict.None))
             verdict = new GossipVerdict(static _ => true, null);
 
-        return Handle(new PayloadAttestationMessageRules(this, source), message, verdict);
+        return Handle(GossipTopics.PayloadAttestationMessage, message, verdict,
+            static payload => { PayloadAttestationMessage.Decode(payload, out PayloadAttestationMessage vote); return vote; },
+            vote => ValidatePayloadAttestation(vote, source),
+            (vote, pending) => PayloadAttestationMessageReceived?.Invoke(vote, pending),
+            PayloadAttestationMessageSize,
+            _seenPayloadAttestationMessages,
+            vote => ReleasePayloadAttestationAttempt(vote, source));
     }
 
+    // Every rule runs in SingleAttestationValidator, so an attestation is accepted or refused here and its vote raised already accepted.
     private MessageValidity HandleAttestation(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
+        string name = GossipTopics.BeaconAttestationTopicNames[subnet];
         if (gloasTopic || !IsAttestationSubnetJoined(subnet))
         {
-            return Drop(GossipTopics.BeaconAttestationTopicNames[subnet], GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
+            return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }
 
-        return Handle(new SingleAttestationRules(this, attestations, subnet), message, verdict);
+        Attestation? vote = null;
+        return Handle(name, message, verdict,
+            static payload => { SingleAttestation.Decode(payload, out SingleAttestation attestation); return attestation; },
+            attestation =>
+            {
+                AttestationCheck check = attestations.Check(attestation, subnet, verifySignature: true);
+                vote = check.Vote;
+                return check.Validity switch
+                {
+                    MessageValidity.Accepted => Verdict.Settle(MessageValidity.Accepted),
+                    MessageValidity.Rejected => Verdict.Reject(check.Reason),
+                    _ => Verdict.Ignore(check.Reason),
+                };
+            },
+            (_, _) => AttestationReceived?.Invoke(vote!),
+            SingleAttestationSize,
+            _seenAttestationMessages);
     }
 
-    private MessageValidity Handle<T>(IGossipMessageRules<T> rules, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict) where T : class
+    private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Action<T, GossipVerdict> raise,
+        int maxSize = Eth2MessageId.MaxGossipSize, LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class
     {
-        string name = rules.TopicName;
-        LruKeyCache<ValueHash256> seenMessages = rules.SeenMessages;
+        seenMessages ??= _seenMessages;
         ReleaseDueMessages();
 
         // phase0 p2p "Gossipsub size limits": the compressed payload is bounded by max_compressed_len(MAX_PAYLOAD_SIZE); the type bound caps only the uncompressed size.
@@ -593,7 +676,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Drop(name, GossipDropReason.Oversized, MessageValidity.Rejected);
         }
 
-        SnappyDecodeResult snappy = Eth2MessageId.TryDecompress(message, rules.MaxSize, out byte[]? payload);
+        SnappyDecodeResult snappy = Eth2MessageId.TryDecompress(message, maxSize, out byte[]? payload);
         if (snappy != SnappyDecodeResult.Decoded)
         {
             return Drop(name, snappy == SnappyDecodeResult.Oversized ? GossipDropReason.Oversized : GossipDropReason.InvalidSnappy, MessageValidity.Rejected);
@@ -608,7 +691,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         T value;
         try
         {
-            value = rules.Decode(payload!);
+            value = decode(payload!);
         }
         catch (Exception e)
         {
@@ -617,7 +700,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
 
         // A fault while validating is local, never the sender's: it reaches the caller, which throttles the message without a penalty.
-        Verdict? verdict = rules.Validate(value);
+        Verdict? verdict = validate(value);
         if (verdict is { DeferToSlot: null, Settled: false } drop)
         {
             return Drop(name, drop.Reason, drop.Validity);
@@ -627,7 +710,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         // by a later copy under another message id. Set returns false when a concurrent handler raced us.
         if (!seenMessages.Set(seenKey))
         {
-            rules.ReleaseClaim(value);
+            releaseClaim?.Invoke(value);
             return Drop(name, GossipDropReason.Duplicate, MessageValidity.Ignored);
         }
 
@@ -637,7 +720,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         if (verdict is { UnseenBlock: true } && (charge = _unseenBlockEnvelopes.TryCharge(payload!.Length)) is null)
         {
             releaseSeen();
-            rules.ReleaseClaim(value);
+            releaseClaim?.Invoke(value);
             Interlocked.Increment(ref Metrics.GossipThrottledCount);
             return MessageValidity.Throttled;
         }
@@ -648,18 +731,19 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             GossipVerdict held = GossipVerdict.Local();
             held.ReleaseOnThrottle(releaseSeen);
             ByteBudget.Charge? deferredCharge = _deferredBytes.TryCharge(payload!.Length);
-            if (deferredCharge is not null && Defer(slot, () => Raise(rules, value, held), deferredCharge))
+            if (deferredCharge is not null && Defer(slot, () => Raise(raise, value, held), deferredCharge))
                 return MessageValidity.Ignored;
 
             deferredCharge?.Release();
             releaseSeen();
-            rules.ReleaseClaim(value);
+            releaseClaim?.Invoke(value);
             Interlocked.Increment(ref Metrics.GossipThrottledCount);
             return MessageValidity.Throttled;
         }
 
         pendingVerdict.ReleaseOnThrottle(releaseSeen);
-        pendingVerdict.ReleaseOnThrottle(() => rules.ReleaseClaim(value));
+        if (releaseClaim is not null)
+            pendingVerdict.ReleaseOnThrottle(() => releaseClaim(value));
         Interlocked.Increment(ref Metrics.GossipAcceptedCount);
         if (verdict is { Settled: true } settled)
         {
@@ -673,7 +757,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 consumed.ReleaseOnEnd(charge.Release);
             }
 
-            Raise(rules, value, consumed);
+            Raise(raise, value, consumed);
             if (refused)
             {
                 settled.Release?.Invoke();
@@ -683,14 +767,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return MessageValidity.Ignored;
         }
 
-        Raise(rules, value, pendingVerdict);
+        Raise(raise, value, pendingVerdict);
         return MessageValidity.Ignored;
     }
 
-    private static void Raise<T>(IGossipMessageRules<T> rules, T value, GossipVerdict verdict) where T : class
+    private static void Raise<T>(Action<T, GossipVerdict> raise, T value, GossipVerdict verdict)
     {
         verdict.HandOff();
-        rules.Raise(value, verdict);
+        raise(value, verdict);
     }
 
     // ethereum/consensus-specs fulu and gloas/p2p-interface.md: parent IGNOREs precede field REJECTs.
@@ -1334,208 +1418,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, Hash256? ParentRoot, ulong BuilderIndex, Hash256? PrevRandao, ulong GasLimit, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
     {
         public static readonly EnvelopeBlock NotGloas = new(false, 0, null, 0, null, 0, null, null);
-    }
-
-    /// <summary>What differs between gossip message types in <see cref="Handle{T}"/>.</summary>
-    private interface IGossipMessageRules<T> where T : class
-    {
-        string TopicName { get; }
-
-        /// <summary>The most bytes a message may decompress to.</summary>
-        int MaxSize { get; }
-
-        /// <summary>The messages of this type that passed validation; a repeat is dropped.</summary>
-        LruKeyCache<ValueHash256> SeenMessages { get; }
-
-        /// <remarks>A message this throws on is rejected as malformed.</remarks>
-        T Decode(byte[] payload);
-
-        /// <returns><c>null</c> when the message passes and its event's subscriber gives the verdict.</returns>
-        Verdict? Validate(T message);
-
-        /// <summary>Raises the message's typed event.</summary>
-        void Raise(T message, GossipVerdict verdict);
-
-        /// <summary>Undoes what <see cref="Validate"/> claimed for a message that is then not consumed.</summary>
-        void ReleaseClaim(T message);
-    }
-
-    private sealed class BeaconBlockRules(GossipRouter router, bool gloasTopic) : IGossipMessageRules<ForkedSignedBeaconBlock>
-    {
-        public string TopicName => GossipTopics.BeaconBlock;
-        public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
-
-        // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
-        public ForkedSignedBeaconBlock Decode(byte[] payload) => DecodeBlock(payload, gloasTopic);
-
-        public Verdict? Validate(ForkedSignedBeaconBlock message) => router.ValidateBlock(message, gloasTopic);
-
-        public void Raise(ForkedSignedBeaconBlock message, GossipVerdict verdict) => router.BeaconBlockReceived?.Invoke(message, verdict);
-        public void ReleaseClaim(ForkedSignedBeaconBlock message) { }
-    }
-
-    private sealed class FuluAggregateAndProofRules(GossipRouter router) : IGossipMessageRules<SignedAggregateAndProof>
-    {
-        public string TopicName => GossipTopics.BeaconAggregateAndProof;
-        public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
-
-        public SignedAggregateAndProof Decode(byte[] payload)
-        {
-            SignedAggregateAndProof.Decode(payload, out SignedAggregateAndProof message);
-            return message;
-        }
-
-        public Verdict? Validate(SignedAggregateAndProof message) => router.ValidateAggregate(
-            message.Message!.Aggregate!.Data!, message.Message.Aggregate.CommitteeBits!, message.Message.Aggregate.AggregationBits!, message.Message.AggregatorIndex, BeaconFork.Fulu);
-
-        public void Raise(SignedAggregateAndProof message, GossipVerdict verdict) => router.AggregateAndProofReceived?.Invoke(message, verdict);
-        public void ReleaseClaim(SignedAggregateAndProof message) { }
-    }
-
-    private sealed class GloasAggregateAndProofRules(GossipRouter router) : IGossipMessageRules<SignedAggregateAndProofGloas>
-    {
-        public string TopicName => GossipTopics.BeaconAggregateAndProof;
-        public int MaxSize => MaxSignedAggregateAndProofSizeGloas;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
-
-        public SignedAggregateAndProofGloas Decode(byte[] payload)
-        {
-            SignedAggregateAndProofGloas.Decode(payload, out SignedAggregateAndProofGloas message);
-            return message;
-        }
-
-        public Verdict? Validate(SignedAggregateAndProofGloas message) => router.ValidateAggregate(
-            message.Message!.Aggregate!.Data!, message.Message.Aggregate.CommitteeBits!, message.Message.Aggregate.AggregationBits!, message.Message.AggregatorIndex, BeaconFork.Gloas);
-
-        public void Raise(SignedAggregateAndProofGloas message, GossipVerdict verdict) => router.GloasAggregateAndProofReceived?.Invoke(message, verdict);
-        public void ReleaseClaim(SignedAggregateAndProofGloas message) { }
-    }
-
-    private sealed class FuluAttesterSlashingRules(GossipRouter router) : IGossipMessageRules<AttesterSlashing>
-    {
-        public string TopicName => GossipTopics.AttesterSlashing;
-        public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
-
-        public AttesterSlashing Decode(byte[] payload)
-        {
-            AttesterSlashing.Decode(payload, out AttesterSlashing message);
-            return message;
-        }
-
-        public Verdict? Validate(AttesterSlashing message) => router.ValidateAttesterSlashing(
-            message.Attestation1!.AttestingIndices!, message.Attestation1.Data!, message.Attestation2!.AttestingIndices!, message.Attestation2.Data!, gloas: false);
-
-        public void Raise(AttesterSlashing message, GossipVerdict verdict) => router.AttesterSlashingReceived?.Invoke(message, verdict);
-        public void ReleaseClaim(AttesterSlashing message) { }
-    }
-
-    private sealed class GloasAttesterSlashingRules(GossipRouter router) : IGossipMessageRules<AttesterSlashingGloas>
-    {
-        public string TopicName => GossipTopics.AttesterSlashing;
-        public int MaxSize => MaxAttesterSlashingSizeGloas;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
-
-        public AttesterSlashingGloas Decode(byte[] payload)
-        {
-            AttesterSlashingGloas.Decode(payload, out AttesterSlashingGloas message);
-            return message;
-        }
-
-        public Verdict? Validate(AttesterSlashingGloas message) => router.ValidateAttesterSlashing(
-            message.Attestation1!.AttestingIndices!, message.Attestation1.Data!, message.Attestation2!.AttestingIndices!, message.Attestation2.Data!, gloas: true);
-
-        public void Raise(AttesterSlashingGloas message, GossipVerdict verdict) => router.GloasAttesterSlashingReceived?.Invoke(message, verdict);
-        public void ReleaseClaim(AttesterSlashingGloas message) { }
-    }
-
-    /// <summary>
-    /// Runs every <c>execution_payload</c> rule except the envelope signature, which needs the block's state: an envelope
-    /// passing them, or naming a block not held yet, is raised for the import pipeline to verify, which gives its verdict.
-    /// </summary>
-    private sealed class ExecutionPayloadEnvelopeRules(GossipRouter router) : IGossipMessageRules<SignedExecutionPayloadEnvelope>
-    {
-        public string TopicName => GossipTopics.ExecutionPayload;
-        public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
-
-        public SignedExecutionPayloadEnvelope Decode(byte[] payload)
-        {
-            SignedExecutionPayloadEnvelope.Decode(payload, out SignedExecutionPayloadEnvelope message);
-            return message;
-        }
-
-        public Verdict? Validate(SignedExecutionPayloadEnvelope message) => router.ValidateEnvelope(message);
-
-        public void Raise(SignedExecutionPayloadEnvelope message, GossipVerdict verdict)
-        {
-            if (router.ExecutionPayloadEnvelopeReceived is { } consumer)
-                consumer(message, verdict);
-            else
-                verdict.Complete(MessageValidity.Throttled);
-        }
-
-        public void ReleaseClaim(SignedExecutionPayloadEnvelope message) { }
-    }
-
-    /// <summary>
-    /// Runs every <c>payload_attestation_message</c> rule except the signature (and PTC membership until <see cref="RequiresPtc"/> is set):
-    /// a vote passing them is raised for fork choice to verify, which gives its verdict.
-    /// </summary>
-    /// <remarks>
-    /// The spec IGNOREs a repeat only after a valid vote, but the signature cannot be checked here and each forged vote under a PTC
-    /// member's index would cost fork choice a BLS verify: a pair from each peer is raised at most <see cref="PayloadAttestationVerifyAttempts"/> times
-    /// until <see cref="MarkPayloadAttestationVerified"/> records a vote that verified, and none once <see cref="MarkPayloadAttestationRejected"/> records a vote of the peer for the slot.
-    /// </remarks>
-    private sealed class PayloadAttestationMessageRules(GossipRouter router, PeerId? source) : IGossipMessageRules<PayloadAttestationMessage>
-    {
-        public string TopicName => GossipTopics.PayloadAttestationMessage;
-        public int MaxSize => PayloadAttestationMessageSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenPayloadAttestationMessages;
-
-        public PayloadAttestationMessage Decode(byte[] payload)
-        {
-            PayloadAttestationMessage.Decode(payload, out PayloadAttestationMessage message);
-            return message;
-        }
-
-        public Verdict? Validate(PayloadAttestationMessage message) => router.ValidatePayloadAttestation(message, source);
-
-        public void Raise(PayloadAttestationMessage message, GossipVerdict verdict) => router.PayloadAttestationMessageReceived?.Invoke(message, verdict);
-        public void ReleaseClaim(PayloadAttestationMessage message) => router.ReleasePayloadAttestationAttempt(message, source);
-    }
-
-    // Every rule runs in SingleAttestationValidator, so an attestation is accepted or refused here and its vote raised already accepted.
-    private sealed class SingleAttestationRules(GossipRouter router, SingleAttestationValidator attestations, ulong subnet) : IGossipMessageRules<SingleAttestation>
-    {
-        private Attestation? _vote;
-
-        public string TopicName => GossipTopics.BeaconAttestationTopicNames[subnet];
-        public int MaxSize => SingleAttestationSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenAttestationMessages;
-
-        public SingleAttestation Decode(byte[] payload)
-        {
-            SingleAttestation.Decode(payload, out SingleAttestation message);
-            return message;
-        }
-
-        public Verdict? Validate(SingleAttestation message)
-        {
-            AttestationCheck check = attestations.Check(message, subnet, verifySignature: true);
-            _vote = check.Vote;
-            return check.Validity switch
-            {
-                MessageValidity.Accepted => Verdict.Settle(MessageValidity.Accepted),
-                MessageValidity.Rejected => Verdict.Reject(check.Reason),
-                _ => Verdict.Ignore(check.Reason),
-            };
-        }
-
-        public void Raise(SingleAttestation message, GossipVerdict verdict) => router.AttestationReceived?.Invoke(_vote!);
-        public void ReleaseClaim(SingleAttestation message) { }
     }
 
     /// <param name="Settled">Whether the message is raised with <paramref name="Validity"/> given at once, rather than dropped or left to the consumer.</param>
