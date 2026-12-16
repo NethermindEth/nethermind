@@ -612,7 +612,7 @@ public class Startup : IStartup
         {
             try
             {
-                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, reserveDeclaredLength: jsonRpcUrl.IsAuthenticated, ctx.RequestAborted);
             }
             catch (Exception e) when (isDecompressed &&
                                       (e is InvalidDataException ||

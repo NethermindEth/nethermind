@@ -423,6 +423,38 @@ public partial class GossipRouterTests
         Assert.That(envelopes, Is.Zero);
     }
 
+    [Test]
+    public void A_topic_joined_by_name_follows_every_pre_Gloas_digest_until_it_is_left()
+    {
+        BeaconChainSpec spec = DataColumnSidecarTestFixture.WithBlobEntry(Sepolia, new BlobScheduleEntry(Sepolia.GloasForkEpoch - 1, 21));
+        ForkDigest[] fuluDigests = [ForkDigest.Compute(spec, spec.GloasForkEpoch - 2), ForkDigest.Compute(spec, spec.GloasForkEpoch - 1)];
+        ForkDigest gloasDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
+        string[] names = [GossipTopics.BeaconAttestationTopicNames[3], GossipTopics.BeaconAttestationTopicNames[5]];
+        Dictionary<string, FakeTopic> topics = [];
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: id => topics[id] = new FakeTopic());
+
+        router.JoinTopic(names[0]);
+        router.SubscribeDigest(fuluDigests[0]);
+        router.JoinTopic(names[1]);
+        router.JoinTopic(names[1]);
+        router.SubscribeDigest(fuluDigests[1]);
+        router.SubscribeDigest(gloasDigest);
+        bool[] joined = Subscribed();
+        router.LeaveTopic(names[0]);
+        bool[] afterLeaving = Subscribed();
+        router.UnsubscribeDigest(fuluDigests[0]);
+        bool[] afterRotation = Subscribed();
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(joined, Is.EqualTo(new[] { true, true, true, true }), "joined before the first digest, after it, and on a later digest");
+        Assert.That(afterLeaving, Is.EqualTo(new[] { false, true, false, true }));
+        Assert.That(afterRotation, Is.EqualTo(new[] { false, false, false, true }));
+        Assert.That(topics.Keys, Has.None.AnyOf(names.Select(name => GossipTopics.Topic(gloasDigest, name)).ToArray()), "not joined on a Gloas digest");
+        Assert.That(names.Select(router.IsTopicJoined), Is.EqualTo(new[] { false, true }));
+
+        bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
+    }
+
     public enum EnvelopeCase
     {
         Valid,

@@ -37,9 +37,12 @@ public interface IGossipRouter
     /// <summary>Unsubscribes the gossip topics of <paramref name="forkDigest"/>; does nothing when none are subscribed.</summary>
     void UnsubscribeDigest(ForkDigest forkDigest);
 
-    /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topic of each subnet in <paramref name="subnets"/> on every subscribed pre-Gloas digest, and leaves the others.</summary>
-    /// <remarks>Digests subscribed later join the same subnets.</remarks>
-    void SetAttestationSubnets(Attnets subnets);
+    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest; does nothing where it is already joined.</summary>
+    /// <remarks>Digests subscribed later join it too.</remarks>
+    void JoinTopic(string name);
+
+    /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>
+    void LeaveTopic(string name);
 
     /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event.</summary>
     /// <param name="verdict">The message's pending verdict, handed off with a raised event or a message held for the next slot.</param>
