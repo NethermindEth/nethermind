@@ -167,7 +167,6 @@ public class OldBlocksSyncRunnerTests
         Substitute.For<ISyncDownloader<T>>(),
         Substitute.For<IPeerAllocationStrategyFactory<T>>(),
         AllocationContexts.All,
-        limitedByPeersOnly: true,
         Substitute.For<ISyncPeerPool>(),
         _syncConfig,
         LimboLogs.Instance);

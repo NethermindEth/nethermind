@@ -373,7 +373,6 @@ public class FastHeadersSyncTests
                 Substitute.For<ISyncDownloader<HeadersSyncBatch>>(),
                 Substitute.For<IPeerAllocationStrategyFactory<HeadersSyncBatch>>(),
                 AllocationContexts.Headers,
-                limitedByPeersOnly: false,
                 syncPeerPool,
                 syncConfig,
                 LimboLogs.Instance),
