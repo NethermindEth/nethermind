@@ -29,7 +29,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// is not sampled while it runs, so its V8 heap allocations are bounded only by this ceiling and by the memory
 /// available to the process. The trace ends with the memory-limit error only if a later sample still finds the heap
 /// over the soft limit after a collection. Array buffer memory is allocated outside the V8 heap, so neither limit
-/// bounds it. Raising the ceiling does not preallocate that memory.
+/// bounds it; a separate array buffer cap does. Raising the ceiling does not preallocate that memory.
 /// The size is fixed: ClearScript enforces the soft limit with last-resort collections, and V8 can raise its heap
 /// limit through the near-heap-limit callback on those collections, so a heap expansion multiplier would raise the
 /// ceiling each time a collection brings a script back under the soft limit, until it overflows and V8 aborts the

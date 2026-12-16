@@ -7,6 +7,8 @@
 // A built-in reads the length of its receiver once, so a guard can trust a length only where script cannot change
 // what the built-in reads: strings, arrays that are not proxies and the internal length of typed arrays. Other
 // receivers are copied in script, and built-ins that read more than one input run in script.
+// Syntax such as spread ([...a], f(...a)) and for-in builds its list in V8 without a call that script can replace,
+// so these wrappers do not cover it.
 (function () {
     'use strict';
     const maxLength = 1 << 20;
@@ -208,7 +210,7 @@
     }.concat);
 
     function isSpreadable(value) {
-        if (value === null || typeof value !== 'object') return false;
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
         const spreadable = value[spreadableSymbol];
         return spreadable !== undefined ? !!spreadable : isArray(value);
     }
@@ -227,7 +229,7 @@
     replace(Array.prototype, 'flat', {
         flat(depth) {
             const source = toObject(this);
-            const levels = depth === undefined ? 1 : +depth;
+            const levels = depth === undefined ? 1 : floor(+depth);
             const result = [];
             result.length = flatten(result, 0, source, levels > 0 ? levels : 0);
             return result;
@@ -245,7 +247,7 @@
             for (let i = 0; i < length; i++) {
                 if (!(i in source)) continue;
                 const mapped = apply(callback, thisArg, [source[i], i, source]);
-                count = append(result, count, mapped, isArray(mapped));
+                count = isArray(mapped) ? flatten(result, count, mapped, 0) : append(result, count, mapped, false);
             }
             result.length = count;
             return result;
@@ -256,22 +258,29 @@
     wrap(Array, 'from', function (original, self, args) {
         const items = args[0];
         if (items === null || items === undefined) return apply(original, self, args);
+        const mapFn = args[1];
+        if (mapFn !== undefined && typeof mapFn !== 'function') throw new TypeErrorConstructor('Array.from mapFn is not a function');
+        const thisArg = args[2];
+        const list = [];
+        // Maps each value when it is read, as the built-in does.
+        const add = function (value) {
+            const index = list.length;
+            check(index + 1, maxLength);
+            define(list, index, mapFn === undefined ? value : apply(mapFn, thisArg, [value, index]));
+        };
         const iterate = items[iteratorSymbol];
-        let list;
         if (iterate === undefined || iterate === null) {
-            list = copyOf(ObjectConstructor(items), maxLength);
+            const source = ObjectConstructor(items);
+            const length = toLength(source.length);
+            check(length, maxLength);
+            for (let i = 0; i < length; i++) add(source[i]);
         } else {
             if (typeof iterate !== 'function') throw new TypeErrorConstructor('Array.from items are not iterable');
             const iterator = apply(iterate, items, []);
             const next = iterator.next;
-            list = [];
-            for (let result = apply(next, iterator, []); !result.done; result = apply(next, iterator, [])) {
-                check(list.length + 1, maxLength);
-                define(list, list.length, result.value);
-            }
+            for (let result = apply(next, iterator, []); !result.done; result = apply(next, iterator, [])) add(result.value);
         }
-        args[0] = list;
-        return apply(original, self, args);
+        return apply(original, self, [list]);
     });
 
     function firstArgumentCount(original, self, args) {
@@ -281,6 +290,7 @@
 
     const objectKeys = ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors'];
     for (let i = 0; i < objectKeys.length; i++) wrap(Object, objectKeys[i], firstArgumentCount);
+    wrap(Reflect, 'ownKeys', firstArgumentCount);
     wrap(Object, 'assign', function (original, self, args) {
         for (let i = 1; i < args.length; i++) check(elementCount(args[i]), maxLength);
         return apply(original, self, args);
@@ -307,6 +317,18 @@
     for (let i = 0; i < stringKeys.length; i++) wrap(String.prototype, stringKeys[i], stringReceiver);
     const regExpKeys = [Symbol.split, Symbol.match, Symbol.matchAll, Symbol.replace];
     for (let i = 0; i < regExpKeys.length; i++) wrap(RegExp.prototype, regExpKeys[i], stringArgument);
+
+    // JSON.parse builds each array and object in one call. The text length bounds their size far below the capacity
+    // where V8 ends the process, and leaves room for the large results that tracers parse.
+    const maxJsonLength = 1 << 25;
+    wrap(JSON, 'parse', function (original, self, args) {
+        // The built-in throws its own TypeError for a symbol.
+        if (args.length > 0 && typeof args[0] !== 'symbol') {
+            args[0] = toString(args[0]);
+            check(args[0].length, maxJsonLength);
+        }
+        return apply(original, self, args);
+    });
 
     // The other typed array built-ins run at memory speed, and the runtime caps ArrayBuffer memory.
     function typedReceiver(original, self, args) {

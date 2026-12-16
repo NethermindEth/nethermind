@@ -79,6 +79,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("(function () { var c = 0, o = { get length() { return c++ ? 1 << 30 : 1; } }; Array.prototype.fill.call(o, 7); return o[0]; })()", "7")]
     [TestCase("[1, [2, , 3]].flat()", "[1,2,3]")]
     [TestCase("[1].concat({ length: 1, 0: 2, [Symbol.isConcatSpreadable]: true })", "[1,2]")]
+    [TestCase("(function () { var f = function (a, b) { }; f[Symbol.isConcatSpreadable] = true; f[0] = 1; f[1] = 2; return [].concat(f); })()", "[1,2]")]
+    [TestCase("[[1]].flat(0.5)", "[[1]]")]
+    [TestCase("[[[1]]].flat(1.5)", "[[1]]")]
+    [TestCase("[1].flatMap(function () { return [, 2]; })", "[2]")]
+    [TestCase("(function () { var a = [1, 2]; return Array.from(a, function (v, i) { if (!i) a[1] = 3; return v; }); })()", "[1,3]")]
+    [TestCase("Reflect.ownKeys([1])", "[\"0\",\"length\"]")]
+    [TestCase("JSON.parse('[1,{\"a\":2}]')", "[1,{\"a\":2}]")]
     [TestCase("Array.prototype.join.call(new Uint8Array([1, 2]))", "\"1,2\"")]
     [TestCase("new Uint8Array([3, 1, 2]).sort().join()", "\"1,2,3\"")]
     [TestCase("Object.keys({ length: 1 << 21 })", "[\"length\"]")]
@@ -105,6 +112,8 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("/x/g[Symbol.match]('x'.repeat(n))")]
     [TestCase("Object.keys('x'.repeat(n))")]
     [TestCase("Object.keys(new Uint8Array(n))")]
+    [TestCase("Reflect.ownKeys(new Uint8Array(n))")]
+    [TestCase("JSON.parse(' '.repeat(1 << 25) + '0')")]
     [TestCase("new Array(n).values().toArray()")]
     [TestCase("Array.prototype.fill.call({ length: n }, 1)")]
     [TestCase("var t = new Uint8Array(1); Object.defineProperty(t, 'length', { value: n }); Array.prototype.indexOf.call(t, 7)")]
@@ -3260,7 +3269,8 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 
     // Keeps 120 MB of arrays alive (about 116 MiB of heap after a collection) and leaves 16 MB of garbage per step,
     // so the heap is over the 128 MiB soft limit when the next step starts and back under it after the collection
-    // that enforces the limit.
+    // that enforces the limit. Each 1 MB array of garbage is unreferenced once it is filled, so a heap sample
+    // during the step also gets back under the limit.
     private const string HoveringTracer = @"{
                     live: null,
                     steps: 0,
@@ -3270,7 +3280,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
                             this.live = [];
                             for (var i = 0; i < 15; i++) this.live.push(new Array(1000000).fill(i + 0.5));
                         }
-                        var garbage = [new Array(1000000).fill(1.5), new Array(1000000).fill(1.5)];
+                        for (var j = 0; j < 16; j++) new Array(125000).fill(1.5);
                     },
                     fault: function(log, db) { },
                     result: function(ctx, db) { return this.steps; }
