@@ -16,11 +16,11 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
-using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Test.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using NSubstitute;
@@ -82,7 +82,7 @@ internal static class BeaconTestServices
         return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
-            new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+            new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
     }
 
     /// <summary>An orchestrator whose networking components, unless given, never start: no peer id and no custody.</summary>
@@ -123,7 +123,10 @@ internal static class BeaconTestServices
 }
 
 /// <summary>Gives the topics <paramref name="getTopic"/> makes, in place of a started P2P host.</summary>
-internal sealed class TestTopicSource(Func<string, ITopic> getTopic) : IGossipTopicSource
+internal sealed class StubBeaconP2P(Func<string, ITopic> getTopic) : IBeaconP2P
 {
+    public PeerId? LocalPeerId => null;
+    public Task StartAsync(CancellationToken token) => Task.CompletedTask;
     public ITopic GetTopic(string topicId) => getTopic(topicId);
+    public void Publish(string topicId, byte[] data) { }
 }

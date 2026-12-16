@@ -97,8 +97,6 @@ public class BeaconChainModule : Module
             .Bind<IExecutionPayloadEnvelopePool, ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
             .Bind<IBeaconP2P, BeaconP2P>()
-            .Bind<IGossipPublisher, BeaconP2P>()
-            .Bind<IGossipTopicSource, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()

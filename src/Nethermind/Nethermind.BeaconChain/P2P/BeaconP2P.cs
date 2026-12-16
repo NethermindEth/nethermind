@@ -416,14 +416,13 @@ public sealed class BeaconP2P : IAsyncDisposable, IBeaconP2P
         }
     }
 
-    /// <summary>Gets (and subscribes) the pubsub topic; available after <see cref="StartAsync"/>.</summary>
+    /// <inheritdoc/>
     public ITopic GetTopic(string topicId) =>
         (_router ?? throw new InvalidOperationException($"{nameof(BeaconP2P)} is not started")).GetTopic(topicId);
 
-    internal void Publish(string topicId, byte[] data) =>
+    /// <inheritdoc/>
+    public void Publish(string topicId, byte[] data) =>
         (_router ?? throw new InvalidOperationException($"{nameof(BeaconP2P)} is not started")).Publish(topicId, data);
-
-    void IGossipPublisher.Publish(string topicId, byte[] data) => Publish(topicId, data);
 
     /// <summary>The direction and agent string recorded for a live session, waiting for the identify
     /// handshake when the session is that fresh. Throws if the session closes, including while waiting.</summary>

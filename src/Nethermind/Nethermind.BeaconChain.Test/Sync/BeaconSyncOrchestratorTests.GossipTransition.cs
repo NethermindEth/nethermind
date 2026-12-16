@@ -205,7 +205,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ManualTimestamper timestamper = new(GossipDigestWindowTests.EpochStart(spec, startEpoch).AddSeconds(6));
         IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper).AddSingleton<IEngineDriver>(new ScriptedEngine())
-            .AddSingleton<IGossipTopicSource>(new TestTopicSource(id => topics[id] = new FakeTopic(recordMessages: false))).Build();
+            .AddSingleton<IBeaconP2P>(new StubBeaconP2P(id => topics[id] = new FakeTopic(recordMessages: false))).Build();
         orchestrator = container.Resolve<BeaconSyncOrchestrator>();
         discovery = container.Resolve<BeaconDiscovery>();
         // As BeaconChainService stamps the schema before anything is stored.
