@@ -35,7 +35,9 @@ namespace Nethermind.Evm.Benchmark;
 /// signature. Comparing block sizes isolates the per-transaction cost from the per-block cost.
 /// </summary>
 /// <remarks>Every operation imports blocks freshly decoded from RLP through <see cref="RecoverSignatures"/> and
-/// <see cref="IBranchProcessor.Process"/>, so no recovered sender or signer is reused.</remarks>
+/// <see cref="IBranchProcessor.Process"/>, so no recovered sender or signer is reused. <see cref="SerialRecovery"/>
+/// recovers one transaction at a time instead of across all cores, which prices recovery as sequential work the way
+/// gas does. <see cref="Eip1559SenderRecovery"/> times the recovery alone.</remarks>
 [Config(typeof(FrameTxBaseCostConfig))]
 [MemoryDiagnoser]
 [JsonExporterAttribute.FullCompressed]
@@ -65,6 +67,9 @@ public class FrameTxBaseCostBenchmark
 
     [Params(50, 400)]
     public int TxCount { get; set; }
+
+    [Params(false, true)]
+    public bool SerialRecovery { get; set; }
 
     private static readonly Address Recipient = new("0x00000000000000000000000000000000000000ba");
     private static readonly byte[] StopCode = [(byte)Instruction.STOP];
@@ -211,12 +216,23 @@ public class FrameTxBaseCostBenchmark
         for (int i = 0; i < BlocksPerInvoke; i++) _fresh[i] = Rlp.Decode<Block>(rlp)!;
     }
 
+    private void Recover(Block block)
+    {
+        if (!SerialRecovery)
+        {
+            _recoverSignatures.RecoverData(block);
+            return;
+        }
+
+        for (int i = 0; i < block.Transactions.Length; i++) _recoverSignatures.RecoverData(block, i, i + 1);
+    }
+
     private Block[] Import()
     {
         Block[] result = null!;
         foreach (Block block in _fresh)
         {
-            _recoverSignatures.RecoverData(block);
+            Recover(block);
             result = _branchProcessor.Process(_parentHeader, [block], ProcessingOptions.NoValidation, NullBlockTracer.Instance);
         }
         return result;
@@ -231,6 +247,9 @@ public class FrameTxBaseCostBenchmark
     [IterationSetup(Target = nameof(UnsignedFrame))]
     public void FreshUnsignedFrame() => Fresh(nameof(UnsignedFrame));
 
+    [IterationSetup(Target = nameof(Eip1559SenderRecovery))]
+    public void FreshEip1559SenderRecovery() => Fresh(nameof(Eip1559Transfer));
+
     [Benchmark(Baseline = true, OperationsPerInvoke = BlocksPerInvoke)]
     public Block[] Eip1559Transfer() => Import();
 
@@ -239,4 +258,11 @@ public class FrameTxBaseCostBenchmark
 
     [Benchmark(OperationsPerInvoke = BlocksPerInvoke)]
     public Block[] UnsignedFrame() => Import();
+
+    [Benchmark(OperationsPerInvoke = BlocksPerInvoke)]
+    public Block[] Eip1559SenderRecovery()
+    {
+        foreach (Block block in _fresh) Recover(block);
+        return _fresh;
+    }
 }
