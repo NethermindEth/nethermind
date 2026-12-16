@@ -31,6 +31,7 @@ namespace Nethermind.Core.Test
         [TestCase(500, 1)]
         public void ComputeShake256_MatchesFips202(int inputLength, int outputLength)
         {
+            Assume.That(System.Security.Cryptography.Shake256.IsSupported);
             byte[] input = new byte[inputLength];
             for (int i = 0; i < input.Length; i++) input[i] = (byte)(i * 31 + 7);
             byte[] output = new byte[outputLength];

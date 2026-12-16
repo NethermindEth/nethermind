@@ -242,6 +242,7 @@ public class FrameTxDecoderTests
     [Test]
     public void ComputeSigHash_IsTheHashOfTheElidedPayload()
     {
+        Assume.That(Shake256.IsSupported);
         byte[] proof = FilledBytes(65, 0x44);
         Transaction tx = CreateFrameTx(frames: [ProofFrame(0x00, proof), Frame()]);
         Transaction elided = CreateFrameTx(frames: [ProofFrame(0x00, []), Frame()]);
