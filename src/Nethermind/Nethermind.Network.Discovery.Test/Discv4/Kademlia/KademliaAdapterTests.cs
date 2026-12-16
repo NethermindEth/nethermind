@@ -1118,12 +1118,20 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
         [CancelAfter(5000)]
         public async Task FindNeighbours_should_not_wait_for_enr_refresh_after_bond(CancellationToken token)
         {
-            // The ENR request gets no answer. A FINDNODE that waits for it would wait the 10 s timeout, past the 5 s test limit.
+            // The test holds the ENR response until FINDNODE completes. A FINDNODE that waits for it would wait the 10 s timeout, past the 5 s test limit.
+            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                IPAddress.Parse("192.168.1.2"),
+                tcpPort: 30304,
+                udpPort: 30303,
+                enrSequence: 2);
             ConfigureBondCallback(pongEnrSequence: 2);
-            TaskCompletionSource enrSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _msgSender.SendMsg(Arg.Any<EnrRequestMsg>()).Returns(_ =>
+            TaskCompletionSource<EnrResponseMsg> enrSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _msgSender.SendMsg(Arg.Any<EnrRequestMsg>()).Returns(ci =>
             {
-                enrSent.TrySetResult();
+                EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
+                sent.Hash = TestItem.KeccakA.ValueHash256;
+                enrSent.TrySetResult(AddReceiverFarAddress(new EnrResponseMsg(_receiver.Address, remoteRecord, TestItem.KeccakA)));
                 return Task.CompletedTask;
             });
             Node[] expected = [new(TestItem.PublicKeyD, "192.168.1.3", 30303)];
@@ -1135,10 +1143,18 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                     Task.Run(() => _adapter.OnIncomingMsg(neighbors));
                 });
 
-            Assert.That(await _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, token), Is.EquivalentTo(expected));
-            await enrSent.Task.WaitAsync(token);
-        }
+            using (CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                Assert.That(await _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, caller.Token), Is.EquivalentTo(expected));
+                // The refresh must outlive the caller of the request that started the bond.
+                await caller.CancelAsync();
+            }
 
+            await _adapter.OnIncomingMsg(await enrSent.Task.WaitAsync(token));
+
+            Node peerNode = await ReadPeerCandidate(token);
+            Assert.That(peerNode.Enr?.GetHex(), Is.EqualTo(remoteRecord.GetHex()));
+        }
         public enum CancellationStage { WaitingForPong, BondDelay }
 
         [Test]
