@@ -102,6 +102,9 @@ public class KademliaAdapter(
             if (token.IsCancellationRequested) return;
             PublishNode(node, session, signedPing: null, advertisedSequence);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
         catch (Exception e)
         {
             if (Logger.IsDebug) Logger.Debug($"Error while refreshing the ENR of {node:hide}: {e}");
