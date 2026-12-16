@@ -150,6 +150,24 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 
+    /// <summary>The frame's input, resolving a proof claim's zero message to <paramref name="sigHash"/>.</summary>
+    /// <remarks>Proof frames must have passed structural validation.</remarks>
+    public ReadOnlyMemory<byte> ResolveClaimInput(in ValueHash256 sigHash)
+    {
+        if (!IsProof || !ProvesSigHash) return Data;
+
+        byte[] input = Data.ToArray();
+        ResolveClaimInput(input, sigHash);
+        return input;
+    }
+
+    /// <summary>Resolves a proof claim's zero message in an existing input copy to <paramref name="sigHash"/>.</summary>
+    /// <remarks>Proof frames must have passed structural validation; <paramref name="input"/> must contain a copy of <see cref="Data"/>.</remarks>
+    public void ResolveClaimInput(Span<byte> input, in ValueHash256 sigHash)
+    {
+        if (IsProof && ProvesSigHash) sigHash.Bytes.CopyTo(input[Hash256.Size..]);
+    }
+
     private Secp256k1Recovery? _secp256k1Recovery;
 
     /// <summary>Records the signer a <c>SECP256K1_VERIFIER</c> proof recovers to over <paramref name="message"/>, so block

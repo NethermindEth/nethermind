@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,6 +25,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Test;
 using NUnit.Framework;
 
@@ -52,6 +54,15 @@ public partial class FrameTxProcessorTests
         TxFrame[] frames;
         switch (scenario)
         {
+            case "nativeProof":
+            case "contractProof":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(ParitySponsor, Prepare.EvmCode.PushData(1).Op(Instruction.STOP).Done);
+                TxFrame proof = scenario == "nativeProof"
+                    ? FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7)
+                    : FrameTxTestFrames.Proof(ParitySponsor, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000);
+                frames = [proof, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)];
+                break;
             case "proof":
                 DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
                 DeployContract(TestItem.AddressD, Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done);
@@ -156,6 +167,8 @@ public partial class FrameTxProcessorTests
         return tx;
     }
 
+    [TestCase("nativeProof", new[] { 1, 2 }, new[] { 2, 0 })]
+    [TestCase("contractProof", new[] { 0, 1, 2 }, new[] { 2, 0 })]
     [TestCase("nested", new[] { 0, 1, 2 }, new[] { 1, 0 })]
     [TestCase("proof", new[] { 1, 2, 3 }, new[] { 3, 0 })]
     [TestCase("skipped", new[] { 0, 1, 3 }, new[] { 3, 0 })]
@@ -252,7 +265,7 @@ public partial class FrameTxProcessorTests
 
     [Test]
     public void ParityTrace_FrameTx_StreamedMatchesBuffered(
-        [Values("nested", "skipped", "undispatched", "codelessTarget", "delegatedCodeless", "firstInstructionHalt", "sponsored", "tailCall", "assertReverted", "precompileFrame", "keyedNonces")] string scenario, [Values] ParityTraceStreamMode mode)
+        [Values("nativeProof", "contractProof", "nested", "skipped", "undispatched", "codelessTarget", "delegatedCodeless", "firstInstructionHalt", "sponsored", "tailCall", "assertReverted", "precompileFrame", "keyedNonces")] string scenario, [Values] ParityTraceStreamMode mode)
     {
         string buffered = BufferedParityJson(mode, ParityScenarioTx(scenario));
         TearDown();
@@ -352,6 +365,56 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(receipt.FrameReceipts!.Select(static r => r.Status), Is.All.EqualTo(TxFrameReceipt.StatusSuccess), "frame statuses");
             Assert.That(frameStarts, Has.Length.EqualTo(2), "only the VERIFY and DEFAULT frames add steps");
+        }
+    }
+
+    [Test]
+    public void ProofTrace_InputContainsTheResolvedClaim([Values] bool native, [Values] bool parity, [Values] bool explicitMessage)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(ParitySponsor, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        TxFrame proof = native
+            ? explicitMessage ? FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7) : FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB)
+            : FrameTxTestFrames.Proof(ParitySponsor, Sender.Bytes, explicitMessage ? TestItem.KeccakA.Bytes : default, [1], 50_000);
+        Transaction tx = FrameTx(nonce: 0, proof, SelfVerifyFrame());
+        if (native && !explicitMessage) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+        byte[] originalInput = tx.Frames![0].Data.ToArray();
+        byte[] expectedInput = originalInput.ToArray();
+        if (!explicitMessage) FrameTxSigHash.ComputeValue(tx).Bytes.CopyTo(expectedInput.AsSpan(Hash256.Size));
+
+        string? input;
+        if (parity)
+        {
+            (ParityLikeTxTrace trace, _) = TraceParity(tx, ParityTraceTypes.Trace);
+            input = trace.Action!.Subtraces[0].Input.AsSpan().ToHexString(true);
+        }
+        else
+        {
+            using JsonDocument trace = TraceCall(tx).Trace;
+            input = trace.RootElement.GetProperty("calls")[0].GetProperty("input").GetString();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(input, Is.EqualTo(expectedInput.ToHexString(true)), "the trace shows the verifier's evaluated claim");
+            Assert.That(tx.Frames[0].Data.ToArray(), Is.EqualTo(originalInput), "tracing preserves the original frame input");
+        }
+    }
+
+    [Test]
+    public void CallTrace_ProofFrame_IsStatic([Values("nativeProof", "contractProof")] string scenario)
+    {
+        Transaction tx = ParityScenarioTx(scenario);
+        (JsonDocument trace, TxFrameReceipt[] receipts) = TraceCall(tx);
+        using (trace)
+        {
+            JsonElement proof = trace.RootElement.GetProperty("calls")[0];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(proof.GetProperty("type").GetString(), Is.EqualTo("STATICCALL"));
+                Assert.That(proof.TryGetProperty("value", out _), Is.False);
+                Assert.That(HexValue(proof, "gasUsed"), Is.EqualTo(receipts[0].ExecutionGasUsed));
+            }
         }
     }
 
