@@ -183,6 +183,10 @@ public class KademliaAdapter(
         CancellationToken token
     )
     {
+        // The limiter keeps the slot of a cancelled wait, so a request that cannot get a slot in time must not wait for one.
+        // Otherwise unsent requests, which do not count as failures, could grow the backlog without limit.
+        if (_outboundRateLimiter.Backlog >= timeout) return DiscoveryResponse<T>.Unsent;
+
         using CancellationTokenSource sendCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         sendCts.CancelAfter(timeout);
 

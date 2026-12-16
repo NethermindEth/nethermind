@@ -1143,6 +1143,27 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task Request_not_sent_should_not_reserve_an_outbound_slot(CancellationToken token)
+        {
+            // 1 request per second: the requests after the first ping cannot get a slot within the 100 ms timeout.
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(ExpiringRequestTimeoutMs, maxOutgoingMessagePerSecond: 2);
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+            for (int i = 0; i < 3; i++)
+            {
+                await Assert.ThrowsAsync<TimeoutException>(async () => await _adapter.Ping(_receiver, token));
+            }
+
+            _msgSender.ClearReceivedCalls();
+            // The slot after the first ping is free now. A slot kept by an unsent request would push this ping past its timeout.
+            await Task.Delay(TimeSpan.FromSeconds(1), token);
+
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+            await _msgSender.Received(1).SendMsg(Arg.Any<PingMsg>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task Request_queued_for_an_outbound_slot_should_get_the_full_timeout_after_the_send(CancellationToken token)
         {
             // 1 request per second: the second ping waits about 1 s for a slot. Its pong comes 0.8 s after the send:

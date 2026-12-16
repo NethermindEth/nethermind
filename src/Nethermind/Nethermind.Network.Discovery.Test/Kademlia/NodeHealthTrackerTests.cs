@@ -117,7 +117,7 @@ public class NodeHealthTrackerTests
 
     [Test]
     [CancelAfter(10000)]
-    public async Task TryRefresh_ShouldStop_WhenLaterRefreshOfSameNodeStarted(CancellationToken token)
+    public async Task TryRefresh_ShouldStop_WhenLaterRefreshOfSameNodeStarted([Values] bool firstPingAnswered, CancellationToken token)
     {
         List<TaskCompletionSource<bool>> pings = [];
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
@@ -138,8 +138,9 @@ public class NodeHealthTrackerTests
         tracker.OnIncomingMessageFrom(Stale);
         tracker.OnIncomingMessageFrom(Remote);
         await AssertEventuallyAsync(() => PingCount() == 2, token);
+        int staleAdds = StaleAddCount();
 
-        lock (pings) pings[0].SetResult(false);
+        lock (pings) pings[0].SetResult(firstPingAnswered);
         // Wait past all attempts of the first refresh, so a ping it sends after the second refresh started would be seen.
         await Task.Delay(TimeSpan.FromMilliseconds(600), token);
 
@@ -147,7 +148,12 @@ public class NodeHealthTrackerTests
         {
             Assert.That(PingCount(), Is.EqualTo(2));
             Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
+            Assert.That(StaleAddCount(), Is.EqualTo(staleAdds), "The first refresh must not refresh the entry that the second refresh owns.");
         }
+
+        // The second refresh still owns the node, so it pings again after a missed answer.
+        lock (pings) pings[1].SetResult(false);
+        await AssertEventuallyAsync(() => PingCount() == 3, token);
 
         await tracker.DisposeAsync();
 
@@ -155,6 +161,33 @@ public class NodeHealthTrackerTests
         {
             lock (pings) return pings.Count;
         }
+
+        int StaleAddCount()
+        {
+            lock (routing.AddCalls) return routing.AddCalls.Count(static add => add.Hash == Stale);
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task TryRefresh_ShouldStop_WhenFailureThresholdRemovesNode(CancellationToken token)
+    {
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(Task.FromException<bool>(new InvalidOperationException()));
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            sender: sender);
+        // At the threshold, so the failure of the first ping removes the node.
+        for (int i = 0; i < FailureThreshold; i++) tracker.OnRequestFailed(Stale);
+
+        tracker.OnIncomingMessageFrom(Remote);
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        // Wait past all refresh attempts, so a ping to the removed node would be seen.
+        await Task.Delay(TimeSpan.FromMilliseconds(600), token);
+        await tracker.DisposeAsync();
+
+        _ = sender.Received(1).Ping(Stale, Arg.Any<CancellationToken>());
     }
 
     [Test]

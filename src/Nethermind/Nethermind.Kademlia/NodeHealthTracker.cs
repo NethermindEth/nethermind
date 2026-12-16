@@ -87,7 +87,8 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 {
                     if (await kademliaMessageSender.Ping(toRefresh, token))
                     {
-                        OnIncomingMessageFrom(toRefresh);
+                        // When a newer message or refresh, maybe from a new endpoint, ended this refresh, this older answer must not overwrite its entry.
+                        if (_isRefreshing.TryRemove(refresh)) OnIncomingMessageFrom(toRefresh);
                         return;
                     }
                 }
@@ -160,6 +161,8 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
         if (currentFailure >= config.NodeRequestFailureThreshold)
         {
+            // End a refresh of the removed entry, so that it does not ping again.
+            _isRefreshing.TryRemove(hash, out _);
             routingTable.Remove(hash);
             _peerFailures.Delete(hash);
             return;
