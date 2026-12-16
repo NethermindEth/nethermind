@@ -47,6 +47,28 @@ public partial class EthRpcModuleTests
     private const string FreshRecipientAddress = "0xc278000000000000000000000000000000000000";
 
     [Test]
+    public async Task Successive_calls_do_not_share_block_overrides()
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        Address target = TestItem.AddressB;
+        Dictionary<Address, AccountOverride> overrides = new()
+        {
+            [target] = new() { Code = Prepare.EvmCode.Op(Instruction.TIMESTAMP).MSTORE(0).RETURN(0, 32).Done }
+        };
+        ulong timestamp = ctx.Test.BlockTree.Head!.Timestamp;
+        foreach (ulong? time in new ulong?[] { timestamp + 1, null, timestamp + 2, null })
+        {
+            BlockOverride? blockOverride = time is null ? null : new() { Time = time };
+            ResultWrapper<HexBytes> result = ctx.Test.EthRpcModule.eth_call(ProbeCall(target, gasPrice: null), null, overrides, blockOverride);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+                Assert.That(new UInt256(result.Data.Bytes.Span, isBigEndian: true), Is.EqualTo((UInt256)(time ?? timestamp)));
+            }
+        }
+    }
+
+    [Test]
     public async Task EthCall_FrameTransactions_RequireActivation([Values] bool enabled)
     {
         IReleaseSpec spec = enabled ? Eip8141Prototype.Instance : Osaka.Instance;
@@ -470,6 +492,30 @@ public partial class EthRpcModuleTests
 
         // The filled transaction can only be included in a later block, whose fork the head doesn't determine.
         Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+    }
+
+    [TestCase("eth_fillTransaction", true)]
+    [TestCase("eth_fillTransaction", false)]
+    [TestCase("eth_sendTransaction", true)]
+    [TestCase("eth_sendTransaction", false)]
+    public async Task Fill_transaction_rejects_a_list_the_head_fork_does_not_support(string method, bool authorizationList)
+    {
+        IReleaseSpec spec = authorizationList ? Cancun.Instance : Istanbul.Instance;
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        string fields = authorizationList
+            ? $"\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\",\"authorizationList\":[{{\"chainId\":\"0x1\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]"
+            : "\"gasPrice\":\"0x1\",\"accessList\":[]";
+        using JsonDocument request = JsonDocument.Parse(
+            $"{{\"from\":\"{HeldAccount}\",\"to\":\"{TestItem.AddressB}\",{fields}}}");
+
+        string response = await ctx.Test.TestEthRpc(method, request.RootElement);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+        }
     }
 
     [Test]
@@ -1232,7 +1278,9 @@ public partial class EthRpcModuleTests
         TestName = "Call methods report the invalid entry with the lowest address")]
     [TestCase("""{"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{},"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
         TestName = "Call methods report an invalid move before a storage conflict")]
-    public async Task Call_methods_report_the_first_invalid_state_override(string stateOverrideJson)
+    [TestCase("""{"0xc300000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"},"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{}}}""",
+        "has both 'state' and 'stateDiff'", TestName = "Call methods report a lower storage conflict before an invalid move")]
+    public async Task Call_methods_report_the_first_invalid_state_override(string stateOverrideJson, string reason = "is not a precompile")
     {
         object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""");
         using Context ctx = await Context.Create();
@@ -1243,7 +1291,7 @@ public partial class EthRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), serialized);
-            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} is not a precompile"), serialized);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} {reason}"), serialized);
         }
     }
 

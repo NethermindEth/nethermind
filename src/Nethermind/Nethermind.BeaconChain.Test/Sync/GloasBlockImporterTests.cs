@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.Reflection;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -1231,7 +1230,7 @@ public class GloasBlockImporterTests
         SignedGloasChain.EnvelopeEngine engine = new();
         PubkeyCache pubkeys = new();
         pubkeys.Build(_chain.AnchorState.Validators!);
-        BlockImporterFactory factory = new(_chain.Spec, _chain.CreateStore(), pubkeys, engine, new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(),
+        BlockImporterFactory factory = new(_chain.Spec, _chain.CreateStore(), pubkeys, engine, new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(),
             clock: new SlotClock(_chain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(_chain.Spec.GenesisTime + (ForkSlot + 1) * _chain.Spec.SecondsPerSlot))), committees: new());
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(_chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(_chain.AnchorBlock), _chain.AnchorRoot);
         SignedGloasChain.Block first = _chain.Next(null, ForkSlot, full: false, 0xA1, blobCommitments: [default]);

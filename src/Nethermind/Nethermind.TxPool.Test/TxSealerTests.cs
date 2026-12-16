@@ -16,7 +16,7 @@ public class TxSealerTests
     public void TrySeal_FrameTransaction_SkipsSigning()
     {
         ITxSigner txSigner = Substitute.For<ITxSigner>();
-        TxSealer sealer = new(txSigner, Substitute.For<ITimestamper>());
+        TxSealer sealer = new(txSigner);
 
         Transaction frameTx = new()
         {
