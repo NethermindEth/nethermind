@@ -74,6 +74,19 @@ public sealed class FrameTxContext(
 
     private ValueHash256? _sigHash = sigHash;
 
+    /// <summary>Bytes 8 to 39 of the wide signature hash, which <c>TXPARAM(0x10)</c> returns.</summary>
+    public ValueHash256 SigHashLast32 => _sigHashLast32 ??= ComputeSigHashLast32(transaction);
+
+    private ValueHash256? _sigHashLast32;
+
+    [SkipLocalsInit]
+    private static ValueHash256 ComputeSigHashLast32(Transaction transaction)
+    {
+        Span<byte> wide = stackalloc byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Compute(transaction, wide);
+        return new ValueHash256(wide[(FrameTxSigHash.WideLength - ValueHash256.MemorySize)..]);
+    }
+
     /// <summary>The <c>max_cost</c> an approving payer is charged up front: <c>required_max_fee</c> at the block's
     /// base fees plus the largest tip the <c>max_fee</c> budget allows.</summary>
     public UInt256 MaxCost { get; } = maxCost;

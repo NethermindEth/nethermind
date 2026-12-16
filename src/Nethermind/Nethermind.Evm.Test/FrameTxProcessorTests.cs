@@ -1540,6 +1540,19 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void Execute_TxParamWideSigHash_ExposesTheLast32Bytes()
+    {
+        Transaction tx = TxParamObserverTx(0x10);
+        byte[] wide = new byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Compute(tx, wide);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True);
+        AssertStorage(Observer, 0, new UInt256(wide.AsSpan(8), isBigEndian: true));
+    }
+
+    [Test]
     public void Simulation_MaxCost_PlaceholderCoversSignedSignature()
     {
         UInt256 placeholder = SimulatedMaxCost(signed: false);
@@ -4394,7 +4407,7 @@ public partial class FrameTxProcessorTests
 
     [TestCase(0x0E, true, ExpectedResult = 1UL, TestName = "Execute_TxParam_NonceKeysHashIndex_ReadsWithRecentRootsActive")]
     [TestCase(0x0E, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeysHashIndex_HaltsWithOnlyRecentRootsActive")]
-    [TestCase(0x10, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheKeyedNonceIndices_Halts")]
+    [TestCase(0x11, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheWideSigHash_Halts")]
     public ulong Execute_TxParam_IndicesEndAtTheFirstNonceKey(int param, bool eip8250)
     {
         _spec.IsEip8250Enabled = eip8250;

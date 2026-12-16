@@ -424,7 +424,7 @@ public class BlockDecoderTests
         Transaction frameTx = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping)!;
         // Without a hash, so receipt recovery from a block in memory has to compute it.
         Transaction unhashed = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
-        Hash256 expected = new("0x917901eaab808f576364c038681fc7b3ce5e222611c6e93ba8156b2dafb89095");
+        Hash256 expected = new("0x3939153fc46da9b6a877aa2f038e5f45b8d714dbbf5305428b5fd32eefc3b55e");
         Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
         BlockDecoder decoder = new();

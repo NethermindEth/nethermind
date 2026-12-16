@@ -98,7 +98,7 @@ public static unsafe partial class EvmInstructions
 
         if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
         if (!stack.PopUInt256(out UInt256 param)) return EvmExceptionType.StackUnderflow;
-        if (!param.IsUint64 || param.u0 > 0x0F) return EvmExceptionType.BadInstruction;
+        if (!param.IsUint64 || param.u0 > 0x10) return EvmExceptionType.BadInstruction;
 
         byte[]?[]? blobHashes = vm.TxExecutionContext.BlobVersionedHashes;
         return param.u0 switch
@@ -119,6 +119,7 @@ public static unsafe partial class EvmInstructions
             0x0D when TEip8250.IsActive => stack.PushUInt256<TTracingInst>((UInt256)(ctx.NonceKeys?.Length ?? 0)),
             0x0E when TEip8250.IsActive => stack.PushBytes<TTracingInst>(ctx.NonceKeysHash.BytesAsSpan),
             0x0F when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.NonceKeys is [var firstKey, ..] ? firstKey : UInt256.Zero),
+            0x10 => stack.PushBytes<TTracingInst>(ctx.SigHashLast32.BytesAsSpan),
             _ => EvmExceptionType.BadInstruction,
         };
     }
