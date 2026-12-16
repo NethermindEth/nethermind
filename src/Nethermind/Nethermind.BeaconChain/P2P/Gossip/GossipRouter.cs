@@ -514,6 +514,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             uint key = ForkDigest.ToKey(forkDigest);
             if (_subscriptions.ContainsKey(key))
             {
+                // Completes the joins of an earlier call that threw.
+                JoinKnownTopics(key);
                 return;
             }
 
@@ -530,12 +532,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             _subscriptions[key] = subscriptions;
             if (fork != BeaconFork.Gloas)
             {
-                Dictionary<string, ITopic> joinedTopics = [];
-                _joinedTopics[key] = (forkDigest, joinedTopics);
-                foreach ((string name, _) in _joinedNames)
-                {
-                    JoinTopic(forkDigest, joinedTopics, name);
-                }
+                _joinedTopics[key] = (forkDigest, []);
+                JoinKnownTopics(key);
             }
 
             if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
@@ -600,6 +598,16 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 // After the unsubscribe, so the next call tries again when it threw.
                 topics.Remove(name);
             }
+        }
+    }
+
+    // Callers hold _subscriptionLock.
+    private void JoinKnownTopics(uint digestKey)
+    {
+        if (!_joinedTopics.TryGetValue(digestKey, out (byte[] Digest, Dictionary<string, ITopic> Topics) joined)) return;
+        foreach ((string name, _) in _joinedNames)
+        {
+            JoinTopic(joined.Digest, joined.Topics, name);
         }
     }
 
