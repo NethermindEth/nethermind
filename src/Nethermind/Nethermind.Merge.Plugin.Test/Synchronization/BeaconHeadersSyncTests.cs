@@ -265,7 +265,7 @@ public class BeaconHeadersSyncTests
 
         Assert.That(() => requestedEnds, Does.Contain(firstPivot - 1).After(10_000, 10));
         if (!changesMidPass) Assert.That(() => ctx.Feed.IsFinished, Is.True.After(10_000, 10));
-        // Longer than the interval at which the runner checks for a restart.
+        // Longer than the interval at which the mocked selector rechecks the restart condition.
         await Task.Delay(300);
         Assert.That(Volatile.Read(ref passes), Is.EqualTo(1), "the runner stays idle while the pivot is the same");
 
@@ -361,7 +361,7 @@ public class BeaconHeadersSyncTests
                 return Task.FromResult(allocation);
             });
 
-    /// <param name="onPassStarting">Called each time the runner waits for the mode, which it does once per pass.</param>
+    /// <param name="onPassStarting">Called each time the runner waits to enter the mode, which it does once per pass.</param>
     private static BeaconHeadersSyncRunner CreateRunner(
         Context ctx,
         Func<SyncMode> currentMode,
@@ -369,12 +369,14 @@ public class BeaconHeadersSyncTests
         Action onPassStarting)
     {
         ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
-        syncModeSelector.Current.Returns(_ => currentMode());
         syncModeSelector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
+            .Returns(async call =>
             {
-                onPassStarting();
-                return call.Arg<Func<SyncMode, bool>>()(currentMode()) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                Func<SyncMode, bool> predicate = call.Arg<Func<SyncMode, bool>>();
+                CancellationToken cancellationToken = call.Arg<CancellationToken>();
+                bool waitsToEnterMode = !predicate(SyncMode.None);
+                if (waitsToEnterMode) onPassStarting();
+                while (!predicate(currentMode())) await Task.Delay(10, cancellationToken);
             });
         SimpleDispatcher<HeadersSyncBatch> dispatcher = new(
             ctx.Feed,

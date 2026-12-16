@@ -21,8 +21,6 @@ public sealed class BeaconHeadersSyncRunner(
     ISyncModeSelector syncModeSelector,
     ILogManager logManager) : IHeadersSyncRunner
 {
-    private static readonly TimeSpan RestartPollInterval = TimeSpan.FromMilliseconds(100);
-
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconHeadersSyncRunner>();
 
     public async Task Run(CancellationToken token)
@@ -57,12 +55,9 @@ public sealed class BeaconHeadersSyncRunner(
         }
     }
 
-    private bool ShouldRestart() => (syncModeSelector.Current & SyncMode.BeaconHeaders) == SyncMode.None || feed.PivotChanged;
-
-    private async Task WaitForRestart(CancellationToken token)
-    {
-        while (!ShouldRestart()) await Task.Delay(RestartPollInterval, token);
-    }
+    // The selector raises Changed on every update, even when the mode stays the same, so a pivot change is seen too.
+    private Task WaitForRestart(CancellationToken token) =>
+        syncModeSelector.WaitUntilMode(mode => (mode & SyncMode.BeaconHeaders) == SyncMode.None || feed.PivotChanged, token);
 
     private async Task CancelOnRestart(CancellationTokenSource passCancellation)
     {
