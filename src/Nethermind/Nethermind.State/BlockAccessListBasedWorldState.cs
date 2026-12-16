@@ -44,6 +44,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private bool _reusePureReads;
     private Address? _lastPureAccountAddress;
     private Account? _lastPureAccount;
+    private readonly HashSet<AddressAsKey> _checkedParentAccounts = [];
     private BalReadCoverage? _readCoverage;
     private UInt256 _scratchBalance;
     private ValueHash256 _scratchCodeHash;
@@ -70,6 +71,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         _lastPureReadValue = default;
         _lastPureAccountAddress = null;
         _lastPureAccount = null;
+        _checkedParentAccounts.Clear();
         _codeChangesByHash = _suggestedBlockAccessList?.GetCodeChangesByHash();
         _transientStorageProvider.Reset();
     }
@@ -83,6 +85,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
 
         _parentReader = parentReader;
         _parentWorldState = parentReader as WorldState;
+        _checkedParentAccounts.Clear();
     }
 
     public void ClearParentReader()
@@ -102,6 +105,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         _lastPureReadValue = default;
         _lastPureAccountAddress = null;
         _lastPureAccount = null;
+        _checkedParentAccounts.Clear();
     }
 
     public class InvalidBlockLevelAccessListException(BlockHeader block, string message) : InvalidBlockException(block, "InvalidBlockLevelAccessList: " + message)
@@ -566,7 +570,11 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         // and must not be masked by the undeclared-address InvalidBlockException.
         GetParentReader();
         ReadOnlyAccountChanges accountChanges = GetAccountChangesOrThrow(address);
-        if (IsStorageOnlyParentAccount(address)) ThrowStorageOnlyAccount(address);
+        if (!_checkedParentAccounts.Contains(address))
+        {
+            if (IsStorageOnlyParentAccount(address)) ThrowStorageOnlyAccount(address);
+            _checkedParentAccounts.Add(address);
+        }
         _contextChanges = accountChanges;
         _contextAccount = address;
         return accountChanges;

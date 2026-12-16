@@ -340,6 +340,35 @@ public class BlockAccessListBasedWorldStateTests
     }
 
     [Test]
+    public void Swapped_parent_reader_is_checked_again_for_storage_only_accounts([Values] bool decoratedParent)
+    {
+        StorageCell cell = new(TestItem.AddressA, 1);
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
+            Build.An.AccountChanges.WithAddress(cell.Address).WithStorageReads(cell.Index).TestObject).TestObject;
+        Func<IWorldState, IWorldState>? decorate = decoratedParent ? static ws => new ParentDecorator(ws) : null;
+        (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(1, bal, ws =>
+        {
+            ws.CreateAccount(cell.Address, 1);
+            ws.Set(in cell, new UInt256(7));
+        }, decorate);
+        IWorldState storageOnlyParent = null!;
+        (_, IDisposable otherScope) = CreateBlockAccessListState(1, bal, ws =>
+        {
+            ws.CreateAccount(cell.Address, 0);
+            ws.Set(in cell, new UInt256(7));
+        }, ws => storageOnlyParent = decorate?.Invoke(ws) ?? ws);
+        using (scope)
+        using (otherScope)
+        {
+            Assert.That(bws.GetNonce(cell.Address), Is.Zero);
+            bws.ClearParentReader();
+            bws.SetParentReader(storageOnlyParent);
+            bws.Setup(Build.A.Block.WithBlockAccessList(bal).TestObject);
+            Assert.Throws<BlockAccessListBasedWorldState.StorageOnlyAccountException>(() => bws.GetNonce(cell.Address));
+        }
+    }
+
+    [Test]
     public void Transient_writes_use_worker_journal()
     {
         IWorldState parent = null!;
@@ -428,6 +457,43 @@ public class BlockAccessListBasedWorldStateTests
     }
 
     private sealed class ParentDecorator(IWorldState state) : WorldStateDecorator(state);
+
+    [Test]
+    public void Storage_only_check_reads_each_decorated_parent_account_once_per_block()
+    {
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
+            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithNonceChanges(new NonceChange(0, 5)).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithNonceChanges(new NonceChange(0, 7)).TestObject).TestObject;
+        CountingParent parent = null!;
+        (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(1, bal,
+            decorateParent: ws => parent = new CountingParent(ws));
+        List<ulong> nonces = [];
+        using (scope)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                nonces.Add(bws.GetNonce(TestItem.AddressA));
+                nonces.Add(bws.GetNonce(TestItem.AddressB));
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nonces, Is.EqualTo(new ulong[] { 5, 7, 5, 7, 5, 7 }));
+            Assert.That(parent.AccountReads, Is.EqualTo(2));
+        }
+    }
+
+    private sealed class CountingParent(IWorldState state) : WorldStateDecorator(state)
+    {
+        public int AccountReads { get; private set; }
+
+        public override bool TryGetAccount(Address address, out AccountStruct account)
+        {
+            AccountReads++;
+            return base.TryGetAccount(address, out account);
+        }
+    }
 
     [Test]
     public void CachedDeclaredRead_PreservesCoverageAcrossSlicesAndDeclarationChanges([Values] bool primeWithOriginal)
