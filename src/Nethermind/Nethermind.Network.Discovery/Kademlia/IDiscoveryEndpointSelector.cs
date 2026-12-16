@@ -1,27 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using Nethermind.Network.Enr;
 
 namespace Nethermind.Network.Discovery.Kademlia;
 
 /// <summary>
-/// Selects the endpoint a protocol's restore would seat from a signed record.
+/// Decides whether a signed record advertises a seated endpoint in a form a protocol's persistence can keep.
 /// </summary>
 /// <remarks>
-/// Save and restore must agree on the seated endpoint or a restart silently drops the signed
-/// record. Each protocol registers the selector that mirrors its own restore path, and the
-/// persistence guard keeps the record form only when that selector chooses the seated endpoint.
+/// Save and restore must agree on a usable restart seed. Each protocol registers the predicate matching its own
+/// persistence: the discv4 selector requires its restore's family-ordered choice to be the seated endpoint, while
+/// the discv5 selector accepts any acceptable advertised endpoint so a signed record is kept as an ENR, because
+/// the light-client ENR-only store drops enode rows and discv5 restore can use any acceptable advertised family.
 /// </remarks>
 public interface IDiscoveryEndpointSelector
 {
     /// <summary>
-    /// Selects the endpoint the protocol restore would seat from <paramref name="enr"/>.
+    /// Returns whether <paramref name="enr"/> should be persisted in record form for a node seated at <paramref name="seatedEndpoint"/>.
     /// </summary>
-    /// <param name="enr">The signed record to select from.</param>
-    /// <param name="endpoint">The selected endpoint when one was chosen.</param>
-    /// <returns><see langword="true"/> when an endpoint was selected; otherwise <see langword="false"/>.</returns>
-    bool TrySelectEndpoint(NodeRecord enr, [NotNullWhen(true)] out IPEndPoint? endpoint);
+    /// <param name="enr">The signed record to test.</param>
+    /// <param name="seatedEndpoint">The discovery endpoint the routing table seated.</param>
+    /// <returns><see langword="true"/> when the record form may be persisted; otherwise <see langword="false"/>.</returns>
+    bool AdvertisesSeatedEndpoint(NodeRecord enr, IPEndPoint seatedEndpoint);
 }

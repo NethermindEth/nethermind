@@ -395,6 +395,39 @@ namespace Nethermind.Network.Discovery.Test.Discv4
 
         [Test]
         [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_V5DualStackRecord_KeepsEnrOnlyWhenItAdvertisesTheSeatedEndpoint(
+            [Values] bool advertisesSeatedEndpoint,
+            CancellationToken cancellationToken)
+        {
+            // On a dual-stack listener discv5 can seat a verified IPv6 handshake whose signed record also
+            // advertises a routable IPv4 endpoint. Its ENR-only restart store drops enode rows, so a record
+            // that still advertises the seated endpoint must keep the ENR form even though restore prefers IPv4.
+            const string seatedHost = "2001:4860:4860::8888";
+            const int seatedDiscoveryPort = 30304;
+            Node node = new(TestItem.PrivateKeyA.PublicKey, seatedHost, 30303, seatedDiscoveryPort);
+            NodeRecord record = BuildDualStackRecord(
+                IPAddress.Parse(advertisesSeatedEndpoint ? seatedHost : "2606:4700:4700::1111"),
+                seatedDiscoveryPort,
+                IPAddress.Parse("8.8.8.8"),
+                30305);
+            node.SetVerifiedEnr(record);
+
+            Discv5Kademlia.Discv5DiscoveryEndpointSelector selector = CreateV5Selector(IPAddress.IPv6Any);
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, selector: selector);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            if (advertisesSeatedEndpoint)
+            {
+                AssertPersistedEnrForm(persistedNodes[0], record);
+            }
+            else
+            {
+                AssertPersistedEnodeForm(persistedNodes[0], seatedHost, 30303, seatedDiscoveryPort);
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task RunDiscoveryPersistenceCommit_Discv4RestoreHasNoRoutabilityFilter_PersistsEnodeForm(
             CancellationToken cancellationToken)
         {

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
@@ -9,13 +8,14 @@ using Nethermind.Network.Enr;
 namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 
 /// <summary>
-/// Selects the endpoint the discv5 restore would seat from a signed record.
+/// Decides whether a signed record advertises an acceptable seated endpoint under the discv5 restore's rules.
 /// </summary>
 /// <remarks>
-/// Selection delegates to <see cref="KademliaAdapter.TryGetAcceptableDiscoveryEndpoint"/>, the same
-/// routine the discv5 restore runs, so save and restore share one code path. Congruence is live:
-/// the listener address is read from <see cref="NetworkListenerState"/> on every call, and the
-/// admission flag follows the same external-IP rule the app applies at restore time.
+/// Checked through <see cref="KademliaAdapter.TryGetAcceptableDiscoveryEndpoint"/>, the same routine the discv5
+/// restore runs, with the seated endpoint's family preferred so a dual-stack record that advertises the seated
+/// endpoint keeps its signed form even when the restore would choose another family first. Congruence is live:
+/// the listener address is read from <see cref="NetworkListenerState"/> on every call, and the admission flag
+/// follows the same external-IP rule the app applies at restore time.
 /// </remarks>
 public sealed class Discv5DiscoveryEndpointSelector(NetworkListenerState listenerState, bool allowNonRoutable) : IDiscoveryEndpointSelector
 {
@@ -23,10 +23,16 @@ public sealed class Discv5DiscoveryEndpointSelector(NetworkListenerState listene
     private readonly bool _allowNonRoutable = allowNonRoutable;
 
     /// <inheritdoc/>
-    public bool TrySelectEndpoint(NodeRecord enr, [NotNullWhen(true)] out IPEndPoint? endpoint)
+    public bool AdvertisesSeatedEndpoint(NodeRecord enr, IPEndPoint seatedEndpoint)
     {
         IPAddress localIp = _listenerState.DiscoveryAddress ?? _listenerState.PreferredAddress;
-        return KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(enr, _allowNonRoutable, localIp, preferredEndpoint: null, out endpoint);
+        return KademliaAdapter.TryGetAcceptableDiscoveryEndpoint(
+                   enr,
+                   _allowNonRoutable,
+                   localIp,
+                   preferredEndpoint: seatedEndpoint,
+                   out IPEndPoint? advertised) &&
+               advertised.Equals(seatedEndpoint);
     }
 
     /// <summary>
