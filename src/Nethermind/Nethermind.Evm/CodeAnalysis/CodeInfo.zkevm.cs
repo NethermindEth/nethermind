@@ -160,7 +160,9 @@ public sealed partial class CodeInfo
     }
 
     /// <summary>Allocates dispatch caches with the resolver of one guest gas policy.</summary>
-    /// <remarks><see cref="HandlerCacheBudget"/> does not count the two templates. Each is less than twice the largest cache it served.</remarks>
+    /// <remarks><see cref="HandlerCacheBudget"/> does not count the two templates. The bump allocator keeps every array a
+    /// template has grown through, and each is a power of two at least the cache it served, so what a template keeps in all
+    /// is under twice its last array and under four times the largest cache it served.</remarks>
     internal sealed class HandlerCaches(nint writableSlot, nint readOnlySlot)
     {
         private nint[]? _writableTemplate;

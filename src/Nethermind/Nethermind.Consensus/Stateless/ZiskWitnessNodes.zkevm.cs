@@ -11,15 +11,17 @@ namespace Nethermind.Consensus.Stateless;
 
 /// <summary>The witness state nodes as the SSZ list of them where the input holds it, whose nodes libziskos's tries
 /// copy and key, with the nodes available to managed consumers on demand.</summary>
-/// <remarks>ZisK only: its input lasts the whole run, so the list is still there when the tries are attached and
-/// when the nodes are read. <paramref name="attached"/> tells that decoding the input attached the list already.</remarks>
-internal sealed unsafe class ZiskWitnessNodes(byte* list, int length, int count, bool attached, Func<byte[][]> readNodes)
+/// <remarks>ZisK only: its input lasts the whole run, so the list is still there when the nodes are read.
+/// <paramref name="attached"/> tells that decoding the input attached the list to the tries. Where it did not, the tries
+/// had no memory for the nodes, and the guest frees none, so a second attempt would only hold memory the managed tries
+/// need.</remarks>
+internal sealed class ZiskWitnessNodes(int count, bool attached, Func<byte[][]> readNodes)
     : IOwnedReadOnlyList<byte[]>
 {
     private byte[][]? _items;
     private byte[][] Items => _items ??= readNodes();
-    /// <summary>Hands the list to libziskos's tries, unless decoding has; see <see cref="Accelerators.ZiskMptAttach"/>.</summary>
-    public bool TryAttach() => attached || Accelerators.ZiskMptAttach(list, (uint)length) == Accelerators.ZiskMptAttachResult.Attached;
+    /// <summary>Whether decoding handed the list to libziskos's tries; see <see cref="Accelerators.ZiskMptAttach"/>.</summary>
+    public bool TryAttach() => attached;
     public int Count => count;
     public byte[] this[int index] => Items[index];
     public ReadOnlySpan<byte[]> AsSpan() => Items;

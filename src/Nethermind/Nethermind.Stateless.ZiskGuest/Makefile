@@ -44,6 +44,13 @@ OPT_FLAGS += --codegenopt JitZkHandlerConv=1
 
 ZISK_IMAGE ?= nethermindeth/zisk:1.4.0-alpha@sha256:76bc753857e1807b724979a119ba919af0d857b3ea5deda982fd84b1be2cb930
 
+# The guest decoding every input as where libziskos's tries have no memory for the witness state nodes, and
+# reporting the trie provider it ran on. CI compares it with the guest on malformed witnesses.
+.PHONY: build-no-memory-guest
+build-no-memory-guest: dotnet-build
+	$(MAKE) -o dotnet-build build GUEST_NAME=nethermind-no-memory \
+		GUEST_SUBSTITUTIONS='$(GUEST_SUBSTITUTIONS) --substitution $(SRC_DIR)/no-memory.xml'
+
 run:
 	@$(REQUIRE_INPUT)
 	docker run --rm -e RUST_BACKTRACE=full \

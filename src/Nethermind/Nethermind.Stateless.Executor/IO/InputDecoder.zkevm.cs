@@ -95,9 +95,11 @@ internal static partial class InputDecoder
 
         // An empty list attaches nothing, and the tries are attached, or not, as for any input.
         ReadOnlySpan<byte> state = witness.Slice(stateOffset, codesOffset - stateOffset);
-        int nodes = 0;
         if (!state.IsEmpty)
         {
+            if (!AttachesStateList)
+                return;
+
             unsafe
             {
                 switch (Accelerators.ZiskMptAttach((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(state)), (uint)state.Length))
@@ -111,8 +113,6 @@ internal static partial class InputDecoder
                         break;
                 }
             }
-
-            nodes = DecodeSszOffset(state) / sizeof(uint);
         }
 
         // Decoded only once the tries hold the nodes: where they have no memory, the generated code decodes the
@@ -136,11 +136,15 @@ internal static partial class InputDecoder
         input = new()
         {
             NewPayloadRequest = newPayloadRequest,
-            // The nodes are libziskos's, read from the list where managed code needs them: the array only counts them.
-            Witness = new() { State = new SszWitnessState[nodes], Codes = codes, Headers = headers },
+            // The nodes are libziskos's, read from the list where managed code needs them, which also counts them.
+            Witness = new() { State = [], Codes = codes, Headers = headers },
             ChainId = chainId
         };
     }
+
+    /// <summary>Whether decoding hands the state list to libziskos's tries. The guest CI builds with
+    /// <c>no-memory.xml</c> stubs it false, so it decodes every input as where the tries have no memory for the nodes.</summary>
+    private static bool AttachesStateList => true;
 
     /// <summary>Finds the witness state list in <paramref name="data"/>, the input of the ZisK guest, which lasts the
     /// whole run.</summary>
