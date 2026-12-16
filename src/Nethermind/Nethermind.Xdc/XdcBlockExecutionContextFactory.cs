@@ -34,8 +34,8 @@ internal sealed class XdcBlockExecutionContextFactory : IBlockExecutionContextFa
             context = BlockExecutionContext.WithPrevRandao(header, spec, prevRandao);
         }
 
-        // XDPoSChain's BASEFEE pushes params.InitialBaseFee while a block has no base fee, so before EIP-1559 and on
-        // subnets, which never enable it. Fees are still charged against the header's zero base fee.
+        // XDPoSChain's BASEFEE pushes params.InitialBaseFee while a block has no base fee, i.e. before EIP-1559 and
+        // always on subnets. Fees are still charged against the header's zero base fee.
         return spec.IsEip1559Enabled ? context : context.WithBaseFeeOverride(XdcBaseFeeCalculator.BaseFee);
     }
 }
