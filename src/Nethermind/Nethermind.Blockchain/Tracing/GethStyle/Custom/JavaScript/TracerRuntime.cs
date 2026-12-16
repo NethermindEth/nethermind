@@ -130,6 +130,16 @@ internal sealed partial class TracerRuntime : IDisposable
             ? GetScript(fileName, _builtInSources.Value[fileName], pack: true)
             : GetScript(tracer, tracer, pack: true);
 
+    internal static string InlineTracerError(string? tracer)
+    {
+        const string guidance = "Specify a shipped tracer or enable JsonRpc.EnableInlineJsTracers.";
+        return tracer is { Length: > 0 and <= 64 } && tracer != "muxTracer" && BuiltInNameRegex().IsMatch(tracer)
+            ? $"Unknown tracer '{tracer}'. Native and shipped tracer names are case-sensitive. {guidance}"
+            : guidance;
+    }
+
+    internal static bool IsShippedTracer(string? tracer) => tracer is not null && TryGetBuiltInName(tracer, out _);
+
     private static bool TryGetBuiltInName(string tracer, out string fileName)
     {
         tracer = tracer.Trim();

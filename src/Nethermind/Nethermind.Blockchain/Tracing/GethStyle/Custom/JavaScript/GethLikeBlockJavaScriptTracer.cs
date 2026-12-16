@@ -32,6 +32,11 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         try
         {
+            if (options.RefuseInlineTracer && !TracerRuntime.IsShippedTracer(options.Tracer))
+            {
+                throw new ArgumentException(TracerRuntime.InlineTracerError(options.Tracer));
+            }
+
             return options is { JavaScriptBatch: { } batch, Tracer: { } tracer }
                 ? batch.Get(tracer)
                 : TracerRuntime.CreateValidated(options.Tracer, options.JavaScriptRuntimeCount);
