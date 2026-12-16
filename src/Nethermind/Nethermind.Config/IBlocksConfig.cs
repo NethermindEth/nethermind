@@ -87,9 +87,10 @@ public interface IBlocksConfig : IConfig
     /// Requires <see cref="PreWarming"/> with the mempool, <see cref="PreWarmHandoff"/> and
     /// <see cref="ParallelExecution"/>. A run is taken over only where every value it read is the one the parent state and
     /// the access list leave before the transaction, and every change it makes is the one the access list records for it.
+    /// The built-in configuration defaults to true. Plugins that omit this option execute every transaction.
     /// </remarks>
     [ConfigItem(Description = "Take over mempool pre-warm runs in parallel execution of blocks with a block access list. Requires PreWarming with the mempool, PreWarmHandoff and ParallelExecution.", DefaultValue = "true", HiddenFromDocs = true)]
-    bool BalFootprintReuse { get; set; }
+    bool BalFootprintReuse { get => false; set { } }
 
     /// <summary>
     /// Whether the transaction block processing is executing gets a storage discovery of its own once it has read

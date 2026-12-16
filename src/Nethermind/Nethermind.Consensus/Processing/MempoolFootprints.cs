@@ -121,6 +121,8 @@ internal sealed class MempoolFootprints(BlockHeader head)
         BlockHeader predicted = entry.Header;
         BlockContextReads reads = entry.Footprint.ContextReads;
         if ((reads & (BlockContextReads.Coinbase | BlockContextReads.PrevRandao | BlockContextReads.OutOfGas)) != 0) return false;
+        // An EIP-8037 top-level charge, such as the access to a delegation target, can run out of gas outside the VM.
+        if (entry.Footprint.Result.EvmExceptionType == EvmExceptionType.OutOfGas) return false;
         if ((reads & BlockContextReads.Timestamp) != 0 && predicted.Timestamp != header.Timestamp) return false;
         if ((reads & BlockContextReads.GasLimit) != 0 && predicted.GasLimit != header.GasLimit) return false;
         return ReferenceEquals(entry.Spec, spec)

@@ -2230,16 +2230,29 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         Assert.That(taken, Is.EqualTo(new[] { false, true, true }));
     }
 
+    private bool _balFootprintReuse = true;
+
+    protected override void ConfigureBlocks(BlocksConfig config) => config.BalFootprintReuse = _balFootprintReuse;
+
     private static IEnumerable<TestCaseData> RecordingSpecs()
     {
-        yield return new TestCaseData(Osaka.Instance, 2).SetName("Recorded before block access lists");
-        yield return new TestCaseData(Amsterdam.Instance, 0).SetName("Not recorded with block access lists");
-        yield return new TestCaseData(SpuriousDragon.Instance, 0).SetName("Not recorded before receipt status codes");
+        yield return new TestCaseData(Osaka.Instance, true, 2).SetName("Recorded before block access lists");
+        yield return new TestCaseData(Amsterdam.Instance, true, 2).SetName("Recorded with block access lists for reuse");
+        yield return new TestCaseData(Amsterdam.Instance, false, 0).SetName("Not recorded with block access lists without reuse");
+        yield return new TestCaseData(SpuriousDragon.Instance, true, 0).SetName("Not recorded before receipt status codes");
     }
 
     [TestCaseSource(nameof(RecordingSpecs))]
-    public void Runs_are_recorded_only_for_a_next_block_the_footprints_apply_to(IReleaseSpec spec, int expected)
+    public void Runs_are_recorded_only_for_a_next_block_the_footprints_apply_to(IReleaseSpec spec, bool balFootprintReuse, int expected)
     {
+        if (!balFootprintReuse)
+        {
+            TearDown();
+            _balFootprintReuse = false;
+            Initialize(handoff: true);
+            _balFootprintReuse = true;
+        }
+
         Block block = BuildBlock(Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressD, 1.Wei), Unrelated());
 
         PreWarmer.RunSpeculativePreWarm(Parent, spec, Predicted(block, null), () => PreWarmer.SpeculativeMarkerPublished);

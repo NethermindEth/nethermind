@@ -146,7 +146,22 @@ public class BalFootprintTransactionProcessorTests
         Assert.That(processingScope.Resolve<ITransactionProcessorFactory>() is BalFootprintTransactionProcessorFactory, Is.EqualTo(enabled));
     }
 
-    private static TransactionFootprint Run(Transaction tx, Case scenario)
+    [Test]
+    public void A_mempool_run_that_ran_out_of_gas_is_not_adapted([Values] bool outOfGas)
+    {
+        BlockHeader head = Build.A.BlockHeader.WithNumber(0).TestObject;
+        MempoolFootprints recorded = new(head);
+        Transaction tx = Build.A.Transaction.WithNonce(0).WithTo(Contract).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block block = Build.A.Block.WithHeader(Build.A.BlockHeader.WithParent(head).WithBeneficiary(Coinbase).TestObject).WithTransactions(tx).TestObject;
+
+        // An EIP-8037 top-level charge can run out of gas on a cold account that the block's coinbase makes warm,
+        // and the VM does not mark that run.
+        recorded.Record(Run(tx, Case.Holds, recorded.Coinbase, outOfGas ? EvmExceptionType.OutOfGas : EvmExceptionType.None), block.Header, Spec);
+
+        Assert.That(recorded.AdaptTo(block, Spec)?[0], outOfGas ? Is.Null : Is.Not.Null);
+    }
+
+    private static TransactionFootprint Run(Transaction tx, Case scenario, Address? feeRecipient = null, EvmExceptionType exception = EvmExceptionType.None)
     {
         AccountPrecondition senderRead = new() { Address = Sender, Fields = AccountFields.Nonce, Nonce = 0 };
         AccountPrecondition[] accounts = scenario == Case.UndeclaredAccountRead
@@ -160,14 +175,14 @@ public class BalFootprintTransactionProcessorTests
             // As the processor records it: the nonce is set, with the deferred gas debit.
             AccountEffect(EffectKind.SetNonce, Sender, nonce: 1),
             AccountEffect(EffectKind.SubtractFromBalance, Sender, value: 100),
-            AccountEffect(EffectKind.AddToBalanceAndCreateIfNotExists, Coinbase, value: 30),
+            AccountEffect(EffectKind.AddToBalanceAndCreateIfNotExists, feeRecipient ?? Coinbase, value: 30),
             new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 },
         ];
         if (scenario == Case.SlotWrittenTwiceWithExtraChangeInList)
             effects = [.. effects, new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 }];
 
         FootprintReceipt receipt = new(true, Contract, in Gas, [], null);
-        TransactionResult result = TransactionResult.Ok;
+        TransactionResult result = exception == EvmExceptionType.None ? TransactionResult.Ok : TransactionResult.EvmException(exception);
         return new TransactionFootprint(tx, accounts, slots, effects, in receipt, in result, default);
     }
 
