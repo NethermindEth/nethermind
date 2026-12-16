@@ -30,6 +30,7 @@ using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.Eip7928;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
@@ -267,7 +268,7 @@ public class FlatWorldStateScopeProviderTests
         public IPersistence.IPersistenceReader PersistenceReader => field ??= Container.Resolve<IPersistence.IPersistenceReader>();
         public Snapshot? LastCommittedSnapshot { get; set; }
 
-        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null)
+        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null, ResourcePool.Usage usage = ResourcePool.Usage.MainBlockProcessing)
         {
             config ??= new FlatDbConfig();
             // Resolving Auto needs the hardware info and records the layout on disk.
@@ -347,14 +348,14 @@ public class FlatWorldStateScopeProviderTests
                 .WithParameter(TypedParameter.From(PersistedSnapshotStack.Empty()))
                 .ExternallyOwned();
 
-            ConfigureSnapshotBundle();
+            ConfigureSnapshotBundle(usage);
             ConfigureFlatWorldStateScope(stateRoot ?? Keccak.EmptyTreeHash);
         }
 
-        private void ConfigureSnapshotBundle() =>
+        private void ConfigureSnapshotBundle(ResourcePool.Usage usage) =>
             _containerBuilder.RegisterType<SnapshotBundle>()
                 .SingleInstance()
-                .WithParameter(TypedParameter.From(ResourcePool.Usage.MainBlockProcessing))
+                .WithParameter(TypedParameter.From(usage))
                 .ExternallyOwned();
 
         private void ConfigureFlatWorldStateScope(Hash256 stateRoot) => _containerBuilder.RegisterType<FlatWorldStateScope>()
@@ -491,6 +492,46 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
+    public void Storage_of_an_account_removed_on_a_trieless_scope_reads_zero_although_its_root_is_empty()
+    {
+        Address address = TestItem.AddressA;
+        StorageCell cell = new(address, 1);
+        SubstitutablePersistenceReader persistenceReader = Substitute.For<SubstitutablePersistenceReader>();
+        persistenceReader.GetAccount(address).Returns(new Account(0, 0));
+        persistenceReader.TryGetSlot(address, cell.Index, ref Arg.Any<UInt256>())
+            .Returns(x =>
+            {
+                x[2] = (UInt256)7;
+                return true;
+            });
+
+        using TestContext ctx = new();
+        ctx.FlatDbManager.GatherSnapshotBundle(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>(), Arg.Any<bool>())
+            .Returns(_ => new SnapshotBundle(
+                new ReadOnlySnapshotBundle(new SnapshotPooledList(0), persistenceReader, false, PersistedSnapshotStack.Empty(), bufferPin: null, isHistorical: true),
+                ctx.NodeRecordBuffer,
+                ctx.ResourcePool,
+                ResourcePool.Usage.ReadOnlyProcessingEnv));
+        WorldState worldState = new(ctx.WorldStateManager.GlobalWorldState, LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.Get(cell, out UInt256 valueBeforeRemoval);
+            Assert.That(valueBeforeRemoval, Is.EqualTo((UInt256)7));
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(address, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+            worldState.Get(cell, out UInt256 valueAfterRemoval);
+
+            Assert.That(valueAfterRemoval, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
     public void TestAccountAndSlotFromPersistence([Values] bool hasStorage)
     {
         using TestContext ctx = new();
@@ -595,9 +636,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot()
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         Address address = TestItem.AddressA;
         Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
@@ -702,9 +744,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void TestAccountAndSlotAfterCommit()
+    public void TestAccountAndSlotAfterCommit(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         FlatWorldStateScope scope = ctx.Scope;
 
         Address testAddress = TestItem.AddressA;
@@ -734,7 +777,11 @@ public class FlatWorldStateScopeProviderTests
         }
 
         ctx.LastCommittedSnapshot!.TryGetStorage((testAddress, slotIndex), out UInt256? committedSlot);
-        Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(committedSlot!.Value.ToMinimalBigEndian(), Is.EqualTo(slotValue));
+            Assert.That(ctx.LastCommittedSnapshot!.StorageNodes, Is.Not.Empty, "the state trie pins the buffer before the batch writes storage nodes");
+        }
     }
 
     [Test]

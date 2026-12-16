@@ -51,6 +51,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     private List<AddressAsKey> _removedWithStorage = [];
     // Handed back by a detached write-back once it is done with the list it took.
     private List<AddressAsKey>? _spareRemovedWithStorage;
+    private List<AddressAsKey>? _removedSinceCommit;
 
     private readonly List<Change> _keptInCache = [];
     private readonly ILogger _logger = logManager?.GetClassLogger<StateProvider>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -78,23 +79,42 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
 
     // Invalidates the front cache when a restore/commit/reset recycles the change stacks.
     private void InvalidateFrontCache() => _epoch++;
-    // Single-entry cache in front of _intraTxCache: the EVM accesses the same
-    // account many times in a row. Pushes write the new value through when the
-    // cached address matches, so a hit needs no staleness probe. Invalidated
-    // when a restore/commit/reset recycles the change log (epoch).
-    private Address? _cachedAddress;
-    private Account? _cachedAccount;
-    // Word-sized: every account read compares them, and the zkVM guest pays several times an aligned load for a narrow one.
-    private long _cachedEpoch = -1;
+
+    // Indexed by the low address byte. Reads hit only on the same instance; writes match by value, so an update
+    // through another instance still reaches the entry.
+    private const int FrontCacheSize = 32;
+
+    [InlineArray(FrontCacheSize)]
+    private struct FrontCache
+    {
+        private FrontEntry _first;
+    }
+
+    private struct FrontEntry
+    {
+        public Address? Address;
+        public Account? Account;
+        public long Epoch;
+    }
+
+    private FrontCache _frontCache;
     private long _epoch;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref FrontEntry FrontSlot(Address address) =>
+        ref _frontCache[address.Bytes[Address.Size - 1] & (FrontCacheSize - 1)];
+
+    // The writer may hold a distinct Address instance for the same account.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void UpdateFrontCache(Address address, Account? account)
+    {
+        ref FrontEntry entry = ref FrontSlot(address);
+        if (entry.Epoch == _epoch && entry.Address == address) entry.Account = account;
+    }
 
     // Position of the newest non-cache change when its account was allocated for it and no snapshot, commit or
     // reference-returning read has happened since, so nothing but that change can observe an overwrite of it.
     private int _overwritableChange = -1;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsFrontCacheHit(Address address) =>
-        _cachedEpoch == _epoch && _cachedAddress is not null && _cachedAddress.Equals(address);
 
     public void RecalculateStateRoot()
     {
@@ -442,6 +462,26 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     {
         _needsStateRootUpdate = true;
         PushDelete(address);
+    }
+
+    /// <inheritdoc cref="IWorldState.RemoveEmptyAccounts"/>
+    /// <param name="snapshot">A position from <see cref="TakeSnapshot(bool)"/>.</param>
+    /// <param name="onRemoved">Called for each removed account.</param>
+    public void RemoveEmptyAccounts(int snapshot, Action<Address> onRemoved)
+    {
+        int count = _changes.Count;
+        for (int i = snapshot + 1; i < count; i++)
+        {
+            Change change = _changes[i];
+            // Only the account's newest change holds its value at the end of the transaction.
+            if (change.ChangeType is ChangeType.Touch or ChangeType.Update or ChangeType.New
+                && change.RequiredAccount.IsEmpty
+                && _intraTxCache[change.Address] == i)
+            {
+                DeleteAccount(change.Address);
+                onRemoved(change.Address);
+            }
+        }
     }
 
     public int TakeSnapshot() => TakeSnapshot(newTransactionStart: false);
@@ -976,6 +1016,9 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         Volatile.Write(ref _spareRemovedWithStorage, removed);
     }
 
+    /// <summary>The accounts removed since the last commit while they may have held storage; the reader clears it.</summary>
+    internal List<AddressAsKey>? RemovedSinceCommit => _removedSinceCommit;
+
     internal void FlushToTree(IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch)
     {
         int writes = 0;
@@ -1059,7 +1102,10 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             }
             // A removal takes the account's storage with it whichever path removed it; caches of that storage learn of it here.
             if (accountChanges.After is { } previous && (previous.HasStorage || !Tree.StorageRootsAreAuthoritative))
+            {
                 _removedWithStorage.Add(address);
+                (_removedSinceCommit ??= []).Add(address);
+            }
         }
 
         accountChanges.After = account;
@@ -1087,20 +1133,15 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
 
     internal Account? GetThroughCache(Address address)
     {
-        if (IsFrontCacheHit(address))
-        {
-            return _cachedAccount;
-        }
-        if (_intraTxCache.TryGetValue(address, out int head))
-        {
-            _cachedAddress = address;
-            _cachedEpoch = _epoch;
-            return _cachedAccount = _changes[head].Account;
-        }
-        Account? account = GetAndAddToCache(address);
-        _cachedAddress = address;
-        _cachedEpoch = _epoch;
-        return _cachedAccount = account;
+        ref FrontEntry entry = ref FrontSlot(address);
+        if (ReferenceEquals(entry.Address, address) && entry.Epoch == _epoch) return entry.Account;
+
+        Account? account = _intraTxCache.TryGetValue(address, out int head)
+            ? _changes[head].Account
+            : GetAndAddToCache(address);
+        entry.Address = address;
+        entry.Epoch = _epoch;
+        return entry.Account = account;
     }
 
     private void PushJustCache(Address address, Account account)
@@ -1163,8 +1204,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             if (last.ChangeType == ChangeType.Update)
             {
                 last = new Change(address, touchedAccount, ChangeType.Update, last.PrevIdx);
-                if (IsFrontCacheHit(address))
-                    _cachedAccount = touchedAccount;
+                UpdateFrontCache(address, touchedAccount);
                 return;
             }
         }
@@ -1180,9 +1220,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         int prevIdx = exists ? head : -1;
         head = _changes.Count;
         _changes.Add(new Change(address, touchedAccount, changeType, prevIdx));
-        // Keep the front cache coherent: a push almost always follows a read of the same account.
-        if (IsFrontCacheHit(address))
-            _cachedAccount = touchedAccount;
+        if (changeType != ChangeType.JustCache) UpdateFrontCache(address, touchedAccount);
     }
 
     public ArrayPoolList<AddressAsKey>? ChangedAddresses()
@@ -1233,6 +1271,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             _blockCodeInsertFilter.Clear();
             _blockChanges.Clear();
             _removedWithStorage.Clear();
+            _removedSinceCommit?.Clear();
             _codeBatch?.Clear();
         }
         ResetTransientCode();

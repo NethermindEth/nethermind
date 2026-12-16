@@ -38,7 +38,7 @@ namespace Nethermind.Blockchain.Visitors
 
         public ulong EndLevelExclusive { get; }
 
-        public Task<LevelVisitOutcome> VisitLevelStart(ChainLevelInfo chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken)
+        public Task<LevelVisitOutcome> VisitLevelStart(ChainLevelInfo? chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken)
         {
             _currentLevel = chainLevelInfo;
             return Task.FromResult(LevelVisitOutcome.None);
@@ -110,7 +110,7 @@ namespace Nethermind.Blockchain.Visitors
             }
         }
 
-        public Task<LevelVisitOutcome> VisitLevelEnd(ChainLevelInfo chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken)
+        public Task<LevelVisitOutcome> VisitLevelEnd(ChainLevelInfo? chainLevelInfo, ulong levelNumber, CancellationToken cancellationToken)
         {
             _checked++;
             _progress.Update(_checked);

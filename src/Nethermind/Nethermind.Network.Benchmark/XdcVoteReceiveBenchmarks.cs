@@ -112,6 +112,7 @@ public class XdcVoteReceiveBenchmarks
 
     private sealed class FixedSnapshotManager(Snapshot snapshot) : ISnapshotManager
     {
+        public bool HasSnapshot(Hash256 headerHash) => snapshot.HeaderHash == headerHash;
         public Snapshot GetSnapshotByGapNumber(ulong gapNumber) => snapshot;
         public Snapshot GetSnapshotByBlockNumber(ulong blockNumber, IXdcReleaseSpec spec) => snapshot;
         public Snapshot CreateInitialSnapshot(ulong number, Hash256 hash, Address[] genesisMasterNodes) => snapshot;

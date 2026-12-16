@@ -23,6 +23,7 @@ public interface IJsonRpcConfig : IConfig
             The max number of concurrent requests waiting in the exclusive (non-sharable) queue for:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newFilter`
             - `eth_newBlockFilter`
             - `eth_newPendingTransactionFilter`
@@ -105,7 +106,7 @@ public interface IJsonRpcConfig : IConfig
         DefaultValue = "[]", IsSensitiveWhenMasked = true)]
     string[] AdditionalRpcUrls { get; set; }
 
-    [ConfigItem(Description = "The maximum gas limit for `eth_call` and `eth_estimateGas`.", DefaultValue = "100000000")]
+    [ConfigItem(Description = "The maximum gas limit for `eth_call` and `eth_estimateGas`.", DefaultValue = "200000000")]
     ulong? GasCap { get; set; }
 
     [ConfigItem(
@@ -167,6 +168,11 @@ public interface IJsonRpcConfig : IConfig
     public long MaxBufferedTraceLogSize { get; set; }
 
     [ConfigItem(
+        Description = "Allow inline JavaScript in debug traces and simulations. Enable only for trusted callers. Shipped tracers remain available by name.",
+        DefaultValue = "false")]
+    public bool EnableInlineJsTracers { get; set; }
+
+    [ConfigItem(
         Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Defaults to the number of logical processors capped at 16.")]
     public int? DebugModuleConcurrentInstances { get; set; }
 
@@ -184,6 +190,7 @@ public interface IJsonRpcConfig : IConfig
             The number of concurrent instances for non-sharable calls:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newBlockFilter`
             - `eth_newFilter`
             - `eth_newPendingTransactionFilter`
