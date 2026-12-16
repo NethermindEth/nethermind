@@ -77,6 +77,7 @@ internal static class BeaconTestServices
         return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            new SeenGossipMessages(),
             new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
     }
 }

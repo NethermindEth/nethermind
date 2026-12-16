@@ -251,6 +251,7 @@ public partial class GossipValidationTests
     private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
         new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            new SeenGossipMessages(),
             new Lazy<IGossipTopicSource>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.

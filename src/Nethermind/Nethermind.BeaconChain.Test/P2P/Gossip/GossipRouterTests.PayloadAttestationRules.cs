@@ -542,7 +542,7 @@ public partial class GossipRouterTests
         byte[] slashing = GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4));
 
         MessageValidity first = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, slashing);
-        for (ulong validator = 0; validator < 2 * GossipRouter.SeenCacheSize; validator++)
+        for (ulong validator = 0; validator < 2 * SeenGossipMessages.Capacity; validator++)
         {
             router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true,
                 Snappy.CompressToArray(PayloadAttestationMessage.Encode(PtcVote(PtcBlockRoot, PtcSlot, validator))));
@@ -552,7 +552,7 @@ public partial class GossipRouterTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That((first, replay), Is.EqualTo((MessageValidity.Ignored, MessageValidity.Ignored)));
-        Assert.That(votes, Is.EqualTo(2 * GossipRouter.SeenCacheSize), "fixture: every vote was new");
+        Assert.That(votes, Is.EqualTo(2 * SeenGossipMessages.Capacity), "fixture: every vote was new");
         Assert.That(slashings, Is.EqualTo(1), "the replayed slashing is still known by its message id");
         Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(1));
     }

@@ -99,6 +99,7 @@ public class BeaconChainModule : Module
             .Bind<IGossipPublisher, BeaconP2P>()
             .Bind<IGossipTopicSource, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
+            .AddSingleton<ISeenGossipMessages, SeenGossipMessages>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()

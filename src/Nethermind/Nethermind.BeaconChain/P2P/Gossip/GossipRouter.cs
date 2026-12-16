@@ -4,8 +4,6 @@
 using System.Collections;
 using System.IO;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
@@ -99,7 +97,7 @@ public enum GossipDropReason
 /// </param>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
-    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
+    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations, ISeenGossipMessages seenMessages,
     // Lazy because the P2P host is built from this router.
     Lazy<IGossipTopicSource> topicSource) : IGossipRouter
 {
@@ -116,7 +114,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
     private const int SingleAttestationSize = 240;
 
-    internal const int SeenCacheSize = 2048;
     private const int SeenProposalCacheSize = 1024;
     private const int SeenEnvelopeCacheSize = 1024;
     private const int EnvelopeBlockCacheSize = 1024;
@@ -166,11 +163,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     internal const int UnseenBlockEnvelopeCount = 128;
 
     private readonly ILogger _logger = logManager.GetClassLogger<GossipRouter>();
-    private readonly LruKeyCache<ValueHash256> _seenMessages = new(SeenCacheSize, "beacon gossip seen messages");
-
-    // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
-    private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
-    private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
@@ -584,7 +576,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private MessageValidity Handle<T>(IGossipMessageRules<T> rules, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict) where T : class
     {
         string name = rules.TopicName;
-        LruKeyCache<ValueHash256> seenMessages = rules.SeenMessages;
         ReleaseDueMessages();
 
         // phase0 p2p "Gossipsub size limits": the compressed payload is bounded by max_compressed_len(MAX_PAYLOAD_SIZE); the type bound caps only the uncompressed size.
@@ -599,8 +590,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Drop(name, snappy == SnappyDecodeResult.Oversized ? GossipDropReason.Oversized : GossipDropReason.InvalidSnappy, MessageValidity.Rejected);
         }
 
-        ValueHash256 seenKey = SeenKey(name, payload!);
-        if (seenMessages.Get(seenKey))
+        GossipMessageKey messageKey = GossipMessageKey.Compute(name, payload!);
+        if (seenMessages.IsSeen(messageKey))
         {
             return Drop(name, GossipDropReason.Duplicate, MessageValidity.Ignored);
         }
@@ -624,15 +615,15 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
 
         // Messages are only marked as seen once they pass, so a dropped message can still be delivered
-        // by a later copy under another message id. Set returns false when a concurrent handler raced us.
-        if (!seenMessages.Set(seenKey))
+        // by a later copy under another message id. TryMarkSeen returns false when a concurrent handler raced us.
+        if (!seenMessages.TryMarkSeen(messageKey))
         {
             rules.ReleaseClaim(value);
             return Drop(name, GossipDropReason.Duplicate, MessageValidity.Ignored);
         }
 
         // A consumer that refuses the message for local load leaves no id in the pubsub router, so a later copy is checked again.
-        Action releaseSeen = () => seenMessages.Delete(seenKey);
+        Action releaseSeen = () => seenMessages.Forget(messageKey);
         ByteBudget.Charge? charge = null;
         if (verdict is { UnseenBlock: true } && (charge = _unseenBlockEnvelopes.TryCharge(payload!.Length)) is null)
         {
@@ -1293,16 +1284,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         if (_logger.IsTrace) _logger.Trace($"Dropped {name} gossip message: {reason}");
     }
 
-    private static ValueHash256 SeenKey(string name, byte[] payload)
-    {
-        using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(Encoding.UTF8.GetBytes(name));
-        sha.AppendData(payload);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        sha.GetHashAndReset(hash);
-        return new ValueHash256(hash);
-    }
-
     private sealed class PayloadAttestationPair
     {
         public int Attempts;
@@ -1344,9 +1325,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         /// <summary>The most bytes a message may decompress to.</summary>
         int MaxSize { get; }
 
-        /// <summary>The messages of this type that passed validation; a repeat is dropped.</summary>
-        LruKeyCache<ValueHash256> SeenMessages { get; }
-
         /// <remarks>A message this throws on is rejected as malformed.</remarks>
         T Decode(byte[] payload);
 
@@ -1364,7 +1342,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.BeaconBlock;
         public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
         public ForkedSignedBeaconBlock Decode(byte[] payload) => DecodeBlock(payload, gloasTopic);
@@ -1379,7 +1356,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.BeaconAggregateAndProof;
         public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         public SignedAggregateAndProof Decode(byte[] payload)
         {
@@ -1398,7 +1374,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.BeaconAggregateAndProof;
         public int MaxSize => MaxSignedAggregateAndProofSizeGloas;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         public SignedAggregateAndProofGloas Decode(byte[] payload)
         {
@@ -1417,7 +1392,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.AttesterSlashing;
         public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         public AttesterSlashing Decode(byte[] payload)
         {
@@ -1436,7 +1410,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.AttesterSlashing;
         public int MaxSize => MaxAttesterSlashingSizeGloas;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         public AttesterSlashingGloas Decode(byte[] payload)
         {
@@ -1459,7 +1432,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.ExecutionPayload;
         public int MaxSize => Eth2MessageId.MaxGossipSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         public SignedExecutionPayloadEnvelope Decode(byte[] payload)
         {
@@ -1493,7 +1465,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         public string TopicName => GossipTopics.PayloadAttestationMessage;
         public int MaxSize => PayloadAttestationMessageSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenPayloadAttestationMessages;
 
         public PayloadAttestationMessage Decode(byte[] payload)
         {
@@ -1514,7 +1485,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
         public string TopicName => GossipTopics.BeaconAttestationTopicNames[subnet];
         public int MaxSize => SingleAttestationSize;
-        public LruKeyCache<ValueHash256> SeenMessages => router._seenAttestationMessages;
 
         public SingleAttestation Decode(byte[] payload)
         {
