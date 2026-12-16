@@ -86,12 +86,26 @@ public class KademliaAdapter(
         // Allow the remote peer's reciprocal ping/pong before sending an authenticated request.
         if (!await TaskExtensions.DelaySafe(_waitAfterPongDelay, token)) return false;
 
-        await RefreshRemoteRecordIfNewer(node, pong.EnrSequence, token);
-        if (token.IsCancellationRequested) return false;
-        PublishNode(node, nodeSession, signedPing: null, pong.EnrSequence);
+        // The ENR refresh can need another bond and an ENR request, so it must not delay the request that needed this bond.
+        _ = RefreshRecordAndPublishNode(node, nodeSession, pong.EnrSequence);
 
         if (Logger.IsTrace) TracePongSent(node);
         return true;
+    }
+
+    private async Task RefreshRecordAndPublishNode(Node node, NodeSession session, ulong? advertisedSequence)
+    {
+        CancellationToken token = processExitSource.Token;
+        try
+        {
+            await RefreshRemoteRecordIfNewer(node, advertisedSequence, token);
+            if (token.IsCancellationRequested) return;
+            PublishNode(node, session, signedPing: null, advertisedSequence);
+        }
+        catch (Exception e)
+        {
+            if (Logger.IsDebug) Logger.Debug($"Error while refreshing the ENR of {node:hide}: {e}");
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
