@@ -328,23 +328,34 @@ namespace Nethermind.Consensus.AuRa
             return 0;
         }
 
-        public ulong? GetFinalizationLevel(ulong level, Hash256? parentHash)
+        public ulong? GetFinalizationLevel(ulong level, Hash256? parentHash, IBlockFinder? replayTree = null)
         {
             if (parentHash is null) return null;
-            BlockHeader? parent = _blockTree.FindHeader(parentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            replayTree ??= _blockTree;
+            BlockHeader? parent = replayTree.FindHeader(parentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
             if (parent is null || parent.Number < level) return null;
 
             // A canonical result is valid only through the common ancestor. If the branch
             // changes during lookup, continue from the original header by parent hash.
             Stack<Address>? path = null;
             BlockHeader cursor = parent;
+            ulong? pivotEstimate = null;
             bool checkedCanonical = false;
             while (true)
             {
                 if (!checkedCanonical && _blockTree.IsMainChain(cursor))
                 {
                     checkedCanonical = true;
-                    ulong? canonical = GetFinalizationLevel(level, out Hash256? finalizingHash);
+                    ulong? canonical = GetFinalizationLevel(level, out Hash256? finalizingHash, out bool estimated);
+                    // Fast sync may never download pre-pivot headers. Match MultiValidator for old transitions.
+                    // At the pivot, prefer the actual signers if hash lookups can still reach the transition.
+                    if (estimated && canonical is { } estimate && estimate <= cursor.Number)
+                    {
+                        ulong pivot = _blockTree.SyncPivot.BlockNumber;
+                        if (estimate < pivot) return estimate;
+                        if (level < pivot) pivotEstimate = estimate;
+                    }
+
                     if (canonical is { } number && finalizingHash is not null && cursor.Hash is { } cursorHash
                         && (number == cursor.Number ? finalizingHash == cursorHash
                             : _chainLevelInfoRepository.AreBothCanonical(number, finalizingHash, cursor.Number, cursorHash)))
@@ -356,9 +367,10 @@ namespace Nethermind.Consensus.AuRa
 
                 (path ??= new()).Push(cursor.Beneficiary);
                 if (cursor.Number == level) break;
-                if (cursor.ParentHash is not { } hash
-                    || _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } previous
-                    || previous.Number != cursor.Number - 1) return null;
+                if (cursor.ParentHash is not { } hash) return null;
+                if (replayTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } previous)
+                    return cursor.Number <= _blockTree.SyncPivot.BlockNumber ? pivotEstimate : null;
+                if (previous.Number != cursor.Number - 1) return null;
                 cursor = previous;
             }
 
@@ -375,16 +387,16 @@ namespace Nethermind.Consensus.AuRa
             return null;
         }
 
-        public ulong? GetFinalizationLevel(ulong level) => GetFinalizationLevel(level, out _);
+        public ulong? GetFinalizationLevel(ulong level) => GetFinalizationLevel(level, out _, out _);
 
-        private ulong? GetFinalizationLevel(ulong level, out Hash256? finalizingHash)
+        private ulong? GetFinalizationLevel(ulong level, out Hash256? finalizingHash, out bool estimated)
         {
-            // Height-only callers can use an estimate. Replay needs a connected chain of headers.
             finalizingHash = null;
             BlockHeader? block = _blockTree.FindHeader(level, BlockTreeLookupOptions.None);
 
             // Before the pivot there are no headers to count. Recheck the estimated quorum
             // if the first possible finalizing block crosses the majority transition.
+            estimated = block is null;
             if (block is null)
             {
                 ulong bestKnown = _blockTree.BestKnownNumber;

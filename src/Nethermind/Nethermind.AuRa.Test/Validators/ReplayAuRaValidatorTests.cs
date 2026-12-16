@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Abi;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Consensus.AuRa.Config;
@@ -141,18 +142,43 @@ public sealed class ReplayAuRaValidatorTests
         AssertFinalizeChange(false, expectSystemAccount: false);
     }
 
-    private ReplayAuRaValidator CreateValidator(AuRaChainSpecEngineParameters.AuRaValidatorJson validators) =>
+    [TestCase(5000000UL, 5000000UL)]
+    [TestCase(60000000UL, 30000000UL)]
+    public void Simulation_uses_the_overlay_and_bounds_the_validator_call(ulong blockGas, ulong expectedGas)
+    {
+        BlockTreeOverlay overlay = new(Substitute.For<IReadOnlyBlockTree>(), Substitute.For<IBlockTree>());
+        _validatorStore.SetValidators(1, _validators);
+        _validatorStore.SetValidators(12, _validators);
+        _finalizationManager.GetFinalizationLevel(10, TestItem.KeccakA, overlay).Returns(12UL);
+        ReplayAuRaValidator validator = CreateValidator(new AuRaChainSpecEngineParameters.AuRaValidatorJson
+        {
+            Multi =
+            {
+                [0] = new AuRaChainSpecEngineParameters.AuRaValidatorJson { List = _validators },
+                [10] = new AuRaChainSpecEngineParameters.AuRaValidatorJson { Contract = _contractAddress }
+            }
+        }, overlay);
+        Block block = Build.A.Block.WithNumber(13).WithParentHash(TestItem.KeccakA).TestObject;
+        block.Header.GasLimit = blockGas;
+
+        validator.OnBlockProcessingStart(block);
+
+        _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => IsFinalizeChange(t) && t.GasLimit == expectedGas), Arg.Any<ITxTracer>());
+    }
+
+    private ReplayAuRaValidator CreateValidator(AuRaChainSpecEngineParameters.AuRaValidatorJson validators, BlockTreeOverlay? overlay = null) =>
         new(
             new AuRaChainSpecEngineParameters { ValidatorsJson = validators },
             _validatorStore,
             _finalizationManager,
             _worldState,
-            _transactionProcessor);
+            _transactionProcessor,
+            overlay);
 
     private void AssertFinalizeChange(bool expectFinalizeChange, bool expectSystemAccount)
     {
         _transactionProcessor.Received(expectFinalizeChange ? 1 : 0)
-            .Execute(Arg.Is<Transaction>(static t => IsFinalizeChange(t)),
+            .Execute(Arg.Is<Transaction>(t => IsFinalizeChange(t) && (!expectFinalizeChange || t.GasLimit == ulong.MaxValue)),
                 Arg.Is<ITxTracer>(static t => t is CallOutputTracer));
         _worldState.Received(expectSystemAccount ? 1 : 0).CreateAccount(Address.SystemUser, UInt256.Zero);
         _transactionProcessor.ClearReceivedCalls();

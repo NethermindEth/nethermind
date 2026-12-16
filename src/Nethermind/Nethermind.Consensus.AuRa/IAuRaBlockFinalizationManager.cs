@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core.Crypto;
 
@@ -31,8 +32,8 @@ namespace Nethermind.Consensus.AuRa
         /// <returns>Level at which finalization happened. Null if checked level is not yet finalized.</returns>
         ulong? GetFinalizationLevel(ulong level);
 
-        /// <summary>Finds the first quorum on the ancestry ending at the replay parent.</summary>
-        ulong? GetFinalizationLevel(ulong level, Hash256? parentHash);
+        /// <summary>Finds the first quorum on the ancestry ending at the replay parent. Uses a quorum estimate for missing pre-pivot history.</summary>
+        ulong? GetFinalizationLevel(ulong level, Hash256? parentHash, IBlockFinder? replayTree = null);
 
         public void SetMainBlockBranchProcessor(IBranchProcessor branchProcessor);
     }

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics.CodeAnalysis;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
@@ -18,7 +20,8 @@ public sealed class ReplayAuRaValidator(
     IValidatorStore validatorStore,
     IAuRaBlockFinalizationManager finalizationManager,
     IWorldState worldState,
-    ITransactionProcessor transactionProcessor) : IAuRaValidator
+    ITransactionProcessor transactionProcessor,
+    BlockTreeOverlay? simulationTree = null) : IAuRaValidator
 {
     public Address[] Validators => [];
 
@@ -31,16 +34,18 @@ public sealed class ReplayAuRaValidator(
             return;
         }
 
-        ReplayContract contract = new(transactionProcessor, validator.GetContractAddress());
+        ReplayContract contract = new(transactionProcessor, validator.GetContractAddress(), simulationTree is not null);
         contract.FinalizeChange(block.Header, worldState, block.Number == initBlockNumber);
     }
 
-    private sealed class ReplayContract(ITransactionProcessor processor, Address address) : CallableContract(processor, address)
+    private sealed class ReplayContract(ITransactionProcessor processor, Address address, bool simulated) : CallableContract(processor, address)
     {
         public void FinalizeChange(BlockHeader header, IWorldState state, bool initialize)
         {
             if (initialize) EnsureSystemAccount(state);
-            TryCall(header, ValidatorContract.FinalizeChangeFunction, Address.SystemUser, UnlimitedGas, default, out _);
+            // Simulation state overrides can replace the validator code.
+            ulong gasLimit = simulated ? Math.Min(header.GasLimit, SystemTransactionGasLimit) : UnlimitedGas;
+            TryCall(header, ValidatorContract.FinalizeChangeFunction, Address.SystemUser, gasLimit, default, out _);
         }
     }
 
@@ -58,7 +63,7 @@ public sealed class ReplayAuRaValidator(
             {
                 if (transition >= blockNumber) continue;
 
-                ulong? appliedAt = current is null || next.ValidatorType.CanChangeImmediately() ? transition : finalizationManager.GetFinalizationLevel(transition, parentHash);
+                ulong? appliedAt = current is null || next.ValidatorType.CanChangeImmediately() ? transition : finalizationManager.GetFinalizationLevel(transition, parentHash, simulationTree);
                 if (appliedAt < blockNumber)
                 {
                     current = next;

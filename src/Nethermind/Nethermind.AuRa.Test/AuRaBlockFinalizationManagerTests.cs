@@ -368,6 +368,64 @@ namespace Nethermind.AuRa.Test
             Assert.That(manager.GetFinalizationLevel(10), Is.Null);
         }
 
+        [TestCase(11UL, false, 12UL)]
+        [TestCase(12UL, false, 12UL)]
+        [TestCase(12UL, true, 13UL)]
+        public void Replay_prefers_connected_signers_when_quorum_crosses_the_pivot(ulong pivot, bool complete, ulong expected)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader repeat = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(repeat).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            foreach (BlockHeader header in new[] { start, repeat, next, tip })
+            {
+                if (complete || header.Number >= pivot)
+                    tree.FindHeader(header.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(header);
+            }
+            tree.SyncPivot.Returns((pivot, TestItem.KeccakA));
+            tree.BestKnownNumber.Returns(tip.Number);
+            tree.IsMainChain(tip).Returns(true);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: 11);
+
+            Assert.That(manager.GetFinalizationLevel(10, tip.Hash), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void Replay_uses_the_pre_pivot_estimate_without_walking_back_to_the_gap()
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader parent = Build.A.BlockHeader.WithNumber(1000).TestObject;
+            tree.SyncPivot.Returns((900UL, TestItem.KeccakA));
+            tree.BestKnownNumber.Returns(parent.Number);
+            tree.FindHeader(parent.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(parent);
+            tree.IsMainChain(parent).Returns(true);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: 11);
+
+            Assert.That(manager.GetFinalizationLevel(10, parent.Hash), Is.EqualTo(12UL));
+            tree.DidNotReceive().FindHeader(parent.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+        }
+
+        [TestCase(11UL, 12UL)]
+        [TestCase(12UL, 11UL)]
+        public void Replay_counts_overlay_signers_using_quorum_at_each_height(ulong transition, ulong expected)
+        {
+            IReadOnlyBlockTree tree = Substitute.For<IReadOnlyBlockTree>();
+            IBlockTree overlay = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader next = Build.A.BlockHeader.WithParent(start).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader tip = Build.A.BlockHeader.WithParent(next).WithBeneficiary(TestItem.AddressC).TestObject;
+            tree.FindHeader(start.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(start);
+            overlay.FindHeader(next.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(next);
+            overlay.FindHeader(tip.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(tip);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false, twoThirdsMajorityTransition: transition);
+
+            Assert.That(manager.GetFinalizationLevel(10, tip.Hash, new BlockTreeOverlay(tree, overlay)), Is.EqualTo(expected));
+        }
+
         [TestCase(11UL, 12UL)]
         [TestCase(12UL, 11UL)]
         public void Transition_uses_quorum_at_the_finalizing_height(ulong transition, ulong expected)
