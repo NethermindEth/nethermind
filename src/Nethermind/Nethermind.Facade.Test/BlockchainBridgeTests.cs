@@ -1016,6 +1016,45 @@ public class BlockchainBridgeTests
         }
     }
 
+    [Test]
+    public void CreateAccessList_accepts_convergence_on_the_last_run_only_if_the_list_stabilizes([Values(31, 33)] int growingRuns)
+    {
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressB).TestObject;
+        List<StorageCell> cells = [];
+        int runs = 0;
+        _transactionProcessor.CallAndRestore(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+            .Returns(callInfo =>
+            {
+                ITxTracer tracer = callInfo.ArgAt<ITxTracer>(1);
+                runs++;
+                if (runs <= growingRuns) cells.Add(new StorageCell(TestItem.AddressC, (UInt256)(uint)runs));
+                tracer.ReportAccess([TestItem.AddressC], cells);
+                tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(21_000UL + (ulong)runs, 0), [], []);
+                return TransactionResult.Ok;
+            });
+
+        CallOutput output = _blockchainBridge.CreateAccessList(header, tx, null, false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runs, Is.EqualTo(32));
+            Assert.That(tx.AccessList, Is.Null);
+            if (growingRuns == 31)
+            {
+                Assert.That(output.InputError, Is.False);
+                Assert.That(output.Error, Is.Null);
+                Assert.That(output.AccessList?.Count, Is.EqualTo((1, 31)));
+                Assert.That(output.GasSpent, Is.EqualTo(21_032UL));
+            }
+            else
+            {
+                Assert.That(output.InputError, Is.True);
+                Assert.That(output.Error, Is.EqualTo("Access list did not converge within the iteration limit."));
+            }
+        }
+    }
+
     private CallOutput InvokeCreateAccessListWithMockedAccess(
         Address[] accessedAddresses,
         StorageCell[] accessedCells)

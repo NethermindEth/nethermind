@@ -4,6 +4,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Multiformats.Address;
 using Multiformats.Base;
 using Multiformats.Hash;
 using Nethermind.BeaconChain.Api.Common;
@@ -52,10 +53,11 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
         }
 
         string peerIdString = peerId.ToString()!;
-        string[] p2pAddresses = new string[p2p.ListenAddresses.Count];
+        IReadOnlyList<Multiaddress> listenAddresses = p2p.ListenAddresses;
+        string[] p2pAddresses = new string[listenAddresses.Count];
         for (int i = 0; i < p2pAddresses.Length; i++)
         {
-            p2pAddresses[i] = $"{p2p.ListenAddresses[i]}/p2p/{peerIdString}";
+            p2pAddresses[i] = $"{listenAddresses[i]}/p2p/{peerIdString}";
         }
 
         MetadataDto metadata = new(

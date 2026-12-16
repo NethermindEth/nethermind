@@ -158,6 +158,7 @@ internal sealed partial class PersistentStorageProvider
         if (!exists)
         {
             slot = value;
+            TrackOriginal(in cell, in value);
         }
         return slot;
     }
