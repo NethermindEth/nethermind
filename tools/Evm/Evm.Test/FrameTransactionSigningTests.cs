@@ -133,16 +133,22 @@ public class FrameTransactionSigningTests
 
     private static IEnumerable<TestCaseData> InvalidSenderAndKeyCases()
     {
-        yield return new TestCaseData(TestItem.PrivateKeyA, TestItem.PrivateKeyA.Address, TestItem.AddressB,
+        yield return new TestCaseData(TestItem.PrivateKeyA, TestItem.PrivateKeyA.Address, ProofFrame(TestItem.AddressB),
             "proof frame 0 key does not match secretKey").SetName("proof key differs from secretKey");
-        yield return new TestCaseData(null, null, TestItem.AddressB,
+        FrameForRpc nonCanonical = ProofFrame(TestItem.PrivateKeyA.Address);
+        byte[] data = nonCanonical.Data.ToArray();
+        data[0] = 1;
+        nonCanonical.Data = data;
+        yield return new TestCaseData(TestItem.PrivateKeyA, TestItem.PrivateKeyA.Address, nonCanonical,
+            "proof frame 0 key does not match secretKey").SetName("proof key has nonzero address padding");
+        yield return new TestCaseData(null, null, ProofFrame(TestItem.AddressB),
             "frame transaction requires a sender or a secretKey").SetName("sender and key absent");
     }
 
     [TestCaseSource(nameof(InvalidSenderAndKeyCases))]
-    public void Rejects_invalid_sender_or_proof_key(PrivateKey? key, Address? sender, Address proofKey, string expectedMessage)
+    public void Rejects_invalid_sender_or_proof_key(PrivateKey? key, Address? sender, FrameForRpc proof, string expectedMessage)
     {
-        InputData input = BuildInput(key, sender, [ProofFrame(proofKey)]);
+        InputData input = BuildInput(key, sender, [proof]);
 
         T8nException? exception = Assert.Throws<T8nException>(() => Fill(input));
 
