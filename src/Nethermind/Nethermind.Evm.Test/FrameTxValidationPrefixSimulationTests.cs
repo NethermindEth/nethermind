@@ -177,6 +177,17 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
+    public void SimulationAndExecution_DeployFrameInitcodeSetsSelfDelegate_ReachTheSameVerdict()
+    {
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address deployed = InstallFactory(Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
+        FundAccount(deployed, 1.Ether);
+
+        AssertPrefixVerdictParity(DeployTx(deployed), expectedValid: true);
+    }
+
+    [Test]
     public void SimulationAndExecution_PayFrameTargetingTheBeneficiary_ReachTheSameVerdict()
     {
         // Budgeted between warm and cold access, so the frame succeeds only where the coinbase is pre-warmed:

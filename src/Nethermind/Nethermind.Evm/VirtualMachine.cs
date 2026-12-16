@@ -1008,7 +1008,19 @@ public partial class VirtualMachine<TGasPolicy>(
             return;
         }
 
-        if (!CodeDepositHandler.CalculateCost(spec, callResult.Output.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
+        ReadOnlyMemory<byte> code = callResult.Output;
+        bool invalidCode;
+        if (SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pending) == true)
+        {
+            invalidCode = !code.IsEmpty;
+            code = pending.Code;
+        }
+        else
+        {
+            invalidCode = CodeDepositHandler.CodeIsInvalid(spec, code);
+        }
+
+        if (!CodeDepositHandler.CalculateCost(spec, code.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
         {
             executionDepositCost = ulong.MaxValue;
             stateDepositCost = long.MaxValue;
@@ -1020,9 +1032,8 @@ public partial class VirtualMachine<TGasPolicy>(
             stateDepositCost = 0;
         }
 
-        bool invalidCode = CodeDepositHandler.CodeIsInvalid(spec, callResult.Output);
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
-            executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
+            executionDepositCost, stateDepositCost, invalidCode, code);
     }
 
     /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>

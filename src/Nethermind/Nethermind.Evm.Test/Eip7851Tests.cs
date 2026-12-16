@@ -119,8 +119,6 @@ public class Eip7851Tests : VirtualMachineTestsBase
         RegularContract,
         /// <summary>The delegated account reached through STATICCALL.</summary>
         StaticContext,
-        /// <summary>Initcode, whose account has no code yet.</summary>
-        AccountUnderConstruction,
         /// <summary>The delegated account naming the zero delegate, which would restore ECDSA authority.</summary>
         ZeroDelegate,
     }
@@ -129,7 +127,6 @@ public class Eip7851Tests : VirtualMachineTestsBase
     [TestCase(HaltScenario.DelegatedAccount, true)]
     [TestCase(HaltScenario.RegularContract, false)]
     [TestCase(HaltScenario.StaticContext, false)]
-    [TestCase(HaltScenario.AccountUnderConstruction, false)]
     [TestCase(HaltScenario.ZeroDelegate, false)]
     public void SetSelfDelegate_HaltsOutsideAWritableDelegation(HaltScenario scenario, bool succeeds)
     {
@@ -141,11 +138,9 @@ public class Eip7851Tests : VirtualMachineTestsBase
         {
             HaltScenario.DelegatedAccount or HaltScenario.ZeroDelegate => Prepare.EvmCode.Call(Helper, 50_000),
             HaltScenario.RegularContract => Prepare.EvmCode.Call(Wallet, 50_000),
-            HaltScenario.StaticContext => Prepare.EvmCode.StaticCall(Helper, 50_000),
-            _ => Prepare.EvmCode.Create(walletCode, UInt256.Zero),
+            _ => Prepare.EvmCode.StaticCall(Helper, 50_000),
         };
 
-        // CREATE forwards all but 1/64 of its gas, which the halt burns, and pays EIP-8037 state gas up front.
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, outer.MSTORE(0).Return(32, 0).Done);
 
         using (Assert.EnterMultipleScope())
@@ -154,6 +149,66 @@ public class Eip7851Tests : VirtualMachineTestsBase
             Assert.That(Word(result, 0).IsZero, Is.EqualTo(!succeeds), "call result");
             AssertCode(Helper, succeeds ? Delegation(EcdsaDisabled, NewDelegate) : delegation);
             AssertCode(Wallet, walletCode);
+        }
+    }
+
+    public enum Creation { Create, Create2, Transaction }
+
+    [Test]
+    public void SetSelfDelegate_InInitcode_InstallsTheIndicatorWhenTheCreationCompletes([Values] Creation creation)
+    {
+        byte[] initCode = Prepare.EvmCode.PushData(0xaa).PushData(0).Op(Instruction.SSTORE).SETSELFDELEGATE(NewDelegate).Done;
+        byte[] indicator = Delegation(EcdsaDisabled, NewDelegate);
+        Address created;
+
+        if (creation == Creation.Transaction)
+        {
+            (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+            TestAllTracerWithOutput tracer = CreateTracer();
+            _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+            created = ContractAddress.From(tx.SenderAddress!, 0);
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
+        }
+        else
+        {
+            Prepare factory = creation == Creation.Create
+                ? Prepare.EvmCode.Create(initCode, UInt256.Zero)
+                : Prepare.EvmCode.Create2(initCode, new byte[32], UInt256.Zero);
+            TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, factory
+                .Op(Instruction.DUP1).MSTORE(0)
+                .Op(Instruction.EXTCODEHASH).MSTORE(32)
+                .Return(64, 0).Done);
+            created = new Address(result.ReturnValue.AsSpan(12, Address.Size));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+                Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
+                Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(indicator).BytesToArray()), "code hash inside the transaction");
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertCode(created, indicator);
+            AssertStorage(new StorageCell(created, UInt256.Zero), 0xaa);
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromALibraryInInitcode_FailsTheCreationThatReturnsCode([Values] bool returnsCode)
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Prepare initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).Op(Instruction.POP);
+        initCode = returnsCode ? initCode.Return(1, 0) : initCode.STOP();
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create(initCode.Done, UInt256.Zero).MSTORE(0).Return(32, 0).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(Word(result, 0).IsZero, Is.EqualTo(returnsCode), "created address");
+            if (!returnsCode) AssertCode(new Address(result.ReturnValue.AsSpan(12, Address.Size)), Delegation(EcdsaDisabled, NewDelegate));
         }
     }
 

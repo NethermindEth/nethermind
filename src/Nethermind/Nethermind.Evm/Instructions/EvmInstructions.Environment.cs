@@ -774,7 +774,8 @@ public static partial class EvmInstructions
         // Raw code, not the delegate the frame runs: through the repository so a state override counts.
         Address authority = vmState.Env.ExecutingAccount;
         ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
-        if (!Eip7851Constants.IsAnyDelegatedCode(code) || !delegateAddress.ContainsAnyExcept((byte)0))
+        bool isUnderConstruction = code.IsEmpty && vmState.AccessTracker.CreateList.Contains(authority);
+        if (!(isUnderConstruction || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
             goto BadInstruction;
 
         ReadOnlySpan<byte> current = vmState.AccessTracker.PendingDelegations?.TryGetLatest(authority, out PendingDelegation? pending) == true
@@ -786,7 +787,7 @@ public static partial class EvmInstructions
             // EIP-8279: the block access list holds one code change per account, so, as for SSTORE, the indicator is
             // metered only when the pending code leaves the code the account held; the static per-auth term covers
             // only authorization-list delegations.
-            if (vm.Spec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
+            if (vm.Spec.IsEip8279Enabled && !isUnderConstruction && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
                 goto OutOfGas;
 
             vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
