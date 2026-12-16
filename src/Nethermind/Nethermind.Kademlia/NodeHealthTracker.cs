@@ -176,6 +176,14 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     /// <summary>
     /// Call when a request to a node failed. This is used by other algorithm for health checks.
     /// </summary>
+    /// <remarks>
+    /// The endpoint check reads through <see cref="IRoutingTable{TNode, TKadKey}.TryGet"/>, which returns
+    /// the active entry first and falls back to a parked replacement copy. A hash present only in the
+    /// replacement cache is therefore compared against that parked copy: a failure charged there survives
+    /// a later promotion, since promotion does not notify the tracker, until accepted liveness clears it
+    /// or the threshold evicts the promoted entry. Narrow and accepted: a parked-only hash has no active
+    /// entry to protect, and the count is bounded by the failure cache.
+    /// </remarks>
     /// <param name="node"></param>
     public void OnRequestFailed(TNode node)
     {
