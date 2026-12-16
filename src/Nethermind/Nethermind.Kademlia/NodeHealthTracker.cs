@@ -84,7 +84,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
             {
                 // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
                 await Task.Delay(_refreshPingDelay, token);
-                if (!_isRefreshing.TryGetValue(nodeHash, out long currentRefreshId) || currentRefreshId != refresh.Value)
+                if (!OwnsRefresh(refresh))
                 {
                     return;
                 }
@@ -107,6 +107,9 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 }
                 catch (Exception e)
                 {
+                    // A later message or refresh of the node ended this refresh, so its late failure must not count against the new one.
+                    if (!OwnsRefresh(refresh)) return;
+
                     // Any other failure counts as an unanswered ping, so a sender that always throws for a dead node cannot keep it.
                     OnRequestFailed(toRefresh);
                     if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
@@ -123,6 +126,9 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
             _isRefreshing.TryRemove(refresh);
         }
     }
+
+    private bool OwnsRefresh(KeyValuePair<TKadKey, long> refresh)
+        => _isRefreshing.TryGetValue(refresh.Key, out long currentRefreshId) && currentRefreshId == refresh.Value;
 
     /// <summary>
     /// Call when an incoming message from a node is received. This is used by other algorithm for health checks.

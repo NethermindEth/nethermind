@@ -117,7 +117,7 @@ public class NodeHealthTrackerTests
 
     [Test]
     [CancelAfter(10000)]
-    public async Task TryRefresh_ShouldStop_WhenLaterRefreshOfSameNodeStarted([Values] bool firstPingAnswered, CancellationToken token)
+    public async Task TryRefresh_ShouldStop_WhenLaterRefreshOfSameNodeStarted([Values] PingOutcome firstPing, CancellationToken token)
     {
         List<TaskCompletionSource<bool>> pings = [];
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
@@ -139,8 +139,14 @@ public class NodeHealthTrackerTests
         tracker.OnIncomingMessageFrom(Remote);
         await AssertEventuallyAsync(() => PingCount() == 2, token);
         int staleAdds = StaleAddCount();
+        // At the threshold, so a failure that the first refresh counts would remove the node.
+        for (int i = 0; i < FailureThreshold; i++) tracker.OnRequestFailed(Stale);
 
-        lock (pings) pings[0].SetResult(firstPingAnswered);
+        lock (pings)
+        {
+            if (firstPing == PingOutcome.Throws) pings[0].SetException(new InvalidOperationException());
+            else pings[0].SetResult(firstPing == PingOutcome.Answered);
+        }
         // Wait past all attempts of the first refresh, so a ping it sends after the second refresh started would be seen.
         await Task.Delay(TimeSpan.FromMilliseconds(600), token);
 
@@ -248,6 +254,8 @@ public class NodeHealthTrackerTests
         Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
         Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
     }
+
+    public enum PingOutcome { Answered, Missed, Throws }
 
     private static async Task AssertEventuallyAsync(Func<bool> condition, CancellationToken token)
     {
