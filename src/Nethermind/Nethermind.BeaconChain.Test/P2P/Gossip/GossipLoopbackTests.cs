@@ -17,6 +17,7 @@ using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Snappier;
+using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
 namespace Nethermind.BeaconChain.Test.P2P.Gossip;
 
@@ -33,7 +34,7 @@ public class GossipLoopbackTests
         SlotClock slotClock = new(Spec, Timestamper.Default);
         byte[] digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
-        GossipRouter router = new(Spec, slotClock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock);
 
         await using BeaconP2P publisher = CreateHost();
         await using BeaconP2P subscriber = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
@@ -75,7 +76,7 @@ public class GossipLoopbackTests
         DataColumnSidecarTestFixture.StoreAsImported(store, DataColumnSidecarTestFixture.BuildValidSidecar(0, slot));
         ColumnGossipRouter columns = new(Spec, slotClock, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), store);
 
-        await using BeaconP2P reconstructing = CreateHost(new GossipMessageValidator(new GossipRouter(Spec, slotClock, LimboLogs.Instance), columns, Spec, slotClock));
+        await using BeaconP2P reconstructing = CreateHost(new GossipMessageValidator(BeaconTestServices.CreateGossipRouter(Spec, slotClock), columns, Spec, slotClock));
         await using BeaconP2P neighbor = CreateHost();
         await reconstructing.StartAsync(token);
         await neighbor.StartAsync(token);
@@ -115,15 +116,17 @@ public class GossipLoopbackTests
     public async Task Relay_forwards_a_deferred_block_only_once_it_is_accepted_and_charges_its_sender_for_a_reject(
         [Values(MessageValidity.Accepted, MessageValidity.Rejected, MessageValidity.Ignored)] MessageValidity verdict, CancellationToken token)
     {
-        SlotClock slotClock = new(Spec, Timestamper.Default);
-        byte[] digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
+        // A Gloas block waits for the import pipeline's verdict; a Fulu one is settled on its header.
+        BeaconChainSpec spec = Spec with { GloasForkEpoch = new SlotClock(Spec, Timestamper.Default).CurrentEpoch - 2 };
+        SlotClock slotClock = new(spec, Timestamper.Default);
+        byte[] digest = ForkDigest.Compute(spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
-        GossipRouter router = new(Spec, slotClock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, slotClock);
         TaskCompletionSource<GossipVerdict> raised = new(TaskCreationOptions.RunContinuationsAsynchronously);
         router.BeaconBlockReceived += (_, pending) => raised.TrySetResult(pending);
 
         await using BeaconP2P sender = CreateHost();
-        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
+        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(spec, slotClock, LimboLogs.Instance), spec, slotClock));
         await using BeaconP2P neighbor = CreateHost();
         await sender.StartAsync(token);
         await relay.StartAsync(token);
@@ -140,7 +143,7 @@ public class GossipLoopbackTests
             await Task.Delay(100, token);
         }
 
-        byte[] message = Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slotClock.CurrentSlot, Hash256.Zero)));
+        byte[] message = Snappy.CompressToArray(SignedBeaconBlockGloas.Encode(CreateMinimalGloasBlock(slotClock.CurrentSlot)));
         senderTopic.Publish(message);
         GossipVerdict pending = await raised.Task.WaitAsync(token);
         bool forwardedEarly = await Task.WhenAny(forwarded.Task, Task.Delay(2_000, token)) == forwarded.Task;
@@ -179,7 +182,7 @@ public class GossipLoopbackTests
         ColumnGossipRouter columns = new(Spec, slotClock, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), store);
 
         await using BeaconP2P sender = CreateHost();
-        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(new GossipRouter(Spec, slotClock, LimboLogs.Instance), columns, Spec, slotClock));
+        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(BeaconTestServices.CreateGossipRouter(Spec, slotClock), columns, Spec, slotClock));
         await using BeaconP2P neighbor = CreateHost();
         await sender.StartAsync(token);
         await relay.StartAsync(token);
@@ -211,7 +214,7 @@ public class GossipLoopbackTests
         byte[] currentDigest = ForkDigest.Compute(Spec, 0);
         string retired = GossipTopics.Topic(retiredDigest, GossipTopics.BeaconBlock);
         string current = GossipTopics.Topic(currentDigest, GossipTopics.BeaconBlock);
-        GossipRouter router = new(Spec, slotClock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock);
 
         await using BeaconP2P node = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
         await using BeaconP2P connected = CreateHost();

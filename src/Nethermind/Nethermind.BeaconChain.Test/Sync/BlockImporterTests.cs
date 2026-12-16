@@ -1647,7 +1647,7 @@ public class BlockImporterTests
         child.Signed.Message!.ParentRoot = brokenRoot;
         child.Bid.ParentBlockRoot = brokenRoot;
         broken.Envelope.Message!.BeaconBlockRoot = brokenRoot;
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, failedBlocks: failed);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, failedBlocks: failed);
 
         BlockImportResult result = importer.Import(broken.Forked, brokenRoot, verifySignatures);
         BlockImportResult childResult = importer.Import(child.Forked, child.Forked.ComputeMessageRoot(), verifySignatures);
@@ -1981,7 +1981,7 @@ public class BlockImporterTests
         store.PutBlock(chain.AnchorRoot, chain.Anchor.AnchorBlock);
         SlotClock clock = chain.Anchor.ClockAtSlot(0);
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool(), importClock: clock, store: store);
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Attestation vote = new()
         {
             Data = new AttestationData

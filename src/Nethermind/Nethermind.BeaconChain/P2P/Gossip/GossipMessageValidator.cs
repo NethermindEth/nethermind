@@ -31,7 +31,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// lookahead expects.
 /// </para>
 /// </remarks>
-public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRouter columns, BeaconChainSpec spec, SlotClock slotClock)
+public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRouter columns, BeaconChainSpec spec, SlotClock slotClock)
 {
     private const string UnhandledTopicLabel = "unhandled";
 

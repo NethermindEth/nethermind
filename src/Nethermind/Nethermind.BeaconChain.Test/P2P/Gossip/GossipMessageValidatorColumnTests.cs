@@ -127,7 +127,7 @@ public class GossipMessageValidatorColumnTests
         ColumnGossipRouter columns = new(Sepolia, clock, LimboLogs.Instance, pool, store);
         byte[] digest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
         columns.Start(_ => new GossipDigestWindowTests.SilentTopic(), digest, [Subnet]);
-        GossipMessageValidator validator = new(new GossipRouter(Sepolia, clock, LimboLogs.Instance), columns, Sepolia, clock);
+        GossipMessageValidator validator = new(BeaconTestServices.CreateGossipRouter(Sepolia, clock), columns, Sepolia, clock);
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(Subnet, FirstGloasSlot + 1, root);
 
         MessageValidity validity = validator.Validate(Message(GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(Subnet)), Snappy.CompressToArray(DataColumnSidecarGloas.Encode(sidecar))), GossipVerdict.None);
@@ -149,7 +149,7 @@ public class GossipMessageValidatorColumnTests
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter columns = new(Mainnet, clock, LimboLogs.Instance, pool, status: status);
         columns.Start(_ => new GossipDigestWindowTests.SilentTopic(), MainnetDigest, [Subnet]);
-        GossipRouter gossip = new(Mainnet, clock, LimboLogs.Instance, status: status);
+        GossipRouter gossip = BeaconTestServices.CreateGossipRouter(Mainnet, clock, status: status);
         return (new GossipMessageValidator(gossip, columns, Mainnet, clock), gossip, columns, pool);
     }
 

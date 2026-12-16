@@ -12,7 +12,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -97,7 +96,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
         ulong slot = FirstGloasSlot + 1;
         (Hash256 root, _) = chain.Put(slot, Hash256.Zero, Hash256.Zero);
         SlotClock clock = new(EnvelopeChain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(EnvelopeChain.Spec.GenesisTime + slot * EnvelopeChain.Spec.SecondsPerSlot + 6)));
-        GossipRouter router = new(EnvelopeChain.Spec, clock, LimboLogs.Instance, chain.Store, chain.Status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(EnvelopeChain.Spec, clock, chain.Store, chain.Status);
         int raised = 0;
         router.ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
         ExecutionPayloadEnvelopesByRootProtocol protocol = new(EnvelopeChain.Spec, chain.Pool);

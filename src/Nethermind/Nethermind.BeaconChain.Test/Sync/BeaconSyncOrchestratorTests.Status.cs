@@ -299,7 +299,7 @@ public partial class BeaconSyncOrchestratorTests
             peers,
             rangeSync,
             slotClock,
-            new GossipRouter(spec, slotClock, LimboLogs.Instance),
+            BeaconTestServices.CreateGossipRouter(spec, slotClock),
             statusHolder,
             logManager ?? LimboLogs.Instance,
             columnPool: pool,

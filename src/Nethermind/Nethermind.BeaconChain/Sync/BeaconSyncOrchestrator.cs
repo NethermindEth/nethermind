@@ -44,7 +44,7 @@ public sealed class BeaconSyncOrchestrator(
     IBeaconSyncPeerPool peerPool,
     RangeSync rangeSync,
     SlotClock slotClock,
-    GossipRouter gossipRouter,
+    IGossipRouter gossipRouter,
     BeaconChainStatusHolder statusHolder,
     ILogManager logManager,
     BeaconP2P? p2p = null,

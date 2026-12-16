@@ -555,7 +555,7 @@ public class RangeSyncColumnCustodyTests
                 pool,
                 CreateRangeSync(peers),
                 Clock,
-                new GossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
+                BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
                 LimboLogs.Instance)
             {

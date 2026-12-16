@@ -1612,7 +1612,7 @@ public class DeferredBlockColumnFetchTests
                 pool,
                 RangeSync,
                 Clock,
-                new GossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
+                BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
                 logs ?? LimboLogs.Instance,
                 discovery: _discovery,

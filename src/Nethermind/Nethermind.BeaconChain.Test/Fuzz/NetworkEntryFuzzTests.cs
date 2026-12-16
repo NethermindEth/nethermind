@@ -415,7 +415,7 @@ public class NetworkEntryFuzzTests
         ColumnGossipRouter columns = new(Sepolia, clock, LimboLogs.Instance, status: status);
         columns.Start(static _ => Substitute.For<ITopic>(), GloasDigest, [.. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static i => (ulong)i)]);
         columns.SubscribeDigest(FuluDigest);
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, store, status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, status);
         return (new GossipMessageValidator(router, columns, Sepolia, clock), router, columns);
     }
 

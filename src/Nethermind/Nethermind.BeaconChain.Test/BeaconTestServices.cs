@@ -1,12 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.Types;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 
@@ -47,4 +55,25 @@ internal static class BeaconTestServices
 
     public static BeaconChainStore CreateBeaconChainStore(IColumnsDb<BeaconChainDbColumns>? db = null, BeaconChainSpec? spec = null) =>
         new(db ?? new MemColumnsDb<BeaconChainDbColumns>(), spec ?? FuluSpec);
+
+    /// <summary>A store holding a minimal block for <paramref name="slot"/> under <paramref name="blockRoot"/>, so votes naming that root pass the known-block rule.</summary>
+    public static BeaconChainStore CreateStoreHolding(BeaconChainSpec spec, Hash256 blockRoot, ulong slot)
+    {
+        BeaconChainStore store = CreateBeaconChainStore(spec: spec);
+        store.PutForkedBlock(blockRoot, spec.IsGloasSlot(slot)
+            ? new ForkedSignedBeaconBlock.OfGloas(SignedBeaconBlockBuilders.CreateMinimalGloasBlock(slot))
+            : new ForkedSignedBeaconBlock.OfFulu(SignedBeaconBlockBuilders.CreateMinimalBlock(slot)));
+        return store;
+    }
+
+    /// <summary>A router over an empty store whose default <paramref name="headers"/> has no fork-choice snapshot, so no block header verifies.</summary>
+    public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
+        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null)
+    {
+        logManager ??= LimboLogs.Instance;
+        failedBlocks ??= new FailedBlockRoots();
+        return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
+            headers ?? new ColumnGossipRouter(spec, clock, logManager),
+            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)));
+    }
 }
