@@ -69,13 +69,13 @@ public class AttestationSubnetsTests
     {
         const ulong slot = 13_410_304;
         const ulong subnet = 3;
-        await using IContainer container = BeaconChainTestContainer.Builder().AddSingleton(BeaconChainSpec.Mainnet).Build();
-        AttestationSubnets subnets = container.Resolve<AttestationSubnets>();
-        GossipRouter gossip = container.Resolve<GossipRouter>();
         string name = GossipTopics.BeaconAttestationTopicNames[subnet];
         List<FailingTopic> topics = [];
         bool fails = false;
-        gossip.Start(Create, ForkDigest.Compute(BeaconChainSpec.Mainnet, 412_672));
+        await using IContainer container = BeaconChainTestContainer.Builder().AddSingleton(BeaconChainSpec.Mainnet).AddSingleton<IBeaconP2P>(new StubBeaconP2P(Create)).Build();
+        AttestationSubnets subnets = container.Resolve<AttestationSubnets>();
+        GossipRouter gossip = container.Resolve<GossipRouter>();
+        gossip.SubscribeDigest(ForkDigest.Compute(BeaconChainSpec.Mainnet, 412_672));
         gossip.SubscribeDigest(ForkDigest.Compute(BeaconChainSpec.Mainnet, 419_072));
 
         subnets.Add(subnet, slot);

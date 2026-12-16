@@ -29,7 +29,7 @@ public class PeerFailureLimitFallbackTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         // Four violations reach the limit with the fewest consecutive failures, and none once a health check passes.
         IBeaconSyncPeer violator = AddPeer(manager, "Violator", PeerFailureReason.ProtocolViolation, Limit / 2);
         IBeaconSyncPeer least = AddPeer(manager, "Least", PeerFailureReason.RequestFailed, Limit);
@@ -46,10 +46,10 @@ public class PeerFailureLimitFallbackTests
             slot++;
             clock.Add(TimeSpan.FromSeconds(1));
             manager.MinStatusRefreshInterval = TimeSpan.MaxValue;
-            ((IBeaconSyncPeerPool)manager).RefreshStatusesBehind(slot + 10, "the test moved the chain past the peers");
+            ((IBeaconPeerManager)manager).RefreshStatusesBehind(slot + 10, "the test moved the chain past the peers");
             foreach (IBeaconSyncPeer peer in new[] { violator, least, next, most })
             {
-                await (Task)typeof(PeerManager).GetMethod("RefreshStatusAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, [peer, CancellationToken.None])!;
+                await (Task)typeof(BeaconPeerManager).GetMethod("RefreshStatusAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, [peer, CancellationToken.None])!;
             }
         }
 
@@ -63,7 +63,7 @@ public class PeerFailureLimitFallbackTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         ISession answering = Substitute.For<ISession>();
         answering.DialAsync<BeaconBlocksByRootProtocolV2, Hash256[], IReadOnlyList<ForkedSignedBeaconBlock>>(default!, default)
             .ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ForkedSignedBeaconBlock>>([]));
@@ -76,7 +76,7 @@ public class PeerFailureLimitFallbackTests
         }
         else
         {
-            clock.Add(PeerManager.RequestFailureDecayInterval * forgiven);
+            clock.Add(BeaconPeerManager.RequestFailureDecayInterval * forgiven);
         }
 
         for (int i = 0; i < forgiven; i++) violator.ReportFailure(PeerFailureReason.RequestFailed);
@@ -99,7 +99,7 @@ public class PeerFailureLimitFallbackTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer offered = AddPeer(manager, "Offered", PeerFailureReason.RequestFailed, Limit + 3);
         if (reason == Unoffered.SessionClosed)
         {
@@ -112,7 +112,7 @@ public class PeerFailureLimitFallbackTests
             IBeaconSyncPeer violator = AddPeer(manager, "Violator", PeerFailureReason.RequestFailed, 0);
             for (int i = 0; i < Limit; i++) await manager.HandleHealthFailureAsync(violator, new TimeoutException(), long.MaxValue, default);
             await manager.HandleHealthFailureAsync(violator, new InvalidOperationException("reply failed a check"), long.MaxValue, default);
-            Assert.That(PeerManager.ConsecutiveFailuresForTest(violator), Is.EqualTo(1), "test setup: the violator is the least-failed");
+            Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(violator), Is.EqualTo(1), "test setup: the violator is the least-failed");
         }
 
         Assert.That(manager.GetBestPeers(0), Is.EqualTo(new[] { offered }));
@@ -123,7 +123,7 @@ public class PeerFailureLimitFallbackTests
     {
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer[] peers = [.. Enumerable.Range(0, 20).Select(i => AddPeer(manager, $"Tied{i}", PeerFailureReason.RequestFailed, Limit, WithHead(Status.HeadSlot + (ulong)i)))];
 
         Assert.That(manager.GetBestPeers(0), Is.EqualTo(new[] { peers[19], peers[18] }));
@@ -134,7 +134,7 @@ public class PeerFailureLimitFallbackTests
     {
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         AddPeer(manager, "AtLimit", PeerFailureReason.RequestFailed, Limit);
         IBeaconSyncPeer under = AddPeer(manager, "Under", PeerFailureReason.RequestFailed, Limit - 1);
 
@@ -146,7 +146,7 @@ public class PeerFailureLimitFallbackTests
     {
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer[] unsuitable = [.. Enumerable.Range(0, 2).Select(i => AddPeer(manager, $"Unsupported{i}",
             PeerFailureReason.RequestFailed, underLimit ? 0 : Limit))];
         IBeaconSyncPeer eligible = AddPeer(manager, "Eligible", PeerFailureReason.RequestFailed, Limit + 3);
@@ -168,7 +168,7 @@ public class PeerFailureLimitFallbackTests
         (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(anchorSlot, 11, 12, 13, 14);
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         Dictionary<string, RangeSyncTests.StubPeer> served = [];
         foreach ((string name, PeerFailureReason reason, int failures) in new[] { ("Violator", PeerFailureReason.ProtocolViolation, Limit / 2), ("First", PeerFailureReason.RequestFailed, Limit), ("Second", PeerFailureReason.RequestFailed, Limit) })
         {
@@ -191,7 +191,7 @@ public class PeerFailureLimitFallbackTests
         Assert.That(served[AddressPrefix + "Violator"].Requests, Is.Zero);
     }
 
-    private static IBeaconSyncPeer AddPeer(PeerManager manager, string name, PeerFailureReason reason, int failures, StatusMessageV2? status = null, ISession? session = null)
+    private static IBeaconSyncPeer AddPeer(BeaconPeerManager manager, string name, PeerFailureReason reason, int failures, StatusMessageV2? status = null, ISession? session = null)
     {
         if (session is null)
         {
@@ -210,7 +210,7 @@ public class PeerFailureLimitFallbackTests
     }
 
     private static void PassHealthCheck(IBeaconSyncPeer peer) =>
-        typeof(PeerManager).GetNestedType("ManagedPeer", BindingFlags.NonPublic)!.GetMethod("ResetHealthCheckFailures")!.Invoke(peer, null);
+        typeof(BeaconPeerManager).GetNestedType("ManagedPeer", BindingFlags.NonPublic)!.GetMethod("ResetHealthCheckFailures")!.Invoke(peer, null);
 
     private static StatusMessageV2 WithHead(ulong headSlot)
     {
@@ -220,8 +220,8 @@ public class PeerFailureLimitFallbackTests
         return status;
     }
 
-    private sealed class SelectedByManager(PeerManager manager, IReadOnlyDictionary<string, RangeSyncTests.StubPeer> served) : IBeaconSyncPeerPool
+    private sealed class SelectedByManager(BeaconPeerManager manager, IReadOnlyDictionary<string, RangeSyncTests.StubPeer> served) : StubPeerManager
     {
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) => [.. manager.GetBestPeers(minHeadSlot).Select(p => served[p.Id])];
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) => [.. manager.GetBestPeers(minHeadSlot).Select(p => served[p.Id])];
     }
 }
