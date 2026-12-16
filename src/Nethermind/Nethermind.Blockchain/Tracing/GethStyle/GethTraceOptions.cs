@@ -26,9 +26,13 @@ public record GethTraceOptions
 
     public bool EnableReturnData { get; init; }
 
+    internal bool IsTraceCall { get; init; }
+
     internal bool CaptureJavaScriptErrors { get; init; }
 
     internal bool EnforceExecutionDeadline { get; init; }
+
+    internal bool RefuseInlineTracer { get; init; }
 
     internal TimeProvider? DeadlineClock { get; init; }
 

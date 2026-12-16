@@ -10,17 +10,11 @@ public interface IBlockValidator : IHeaderValidator
 {
     bool ValidateOrphanedBlock(Block block, [NotNullWhen(false)] out string? error);
     /// <param name="validateHashes">
-    /// <c>false</c> to skip four keccaks: the header hash, which binds <see cref="BlockHeader.Hash"/> to the header
-    /// contents, and the uncles hash, transactions root and withdrawals root, which bind the body to the header.
-    /// Everything else still runs, the EIP-4895 withdrawals presence rules included. Validators overriding the
-    /// withdrawals validation (a chain-specific validator does) apply their own withdrawals rules regardless of this flag.
-    /// <para>
-    /// Only pass <c>false</c> after deriving those three roots from the block's own body and verifying the header
-    /// hash against the header contents. A payload type that takes the roots off the wire instead - Taiko's is one -
-    /// hashes consistently while leaving them unchecked, so the skip is unsound for it. Without the hash check, a
-    /// block whose hash does not match its contents is accepted, and that hash is what the block tree and the
-    /// consensus layer see.
-    /// </para>
+    /// Pass <c>false</c> only when the caller has verified the header hash, each stored uncle
+    /// hash and the body's uncles hash, transactions root and withdrawals root. This skips those
+    /// comparisons in the block validator. The uncles validator still validates each uncle header.
+    /// Withdrawal presence and chain-specific withdrawal rules still apply. A payload that supplies
+    /// roots directly, such as a Taiko payload, still needs the comparisons against the body.
     /// </param>
     bool ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? error, bool validateHashes = true);
     bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, [NotNullWhen(false)] out string? error);

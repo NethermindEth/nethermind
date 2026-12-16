@@ -83,6 +83,7 @@ internal class XdcTestBlockchainTests
         });
 
         await _blockchain.AddBlocks(count);
+        _blockchain.Timestamper.Set(DateTimeOffset.FromUnixTimeSeconds((long)_blockchain.BlockTree.Head!.Timestamp).UtcDateTime);
         IHeaderValidator headerValidator = _blockchain.Container.Resolve<IHeaderValidator>();
         BlockHeader parent = _blockchain.BlockTree.Genesis!;
         for (ulong i = 1; i < _blockchain.BlockTree.Head!.Number; i++)

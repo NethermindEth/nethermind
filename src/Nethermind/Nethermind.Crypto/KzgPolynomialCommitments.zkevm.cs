@@ -9,6 +9,9 @@ namespace Nethermind.Crypto;
 
 public static partial class KzgPolynomialCommitments
 {
+    internal static bool TryRecoverCells(Span<byte> recovered, ReadOnlySpan<ulong> indices, ReadOnlySpan<byte> cells, nint setup) =>
+        throw new PlatformNotSupportedException();
+
     /// <exception cref="ArgumentOutOfRangeException" />
     public static partial bool TryComputeCommitmentHashV1(ReadOnlySpan<byte> commitment, Span<byte> hashBuffer)
     {

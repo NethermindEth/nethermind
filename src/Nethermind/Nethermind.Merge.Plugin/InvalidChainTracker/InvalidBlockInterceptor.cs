@@ -3,6 +3,7 @@
 
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Logging;
 using System.Diagnostics.CodeAnalysis;
 
@@ -19,13 +20,14 @@ public class InvalidBlockInterceptor(
     public bool ValidateOrphanedBlock(Block block, [NotNullWhen(false)] out string? error) => blockValidator.ValidateOrphanedBlock(block, out error);
 
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error) =>
-        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error));
+        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error), error);
 
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error, bool validateHash) =>
-        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error, validateHash));
+        TrackValidationResult(header, blockValidator.Validate(header, parent, isUncle, out error, validateHash), error);
 
-    private bool TrackValidationResult(BlockHeader header, bool result)
+    private bool TrackValidationResult(BlockHeader header, bool result, string? error)
     {
+        if (error == BlockErrorMessages.FutureSealParameters) return result;
         if (!result)
         {
             if (_logger.IsTrace) _logger.Trace($"Intercepted a bad header {header}");
@@ -49,7 +51,7 @@ public class InvalidBlockInterceptor(
         if (!result)
         {
             if (_logger.IsTrace) _logger.Trace($"Intercepted a bad block {block}");
-            if (ShouldNotTrackInvalidation(block))
+            if (error == BlockErrorMessages.FutureSealParameters || ShouldNotTrackInvalidation(block))
             {
                 if (_logger.IsDebug) _logger.Debug($"Block invalidation should not be tracked");
                 return result;
