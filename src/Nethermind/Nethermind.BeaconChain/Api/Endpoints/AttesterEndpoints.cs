@@ -14,6 +14,8 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// <summary>The attester duty routes, each a thin handler over <see cref="IAttesterApi"/> as <see cref="ValidatorEndpoints"/> describes.</summary>
 internal sealed class AttesterEndpoints(IAttesterApi attesterApi)
 {
+    private static readonly int MaxAttestationsSszLength = SingleAttestation.GetLength(new SingleAttestation[AttesterApi.MaxAttestationsPerRequest]);
+
     [HttpPost("/eth/v1/validator/duties/attester/{epoch}"), Negotiated]
     public async Task<IResult> AttesterDuties(string epoch, [FromBody] ulong[] indices, CancellationToken cancellationToken)
     {
@@ -45,18 +47,20 @@ internal sealed class AttesterEndpoints(IAttesterApi attesterApi)
         SszOrJsonBody<SingleAttestationDto[]> requestBody, CancellationToken cancellationToken)
     {
         if (ValidatorEndpoints.RequireElectraBody(consensusVersion) is { } wrongFork) return wrongFork;
-        if (requestBody.Json is { } dtos) return await Submit(dtos, FromDto, cancellationToken);
-        if (!requestBody.TryDecodeSsz(out SingleAttestation[]? attestations))
-            return ValidatorEndpoints.Invalid($"The request body is not an SSZ list of {nameof(SingleAttestation)}.");
+        if (requestBody.Json is { } dtos)
+        {
+            if (dtos.Length > AttesterApi.MaxAttestationsPerRequest)
+                return ValidatorEndpoints.Invalid($"At most {AttesterApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
+            return await Submit(dtos, FromDto, cancellationToken);
+        }
+
+        if (await requestBody.ReadSszListAsync<SingleAttestation>(MaxAttestationsSszLength, cancellationToken) is not { } attestations)
+            return ValidatorEndpoints.Invalid($"The request body is not an SSZ list of at most {AttesterApi.MaxAttestationsPerRequest} {nameof(SingleAttestation)}.");
         return await Submit(attestations, static attestation => attestation, cancellationToken);
     }
 
-    private async Task<IResult> Submit<TItem>(TItem[] items, Func<TItem?, SingleAttestation?> toAttestation, CancellationToken cancellationToken)
-    {
-        if (items.Length > AttesterApi.MaxAttestationsPerRequest)
-            return ValidatorEndpoints.Invalid($"At most {AttesterApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
-        return await ValidatorEndpoints.SubmitWellFormed(items, "Attestation", toAttestation, attesterApi.SubmitAttestations, "Some attestations were not published.", cancellationToken);
-    }
+    private Task<IResult> Submit<TItem>(TItem[] items, Func<TItem?, SingleAttestation?> toAttestation, CancellationToken cancellationToken) =>
+        ValidatorEndpoints.SubmitWellFormed(items, "Attestation", toAttestation, attesterApi.SubmitAttestations, "Some attestations were not published.", cancellationToken);
 
     private static SingleAttestation? FromDto(SingleAttestationDto? dto) =>
         dto is not null && ValidatorEndpoints.TryParseUInt(dto.CommitteeIndex, out ulong committeeIndex) && ValidatorEndpoints.TryParseUInt(dto.AttesterIndex, out ulong attesterIndex)
