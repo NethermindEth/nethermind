@@ -573,7 +573,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             _joinedNames.TryRemove(name, out _);
             foreach ((_, Dictionary<string, ITopic> topics) in _joinedTopics.Values)
             {
-                if (topics.Remove(name, out ITopic? topic)) topic.Unsubscribe();
+                if (!topics.TryGetValue(name, out ITopic? topic)) continue;
+                topic.Unsubscribe();
+                // After the unsubscribe, so the next call tries again when it threw.
+                topics.Remove(name);
             }
         }
     }
