@@ -26,14 +26,12 @@ jobs:
         uses: actions/github-script@v8
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
         with:
           script: |
             const statusContext = 'CI change guard';
             const guardedPrefixes = ['.github/', 'scripts/', '.agents/'];
             const { owner, repo } = context.repo;
-            const { HEAD_SHA: headSha, HEAD_BRANCH: headBranch, HEAD_OWNER: headOwner } = process.env;
+            const headSha = process.env.HEAD_SHA;
             const target_url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
 
             const setStatus = (state, description) => github.rest.repos.createCommitStatus({
@@ -41,11 +39,9 @@ jobs:
               description: description.slice(0, 140),
             });
 
-            const candidates = await github.paginate(github.rest.pulls.list, {
-              owner, repo, state: 'open', head: `${headOwner}:${headBranch}`, per_page: 100,
-            });
-            // A newer head gets its own trigger run; the file and review lists below only describe the current head.
-            const prs = candidates.filter(p => p.head.sha === headSha);
+            // The status belongs to the commit, so every open PR whose head is that commit must pass, whatever branch it comes from.
+            const openPrs = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+            const prs = openPrs.filter(p => p.head.sha === headSha);
             if (prs.length === 0) {
               core.info(`No open PR with head ${headSha}; nothing to check.`);
               return;
@@ -57,6 +53,8 @@ jobs:
 
             async function evaluate(issue_number) {
               const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
+              // The file, commit and review lists describe the live head, so they only prove anything about headSha while it is still the head.
+              if (pr.head.sha !== headSha) return headMoved;
 
               const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: issue_number, per_page: 100 });
               // The files API stops at 3000 entries; an incomplete list cannot prove the PR leaves CI definitions alone.
@@ -126,9 +124,6 @@ jobs:
                   !contributors.has(login))
                 .map(([login]) => login);
 
-              const { data: current } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
-              if (current.head.sha !== headSha) return headMoved;
-
               if (approvers.length === 0) {
                 return `#${issue_number} changes CI definitions and needs an approving review of ${headSha.slice(0, 7)} from a /.github code owner ` +
                   `who did not author or commit to it (${[...ciOwners].join(', ')}).`;
@@ -140,13 +135,17 @@ jobs:
 
             try {
               const failures = [];
+              let moved = false;
               for (const pr of prs) {
-                const failure = await evaluate(pr.number);
+                let failure = await evaluate(pr.number);
+                const { data: current } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
+                if (current.head.sha !== headSha) failure = headMoved;
                 if (failure === headMoved) {
                   core.info(`#${pr.number} moved past ${headSha} during the check; its new head is checked separately.`);
-                  return;
+                  moved = true;
+                } else if (failure) {
+                  failures.push(failure);
                 }
-                if (failure) failures.push(failure);
               }
               if (failures.length > 0) {
                 await setStatus('failure', failures.length === 1 && failures[0].length <= 140
@@ -155,6 +154,8 @@ jobs:
                 core.setFailed(failures.join('\n'));
                 return;
               }
+              // Success must cover every PR that had this head when the run started, so leave the status pending.
+              if (moved) return;
               await setStatus('success', 'No unapproved CI definition changes');
             } catch (e) {
               await setStatus('error', `Check errored: ${e.message}`);
