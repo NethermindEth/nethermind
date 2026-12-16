@@ -1809,7 +1809,7 @@ public class OtsRpcModuleTests
         "OTP1"u8.CopyTo(expected);
         BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(4), 2);
         BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(8), 1);
-        f.Tree.GenesisHash.Bytes.CopyTo(expected.AsSpan(12, 32));
+        f.Tree.GenesisHash!.Bytes.CopyTo(expected.AsSpan(12, 32));
         BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(44), 1);
         BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(48), f.TraceConfig.MaxDepth);
         Assert.That(env.Database!.GetColumnDb(LogIndexColumns.Meta).Get(TracePositionSidecar.SchemaKey),

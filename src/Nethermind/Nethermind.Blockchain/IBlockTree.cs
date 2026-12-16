@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -293,7 +295,7 @@ namespace Nethermind.Blockchain
         /// for blocks before sync pivot.
         /// Before sync pivot, there is no guarantee that blocks and receipts are available or continuous.
         /// </summary>
-        (ulong BlockNumber, Hash256 BlockHash) SyncPivot { get; set; }
+        (ulong BlockNumber, Hash256? BlockHash) SyncPivot { get; set; }
 
         /// <summary>Publishes the served-history floor surfaced by <see cref="IBlockFinder.LowestServedBlock"/>.
         /// A no-op everywhere except the live tree - read-only and overlay trees never own the floor.</summary>
