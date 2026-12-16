@@ -81,9 +81,11 @@ internal sealed class MempoolFootprints(BlockHeader head)
     }
 
     /// <summary>The footprints that hold in <paramref name="block"/>, at their transactions' positions.</summary>
+    /// <param name="count">How many hold.</param>
     /// <returns><see langword="null"/> when none does.</returns>
-    public TransactionFootprint?[]? AdaptTo(Block block, IReleaseSpec spec)
+    public TransactionFootprint?[]? AdaptTo(Block block, IReleaseSpec spec, out int count)
     {
+        count = 0;
         BlockHeader header = block.Header;
         if (!HoldsFor(header, out Address? coinbase)) return null;
 
@@ -95,6 +97,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
             if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
             if (ForBlock(in entry, tx, header, spec, coinbase) is not { } footprint) continue;
             (adapted ??= new TransactionFootprint?[transactions.Length])[i] = footprint;
+            count++;
         }
 
         return adapted;

@@ -1466,10 +1466,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private static BalFootprints? AdaptForBalReuse(MempoolFootprints? recorded, Block block, IReleaseSpec spec)
     {
         if (recorded is null || block.BlockAccessList is null || !spec.BlockLevelAccessListsEnabled) return null;
-        if (recorded.AdaptTo(block, spec) is not { } adapted) return null;
-        BalFootprints footprints = new(block, adapted);
-        Blockchain.Metrics.BalFootprintsAvailable += footprints.Count;
-        return footprints;
+        if (recorded.AdaptTo(block, spec, out int count) is not { } adapted) return null;
+        Blockchain.Metrics.BalFootprintsAvailable += count;
+        return new BalFootprints(block, adapted);
     }
 
     public void ClearCaches()

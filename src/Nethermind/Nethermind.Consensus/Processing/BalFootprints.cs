@@ -26,23 +26,10 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     private readonly ReadOnlyBlockAccessList _blockAccessList = block.BlockAccessList!;
     private readonly int _indices = block.Transactions.Length + 2;
     private int[]? _changesAt;
+    private object? _changesAtLock;
 
     [ThreadStatic] private static Dictionary<AddressAsKey, AccountChange>? _accounts;
     [ThreadStatic] private static HashSet<StorageCell>? _changedSlots;
-
-    public int Count
-    {
-        get
-        {
-            int count = 0;
-            foreach (TransactionFootprint? footprint in footprints)
-            {
-                if (footprint is not null) count++;
-            }
-
-            return count;
-        }
-    }
 
     /// <summary>The run of <paramref name="tx"/>, at <paramref name="index"/> in the block <paramref name="header"/> heads.</summary>
     public TransactionFootprint? Find(int index, Transaction tx, BlockHeader header)
@@ -245,19 +232,16 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             return false;
         }
 
-        foreach (StorageChange change in slotChanges.Changes)
-        {
-            if (change.Index == balIndex) return change.Value == value;
-        }
-
-        return false;
+        ReadOnlySpan<StorageChange> changes = slotChanges.Changes;
+        int at = changes.BinarySearch(new IndexKey<StorageChange>(balIndex));
+        return at >= 0 && changes[at].Value == value;
     }
 
     /// <summary>The balance, nonce, code and slot changes the suggested list records at <paramref name="balIndex"/>.</summary>
-    /// <remarks>Counted once per block by the first worker that asks; a race only counts twice.</remarks>
+    /// <remarks>Counted once per block by the first worker that asks; the others wait for that count.</remarks>
     private int ChangesAt(uint balIndex)
     {
-        int[] changesAt = Volatile.Read(ref _changesAt) ?? CountChanges();
+        int[] changesAt = Volatile.Read(ref _changesAt) ?? LazyInitializer.EnsureInitialized(ref _changesAt, ref _changesAtLock, CountChanges);
         return changesAt[balIndex];
     }
 
@@ -275,7 +259,6 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             }
         }
 
-        Volatile.Write(ref _changesAt, changesAt);
         return changesAt;
 
         // An index past the block's cannot be any transaction's, which is all the counts are compared for.
