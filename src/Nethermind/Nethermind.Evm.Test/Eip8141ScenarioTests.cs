@@ -157,11 +157,11 @@ public class Eip8141ScenarioTests
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
 
         byte[] frameData = [0x00, 0x00, 0x01, 0x02];
-        byte[] witnessBytes = [0xAA, 0x00, 0xBB];
+        TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7);
         Transaction tx = FrameTx(Sender, nonce: 0,
+            proof,
             SelfVerifyFrame(),
             new TxFrame(FrameMode.Sender, 0, Recipient, gasLimit: 200_000, UInt256.Zero, frameData));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, witnessBytes)];
 
         TxReceipt receipt = ProcessBlock(tx)[0];
 
@@ -177,9 +177,8 @@ public class Eip8141ScenarioTests
         }
 
         ulong frameGasUsed = FrameGasUsed(receipt);
-        ulong tokens = CalldataTokens(frameData) + (ulong)witnessBytes.Length * 4;
-        ulong expected = Math.Max((ulong)Eip8141Constants.IntrinsicGasCost + 2 * 475UL + 100 + tokens * 4 + frameGasUsed,
-            FloorGas(tx) + Eip8141Constants.FloorGasPerByte * (ulong)witnessBytes.Length);
+        ulong tokens = CalldataTokens(frameData) + CalldataTokens(proof.Data[..TxFrame.ClaimLength].ToArray()) + (ulong)proof.Proof.Length * 4;
+        ulong expected = Math.Max((ulong)Eip8141Constants.IntrinsicGasCost + 3 * 475UL + tokens * 4 + frameGasUsed, FloorGas(tx));
         using (Assert.EnterMultipleScope())
         {
             Assert.That((ulong)receipt.GasUsed, Is.EqualTo(expected));
@@ -1082,7 +1081,6 @@ public class Eip8141ScenarioTests
             Nonce = nonce,
             SenderAddress = sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1,
             MaxFee = 1.Ether,
         };

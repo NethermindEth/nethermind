@@ -61,7 +61,7 @@ public class FrameGasEstimatorTests
         GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
         static TxFrame Frame(ulong execution) => new(FrameMode.Sender, default, TestItem.AddressB, execution, 0, UInt256.Zero, default);
         Transaction exact = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(need)] };
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(exact, Eip8141Prototype.Instance, out _, out _, out ulong gasCap, estimateSignatureBytes: true), Is.True);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(exact, Eip8141Prototype.Instance, out _, out _, out ulong gasCap), Is.True);
         Transaction tx = new() { Type = TxType.FrameTx, SenderAddress = TestItem.AddressA, Frames = [Frame(0)] };
         BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
 
@@ -74,6 +74,27 @@ public class FrameGasEstimatorTests
             Assert.That(result.Data![0].ExecutionGasLimit, Is.EqualTo(need));
             Assert.That(result.Data[0].StateGasLimit, Is.Zero);
         }
+    }
+
+    /// <remarks>Each dimension fits its room and both fit the gas cap together, but not with the intrinsic gas on top.</remarks>
+    [Test]
+    public void EstimateFrameGas_FillPastTheGasCapWithIntrinsicGas_Fails()
+    {
+        const ulong gasCap = 1_000_000;
+        FixedNeedProcessor processor = new(static _ => (500_000, 495_000));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            SenderAddress = TestItem.AddressA,
+            Frames = [new TxFrame(FrameMode.Sender, default, TestItem.AddressB, 0, 0, UInt256.Zero, default)],
+        };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+        bool[] fill = [true];
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance), fill, fill, gasCap, 0, null, CancellationToken.None, out _);
+
+        Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
     }
 
     [TestCase(0)]
@@ -144,7 +165,7 @@ public class FrameGasEstimatorTests
             ulong executionLimits = 0;
             foreach (TxFrame frame in frames) executionLimits += frame.ExecutionGasLimit;
             MaxExecutionLimits = Math.Max(MaxExecutionLimits, executionLimits);
-            MaxTotalLimits = Math.Max(MaxTotalLimits, FrameTxValidation.TotalGasLimit(frames) + FrameTxValidation.SignatureVerificationWorkGas(transaction));
+            MaxTotalLimits = Math.Max(MaxTotalLimits, FrameTxValidation.TotalGasLimit(frames));
 
             IFrameTxReceiptTracer tracer = (IFrameTxReceiptTracer)txTracer;
             TxFrameReceipt[] receipts = new TxFrameReceipt[frames.Length];

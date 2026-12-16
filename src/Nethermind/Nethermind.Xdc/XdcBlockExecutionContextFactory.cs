@@ -21,14 +21,21 @@ internal sealed class XdcBlockExecutionContextFactory : IBlockExecutionContextFa
         ValueHash256 prevRandao = ValueKeccak.Compute(
             header.Number != 0 ? header.Number.ToBigEndianSpanWithoutLeadingZeros(out _) : default);
 
+        BlockExecutionContext context;
         // XDC enables the BLOBBASEFEE opcode without blob transactions — ExcessBlobGas is never set. Check InstructionBlobBaseFee
         if (spec.BlobBaseFeeEnabled)
         {
             BlockHeader clone = header.Clone();
             clone.ExcessBlobGas = 0;
-            return BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(clone, spec, prevRandao, UInt256.Zero);
+            context = BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(clone, spec, prevRandao, UInt256.Zero);
+        }
+        else
+        {
+            context = BlockExecutionContext.WithPrevRandao(header, spec, prevRandao);
         }
 
-        return BlockExecutionContext.WithPrevRandao(header, spec, prevRandao);
+        // XDPoSChain's BASEFEE pushes params.InitialBaseFee while a block has no base fee, i.e. before EIP-1559 and
+        // always on subnets. Fees are still charged against the header's zero base fee.
+        return spec.IsEip1559Enabled ? context : context.WithBaseFeeOverride(XdcBaseFeeCalculator.BaseFee);
     }
 }

@@ -23,7 +23,7 @@ public partial class GasEstimator
 
     /// <summary>Fills omitted frame limits by replaying the complete transaction in the caller's state scope.</summary>
     /// <remarks>Every probe keeps its omitted execution and state limits within the rooms the final limits must fit,
-    /// and its frame limits plus signature verification work within <paramref name="gasCap"/>, the work bound
+    /// and its frame limits within <paramref name="gasCap"/>, the work bound
     /// <c>FrameTransactionForRpc.ToTransaction</c> enforces on explicit limits. Frames are minimised in order: the
     /// frame being searched takes what the others leave, while each later frame holds a reservation measured by a
     /// first probe that splits the rooms evenly. Probes retain the requested fees, or for a call priced per gas a
@@ -258,10 +258,14 @@ public partial class GasEstimator
             return true;
         }
 
-        public bool FitsRooms() =>
-            TryPrice(out ulong totalGas, out _, out ulong reservedExecution, out ulong reservedState)
-            && FitsBlockRooms(reservedExecution, reservedState)
-            && totalGas <= _gasCap;
+        public bool FitsRooms()
+        {
+            // The search fills the frames in place, and the gas budget memo is not keyed on their limits.
+            _tx.IntrinsicGasMemo = null;
+            return TryPrice(out ulong totalGas, out _, out ulong reservedExecution, out ulong reservedState)
+                && FitsBlockRooms(reservedExecution, reservedState)
+                && totalGas <= _gasCap;
+        }
 
         /// <summary>Lowers filled limits that sit within the error margin above an RLP length boundary onto it, since the
         /// extra encoded byte raises the floor; the final probe still checks the lowered limits.</summary>
@@ -390,7 +394,7 @@ public partial class GasEstimator
         private readonly bool TryPrice(out ulong totalGas, out ulong explicitExecution, out ulong reservedExecution, out ulong reservedState)
         {
             bool priced = FrameTxValidation.TryCalculateBlockGasReservations(_tx, _spec, out reservedExecution, out reservedState,
-                out ulong intrinsicGas, out ulong frameExecution, out totalGas, estimateSignatureBytes: true);
+                out ulong intrinsicGas, out ulong frameExecution, out totalGas);
             explicitExecution = intrinsicGas.SaturatingAdd(frameExecution);
             return priced;
         }
@@ -399,7 +403,7 @@ public partial class GasEstimator
 
         private ulong FixedGas()
         {
-            ulong fixedGas = FrameTxValidation.SignatureVerificationWorkGas(_tx);
+            ulong fixedGas = 0;
             for (int i = 0; i < _frames.Length; i++)
                 fixedGas = fixedGas.SaturatingAdd(_fillExecution[i] ? 0 : _frames[i].ExecutionGasLimit).SaturatingAdd(_fillState[i] ? 0 : _frames[i].StateGasLimit);
             return fixedGas;
@@ -506,7 +510,7 @@ public partial class GasEstimator
             probe.GasLimit = FrameTxValidation.TotalGasLimit(_frames);
             if (_maxFeeAt is not null)
             {
-                probe.MaxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas, estimateSignatureBytes: true)
+                probe.MaxFee = !FrameTxValidation.TryCalculateGasBudget(probe, _spec, out _, out _, out ulong maxGas)
                     ? UInt256.MaxValue
                     : verifying ? _maxFeeAt(maxGas) : SearchMaxFee(maxGas);
                 if (!verifying) probe.GasPrice = _searchTip;
