@@ -116,7 +116,6 @@ public class Eth70ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth70"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(70));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(18));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -1555,7 +1554,8 @@ public class Eth70ProtocolHandlerTests
     {
         FirstComplete,
         FirstIncomplete,
-        PartialContinuationComplete
+        PartialContinuationComplete,
+        PartialContinuationAfterCompleteBlock
     }
 
     private static IEnumerable<TestCaseData> EmptyReceiptsPayloadCases()
@@ -1564,8 +1564,10 @@ public class Eth70ProtocolHandlerTests
             .SetName("Should_accept_empty_receipts_payload_when_requesting_from_peer");
         yield return new TestCaseData(EmptyReceiptsPayloadScenario.FirstIncomplete, "Peer returned no progress for partial receipts", 1, 0)
             .SetName("Should_reject_empty_incomplete_receipts_payload_when_requesting_from_peer");
-        yield return new TestCaseData(EmptyReceiptsPayloadScenario.PartialContinuationComplete, "Peer returned no progress for partial receipts", 2, 0)
-            .SetName("Should_reject_empty_receipts_payload_for_partial_continuation");
+        yield return new TestCaseData(EmptyReceiptsPayloadScenario.PartialContinuationComplete, null, 2, 0)
+            .SetName("Should_accept_empty_receipts_payload_for_partial_continuation");
+        yield return new TestCaseData(EmptyReceiptsPayloadScenario.PartialContinuationAfterCompleteBlock, null, 2, 1)
+            .SetName("Should_keep_complete_blocks_on_empty_receipts_payload_for_partial_continuation");
     }
 
     private static ReceiptsMessage70 BuildEmptyReceiptsPayloadResponse(
@@ -1576,6 +1578,11 @@ public class Eth70ProtocolHandlerTests
         if (scenario == EmptyReceiptsPayloadScenario.PartialContinuationComplete && sent.FirstBlockReceiptIndex == 0)
         {
             return new ReceiptsMessage70(sent.RequestId, new[] { firstPage }.ToPooledList(), lastBlockIncomplete: true);
+        }
+
+        if (scenario == EmptyReceiptsPayloadScenario.PartialContinuationAfterCompleteBlock && sent.FirstBlockReceiptIndex == 0)
+        {
+            return new ReceiptsMessage70(sent.RequestId, new[] { firstPage, firstPage }.ToPooledList(), lastBlockIncomplete: true);
         }
 
         bool lastBlockIncomplete = scenario == EmptyReceiptsPayloadScenario.FirstIncomplete;

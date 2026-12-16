@@ -695,8 +695,9 @@ public class ChainSpecBasedSpecProviderTests
         bool checkDifficultyBomb = (compareSpecsOptions & CompareSpecsOptions.CheckDifficultyBomb) != 0;
         bool isGnosis = (compareSpecsOptions & CompareSpecsOptions.IsGnosis) != 0;
 
-        PropertyInfo[] propertyInfos =
-            typeof(IReleaseSpec).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        IEnumerable<PropertyInfo> propertyInfos = typeof(IReleaseSpec).GetInterfaces()
+            .Prepend(typeof(IReleaseSpec))
+            .SelectMany(static type => type.GetProperties(BindingFlags.Public | BindingFlags.Instance));
         foreach (PropertyInfo propertyInfo in propertyInfos
                      .Where(p => p.Name != nameof(IReleaseSpec.Name))
 
@@ -718,8 +719,15 @@ public class ChainSpecBasedSpecProviderTests
                      .Where(p => !isGnosis || p.Name != nameof(IReleaseSpec.IsEip170Enabled))
                      .Where(p => !isGnosis || p.Name != nameof(IReleaseSpec.IsEip1283Enabled)))
         {
-            Assert.That(propertyInfo.GetValue(actualSpec), Is.EqualTo(propertyInfo.GetValue(expectedSpec)),
-                activation + "." + propertyInfo.Name);
+            object? actual = propertyInfo.GetValue(actualSpec);
+            object? expected = propertyInfo.GetValue(expectedSpec);
+            if (propertyInfo.Name == nameof(IReleaseSpec.BaseFeeCalculator))
+            {
+                actual = actual?.GetType();
+                expected = expected?.GetType();
+            }
+
+            Assert.That(actual, Is.EqualTo(expected), activation + "." + propertyInfo.Name);
         }
     }
 

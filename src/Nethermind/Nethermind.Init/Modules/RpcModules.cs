@@ -98,6 +98,8 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
 
             // Eth and its dependencies
             .AddSingleton<IBlockForRpcFactory, BlockForRpcFactory>()
+            .AddSingleton<ICallTransactionProcessorDecorator>(NullCallTransactionProcessorDecorator.Instance)
+            .AddSingleton<IBlockTimestampMsProvider>(NullBlockTimestampMsProvider.Instance)
             .AddSingleton<HashesOnlyBlockReader>()
             .AddSingleton<IBatchConcurrencyStrategy, EthCallBatchConcurrency>()
             .RegisterBoundedJsonRpcModule<IEthRpcModule, EthModuleFactory>(jsonRpcConfig.EthModuleConcurrentInstances ?? Environment.ProcessorCount, jsonRpcConfig.Timeout)
@@ -175,5 +177,5 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             ctx.Resolve<ISubscriptionManager>(),
             ctx.Resolve<IJsonRpcConfig>(),
             ctx.Resolve<IBlockProcessingPauseControl>(),
-            ctx.ResolveOptional<INodeRecordProvider>());
+            ctx.Resolve<INodeRecordProvider>());
 }

@@ -5,6 +5,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
 
@@ -84,7 +85,7 @@ public static unsafe partial class EvmInstructions
         => TGasPolicy.UpdateMemoryCost(ref gas, in offset, in length, ref vm.VmState.Memory);
 
     /// <summary>TXPARAM (0xb0): read a transaction-scoped field.</summary>
-    /// <typeparam name="TEip8250">Whether the fork defines the keyed-nonce indices 0x0D through 0x10.</typeparam>
+    /// <typeparam name="TEip8250">Whether the fork defines the keyed-nonce indices 0x0C through 0x0F.</typeparam>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static EvmExceptionType InstructionTxParam<TGasPolicy, TTracingInst, TEip8250>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -97,7 +98,7 @@ public static unsafe partial class EvmInstructions
 
         if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
         if (!stack.PopUInt256(out UInt256 param)) return EvmExceptionType.StackUnderflow;
-        if (!param.IsUint64 || param.u0 > 0x10) return EvmExceptionType.BadInstruction;
+        if (!param.IsUint64 || param.u0 > 0x0F) return EvmExceptionType.BadInstruction;
 
         byte[]?[]? blobHashes = vm.TxExecutionContext.BlobVersionedHashes;
         return param.u0 switch
@@ -113,12 +114,11 @@ public static unsafe partial class EvmInstructions
             0x08 => stack.PushBytes<TTracingInst>(ctx.SigHash.BytesAsSpan),
             0x09 => stack.PushUInt256<TTracingInst>((UInt256)ctx.Frames.Length),
             0x0A => stack.PushUInt256<TTracingInst>((UInt256)ctx.CurrentFrameIndex),
-            0x0B => stack.PushUInt256<TTracingInst>((UInt256)ctx.Signatures.Length),
-            0x0C => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
-            0x0D when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.LegacyNonce),
-            0x0E when TEip8250.IsActive => stack.PushUInt256<TTracingInst>((UInt256)(ctx.NonceKeys?.Length ?? 0)),
-            0x0F when TEip8250.IsActive => stack.PushBytes<TTracingInst>(ctx.NonceKeysHash.BytesAsSpan),
-            0x10 when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.NonceKeys is [var firstKey, ..] ? firstKey : UInt256.Zero),
+            0x0B => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
+            0x0C when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.LegacyNonce),
+            0x0D when TEip8250.IsActive => stack.PushUInt256<TTracingInst>((UInt256)(ctx.NonceKeys?.Length ?? 0)),
+            0x0E when TEip8250.IsActive => stack.PushBytes<TTracingInst>(ctx.NonceKeysHash.BytesAsSpan),
+            0x0F when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.NonceKeys is [var firstKey, ..] ? firstKey : UInt256.Zero),
             _ => EvmExceptionType.BadInstruction,
         };
     }
@@ -136,7 +136,7 @@ public static unsafe partial class EvmInstructions
         if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
         // Spec stack order: offset on top, frameIndex second (matching CALLDATALOAD).
         if (!stack.PopUInt256(out UInt256 offset, out UInt256 frameIndex)) return EvmExceptionType.StackUnderflow;
-        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
+        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.Frames.Length || !CanReadFrameData(ctx, (int)frameIndex.u0)) return EvmExceptionType.BadInstruction;
 
         ReadOnlySpan<byte> data = ctx.Frames[(int)frameIndex.u0].Data.Span;
         if (!offset.IsUint64 || offset.u0 >= (uint)data.Length)
@@ -163,10 +163,15 @@ public static unsafe partial class EvmInstructions
         // Spec stack order: memOffset, dataOffset, length, frameIndex (top to bottom, matching CALLDATACOPY).
         if (!stack.PopUInt256(out UInt256 memOffset, out UInt256 dataOffset, out UInt256 length, out UInt256 frameIndex))
             return EvmExceptionType.StackUnderflow;
-        if (frameIndex >= (UInt256)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
+        if (frameIndex >= (UInt256)ctx.Frames.Length || !CanReadFrameData(ctx, (int)frameIndex.u0)) return EvmExceptionType.BadInstruction;
 
         return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in memOffset, in dataOffset, in length, ctx.Frames[(int)frameIndex.u0].Data.Span);
     }
+
+    /// <summary>EIP-8141 <c>frame_data</c>: whether the executing frame may read frame <paramref name="index"/>'s data.</summary>
+    /// <remarks>A proof frame reads no data, and no frame reads a proof frame's: only its verifier receives the proof.</remarks>
+    private static bool CanReadFrameData(FrameTxContext ctx, int index) =>
+        !ctx.CurrentFrame.IsProof && !ctx.Frames[index].IsProof;
 
     /// <summary>FRAMEPARAM (0xb3): read a frame-scoped field.</summary>
     [SkipLocalsInit]
@@ -227,58 +232,28 @@ public static unsafe partial class EvmInstructions
         return stack.PushUInt32<TTracingInst, OnFlag>(status);
     }
 
-    /// <summary>SIGPARAM (0xb4): read a signature-scoped field.</summary>
+    /// <summary>HASCLAIM (0xb4): push 1 if some proof frame proves the claim <c>(verifier, key, msg)</c>, and 0 otherwise.</summary>
+    /// <remarks>A transaction is valid only if every claim holds, so 1 means <c>verifier</c> accepted a proof for <c>key</c>
+    /// and <c>msg</c>. Operands are compared as whole words (EIP-8141 § HASCLAIM).</remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static EvmExceptionType InstructionSigParam<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    public static EvmExceptionType InstructionHasClaim<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
         FrameTxContext? ctx = vm.TxExecutionContext.FrameTxContext;
         if (ctx is null) return EvmExceptionType.BadInstruction;
 
-        // Spec stack order: signatureIndex on top, param second.
-        if (!stack.PopUInt256(out UInt256 signatureIndex, out UInt256 param)) return EvmExceptionType.StackUnderflow;
-        if (!signatureIndex.IsUint64 || signatureIndex.u0 >= (ulong)ctx.Signatures.Length) return EvmExceptionType.BadInstruction;
-        if (!param.IsUint64 || param.u0 > 0x03) return EvmExceptionType.BadInstruction;
+        if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+        // Spec stack order: verifier on top, then key, then msg.
+        if (!stack.PopWord256(out Span<byte> verifierWord)) return EvmExceptionType.StackUnderflow;
+        ValueHash256 verifier = new(verifierWord);
+        if (!stack.PopWord256(out Span<byte> keyWord)) return EvmExceptionType.StackUnderflow;
+        ValueHash256 key = new(keyWord);
+        if (!stack.PopWord256(out Span<byte> msgWord)) return EvmExceptionType.StackUnderflow;
 
-        int index = (int)signatureIndex.u0;
-        TxFrameSignature signature = ctx.Signatures[index];
-
-        if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        return param.u0 switch
-        {
-            0x00 => signature.Scheme == TxFrameSignature.SchemeArbitrary
-                ? EvmExceptionType.BadInstruction
-                : stack.PushAddress<TTracingInst>(ctx.ResolvedSigner(index)),
-            0x01 => stack.PushUInt32<TTracingInst, OnFlag>(signature.Scheme),
-            0x02 => signature.Msg.IsEmpty
-                ? stack.PushZero<TTracingInst, OnFlag>()
-                : stack.PushBytes<TTracingInst>(signature.Msg.Span),
-            0x03 => signature.Scheme == TxFrameSignature.SchemeArbitrary
-                ? stack.PushUInt256<TTracingInst>((UInt256)signature.Signature.Length)
-                : EvmExceptionType.BadInstruction,
-            _ => EvmExceptionType.BadInstruction,
-        };
-    }
-
-    /// <summary>SIGDATACOPY (0xb5): copy an ARBITRARY signature's raw bytes into memory (CALLDATACOPY semantics).</summary>
-    [SkipLocalsInit]
-    public static EvmExceptionType InstructionSigDataCopy<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TTracingInst : struct, IFlag
-    {
-        FrameTxContext? ctx = vm.TxExecutionContext.FrameTxContext;
-        if (ctx is null) return EvmExceptionType.BadInstruction;
-
-        // Spec stack order: memOffset, dataOffset, length, signatureIndex (top to bottom, matching CALLDATACOPY).
-        if (!stack.PopUInt256(out UInt256 memOffset, out UInt256 dataOffset, out UInt256 length, out UInt256 signatureIndex))
-            return EvmExceptionType.StackUnderflow;
-        if (signatureIndex >= (UInt256)ctx.Signatures.Length) return EvmExceptionType.BadInstruction;
-
-        TxFrameSignature signature = ctx.Signatures[(int)signatureIndex.u0];
-        if (signature.Scheme != TxFrameSignature.SchemeArbitrary) return EvmExceptionType.BadInstruction;
-
-        return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in memOffset, in dataOffset, in length, signature.Signature.Span);
+        return ctx.HasClaim(in verifier, in key, new ValueHash256(msgWord))
+            ? stack.PushOne<TTracingInst>()
+            : stack.PushZero<TTracingInst, OnFlag>();
     }
 }

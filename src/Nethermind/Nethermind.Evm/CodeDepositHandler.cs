@@ -100,6 +100,6 @@ namespace Nethermind.Evm
         /// charged code-deposit gas. Checked only under EIP-8298, the one way a created account gets code early.
         /// </remarks>
         internal static bool HasAdoptedCode(IReleaseSpec spec, IWorldState worldState, Address createdAccount)
-            => spec.IsEip8298Enabled && worldState.GetCodeHash(createdAccount) != ValueKeccak.OfAnEmptyString;
+            => SpecFlags.Eip8298(spec) && worldState.GetCodeHash(createdAccount) != ValueKeccak.OfAnEmptyString;
     }
 }

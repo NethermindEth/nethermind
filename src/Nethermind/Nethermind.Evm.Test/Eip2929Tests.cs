@@ -124,6 +124,7 @@ namespace Nethermind.Evm.Test
 
         private sealed class StorageObservationTracer(bool storage) : TestAllTracerWithOutput
         {
+            public override bool IsTracingActions => false;
             public override bool IsTracingInstructions => false;
             public override bool IsTracingOpLevelStorage => storage;
             public int StorageReads { get; private set; }

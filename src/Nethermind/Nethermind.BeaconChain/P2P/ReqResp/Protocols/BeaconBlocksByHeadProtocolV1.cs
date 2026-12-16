@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
-using System.IO;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -16,25 +15,23 @@ public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconCha
 {
     private const int RequestLength = Hash256.Size + sizeof(ulong);
 
-    /// <summary>The phase0 <c>compute_min_epochs_for_block_requests</c>, in force until Gloas replaces it (phase0 p2p-interface.md).</summary>
-    private static readonly ulong MinEpochsForBlockRequestsBeforeGloas = Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
-
     public string Id => "/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy";
 
     public Task DialAsync(IChannel downChannel, ISessionContext context) => throw new NotSupportedException("Use block range or root requests for outbound sync");
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream stream = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inbound = TryEnterInbound(context, Id);
         if (inbound is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(stream, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxBlocksResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxBlocksResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -45,7 +42,7 @@ public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconCha
             if (count == 0 || count > MaxRequestBlocks) throw new Eth2ReqRespException("Blocks-by-head count must be between 1 and 128");
             await ChargeRequestAsync(context, count, MaxRequestBlocks, cts);
             ulong currentEpoch = clock?.CurrentEpoch ?? 0;
-            ulong servedEpochs = currentEpoch >= Spec.GloasForkEpoch ? BeaconChainStore.MinEpochsForBlockRequests : MinEpochsForBlockRequestsBeforeGloas;
+            ulong servedEpochs = Spec.GetForkAtEpoch(currentEpoch).MinEpochsForBlockRequests;
             ulong minimumEpoch = currentEpoch > servedEpochs ? currentEpoch - servedEpochs : 0;
             ulong previousSlot = ulong.MaxValue;
             for (ulong i = 0; i < count && store.TryGetStoredBlock(root, out StoredBlock block); i++)
@@ -66,7 +63,7 @@ public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconCha
         }
         catch (OperationCanceledException)
         {
-            RecordFailure(Id, ReqRespFailureReason.Timeout);
+            if (!invocation.IsCancellationRequested) RecordFailure(Id, ReqRespFailureReason.Timeout);
         }
     }
 }

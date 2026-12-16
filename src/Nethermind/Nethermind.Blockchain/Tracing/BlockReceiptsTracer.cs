@@ -15,8 +15,10 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing;
 
-public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, ITxTracer, IJournal<int>, ITxTracerWrapper, IFrameTxReceiptTracer, IInstructionTracingFilter, ITxDiscardAwareTracer, ITxOutputTracingFilter
+public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, ITxTracer, IJournal<int>, IStackSlabForwardingTxTracer, IFrameTxReceiptTracer, IInstructionTracingFilter, ITxDiscardAwareTracer, ITxOutputTracingFilter
 {
+    bool IStackSlabForwardingTxTracer.IsPureForwarder => GetType() == typeof(BlockReceiptsTracer);
+
     private IBlockTracer _otherTracer = NullBlockTracer.Instance;
 
     // EIP-8141: reported by the transaction processor before MarkAsSuccess/MarkAsFailed and

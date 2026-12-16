@@ -307,7 +307,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         [Test]
         public async Task parity_pendingTransactions_reports_a_frame_transaction_gas_at_the_next_block_spec()
         {
-            Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+            Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
             frameTx.GasLimit = 200_000;
             frameTx.Hash = TestItem.KeccakA;
             frameTx.ChainId = MainnetSpecProvider.Instance.ChainId;
@@ -357,7 +357,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 .WithSenderAddress(TestItem.AddressD).TestObject;
             ordinary.Signature!.V = 37;
 
-            Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify());
+            Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify());
             frameTx.ChainId = MainnetSpecProvider.Instance.ChainId;
             frameTx.To = null;
 

@@ -581,7 +581,6 @@ namespace Nethermind.Trie
             CappedArray<byte> rlp = ReadRlp();
             if (rlp.IsNull || IsDirty)
             {
-                CappedArray<byte> oldRlp = rlp.IsNotNull ? rlp : CappedArray<byte>.Empty;
                 CappedArray<byte> fullRlp;
                 if (IsBranch)
                 {
@@ -596,12 +595,12 @@ namespace Nethermind.Trie
                 }
                 else
                 {
-                    fullRlp = RlpEncode(tree, ref path, bufferPool, canBeParallel);
+                    fullRlp = IsLeaf ? TrieNodeDecoder.EncodeLeaf(this, bufferPool) : RlpEncode(tree, ref path, bufferPool, canBeParallel);
                 }
 
-                if (oldRlp.IsNotNullOrEmpty)
+                if (bufferPool is not null && rlp.IsNotNullOrEmpty)
                 {
-                    bufferPool.SafeReturn(oldRlp);
+                    bufferPool.Return(in rlp);
                 }
 
                 WriteRlp(rlp = fullRlp);

@@ -75,6 +75,7 @@ public partial class EthRpcModule(
     HeadBlockSignal headBlockSignal,
     IEthCapabilitiesProvider capabilitiesProvider,
     IBlockForRpcFactory blockForRpcFactory,
+    IBlockTimestampMsProvider blockTimestampMsProvider,
     HashesOnlyBlockReader? hashesOnlyBlockReader = null,
     IReceiptFinder? storedReceiptFinder = null) : IEthRpcModule
 {
@@ -94,6 +95,7 @@ public partial class EthRpcModule(
     protected readonly IWallet _wallet = wallet ?? throw new ArgumentNullException(nameof(wallet));
     protected readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
     protected readonly IBlockForRpcFactory _blockForRpcFactory = blockForRpcFactory ?? throw new ArgumentNullException(nameof(blockForRpcFactory));
+    protected readonly IBlockTimestampMsProvider _blockTimestampMsProvider = blockTimestampMsProvider;
     private readonly HashesOnlyBlockReader? _hashesOnlyBlockReader = hashesOnlyBlockReader;
     // Stored receipts only: a sender lookup must not drive receipt regeneration, which costs a block execution.
     private readonly IReceiptFinder? _storedReceiptFinder = storedReceiptFinder;
@@ -825,9 +827,22 @@ public partial class EthRpcModule(
     private static bool IsNodeState(AcceptTxResult rejection) =>
         rejection.Equals(AcceptTxResult.Syncing) || rejection.Equals(AcceptTxResult.FrameSimulationDeferred);
 
-    public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default) =>
-        ExecuteWithFrameGas(new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider),
-            transactionCall, blockParameter, stateOverride, cancellationToken, blockOverride);
+    private CallTxExecutor? _idleCallExecutor;
+
+    public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default)
+    {
+        CallTxExecutor executor = Interlocked.Exchange(ref _idleCallExecutor, null)
+            ?? new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider);
+        try
+        {
+            return ExecuteWithFrameGas(executor, transactionCall, blockParameter, stateOverride, cancellationToken, blockOverride);
+        }
+        finally
+        {
+            executor.ClearRequest();
+            Volatile.Write(ref _idleCallExecutor, executor);
+        }
+    }
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> eth_simulateV1(SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, CancellationToken cancellationToken = default) =>
         new SimulateTxExecutor<SimulateCallResult>(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider, new SimulateBlockMutatorTracerFactory(), secondsPerSlot: _secondsPerSlot)
@@ -1063,7 +1078,8 @@ public partial class EthRpcModule(
             baseFee: header.BaseFeePerGas,
             receipt: null,
             spec: _specProvider.GetSpec(header),
-            excessBlobGas: header.ExcessBlobGas);
+            excessBlobGas: header.ExcessBlobGas,
+            blockTimestampMs: _blockTimestampMsProvider.GetTimestampMs(header));
         TransactionForRpc transactionModel = TransactionForRpc.FromTransaction(transaction, extraData);
         return ResultWrapper<TransactionForRpc?>.Success(transactionModel);
     }
@@ -1104,35 +1120,24 @@ public partial class EthRpcModule(
 
     private ResultWrapper<UInt256?> SaveFilter(FilterBase filter) =>
         filterStore.TrySaveFilter(filter, JsonRpcContext.Current?.ClientKey)
-            ? ResultWrapper<UInt256?>.Success((UInt256)filter.Id)
+            ? ResultWrapper<UInt256?>.Success(filter.Id)
             : ResultWrapper<UInt256?>.Fail($"Filter limit of {rpcConfig.MaxFiltersPerClient} per client exceeded", ErrorCodes.LimitExceeded);
 
-    public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId)
-    {
-        // Nethermind uses int for filter IDs, which is okay, but other clients use UInt256.
-        // If filterId is greater than int.MaxValue, it could not have been created by Nethermind.
-        // In that case, return false instead of throwing an internal cast error.
-        if (filterId > int.MaxValue)
-            return ResultWrapper<bool?>.Success(false);
+    public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId) =>
+        ResultWrapper<bool?>.Success(filterStore.RemoveFilter(filterId));
 
-        return ResultWrapper<bool?>.Success(filterStore.RemoveFilter((int)filterId));
-    }
-
-    public ResultWrapper<IEnumerable<object>> eth_getFilterChanges(UInt256 filterId)
-    {
-        int id = filterId <= int.MaxValue ? (int)filterId : -1;
-        return filterStore.GetFilter<FilterBase>(id) switch
+    public ResultWrapper<IEnumerable<object>> eth_getFilterChanges(UInt256 filterId) =>
+        filterStore.GetFilter<FilterBase>(filterId) switch
         {
             null => ResultWrapper<IEnumerable<object>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput),
-            LogFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollLogs(id)),
-            PendingTransactionFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollPendingTransactionHashes(id)),
-            _ => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollBlockHashes(id))
+            LogFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollLogs(filterId)),
+            PendingTransactionFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollPendingTransactionHashes(filterId)),
+            _ => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollBlockHashes(filterId))
         };
-    }
 
     public ResultWrapper<IEnumerable<FilterLog>> eth_getFilterLogs(UInt256 filterId)
     {
-        LogFilter? logFilter = filterId <= int.MaxValue ? filterStore.GetFilter<LogFilter>((int)filterId) : null;
+        LogFilter? logFilter = filterStore.GetFilter<LogFilter>(filterId);
         return logFilter is null
             ? ResultWrapper<IEnumerable<FilterLog>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput)
             : GetLogs(logFilter, logFilter.FromBlock, logFilter.ToBlock);
@@ -1446,14 +1451,14 @@ public partial class EthRpcModule(
 
     public virtual ResultWrapper<ReceiptForRpc?> eth_getTransactionReceipt(Hash256 txHash)
     {
-        (TxReceipt? receipt, ulong blockTimestamp, TxGasInfo? gasInfo, int logIndexStart) = _blockchainBridge.GetTxReceiptInfo(txHash);
+        (TxReceipt? receipt, ulong blockTimestamp, TxGasInfo? gasInfo, int logIndexStart, ulong? blockTimestampMs) = _blockchainBridge.GetTxReceiptInfo(txHash);
         if (receipt is null || gasInfo is null)
         {
             return GetMissingTransactionReceiptResult(txHash);
         }
 
         if (_logger.IsTrace) _logger.Trace($"eth_getTransactionReceipt request {txHash}, result: {txHash}");
-        return ResultWrapper<ReceiptForRpc>.Success(new(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart));
+        return ResultWrapper<ReceiptForRpc>.Success(new(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart, blockTimestampMs));
     }
 
     /// <summary>
@@ -1482,7 +1487,7 @@ public partial class EthRpcModule(
         return searchResult switch
         {
             { IsError: true } => GetBlockSearchErrorResult<IEnumerable<ReceiptForRpc>?>(searchResult),
-            _ => _receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, _specProvider)
+            _ => _receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, _specProvider, _blockTimestampMsProvider.GetTimestampMs(searchResult.Object!.Header))
         };
     }
 

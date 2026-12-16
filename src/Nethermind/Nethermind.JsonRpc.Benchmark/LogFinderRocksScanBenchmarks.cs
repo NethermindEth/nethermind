@@ -16,6 +16,7 @@ using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Facade.Find;
@@ -82,7 +83,8 @@ public class LogFinderRocksScanBenchmarks
 
         InMemoryReceiptStorage receiptStorage = new();
         _logFinder = new LogFinder(blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
-            new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
+            new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance,
+            NullBlockTimestampMsProvider.Instance);
         _filter = new LogFilter(0, new BlockParameter(1UL), new BlockParameter((ulong)Blocks), new AddressFilter(TestItem.AddressA), new SequenceTopicsFilter());
     }
 

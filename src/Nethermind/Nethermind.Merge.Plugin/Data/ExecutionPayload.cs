@@ -225,6 +225,11 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <returns>The decoded execution block or a decoding error.</returns>
     public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
     {
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
+        {
+            return withdrawalsCountError;
+        }
+
         byte[][] encodedTransactions = Transactions;
 
         Result<Transaction[]> transactions = TryGetTransactions();
@@ -254,8 +259,8 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             Author = FeeRecipient,
             IsPostMerge = true,
             TotalDifficulty = totalDifficulty,
-            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
+            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(encodedTransactions) ?? TxTrie.CalculateRoot(encodedTransactions),
         };
 
         Block block = new(header, new BlockBody(transactions.Data, [], Withdrawals))
@@ -278,6 +283,12 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
+    internal ITransactionRootSource? PendingRoot { get; set; }
+
+    internal interface ITransactionRootSource
+    {
+        Hash256? GetTransactionsRoot(byte[][] transactions);
+    }
 
     /// <summary>
     /// Decodes and returns an array of <see cref="Transaction"/> from <see cref="Transactions"/>.
@@ -328,7 +339,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
 
     protected virtual int GetExecutionPayloadVersion() => this switch
     {
-        { BlockAccessList: not null } => 4,
+        { BlockAccessList: not null } or { SlotNumber: not null } => 4,
         { BlobGasUsed: not null } or { ExcessBlobGas: not null } or { ParentBeaconBlockRoot: not null } => 3,
         { Withdrawals: not null } => 2,
         _ => 1

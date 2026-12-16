@@ -112,6 +112,60 @@ public class FlatSameBlockDestroyTests
         }
     }
 
+    [Test]
+    public void Storage_of_a_cleared_empty_account_stays_cleared_when_a_later_transaction_funds_the_address([Values] bool funded)
+    {
+        (IWorldState worldState, IStateReader reader, IContainer container) = TestWorldStateFactory.CreateFlatForTestWithStateReader();
+        using IContainer _ = container;
+        BlockHeader header = ClearEmptyAndFundInOneBlock(worldState, funded);
+
+        reader.GetStorage(header, Contract, 1, out UInt256 beforeFlush);
+        container.Resolve<IFlatDbManager>().FlushCache(CancellationToken.None);
+        reader.GetStorage(header, Contract, 1, out UInt256 afterFlush);
+        bool accountExists = reader.TryGetAccount(header, Contract, out AccountStruct account);
+
+        IWorldState trieWorldState = TestWorldStateFactory.CreateForTest();
+        BlockHeader trieHeader = ClearEmptyAndFundInOneBlock(trieWorldState, funded);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beforeFlush, Is.EqualTo(UInt256.Zero));
+            Assert.That(afterFlush, Is.EqualTo(UInt256.Zero));
+            Assert.That(accountExists, Is.EqualTo(funded));
+            if (funded) Assert.That(account.HasStorage, Is.False);
+            Assert.That(header.StateRoot, Is.EqualTo(trieHeader.StateRoot));
+        }
+    }
+
+    private static BlockHeader ClearEmptyAndFundInOneBlock(IWorldState worldState, bool funded)
+    {
+        BlockHeader parent;
+        using (worldState.BeginScope(IWorldState.PreGenesis))
+        {
+            worldState.CreateAccount(Contract, 0);
+            worldState.Set(new StorageCell(Contract, 1), (UInt256)7);
+            worldState.Commit(Frontier.Instance);
+            worldState.CommitTree(1);
+            parent = Build.A.BlockHeader.WithNumber(1).WithStateRoot(worldState.StateRoot).TestObject;
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(Contract, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+
+            if (funded)
+            {
+                worldState.AddToBalanceAndCreateIfNotExists(Contract, UInt256.One, London.Instance);
+                worldState.Commit(London.Instance, commitRoots: false);
+            }
+
+            worldState.Commit(London.Instance);
+            worldState.CommitTree(2);
+            return Build.A.BlockHeader.WithNumber(2).WithStateRoot(worldState.StateRoot).TestObject;
+        }
+    }
+
     private static BlockHeader RemoveAndFundInOneBlock(IWorldState worldState, bool markDestroyed, bool recreatedBeforeRemoval)
     {
         StorageCell slot = new(Contract, 1);

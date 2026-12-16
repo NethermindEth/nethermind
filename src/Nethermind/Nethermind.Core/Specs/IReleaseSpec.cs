@@ -355,7 +355,7 @@ namespace Nethermind.Core.Specs
         bool IsEip7906Enabled { get; }
 
         /// <summary>
-        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation.
+        /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation, or when the account vouched for the input in its own transient storage.
         /// </summary>
         bool IsEip8151Enabled { get; }
 
@@ -582,6 +582,13 @@ namespace Nethermind.Core.Specs
         /// destroys the account, removing the same-transaction deletion EIP-6780 kept and the EIP-8246 tombstone.
         /// </remarks>
         public bool IsEip4758Enabled => false;
+
+        /// <summary>
+        /// EIP-7851: code-controlled EOA delegation, the <c>SETSELFDELEGATE</c> opcode and the <c>0xef0101</c>
+        /// ECDSA-disabled delegation indicator.
+        /// </summary>
+        /// <remarks>Requires EIP-7702, whose delegation indicator it extends.</remarks>
+        public bool IsEip7851Enabled { get; }
 
         /// <summary>
         /// Precomputed gas cost and refund constants derived from this spec.

@@ -104,7 +104,7 @@ static partial class RuleBot
     {
         ["[*.cs]"] = "warning",
         ["[src/Nethermind/{*Test*,*Benchmark*}/**.cs]"] = "none",
-        ["[tools/*/{*Test*,*Benchmark*}/**.cs]"] = "none",
+        ["[tools/*/{*.Test,*Benchmark*}/**.cs]"] = "none",
         ["[{scripts,.github}/**.cs]"] = "none"
     };
     private static readonly string[] GuardedPrefixes = [".github/", ".agents/", "scripts/"];
@@ -594,7 +594,7 @@ static partial class RuleBot
         var output = new StringBuilder("\n[*.cs]\n");
         foreach (var id in list) output.Append($"dotnet_diagnostic.{id}.severity = warning\n");
         if (excludeTests)
-            foreach (var section in new[] { "src/Nethermind/{*Test*,*Benchmark*}/**.cs", "tools/*/{*Test*,*Benchmark*}/**.cs", "{scripts,.github}/**.cs" })
+            foreach (var section in new[] { "src/Nethermind/{*Test*,*Benchmark*}/**.cs", "tools/*/{*.Test,*Benchmark*}/**.cs", "{scripts,.github}/**.cs" })
             {
                 output.Append($"\n[{section}]\n");
                 foreach (var id in list) output.Append($"dotnet_diagnostic.{id}.severity = none\n");
@@ -614,7 +614,8 @@ static partial class RuleBot
         var parts = relative.Split('/');
         if (parts.Contains("obj") || parts.Contains("artifacts")) return "generated";
         var project = parts[0] is "src" or "tools" && parts.Length > 3 ? parts[2] : "";
-        return project.Contains("Test", StringComparison.Ordinal) || project.Contains("Benchmark", StringComparison.Ordinal) ? "test" : "prod";
+        var isTest = parts[0] is "tools" ? project.EndsWith(".Test", StringComparison.Ordinal) : project.Contains("Test", StringComparison.Ordinal);
+        return isTest || project.Contains("Benchmark", StringComparison.Ordinal) ? "test" : "prod";
     }
 
     private static List<Hit> SortHits(IEnumerable<Hit> hits) => hits.OrderBy(h => h.Id, StringComparer.Ordinal).ThenBy(h => h.File, StringComparer.Ordinal).ThenBy(h => h.Line).ThenBy(h => h.Col).ToList();
@@ -659,8 +660,6 @@ static partial class RuleBot
         Console.WriteLine(solutions);
         if (!string.IsNullOrEmpty(githubOutput)) File.AppendAllText(githubOutput, $"solutions={solutions}\n", StrictUtf8);
     }
-
-    internal static string FixDenyTools() => string.Join(',', FixDeniedPrefixes.Select(prefix => $"Edit({prefix}**)"));
 
     private static void Hits(string logs, string root, string idList, string outPath, string? generatedLogs = null, string? generatedId = null)
     {
@@ -1150,8 +1149,7 @@ static partial class RuleBot
     private static async Task<int> Logged(string log, string[] argv, CancellationToken token) =>
         (await Exec(["bash", "-c", "log=$1; shift; exec \"$@\" > \"$log\" 2>&1", "route-b", log, .. argv], false, token)).Code;
 
-    internal static string RouteBTools(string resultPath) =>
-        $"Read,Glob,Grep,Edit(src/Nethermind/Nethermind.Analyzers/**),Edit(src/Nethermind/Nethermind.Analyzers.Test/**),Edit(/{resultPath}),Bash(dotnet build:*),Bash(dotnet test:*)";
+    internal const string RouteBTools = "Read,Edit,Write,Glob,Grep";
 
     private static async Task<bool> RouteBAttempt(string data, string id, QueuedCluster entry, Dictionary<string, Gate> gates, RouteBState state, string statePath, CancellationToken token)
     {
@@ -1160,10 +1158,11 @@ static partial class RuleBot
         var examplesPath = Path.Combine(data, "route-b-examples.json");
         Save(examplesPath, gates.GetValueOrDefault(cluster)?.Examples ?? []);
         File.Delete(resultPath);
-        var tools = RouteBTools(resultPath);
         var generation = await Logged(Path.Combine(data, $"analyzer-llm-{cluster}.log"),
-            [Path.Combine(Home, "llm.sh"), Path.Combine(Home, "prompts", "analyzer.txt"), tools, $"ID={id}", $"CLUSTER={cluster}", $"WHY={entry.Why}", $"EXAMPLES={examplesPath}", $"RESULT={resultPath}"], token);
+            [Path.Combine(Home, "llm.sh"), Path.Combine(Home, "prompts", "analyzer.txt"), RouteBTools, $"ID={id}", $"CLUSTER={cluster}", $"WHY={entry.Why}", $"EXAMPLES={examplesPath}", $"RESULT={resultPath}"], token);
         Console.WriteLine($"route-b: {cluster} generation exit {generation}");
+        if (generation == 3) throw new BotExit(1, $"route-b: {cluster} generation stopped because Claude's file writes were refused, see analyzer-llm-{cluster}.log");
+        if (generation != 0) throw new BotExit(1, $"route-b: {cluster} generation exit {generation}, see analyzer-llm-{cluster}.log");
 
         var result = LoadResult(resultPath);
         var testClass = Given(result, "test_class") ?? "";
@@ -1171,7 +1170,9 @@ static partial class RuleBot
         const string AnalyzerPrefix = "src/Nethermind/Nethermind.Analyzers/";
         if (!TestClassName().IsMatch(testClass) || !analyzer.StartsWith(AnalyzerPrefix, StringComparison.Ordinal) || !analyzer.AsSpan(AnalyzerPrefix.Length).EndsWith(".cs", StringComparison.Ordinal) || !File.Exists(analyzer) || (await Exec(["test", "-f", analyzer], false, token)).Code != 0)
         {
-            var skip = Given(result, "skip") ?? "no analyzer produced";
+            var skip = Given(result, "skip")
+                ?? (analyzer.Length > 0 || testClass.Length > 0 ? $"rejected analyzer '{analyzer}', test class '{testClass}'"
+                : throw new BotExit(1, $"route-b: {cluster} generation gave no skip reason and no analyzer, see analyzer-llm-{cluster}.log"));
             Console.WriteLine($"route-b: {cluster} skipped: {skip}");
             state.Attempts!.Add(new(cluster, $"skipped by the generator: {skip}"));
             Save(statePath, state);
@@ -1182,6 +1183,14 @@ static partial class RuleBot
         var self = Path.Combine(Home, "rule-bot");
         string[] withoutToken = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", self];
         var guardOk = (await Exec([self, "guard", "--new-id", id], true, token)).Code == 0;
+        if (!guardOk)
+        {
+            Console.WriteLine($"route-b: {id} ({cluster}) guard=false, tests and red control not run");
+            state.Attempts!.Add(new(cluster, "guard false, tests and red control not run"));
+            (state.Cluster, state.Why, state.Analyzer, state.GuardOk, state.TestsOk, state.RedOk) = (cluster, entry.Why, analyzer, false, false, false);
+            Save(statePath, state);
+            return false;
+        }
         var testsLog = Path.Combine(data, "analyzer-tests.log");
         var testsOk = await Logged(testsLog, [.. withoutToken, "test", "--test-class", testClass], token) == 0;
         var summary = LastLine(testsLog, line => TestRunSummary().IsMatch(line));
@@ -1295,7 +1304,6 @@ static partial class RuleBot
         ["body"] = new(["data", "out"], ["head"], []),
         ["solutions"] = new([], ["workflows", "github-output"], []),
         ["package"] = new(["data"], ["github-output"], []),
-        ["deny-tools"] = new([], [], []),
         ["route-b"] = new(["data"], [], [])
     };
 
@@ -1369,8 +1377,7 @@ static partial class RuleBot
                 case "body": Body(values["data"], Opt("head"), values["out"]); return 0;
                 case "solutions": SolutionsCommand(Opt("workflows") ?? ".github/workflows", Opt("github-output")); return 0;
                 case "package": PackageCommand(values["data"], Opt("github-output")); return 0;
-                case "route-b": await RouteB(values["data"], token); return 0;
-                default: Console.WriteLine(FixDenyTools()); return 0;
+                default: await RouteB(values["data"], token); return 0;
             }
         }
         catch (BotExit exit)

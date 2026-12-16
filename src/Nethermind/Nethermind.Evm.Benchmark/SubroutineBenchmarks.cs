@@ -227,6 +227,7 @@ public class SubroutineBenchmarks
             new StackAccessTracker(),
             env.State.TakeSnapshot()))
         {
+            vmState.MarkTopLevelStackEphemeral(env.Vm);
             TransactionSubstate substate = env.Vm.ExecuteTransaction<OffFlag>(vmState, env.State, NullTxTracer.Instance);
             if (substate.EvmExceptionType != EvmExceptionType.None)
                 throw new InvalidOperationException($"Benchmark bytecode halted with {substate.EvmExceptionType}");

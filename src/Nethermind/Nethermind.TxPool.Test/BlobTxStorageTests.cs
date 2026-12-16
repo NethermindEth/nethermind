@@ -152,7 +152,7 @@ public class BlobTxStorageTests
         }
 
         storage.AddBlobTransactionsFromBlock(358, transactions);
-        foreach (MempoolTransaction tx in transactions) storage.Delete(tx.Hash, tx.Transaction.Timestamp);
+        foreach (MempoolTransaction tx in transactions) storage.Delete(tx.Hash, tx.Timestamp);
         storage = new BlobTxStorage(db);
 
         Assert.That(storage.TryGetBlobTransactionsFromBlock(358, out MempoolTransaction[] restored), Is.True);
@@ -454,7 +454,7 @@ public class BlobTxStorageTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(actual[i].Transaction, Is.EqualTo(expected[i].Transaction).UsingTransactionComparer(
-                    nameof(Transaction.SenderAddress), nameof(Transaction.Timestamp)), $"Transaction {i}");
+                    nameof(Transaction.SenderAddress)), $"Transaction {i}");
                 Assert.That(actualWrapper.CellMask, Is.EqualTo(expectedWrapper.CellMask), $"Cell mask {i}");
                 Assert.That(actualWrapper.Cells, Is.EqualTo(expectedWrapper.Cells), $"Cells {i}");
             }
@@ -706,7 +706,7 @@ public class BlobTxStorageTests
         MempoolTransaction tx = BuildBlobCarryingFrameTx(blobCount: 2, version);
         blobTxStorage.Add(tx);
 
-        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Transaction.Timestamp, out MempoolTransaction full), Is.True);
+        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Timestamp, out MempoolTransaction full), Is.True);
         ShardBlobNetworkWrapper expected = tx.NetworkWrapper!;
         ShardBlobNetworkWrapper actual = full.NetworkWrapper!;
         using (Assert.EnterMultipleScope())
@@ -760,7 +760,6 @@ public class BlobTxStorageTests
             [
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             BlobVersionedHashes = versionedHashes,
         };
         tx.Hash = tx.CalculateHash();
@@ -1040,7 +1039,7 @@ public class BlobTxStorageTests
         BlobTxStorage blobTxStorage = new();
         MempoolTransaction tx = CreateBlobTransaction();
         blobTxStorage.Add(tx);
-        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Transaction.Timestamp, out MempoolTransaction storedTx), Is.True);
+        Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Timestamp, out MempoolTransaction storedTx), Is.True);
 
         blobTxStorage.Delete(tx.Hash, tx.Timestamp);
         blobTxStorage.AddWithoutBlobs(storedTx);

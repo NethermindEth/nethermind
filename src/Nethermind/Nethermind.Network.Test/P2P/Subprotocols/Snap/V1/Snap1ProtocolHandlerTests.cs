@@ -491,6 +491,54 @@ public class Snap1ProtocolHandlerTests
     }
 
     [Test]
+    public async Task State_sync_trie_node_request_reports_node_data_speed([Values] bool answered)
+    {
+        Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
+        ISession session = Substitute.For<ISession>();
+        session.Node.Returns(node);
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        stats.GetOrAdd(Arg.Any<Node>()).Returns(static c => new NodeStatsLight((Node)c[0]));
+        IMessageSerializationService serializer = new MessageSerializationService(SerializerInfo.Create(new TrieNodesMessageSerializer()));
+        Snap1ProtocolHandler handler = new(session, stats, serializer, RunImmediatelyScheduler.Instance, LimboLogs.Instance, new SyncConfig(), NoopSnapServer.Instance);
+
+        session
+            .When(s => s.DeliverMessage(Arg.Any<GetTrieNodesMessage>()))
+            .Do(c =>
+            {
+                if (!answered) return;
+
+                using TrieNodesMessage response = new(new ByteArrayListAdapter(new ArrayPoolList<byte[]>(1) { new byte[32] }))
+                {
+                    RequestId = c.Arg<GetTrieNodesMessage>().RequestId
+                };
+                IByteBuffer buffer = serializer.ZeroSerialize(response);
+                buffer.ReadByte(); // Need to skip adaptive type
+                NettyBufferPacket packet = new(buffer) { PacketType = Snap1MessageCode.TrieNodes };
+                handler.HandleMessage(packet);
+                ReferenceCountUtil.Release(packet);
+            });
+
+        // A cancelled wait takes the same no-response path as Timeouts.Eth running out, without waiting for it.
+        using CancellationTokenSource cancellation = new();
+        if (!answered) await cancellation.CancelAsync();
+
+        using GetTrieNodesRequest request = new() { RootHash = Keccak.Zero };
+        if (answered)
+        {
+            (await handler.GetTrieNodes(request, cancellation.Token)).Dispose();
+            stats.Received(1).ReportTransferSpeedEvent(node, TransferSpeedType.NodeData, Arg.Any<long>());
+        }
+        else
+        {
+            Assert.That(async () => await handler.GetTrieNodes(request, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+            // State sync ranks its peers by NodeData speed, so the unanswered request has to lower exactly that one.
+            stats.Received(1).ReportTransferSpeedEvent(node, TransferSpeedType.NodeData, 0L);
+        }
+
+        stats.DidNotReceive().ReportTransferSpeedEvent(node, TransferSpeedType.SnapRanges, Arg.Any<long>());
+    }
+
+    [Test]
     public void Should_reject_unrequested_response_before_decoding(
         [Values(Snap1MessageCode.AccountRange, Snap1MessageCode.StorageRanges, Snap1MessageCode.ByteCodes, Snap1MessageCode.TrieNodes)] int messageCode)
     {

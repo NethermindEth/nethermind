@@ -1068,13 +1068,11 @@ public abstract partial class BlockchainTestBase
         .. Eip8141Mappings(),
     ];
 
-    // EIP-8141 splits a rejected frame transaction three ways, and the fixtures name each separately.
+    // EIP-8141 splits a rejected frame transaction two ways, and the fixtures name each separately.
     private static IEnumerable<(string, string)> Eip8141Mappings()
     {
         foreach (string fragment in FrameExceptionFragments.Format)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
-        foreach (string fragment in FrameExceptionFragments.Signature)
-            yield return ("TransactionException.TYPE_6_INVALID_SIGNATURE", fragment);
         foreach (string fragment in FrameExceptionFragments.Execution)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_EXECUTION", fragment);
         foreach (string fragment in FrameExceptionFragments.Decode)

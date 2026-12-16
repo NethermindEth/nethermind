@@ -529,10 +529,10 @@ public static class RlpReaderExtensions
     {
         // The old form is 249 1 2 129 127, then the 256 bytes of the bloom.
         const byte OldFormPrefix = 249;
-        const int OldFormHeaderLength = 5;
         if (reader.PeekByte() == OldFormPrefix)
         {
-            reader.ReadRaw(OldFormHeaderLength);
+            ReadOnlySpan<byte> oldFormHeader = [OldFormPrefix, 1, 2, 129, 127];
+            if (!reader.ReadRaw(oldFormHeader.Length).SequenceEqual(oldFormHeader)) ThrowInvalid("Incorrect bloom RLP");
             return reader.ReadRaw(Bloom.ByteLength);
         }
 

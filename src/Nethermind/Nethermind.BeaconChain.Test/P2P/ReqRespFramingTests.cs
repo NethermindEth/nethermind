@@ -5,6 +5,7 @@ using System.IO;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.Core.Extensions;
 using Nethermind.Libp2p.Core;
+using Snappier;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -42,6 +43,39 @@ public class ReqRespFramingTests
         stream.Position = 0;
 
         Assert.That(await ReqRespFraming.ReadRequestAsync(stream, maxSize: size, default), Is.EqualTo(ssz));
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Channel_framing_keeps_the_wire_bytes_in_an_owned_publication([Values(0, 8, 65_536, 65_537, 200_000)] int size, [Values] bool response, CancellationToken token)
+    {
+        byte[] payload = new byte[size];
+        new Random(1).NextBytes(payload);
+        byte[] context = [1, 2, 3, 4];
+        using MemoryStream expected = new();
+        await WriteAsync(expected);
+        Channel channel = new();
+        using ChannelStreamAdapter output = new(channel);
+        Task writing = WriteAsync(output);
+        try
+        {
+            using ReadResult actual = await channel.Reverse.ReadAsync(0, ReadBlockingMode.WaitAny, token);
+            Assert.That(actual.Length, Is.EqualTo(expected.Length), "the first publication must contain the entire frame");
+            await writing.WaitAsync(token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual.IsOwned, Is.True);
+                Assert.That(actual.OrThrow().ToArray(), Is.EqualTo(expected.ToArray()));
+            }
+        }
+        finally
+        {
+            await channel.CloseAsync();
+        }
+
+        Task WriteAsync(Stream target) => response
+            ? ReqRespFraming.WriteResponseChunkAsync(target, ReqRespFraming.ResponseCode.Success, context, payload, token)
+            : ReqRespFraming.WriteRequestAsync(target, payload, token);
     }
 
     [Test]
@@ -302,7 +336,9 @@ public class ReqRespFramingTests
     [Test]
     public async Task Oversized_snappy_frames_are_rejected_before_payload_allocation([Values] bool compressedLength)
     {
-        byte[] frame = compressedLength ? [0, 255, 255, 255] : [0, 8, 0, 0, 0, 0, 0, 0, 0x80, 0x80, 0x80, 5];
+        byte[] block = Snappy.CompressToArray(new byte[65_537]);
+        int dataLength = 4 + block.Length;
+        byte[] frame = compressedLength ? [0, 255, 255, 255] : [0, (byte)dataLength, (byte)(dataLength >> 8), (byte)(dataLength >> 16), 0, 0, 0, 0, .. block];
         using MemoryStream stream = new([0x80, 0x80, 0x80, 5, 255, 6, 0, 0, .. "sNaPpY"u8, .. frame]);
         Eth2ReqRespException error = (await Assert.ThrowsAsync<Eth2ReqRespException>(() =>
             ReqRespFraming.ReadRequestAsync(stream, ReqRespFraming.MaxPayloadSize, default)))!;
