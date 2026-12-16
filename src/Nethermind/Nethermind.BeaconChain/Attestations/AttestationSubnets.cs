@@ -108,7 +108,13 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip
             if (wanted != _joined)
             {
                 if (!wanted.IsEmpty) headSnapshots.CaptureState = true;
-                gossip.SetAttestationSubnets(wanted);
+                for (ulong subnet = 0; subnet < GossipTopics.AttestationSubnetCount; subnet++)
+                {
+                    string name = GossipTopics.BeaconAttestationTopicNames[subnet];
+                    if (wanted.Contains(subnet)) gossip.JoinTopic(name);
+                    else gossip.LeaveTopic(name);
+                }
+
                 // After the update, so the next call tries again when it threw.
                 _joined = wanted;
                 if (_logger.IsDebug) _logger.Debug($"Joined attestation subnets {wanted} at slot {currentSlot}");

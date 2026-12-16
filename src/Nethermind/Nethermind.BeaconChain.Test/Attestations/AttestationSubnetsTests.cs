@@ -52,8 +52,8 @@ public class AttestationSubnetsTests
 
         Attnets expected = gloas ? Attnets.None : AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch);
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Where(subnet => gossip.IsAttestationSubnetJoined((ulong)subnet)),
-            Is.EqualTo(Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Where(subnet => expected.Contains((ulong)subnet))));
+        Assert.That(GossipTopics.BeaconAttestationTopicNames.Where(gossip.IsTopicJoined),
+            Is.EqualTo(GossipTopics.BeaconAttestationTopicNames.Where((_, subnet) => expected.Contains((ulong)subnet))));
         Assert.That(metadata.Current.Attnets, Is.EqualTo(expected.ToBitArray()));
         Assert.That(metadata.Current.SeqNumber, Is.EqualTo(gloas ? startSequence : startSequence + 1), "an unchanged set is not advertised again");
         Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(gloas ? null : expected));
