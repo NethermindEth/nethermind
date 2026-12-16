@@ -51,8 +51,8 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public ulong BestKnownNumber => Math.Max(_overlayTree.BestKnownNumber, _baseTree.BestKnownNumber);
     public ulong BestKnownBeaconNumber => Math.Max(_overlayTree.BestKnownBeaconNumber, _baseTree.BestKnownBeaconNumber);
-    public Hash256 HeadHash => _overlayTree.HeadHash ?? _baseTree.HeadHash;
-    public Hash256 GenesisHash => _baseTree.GenesisHash;
+    public Hash256? HeadHash => _overlayTree.HeadHash ?? _baseTree.HeadHash;
+    public Hash256? GenesisHash => _baseTree.GenesisHash;
     public Hash256? PendingHash => _overlayTree.PendingHash ?? _baseTree.PendingHash;
     public Hash256? FinalizedHash => _overlayTree.FinalizedHash ?? _baseTree.FinalizedHash;
     public Hash256? SafeHash => _overlayTree.SafeHash ?? _baseTree.SafeHash;
@@ -302,7 +302,7 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public void RecalculateTreeLevels() => _overlayTree.RecalculateTreeLevels();
 
-    public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+    public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => _baseTree.SyncPivot;
         set => _baseTree.SyncPivot = value;
@@ -332,7 +332,7 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
     public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) =>
         _baseTree.IsMainChain(blockHash, false) || _overlayTree.IsMainChain(blockHash, throwOnMissingHash);
 
-    public BlockHeader FindBestSuggestedHeader() =>
+    public BlockHeader? FindBestSuggestedHeader() =>
         _overlayTree.FindBestSuggestedHeader() ?? _baseTree.FindBestSuggestedHeader();
 
 

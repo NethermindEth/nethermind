@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Visitors;
@@ -31,7 +33,7 @@ namespace Nethermind.Blockchain
                         break;
                     }
 
-                    ChainLevelInfo level = LoadLevel(levelNumber);
+                    ChainLevelInfo? level = LoadLevel(levelNumber);
 
                     LevelVisitOutcome visitOutcome = await visitor.VisitLevelStart(level, levelNumber, cancellationToken);
                     if ((visitOutcome & LevelVisitOutcome.DeleteLevel) == LevelVisitOutcome.DeleteLevel)
@@ -49,11 +51,12 @@ namespace Nethermind.Blockchain
                     for (int blockIndex = 0; blockIndex < numberOfBlocksAtThisLevel; blockIndex++)
                     {
                         // if we delete blocks during the process then the number of blocks at this level will be falling and we need to adjust the index
-                        Hash256 hash = level!.BlockInfos[blockIndex - (numberOfBlocksAtThisLevel - level.BlockInfos.Length)].BlockHash;
-                        Block block = FindBlock(hash, BlockTreeLookupOptions.None);
+                        BlockInfo blockInfo = level!.BlockInfos[blockIndex - (numberOfBlocksAtThisLevel - level.BlockInfos.Length)];
+                        Hash256 hash = blockInfo.BlockHash;
+                        Block? block = FindBlock(hash, BlockTreeLookupOptions.None);
                         if (block is null)
                         {
-                            BlockHeader header = FindHeader(hash, BlockTreeLookupOptions.None);
+                            BlockHeader? header = FindHeader(hash, BlockTreeLookupOptions.None);
                             if (header is null)
                             {
                                 if (await VisitMissing(visitor, hash, cancellationToken)) break;
