@@ -4,7 +4,6 @@
 using Google.Protobuf;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Types;
-using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
