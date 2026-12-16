@@ -39,7 +39,7 @@ public sealed class InlineCapturePolicy(IBlockTree blockTree, ISpecProvider spec
 }
 
 /// <remarks>A block the policy declines keeps the caller's tracer: any other tracer, even one that traces nothing, stops
-/// the pre-warm handoff and the reuse of mempool runs, which need a tracer that builds only receipts.</remarks>
+/// the pre-warm handoff, which needs a tracer that builds only receipts.</remarks>
 public sealed class InlineCaptureBlockProcessor(IBlockProcessor inner, InlineChangesetCapture capture, IInlineCapturePolicy policy) : IBlockProcessor
 {
     public event Action<Block>? TransactionsExecuted
