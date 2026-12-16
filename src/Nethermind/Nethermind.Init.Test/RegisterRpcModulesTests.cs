@@ -60,8 +60,8 @@ public class RegisterRpcModulesTests
             ThreadPool.GetMinThreads(out int workers, out int io);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(workers, Is.EqualTo(capWorkers ? startWorkers : Math.Max(startWorkers + rpcThreads, 64)));
-                Assert.That(io, Is.EqualTo(capIo ? minIo : minIo + rpcThreads));
+                Assert.That(workers, Is.EqualTo(capWorkers ? startWorkers : Math.Min(Math.Max(startWorkers + rpcThreads, 64), maxWorkers)));
+                Assert.That(io, Is.EqualTo(capIo ? minIo : Math.Min(minIo + rpcThreads, maxIo)));
             }
         }
         finally
