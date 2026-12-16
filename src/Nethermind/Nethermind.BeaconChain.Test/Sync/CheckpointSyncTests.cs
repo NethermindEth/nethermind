@@ -423,6 +423,7 @@ public class CheckpointSyncTests
             new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
             slotClock,
             BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager: logManager),
+            BeaconTestServices.CreateBlockGossipHandler(BeaconChainSpec.Mainnet, slotClock),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default),
             logManager);
     }

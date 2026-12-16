@@ -45,6 +45,7 @@ public sealed class BeaconSyncOrchestrator(
     RangeSync rangeSync,
     SlotClock slotClock,
     IGossipRouter gossipRouter,
+    ISeenProposals seenProposals,
     BeaconChainStatusHolder statusHolder,
     ILogManager logManager,
     BeaconP2P? p2p = null,
@@ -56,7 +57,7 @@ public sealed class BeaconSyncOrchestrator(
     HeadSnapshotHolder? headSnapshots = null,
     ColumnBackfill? columnBackfill = null,
     ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
-    AttestationSubnets? attestationSubnets = null)
+    AttestationSubnets? attestationSubnets = null) : IGossipBeaconBlockQueue
 {
     private const int MaxBackfillDepth = 32;
 
@@ -1241,7 +1242,7 @@ public sealed class BeaconSyncOrchestrator(
         // These results come after the importer verified the proposer signature.
         if (result is BlockImportResult.Imported or BlockImportResult.EngineUnavailable or BlockImportResult.ParentPayloadUnverified or BlockImportResult.FutureSlot)
         {
-            gossipRouter.MarkProposalSeen(block.Slot, block.ProposerIndex);
+            seenProposals.MarkProposalSeen(block.Slot, block.ProposerIndex);
         }
 
         SettleBlockVerdict(block, result, rejectGossip);
@@ -1297,7 +1298,7 @@ public sealed class BeaconSyncOrchestrator(
             }
             else if (result == BlockImportResult.DataUnavailable && !retryingOnColumns)
             {
-                if (origin == ImportOrigin.Gossip) gossipRouter.MarkProposalSeen(block.Slot, block.ProposerIndex);
+                if (origin == ImportOrigin.Gossip) seenProposals.MarkProposalSeen(block.Slot, block.ProposerIndex);
                 AwaitColumns(block, root, token);
             }
 
@@ -2299,7 +2300,7 @@ public sealed class BeaconSyncOrchestrator(
             return;
         }
 
-        if (gossipRouter.IsProposalSeen(block.Slot, block.ProposerIndex))
+        if (seenProposals.IsProposalSeen(block.Slot, block.ProposerIndex))
         {
             if (_logger.IsDebug) _logger.Debug($"Ignoring repeat gossip proposal for slot {block.Slot} by proposer {block.ProposerIndex}");
             verdict?.Complete(MessageValidity.Ignored);
@@ -2439,7 +2440,7 @@ public sealed class BeaconSyncOrchestrator(
             return true;
         }
 
-        if (_pendingCount >= MaxPendingGossipBlocks || gossipRouter.IsProposalSeen(block.Slot, block.ProposerIndex))
+        if (_pendingCount >= MaxPendingGossipBlocks || seenProposals.IsProposalSeen(block.Slot, block.ProposerIndex))
         {
             return false;
         }
@@ -2461,7 +2462,7 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         QueuePendingGossipBlock(block);
-        gossipRouter.MarkProposalSeen(block.Slot, block.ProposerIndex);
+        seenProposals.MarkProposalSeen(block.Slot, block.ProposerIndex);
         _heldForPayload.Add(root);
         await ResumeAncestorWalksAsync(root, token);
         return true;
@@ -3052,12 +3053,14 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Routes the gossip router's blocks and envelopes into the work channel and its votes and slashings into the vote channel; gossip overflow is droppable.</summary>
+    /// <inheritdoc/>
+    public bool TryQueueBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));
+
+    /// <summary>Routes the gossip router's envelopes into the work channel and its votes and slashings into the vote channel; gossip overflow is droppable.</summary>
     internal void RouteGossipEvents()
     {
         gossipRouter.RequiresPtc = true;
         // A queue that is full refuses the work for local load, which the router throttles: no penalty, and a later copy is checked again.
-        gossipRouter.BeaconBlockReceived += (block, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipBlockItem(block, verdict)), verdict);
         gossipRouter.AggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipAggregateItem(aggregate, verdict)), verdict);
         gossipRouter.GloasAggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipGloasAggregateItem(aggregate, verdict)), verdict);
         gossipRouter.AttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipAttesterSlashingItem(slashing, verdict)), verdict);

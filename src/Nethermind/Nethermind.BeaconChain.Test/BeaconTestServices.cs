@@ -68,16 +68,46 @@ internal static class BeaconTestServices
         return store;
     }
 
+    /// <summary>A block handler over an empty store that queues to <paramref name="queue"/>, by default one that takes every block.</summary>
+    public static BeaconBlockGossipHandler CreateBlockGossipHandler(BeaconChainSpec spec, SlotClock clock, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
+        ColumnGossipRouter? headers = null, ILogManager? logManager = null, Lazy<IGossipBeaconBlockQueue>? queue = null)
+    {
+        logManager ??= LimboLogs.Instance;
+        return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default),
+            headers ?? new ColumnGossipRouter(spec, clock, logManager), queue ?? new Lazy<IGossipBeaconBlockQueue>(new TestBlockQueue()));
+    }
+
     /// <summary>A router over an empty store whose default <paramref name="headers"/> has no fork-choice snapshot, so no block header verifies.</summary>
     public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
-        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null, Func<string, ITopic>? getTopic = null)
+        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null, Func<string, ITopic>? getTopic = null,
+        IGossipBeaconBlockQueue? blockQueue = null, BeaconBlockGossipHandler? blocks = null)
     {
         logManager ??= LimboLogs.Instance;
         failedBlocks ??= new FailedBlockRoots();
-        return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
-            headers ?? new ColumnGossipRouter(spec, clock, logManager),
+        store ??= CreateBeaconChainStore(spec: spec);
+        status ??= new BeaconChainStatusHolder(spec, Timestamper.Default);
+        headers ??= new ColumnGossipRouter(spec, clock, logManager);
+        return new(spec, clock, logManager, store, status, failedBlocks, headers,
+            blocks ?? CreateBlockGossipHandler(spec, clock, store, status, headers, logManager, new Lazy<IGossipBeaconBlockQueue>(blockQueue ?? new TestBlockQueue())),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
             new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+    }
+}
+
+/// <summary>Records the blocks queued for import, in place of the sync orchestrator.</summary>
+/// <param name="onBlock">Runs for each block taken.</param>
+/// <param name="refusals">How many of the first blocks are refused, as by a full queue.</param>
+internal sealed class TestBlockQueue(Action<ForkedSignedBeaconBlock, GossipVerdict>? onBlock = null, int refusals = 0) : IGossipBeaconBlockQueue
+{
+    /// <summary>The blocks offered, the refused ones included.</summary>
+    public List<(ForkedSignedBeaconBlock Block, GossipVerdict Verdict)> Offered { get; } = [];
+
+    public bool TryQueueBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict)
+    {
+        Offered.Add((block, verdict));
+        if (Offered.Count <= refusals) return false;
+        onBlock?.Invoke(block, verdict);
+        return true;
     }
 }
 

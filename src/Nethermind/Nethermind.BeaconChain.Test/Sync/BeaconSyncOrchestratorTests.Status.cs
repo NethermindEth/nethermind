@@ -299,6 +299,7 @@ public partial class BeaconSyncOrchestratorTests
             rangeSync,
             slotClock,
             BeaconTestServices.CreateGossipRouter(spec, slotClock),
+            BeaconTestServices.CreateBlockGossipHandler(spec, slotClock),
             statusHolder,
             logManager ?? LimboLogs.Instance,
             columnPool: pool,

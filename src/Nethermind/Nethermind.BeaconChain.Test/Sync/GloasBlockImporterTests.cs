@@ -1540,10 +1540,10 @@ public class GloasBlockImporterTests
         }
         importer.ComputeHead();
         ColumnGossipRouter headers = new(_chain.Spec, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store, headers: headers);
         await BeaconSyncOrchestratorTests.AssertBlockVerdictAsync(importer, child.Forked,
             Snappy.CompressToArray(SignedBeaconBlockGloas.Encode(child.Signed)),
-            validSignature && !payloadVerified && fault != GossipBlockFault.BidExecutionHead ? MessageValidity.Ignored : MessageValidity.Rejected, router);
+            validSignature && !payloadVerified && fault != GossipBlockFault.BidExecutionHead ? MessageValidity.Ignored : MessageValidity.Rejected,
+            queue => BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store, headers: headers, blockQueue: queue));
     }
 
     [TestCase(Forgery.None, BlockImportResult.ParentPayloadUnverified, false)]

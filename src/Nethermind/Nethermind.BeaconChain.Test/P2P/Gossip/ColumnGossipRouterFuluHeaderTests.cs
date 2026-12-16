@@ -699,13 +699,13 @@ public class ColumnGossipRouterFuluHeaderTests
     [TestCase(0, 0UL, false, MessageValidity.Ignored, 1, TestName = "Fulu_block_whose_proposer_cannot_be_checked_is_ignored_and_imported")]
     public void Fulu_block_header_is_checked_before_its_data(int signer, ulong expectedProposer, bool lookaheadOnBranch, MessageValidity expected, int raised)
     {
-        (GossipRouter router, _) = BlockRouter(lookaheadOnBranch ? ParentRoot : OtherRoot, expectedProposer, out List<GossipVerdict> raisedVerdicts);
+        (GossipRouter router, _) = BlockRouter(lookaheadOnBranch ? ParentRoot : OtherRoot, expectedProposer, out TestBlockQueue blocks);
 
         (MessageValidity routed, List<MessageValidity> given) = HandleBlock(router, SignedBlock(signer, Hash256.Zero));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(given, Is.EqualTo(new[] { expected }));
-        Assert.That(raisedVerdicts, Has.Count.EqualTo(raised), "only a block that is not rejected reaches the import pipeline");
+        Assert.That(blocks.Offered, Has.Count.EqualTo(raised), "only a block that is not rejected reaches the import pipeline");
         Assert.That(routed, Is.EqualTo(expected == MessageValidity.Rejected ? MessageValidity.Rejected : MessageValidity.Ignored));
     }
 
@@ -772,20 +772,13 @@ public class ColumnGossipRouterFuluHeaderTests
     [Test]
     public void Fulu_block_refused_by_the_import_queue_is_throttled_and_accepted_on_a_later_copy()
     {
-        (GossipRouter router, _) = BlockRouter(ParentRoot, 0, out List<GossipVerdict> raised);
-        router.BeaconBlockReceived += (_, verdict) =>
-        {
-            if (raised.Count == 1)
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        };
+        (GossipRouter router, _) = BlockRouter(ParentRoot, 0, out TestBlockQueue blocks, refusals: 1);
         SignedBeaconBlock block = SignedBlock(0, Hash256.Zero);
 
         (_, List<MessageValidity> first) = HandleBlock(router, block);
         (_, List<MessageValidity> second) = HandleBlock(router, block);
 
-        Assert.That((first.Single(), second.Single(), raised.Count), Is.EqualTo((MessageValidity.Throttled, MessageValidity.Accepted, 2)));
+        Assert.That((first.Single(), second.Single(), blocks.Offered.Count), Is.EqualTo((MessageValidity.Throttled, MessageValidity.Accepted, 2)));
     }
 
     /// <summary>phase0 p2p-interface.md beacon_block: [IGNORE] a block that is not the first with a valid signature for its (slot, proposer_index).</summary>
@@ -803,14 +796,12 @@ public class ColumnGossipRouterFuluHeaderTests
         Assert.That(headers.HeaderSignatureVerificationCount, Is.EqualTo(verifiedBeforeSecond), "the second block costs no BLS work");
     }
 
-    private (GossipRouter Router, ColumnGossipRouter Headers) BlockRouter(Hash256 dependentRoot, ulong expectedProposer, out List<GossipVerdict> raised, ForkChoiceSnapshot? snapshot = null)
+    private (GossipRouter Router, ColumnGossipRouter Headers) BlockRouter(Hash256 dependentRoot, ulong expectedProposer, out TestBlockQueue blocks, ForkChoiceSnapshot? snapshot = null, int refusals = 0)
     {
         (ColumnGossipRouter headers, _, _) = Create(snapshot ?? Snapshot(Ancestry.DescendsFromFinalized, parentInSnapshot: true),
             lookaheads: new ProposerLookaheadHolder { Current = Lookahead(dependentRoot, expectedProposer) });
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))), headers: headers);
-        List<GossipVerdict> verdicts = [];
-        router.BeaconBlockReceived += (_, verdict) => verdicts.Add(verdict);
-        raised = verdicts;
+        blocks = new TestBlockQueue(refusals: refusals);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))), headers: headers, blockQueue: blocks);
         return (router, headers);
     }
 

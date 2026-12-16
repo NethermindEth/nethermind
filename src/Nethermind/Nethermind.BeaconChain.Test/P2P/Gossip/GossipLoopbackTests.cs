@@ -35,7 +35,9 @@ public class GossipLoopbackTests
         ForkDigest digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
         BeaconP2P? topicHost = null;
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock, getTopic: topicId => topicHost!.GetTopic(topicId));
+        TaskCompletionSource<ForkedSignedBeaconBlock> received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock, getTopic: topicId => topicHost!.GetTopic(topicId),
+            blockQueue: new TestBlockQueue((block, _) => received.TrySetResult(block)));
 
         await using BeaconP2P publisher = CreateHost();
         await using BeaconP2P subscriber = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
@@ -45,8 +47,6 @@ public class GossipLoopbackTests
         ITopic publisherTopic = publisher.GetTopic(blockTopic);
         topicHost = subscriber;
         router.SubscribeDigest(digest);
-        TaskCompletionSource<ForkedSignedBeaconBlock> received = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.BeaconBlockReceived += (block, _) => received.TrySetResult(block);
 
         await ConnectAsync(subscriber, publisher, token);
 
@@ -124,9 +124,9 @@ public class GossipLoopbackTests
         ForkDigest digest = ForkDigest.Compute(spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
         BeaconP2P? topicHost = null;
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, slotClock, getTopic: topicId => topicHost!.GetTopic(topicId));
         TaskCompletionSource<GossipVerdict> raised = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.BeaconBlockReceived += (_, pending) => raised.TrySetResult(pending);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, slotClock, getTopic: topicId => topicHost!.GetTopic(topicId),
+            blockQueue: new TestBlockQueue((_, pending) => raised.TrySetResult(pending)));
 
         await using BeaconP2P sender = CreateHost();
         await using BeaconP2P relay = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(spec, slotClock, LimboLogs.Instance), spec, slotClock));

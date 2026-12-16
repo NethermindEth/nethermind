@@ -21,9 +21,8 @@ public partial class GossipRouterTests
     [Test]
     public void Block_is_raised_only_in_the_shape_of_its_topic_fork([Values] bool gloasTopic, [Values] bool gloasBlock)
     {
-        GossipRouter router = CreateSepoliaRouter();
         List<ForkedSignedBeaconBlock> received = [];
-        router.BeaconBlockReceived += (message, _) => received.Add(message);
+        GossipRouter router = CreateSepoliaRouter(new TestBlockQueue((message, _) => received.Add(message)));
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic, SepoliaBlockMessage(gloasBlock));
 
@@ -42,10 +41,10 @@ public partial class GossipRouterTests
     }
 
     // One slot into the Gloas fork, so both the last Fulu slot and the first Gloas slot pass slot sanity.
-    private static GossipRouter CreateSepoliaRouter()
+    private static GossipRouter CreateSepoliaRouter(IGossipBeaconBlockQueue? blockQueue = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6);
-        return BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(now)));
+        return BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(now)), blockQueue: blockQueue);
     }
 
     private static byte[] SepoliaBlockMessage(bool gloas) => Snappy.CompressToArray(gloas

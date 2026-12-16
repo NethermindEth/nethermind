@@ -248,10 +248,10 @@ public partial class GossipRouterTests
         }
     }
 
-    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null)
+    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null, IGossipBeaconBlockQueue? blockQueue = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
-        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot), getTopic: getTopic);
+        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot), getTopic: getTopic, blockQueue: blockQueue);
     }
 
     private static byte[] BlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slot, Hash256.Zero)));
@@ -259,9 +259,8 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_messages_raise_typed_events_with_round_tripped_content()
     {
-        GossipRouter router = CreateRouter();
         List<byte[]> received = [];
-        router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
+        GossipRouter router = CreateRouter(blockQueue: new TestBlockQueue((b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec))));
         router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
         router.AttesterSlashingReceived += (s, _) => received.Add(AttesterSlashing.Encode(s));
 
@@ -296,14 +295,13 @@ public partial class GossipRouterTests
     [TestCaseSource(nameof(DroppedBlockMessageCases))]
     public void Invalid_block_messages_are_dropped_and_counted(byte[] message, GossipDropReason reason)
     {
-        GossipRouter router = CreateRouter();
-        int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = CreateRouter(blockQueue: blocks);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(received, Is.Zero, "no event for a dropped message");
+        Assert.That(blocks.Offered, Is.Empty, "a dropped message is not queued");
         Assert.That(router.GetDropCount(reason), Is.EqualTo(1), "the drop is counted under its reason");
     }
 
@@ -315,42 +313,39 @@ public partial class GossipRouterTests
         {
             CurrentStatus = new StatusMessageV2 { FinalizedEpoch = Spec.GetEpoch(CurrentSlot) - 2, FinalizedRoot = Hash256.Zero, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), status: status);
-        int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), status: status, blockQueue: blocks);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch - 1));
 
-        Assert.That(received, Is.EqualTo(1));
+        Assert.That(blocks.Offered, Has.Count.EqualTo(1));
     }
 
     [Test]
     public void Slot_boundaries_of_the_basic_sanity_checks_are_inclusive()
     {
         // 11.7 s into the slot leaves 300 ms to the next slot, within MAXIMUM_GOSSIP_CLOCK_DISPARITY.
-        GossipRouter router = CreateRouter(secondsIntoSlot: 11.7);
-        int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = CreateRouter(secondsIntoSlot: 11.7, blockQueue: blocks);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1));
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot - Spec.SlotsPerEpoch));
 
-        Assert.That(received, Is.EqualTo(2), "the next slot within disparity and an exactly one-epoch-old block are accepted");
+        Assert.That(blocks.Offered, Has.Count.EqualTo(2), "the next slot within disparity and an exactly one-epoch-old block are accepted");
     }
 
     [Test]
     public void Duplicate_messages_are_dropped_and_counted()
     {
-        GossipRouter router = CreateRouter();
-        int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = CreateRouter(blockQueue: blocks);
         byte[] message = BlockMessage(CurrentSlot);
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, message);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(received, Is.EqualTo(1), "only the first copy raises the event");
+        Assert.That(blocks.Offered, Has.Count.EqualTo(1), "only the first copy is queued");
         Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(1));
     }
 
@@ -360,9 +355,8 @@ public partial class GossipRouterTests
         ForkDigest bpo1Digest = ForkDigest.Compute(Spec, 412_672);
         ForkDigest bpo2Digest = ForkDigest.Compute(Spec, 419_072);
         Dictionary<string, FakeTopic> topics = [];
-        GossipRouter router = CreateRouter(getTopic: id => topics[id] = new FakeTopic());
-        int blocks = 0;
-        router.BeaconBlockReceived += (_, _) => blocks++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = CreateRouter(getTopic: id => topics[id] = new FakeTopic(), blockQueue: blocks);
 
         router.SubscribeDigest(bpo1Digest);
 
@@ -380,7 +374,7 @@ public partial class GossipRouterTests
         Assert.That(blockTopicBpo1.IsSubscribed, Is.False, "old topics are unsubscribed on rotation");
         Assert.That(blockTopicBpo2.IsSubscribed, "new topics are subscribed on rotation");
         Assert.That(topics.Values.Select(static t => t.HasHandlers), Is.All.False, "no topic handler would process a forwarded message again");
-        Assert.That(blocks, Is.Zero);
+        Assert.That(blocks.Offered, Is.Empty);
     }
 
     [Test]

@@ -240,7 +240,7 @@ public partial class GossipValidationTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch);
         SlotClock clock = new(FuluDriverSupport.DefaultSpec, timestamper);
         GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec),
-            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance));
+            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance), new CallbackBlockQueue(static () => { }));
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
@@ -248,8 +248,9 @@ public partial class GossipValidationTests
         Assert.That(Suites.SelectMany(static s => s.Handlers).Select(TopicOf).Distinct().Where(name => !Routes(probe, name)), Is.Empty, "driven handlers must reach a router arm");
     }
 
-    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
+    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers, IGossipBeaconBlockQueue blockQueue) =>
         new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
+            new BeaconBlockGossipHandler(spec, clock, LimboLogs.Instance, store, status, headers, new Lazy<IGossipBeaconBlockQueue>(blockQueue)),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
             new Lazy<IGossipTopicSource>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
 
@@ -309,6 +310,16 @@ public partial class GossipValidationTests
     public void Vector_without_messages_is_malformed() =>
         Assert.That(() => VectorMeta.Parse(new StringReader("topic: beacon_block\nmessages: []")), Throws.InstanceOf<InvalidDataException>());
 
+    /// <summary>Takes every block, running <paramref name="onBlock"/> for each.</summary>
+    private sealed class CallbackBlockQueue(Action onBlock) : IGossipBeaconBlockQueue
+    {
+        public bool TryQueueBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict)
+        {
+            onBlock();
+            return true;
+        }
+    }
+
     private static bool Routes(GossipRouter router, string topicName)
     {
         // Attestations are routed, but their vectors are not driven.
@@ -365,10 +376,9 @@ public partial class GossipValidationTests
         SlotClock clock = new(spec, timestamper);
         ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
             forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch));
-        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers);
         int raised = 0;
         Action? markVerified = null;
-        router.BeaconBlockReceived += (_, _) => raised++;
+        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers, new CallbackBlockQueue(() => raised++));
         router.AggregateAndProofReceived += (a, _) =>
         {
             raised++;

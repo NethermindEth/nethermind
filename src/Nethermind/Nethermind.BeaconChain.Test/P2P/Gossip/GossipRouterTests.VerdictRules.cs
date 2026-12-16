@@ -86,9 +86,8 @@ public partial class GossipRouterTests
                 ? [new(parentSlot, parentRoot, null, 0, 0, 0, ExecutionStatus.Valid, Hash256.Zero, PayloadValid: true)] : []),
         };
         ColumnGossipRouter headers = new(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, clock, store, headers: headers);
-        int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, clock, store, headers: headers, blockQueue: blocks);
         byte[] payload;
         if (gloas)
         {
@@ -116,9 +115,9 @@ public partial class GossipRouterTests
             _ => GossipDropReason.InvalidField,
         };
         if (!parentValidated && earlyNextSlot)
-            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 0)), "an early block waits for its slot before parent validation");
+            Assert.That((validity, blocks.Offered.Count), Is.EqualTo((MessageValidity.Ignored, 0)), "an early block waits for its slot before parent validation");
         else
-            AssertVerdict(router, validity, received, parentValidated ? reason : null, rejected: parentValidated && !earlyNextSlot);
+            AssertVerdict(router, validity, blocks.Offered.Count, parentValidated ? reason : null, rejected: parentValidated && !earlyNextSlot);
 
         static SszKzgCommitment[] Commitments() => Enumerable.Range(0, 100)
             .Select(_ => SszKzgCommitment.FromSpan(new byte[SszKzgCommitment.KzgCommitmentLength])).ToArray();
@@ -136,15 +135,14 @@ public partial class GossipRouterTests
         Hash256 parentRoot = Keccak.Compute("parent");
         blocks.Set(parentRoot.Bytes, [0x01]);
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), store);
-        int received = 0;
-        router.BeaconBlockReceived += (_, _) => received++;
+        TestBlockQueue blockQueue = new();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), store, blockQueue: blockQueue);
 
         MessageValidity validity = router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, parentRoot))));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(store.HasBlock(parentRoot), Is.True, "fixture: the parent is held");
-        AssertVerdict(router, validity, received, null, rejected: false);
+        AssertVerdict(router, validity, blockQueue.Offered.Count, null, rejected: false);
         Assert.That(router.GetDropCount(GossipDropReason.InvalidSsz), Is.Zero);
     }
 

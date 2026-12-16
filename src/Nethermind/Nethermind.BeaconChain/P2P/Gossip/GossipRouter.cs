@@ -78,7 +78,7 @@ public enum GossipDropReason
 
 /// <summary>
 /// Subscribes the eth2 gossip topics for a fork digest and raises typed events for messages that
-/// pass the gossip checks needing no beacon state.
+/// pass the gossip checks needing no beacon state. Blocks go to <see cref="BeaconBlockGossipHandler"/> instead of an event.
 /// </summary>
 /// <remarks>
 /// Validation here is intentionally limited to what needs no beacon state: snappy decompression
@@ -90,16 +90,14 @@ public enum GossipDropReason
 /// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
 /// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>.
 /// </remarks>
-/// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
+/// <param name="store">Where an execution payload envelope's block and bid are read from.</param>
 /// <param name="status">Where the finalized checkpoint is read from.</param>
 /// <param name="failedBlocks">Roots known to have failed block validation.</param>
-/// <param name="headers">
-/// Checks a Fulu block's header against the published fork-choice snapshot, lookahead and key cache, so the block is accepted, and forwarded,
-/// before its data and execution payload are.
-/// </param>
+/// <param name="headers">Tells whether an aggregate's voted block descends from the finalized checkpoint.</param>
+/// <param name="blocks">Checks and queues the blocks of the <c>beacon_block</c> topic.</param>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
-    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
+    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, BeaconBlockGossipHandler blocks, SingleAttestationValidator attestations,
     // Lazy because the P2P host is built from this router.
     Lazy<IGossipTopicSource> topicSource) : IGossipRouter
 {
@@ -117,7 +115,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private const int SingleAttestationSize = 240;
 
     internal const int SeenCacheSize = 2048;
-    private const int SeenProposalCacheSize = 1024;
     private const int SeenEnvelopeCacheSize = 1024;
     private const int EnvelopeBlockCacheSize = 1024;
     private const int SeenSlashedIndexCacheSize = 8192;
@@ -144,9 +141,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// case, and the block is then cached. A root the store does not hold costs a key lookup, not a decode.
     /// </remarks>
     internal const int StoreDecodesPerSlot = 16;
-
-    /// <summary>The most held, uncached parent blocks decoded per slot for the parent-slot check.</summary>
-    internal const int ParentSlotReadsPerSlot = 16;
 
     /// <summary>The most held, uncached blocks decoded per slot for an aggregate's payload claim.</summary>
     internal const int VotedBlockSlotReadsPerSlot = 16;
@@ -181,12 +175,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // The attestation subnets to join; written under _subscriptionLock, read on the network thread.
     private Attnets _attestationSubnets = Attnets.None;
 
-    // Written by the import worker once a block's proposer signature verifies; read on the network thread.
-    private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
-
-    // The (slot, proposer) of each Fulu block accepted on its header, ahead of the import that marks _seenProposals.
-    private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _acceptedProposals = new(SeenProposalCacheSize, "beacon gossip accepted proposals");
-
     // Written by the import worker once an envelope verifies; read on the network thread.
     private readonly LruKeyCache<(Hash256 Root, ulong BuilderIndex)> _seenEnvelopes = new(SeenEnvelopeCacheSize, "beacon gossip envelopes");
 
@@ -207,7 +195,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly StoredBlockSlots _storedBlockSlots = new(store, slotClock, logManager.GetClassLogger<GossipRouter>(), "beacon gossip stored block slots");
 
     // One budget per rule, so messages naming held blocks under one rule cannot starve the store reads of another.
-    private readonly PerSlotBudget _parentSlotReads = new(ParentSlotReadsPerSlot);
     private readonly PerSlotBudget _votedBlockSlotReads = new(VotedBlockSlotReadsPerSlot);
     private readonly PerSlotBudget _envelopeBlockDecodes = new(StoreDecodesPerSlot);
     private readonly PerSlotBudget _ptcBlockSlotReads = new(PtcBlockSlotReadsPerSlot);
@@ -222,8 +209,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Each event passes the message's pending verdict, which its subscriber gives once the checks left to the import pipeline finish.
 
-    /// <inheritdoc/>
-    public event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
     public event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
     public event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
     public event Action<AttesterSlashing, GossipVerdict>? AttesterSlashingReceived;
@@ -235,10 +220,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     public event Action<Attestation>? AttestationReceived;
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
-    /// <inheritdoc/>
-    public bool IsProposalSeen(ulong slot, ulong proposerIndex) => _seenProposals.Get((slot, proposerIndex));
-    /// <inheritdoc/>
-    public void MarkProposalSeen(ulong slot, ulong proposerIndex) => _seenProposals.Set((slot, proposerIndex));
     /// <summary>Whether a valid envelope from <paramref name="builderIndex"/> has been seen for the block <paramref name="blockRoot"/>.</summary>
     internal bool IsEnvelopeSeen(Hash256 blockRoot, ulong builderIndex) => _seenEnvelopes.Get((blockRoot, builderIndex));
     /// <inheritdoc/>
@@ -550,7 +531,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// <inheritdoc/>
     public MessageValidity Handle(string name, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source = null) => name switch
     {
-        GossipTopics.BeaconBlock => Handle(new BeaconBlockRules(this, gloasTopic), message, verdict),
+        GossipTopics.BeaconBlock => Handle(new BeaconBlockRules(this, blocks, gloasTopic), message, verdict),
         GossipTopics.BeaconAggregateAndProof => gloasTopic ? Handle(new GloasAggregateAndProofRules(this), message, verdict) : Handle(new FuluAggregateAndProofRules(this), message, verdict),
         GossipTopics.AttesterSlashing => gloasTopic ? Handle(new GloasAttesterSlashingRules(this), message, verdict) : Handle(new FuluAttesterSlashingRules(this), message, verdict),
         GossipTopics.ExecutionPayload => Handle(new ExecutionPayloadEnvelopeRules(this), message, verdict),
@@ -693,145 +674,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         rules.Raise(value, verdict);
     }
 
-    // ethereum/consensus-specs fulu and gloas/p2p-interface.md: parent IGNOREs precede field REJECTs.
-    private Verdict? ValidateBlock(ForkedSignedBeaconBlock block, bool gloasTopic)
-    {
-        ulong slot = block.Slot;
-        if (IsProposalSeen(slot, block.ProposerIndex) || _acceptedProposals.Get((slot, block.ProposerIndex)))
-        {
-            return Verdict.Ignore(GossipDropReason.Duplicate);
-        }
-
-        Verdict? timing = CheckNotFromFuture(slot);
-        if (timing is { DeferToSlot: null })
-        {
-            return timing;
-        }
-
-        if (slot <= FinalizedStartSlot)
-        {
-            return Verdict.Ignore(GossipDropReason.BeforeFinalized);
-        }
-
-        if (spec.IsGloasSlot(slot) != gloasTopic)
-        {
-            return Verdict.Ignore(GossipDropReason.InvalidField);
-        }
-
-        BeaconBlockBodyGloas? gloasBody = block is ForkedSignedBeaconBlock.OfGloas { Block.Message.Body: { } gloas } ? gloas : null;
-        if (gloasBody is not null)
-        {
-            try
-            {
-                GloasBlockProcessing.VerifyBlockBodyOperationLimits(gloasBody);
-                GloasBlockProcessing.VerifyExecutionRequestsLimits(gloasBody.ParentExecutionRequests ?? new ExecutionRequestsGloas());
-            }
-            catch (BeaconStateException)
-            {
-                return Invalid(GossipDropReason.LimitExceeded);
-            }
-        }
-
-        bool parentHeld = store.HasBlock(block.ParentRoot);
-        if (!headers.CanRejectBlockFields(block))
-        {
-            if (!parentHeld && gloasBody is not null && gloasBody.SignedExecutionPayloadBid!.Message!.ParentBlockRoot != block.ParentRoot)
-                return Verdict.Ignore(GossipDropReason.InvalidField);
-
-            return timing is null && block is ForkedSignedBeaconBlock.OfFulu { Block: { Message: { } uncheckedMessage } uncheckedSigned }
-                ? CheckHeader(uncheckedMessage, uncheckedSigned.Signature)
-                : timing;
-        }
-
-        if (parentHeld && _storedBlockSlots.TryRead(block.ParentRoot, _parentSlotReads, out ulong parentSlot) && slot <= parentSlot)
-        {
-            return Invalid(GossipDropReason.NotAboveParentSlot);
-        }
-
-        ulong blobCount;
-        if (gloasBody is not null)
-        {
-            ExecutionPayloadBid bid = gloasBody.SignedExecutionPayloadBid!.Message!;
-            if (bid.ParentBlockRoot != block.ParentRoot)
-            {
-                return parentHeld ? Invalid(GossipDropReason.InvalidField) : Verdict.Ignore(GossipDropReason.InvalidField);
-            }
-
-            blobCount = (ulong)(bid.BlobKzgCommitments?.Length ?? 0);
-        }
-        else
-        {
-            BeaconBlockBody body = ((ForkedSignedBeaconBlock.OfFulu)block).Block.Message!.Body!;
-            if (body.ExecutionPayload!.Timestamp != (UInt128)spec.GenesisTime + (UInt128)slot * spec.SecondsPerSlot)
-            {
-                return Invalid(GossipDropReason.InvalidField);
-            }
-
-            blobCount = (ulong)(body.BlobKzgCommitments?.Length ?? 0);
-        }
-
-        if (blobCount > (spec.GetBlobParameters(spec.GetEpoch(slot))?.MaxBlobsPerBlock ?? spec.MaxBlobsPerBlockElectra))
-        {
-            return Invalid(GossipDropReason.LimitExceeded);
-        }
-
-        return timing is null && block is ForkedSignedBeaconBlock.OfFulu { Block: { Message: { } message } signed }
-            ? CheckHeader(message, signed.Signature)
-            : timing;
-
-        // An early next-slot block has not yet passed the future-slot IGNORE ordered before every REJECT.
-        Verdict Invalid(GossipDropReason reason) => timing is null ? Verdict.Reject(reason) : Verdict.Ignore(reason);
-    }
-
-    // phase0 p2p-interface.md beacon_block parent, slot, finalized-ancestor, signature and proposer rules: a block passing them is accepted before
-    // its data and payload, which the topic does not require; one that cannot be checked yet is ignored, so no verdict waits on it.
-    private Verdict CheckHeader(BeaconBlock message, BlsSignature signature)
-    {
-        BeaconBlockHeader header = new()
-        {
-            Slot = message.Slot,
-            ProposerIndex = message.ProposerIndex,
-            ParentRoot = message.ParentRoot,
-            StateRoot = message.StateRoot,
-            BodyRoot = SszRoots.HashTreeRoot(message.Body!),
-        };
-        switch (headers.CheckBlockHeader(header, SszRoots.HashTreeRoot(header), signature, message.Body!))
-        {
-            case ColumnGossipRouter.BlockHeaderCheck.Verified:
-                // [IGNORE] the first block with a valid signature for its (slot, proposer_index); Set is false when a concurrent copy won.
-                (ulong, ulong) proposal = (message.Slot, message.ProposerIndex);
-                return _acceptedProposals.Set(proposal)
-                    ? Verdict.Settle(MessageValidity.Accepted, () => _acceptedProposals.Delete(proposal))
-                    : Verdict.Ignore(GossipDropReason.Duplicate);
-            case ColumnGossipRouter.BlockHeaderCheck.NotAboveParentSlot:
-                return Verdict.Reject(GossipDropReason.NotAboveParentSlot);
-            case ColumnGossipRouter.BlockHeaderCheck.NotFinalizedDescendant:
-                return Verdict.Reject(GossipDropReason.NotFinalizedDescendant);
-            case ColumnGossipRouter.BlockHeaderCheck.UnexpectedProposer:
-                return Verdict.Reject(GossipDropReason.UnexpectedProposer);
-            case ColumnGossipRouter.BlockHeaderCheck.InvalidSignature:
-                return Verdict.Reject(GossipDropReason.InvalidProposerSignature);
-            case ColumnGossipRouter.BlockHeaderCheck.InvalidTimestamp:
-                return Verdict.Reject(GossipDropReason.InvalidField);
-            case ColumnGossipRouter.BlockHeaderCheck.ExcessiveCommitments:
-                return Verdict.Reject(GossipDropReason.LimitExceeded);
-            default:
-                return Verdict.Settle(MessageValidity.Ignored);
-        }
-    }
-
-    private static ForkedSignedBeaconBlock DecodeBlock(byte[] payload, bool gloasTopic)
-    {
-        if (gloasTopic)
-        {
-            SignedBeaconBlockGloas.Decode(payload, out SignedBeaconBlockGloas gloas);
-            return new ForkedSignedBeaconBlock.OfGloas(gloas);
-        }
-
-        SignedBeaconBlock.Decode(payload, out SignedBeaconBlock fulu);
-        return new ForkedSignedBeaconBlock.OfFulu(fulu);
-    }
-
     // validate_beacon_aggregate_and_proof_gossip: the index and committee-bit REJECTs come first, then the two seen-set IGNOREs.
     // A nonzero committee index needs the head registry before the clock can decide an IGNORE.
     private Verdict? ValidateAggregate(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex, BeaconFork fork)
@@ -858,7 +700,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         if (!committeeBits[0])
             return null;
 
-        Verdict? timing = CheckNotFromFuture(data.Slot);
+        Verdict? timing = Verdict.CheckNotFromFuture(slotClock, data.Slot);
         if (timing is { DeferToSlot: null })
         {
             return timing;
@@ -1176,24 +1018,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     private ulong FinalizedStartSlot => BeaconStateAccessors.ComputeStartSlotAtEpoch(status.CurrentStatus.FinalizedEpoch);
 
-    // Null once the slot has started, within MAXIMUM_GOSSIP_CLOCK_DISPARITY. An early next-slot message is deferred rather
-    // than dropped, because the pubsub library never redelivers a message id it was told to ignore.
-    private Verdict? CheckNotFromFuture(ulong slot)
-    {
-        ulong currentSlot = slotClock.CurrentSlot;
-        if (slot <= currentSlot)
-        {
-            return null;
-        }
-
-        if (slot != currentSlot + 1)
-        {
-            return Verdict.Ignore(GossipDropReason.FutureSlot);
-        }
-
-        return slotClock.MillisecondsToNextSlot <= MaximumGossipClockDisparityMs ? null : Verdict.DeferTo(slot);
-    }
-
     // deneb p2p is_current_or_previous_epoch: start(epoch) - disparity <= now <= start(epoch + 2) + disparity, both ends inclusive.
     private bool IsCurrentOrPreviousEpoch(ulong epoch)
     {
@@ -1232,7 +1056,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         {
             for (int i = _deferred.Count - 1; i >= 0; i--)
             {
-                if (CheckNotFromFuture(_deferred[i].Slot) is null)
+                if (Verdict.CheckNotFromFuture(slotClock, _deferred[i].Slot) is null)
                 {
                     (due ??= []).Insert(0, _deferred[i].Raise);
                     _deferred[i].Charge.Release();
@@ -1360,18 +1184,18 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         void ReleaseClaim(T message);
     }
 
-    private sealed class BeaconBlockRules(GossipRouter router, bool gloasTopic) : IGossipMessageRules<ForkedSignedBeaconBlock>
+    private sealed class BeaconBlockRules(GossipRouter router, BeaconBlockGossipHandler blocks, bool gloasTopic) : IGossipMessageRules<ForkedSignedBeaconBlock>
     {
         public string TopicName => GossipTopics.BeaconBlock;
         public int MaxSize => Eth2MessageId.MaxGossipSize;
         public LruKeyCache<ValueHash256> SeenMessages => router._seenMessages;
 
         // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
-        public ForkedSignedBeaconBlock Decode(byte[] payload) => DecodeBlock(payload, gloasTopic);
+        public ForkedSignedBeaconBlock Decode(byte[] payload) => BeaconBlockGossipHandler.Decode(payload, gloasTopic);
 
-        public Verdict? Validate(ForkedSignedBeaconBlock message) => router.ValidateBlock(message, gloasTopic);
+        public Verdict? Validate(ForkedSignedBeaconBlock message) => blocks.Validate(message, gloasTopic);
 
-        public void Raise(ForkedSignedBeaconBlock message, GossipVerdict verdict) => router.BeaconBlockReceived?.Invoke(message, verdict);
+        public void Raise(ForkedSignedBeaconBlock message, GossipVerdict verdict) => blocks.Queue(message, verdict);
         public void ReleaseClaim(ForkedSignedBeaconBlock message) { }
     }
 
@@ -1536,18 +1360,5 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
         public void Raise(SingleAttestation message, GossipVerdict verdict) => router.AttestationReceived?.Invoke(_vote!);
         public void ReleaseClaim(SingleAttestation message) { }
-    }
-
-    /// <param name="Settled">Whether the message is raised with <paramref name="Validity"/> given at once, rather than dropped or left to the consumer.</param>
-    /// <param name="Release">Undoes the claims the checks made, for a settled message its consumer refuses for local load.</param>
-    /// <param name="UnseenBlock">Whether the settled message waits for a block not seen yet, so it is charged to <see cref="UnseenBlockEnvelopeBytes"/>.</param>
-    private readonly record struct Verdict(GossipDropReason Reason, MessageValidity Validity, ulong? DeferToSlot = null, bool Settled = false, Action? Release = null,
-        bool UnseenBlock = false)
-    {
-        public static Verdict Settle(MessageValidity validity, Action? release = null) => new(default, validity, Settled: true, Release: release);
-        public static Verdict Reject(GossipDropReason reason) => new(reason, MessageValidity.Rejected);
-        public static Verdict Ignore(GossipDropReason reason) => new(reason, MessageValidity.Ignored);
-        public static Verdict Throttle(GossipDropReason reason) => new(reason, MessageValidity.Throttled);
-        public static Verdict DeferTo(ulong slot) => new(GossipDropReason.FutureSlot, MessageValidity.Ignored, slot);
     }
 }

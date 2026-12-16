@@ -673,9 +673,8 @@ public partial class GossipRouterTests
     public void Early_blocks_are_bounded_and_can_be_retried_after_the_queue_drains([Values] bool byBytes)
     {
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time));
-        int raised = 0;
-        router.BeaconBlockReceived += (_, _) => raised++;
+        TestBlockQueue blocks = new();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), blockQueue: blocks);
         byte[] transaction = new byte[byBytes ? 9 * 1024 * 1024 : 0];
         new Random(42).NextBytes(transaction);
         byte[] Message(int index)
@@ -698,7 +697,7 @@ public partial class GossipRouterTests
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(raised, Is.EqualTo(capacity + 1));
+            Assert.That(blocks.Offered, Has.Count.EqualTo(capacity + 1));
             time.UtcNow = time.UtcNow.AddSeconds(-(double)Spec.SecondsPerSlot);
             Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(capacity + 1)), Is.EqualTo(MessageValidity.Ignored), "draining returns the byte charge");
         }
@@ -708,9 +707,8 @@ public partial class GossipRouterTests
     public void Early_next_slot_block_is_ignored_at_once_and_imported_once_its_slot_starts()
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
         List<GossipVerdict> raised = [];
-        router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper), blockQueue: new TestBlockQueue((_, pending) => raised.Add(pending)));
         GossipVerdict verdict = new(static _ => true, null);
 
         MessageValidity validity = router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1), verdict);
@@ -728,15 +726,8 @@ public partial class GossipRouterTests
     public void Message_refused_for_local_load_is_checked_again_when_a_copy_arrives([Values] bool heldForItsSlot)
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
-        int raised = 0;
-        router.BeaconBlockReceived += (_, verdict) =>
-        {
-            if (++raised == 1)
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        };
+        TestBlockQueue blocks = new(refusals: 1);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper), blockQueue: blocks);
         ulong slot = heldForItsSlot ? CurrentSlot + 1 : CurrentSlot;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(slot), new GossipVerdict(static _ => true, null));
@@ -744,7 +735,7 @@ public partial class GossipRouterTests
         router.ReleaseDueMessages();
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(slot), new GossipVerdict(static _ => true, null));
 
-        Assert.That((raised, router.GetDropCount(GossipDropReason.Duplicate)), Is.EqualTo((2, 0L)));
+        Assert.That((blocks.Offered.Count, router.GetDropCount(GossipDropReason.Duplicate)), Is.EqualTo((2, 0L)));
     }
 
     [Test]
@@ -1021,9 +1012,9 @@ public partial class GossipRouterTests
             PubsubRouter pubsub = new(new PeerStore(), settings);
             ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6));
             SlotClock clock = new(GloasSpec, timestamper);
-            GossipRouter router = BeaconTestServices.CreateGossipRouter(GloasSpec, clock, BeaconTestServices.CreateStoreHolding(GloasSpec, Hash256.Zero, CurrentSlot));
             List<GossipVerdict> raised = [];
-            router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
+            GossipRouter router = BeaconTestServices.CreateGossipRouter(GloasSpec, clock, BeaconTestServices.CreateStoreHolding(GloasSpec, Hash256.Zero, CurrentSlot),
+                blockQueue: new TestBlockQueue((_, verdict) => raised.Add(verdict)));
             router.GloasAggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
             GossipMessageValidator validator = new(router, new ColumnGossipRouter(GloasSpec, clock, LimboLogs.Instance), GloasSpec, clock);
             if (gloasColumns)

@@ -34,7 +34,7 @@ public partial class BeaconSyncOrchestratorTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Importer.Imports.Select(static i => i.Root), Is.EqualTo((Hash256[])[block.ComputeMessageRoot()]));
-        Assert.That(harness.Router.IsProposalSeen(150, block.ProposerIndex), Is.True, "an imported Gloas block marks its (slot, proposer) seen");
+        Assert.That(harness.SeenProposals.IsProposalSeen(150, block.ProposerIndex), Is.True, "an imported Gloas block marks its (slot, proposer) seen");
     }
 
     [Test]
@@ -85,7 +85,7 @@ public partial class BeaconSyncOrchestratorTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(attemptsBeforeEnvelope, Is.EqualTo(2), "the slot tick retries the parked block");
-        Assert.That(harness.Router.IsProposalSeen(151, child.ProposerIndex), Is.True, "a parked block passed its proposer signature check, so a second block for its (slot, proposer) is a repeat");
+        Assert.That(harness.SeenProposals.IsProposalSeen(151, child.ProposerIndex), Is.True, "a parked block passed its proposer signature check, so a second block for its (slot, proposer) is a repeat");
         Assert.That(harness.Importer.Imports, Has.Count.EqualTo(reDriven ? 3 : 2), "the envelope re-drives the parked block only when it records the payload");
         Assert.That(harness.Importer.Known.Contains(child.ComputeMessageRoot()), Is.EqualTo(reDriven));
     }
@@ -596,6 +596,7 @@ public partial class BeaconSyncOrchestratorTests
             new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             slotClock,
             router ?? BeaconTestServices.CreateGossipRouter(spec, slotClock),
+            BeaconTestServices.CreateBlockGossipHandler(spec, slotClock),
             new BeaconChainStatusHolder(spec, timestamper),
             LimboLogs.Instance,
             envelopePool: envelopePool);

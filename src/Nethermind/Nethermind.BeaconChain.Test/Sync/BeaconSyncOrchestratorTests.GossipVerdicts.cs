@@ -308,23 +308,22 @@ public partial class BeaconSyncOrchestratorTests
             }, MessageValidity.Ignored);
     }
 
-    internal static async Task AssertBlockVerdictAsync(IBlockImporter importer, ForkedSignedBeaconBlock block, byte[] payload, MessageValidity expected, GossipRouter? router = null)
+    internal static async Task AssertBlockVerdictAsync(IBlockImporter importer, ForkedSignedBeaconBlock block, byte[] payload, MessageValidity expected, Func<IGossipBeaconBlockQueue, GossipRouter>? createRouter = null)
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: block.Slot);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
         harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         await GossipRouterTests.AssertDeferredPeerPenaltyAsync(GossipTopics.BeaconBlock, payload, async verdict =>
         {
-            if (router is null)
+            if (createRouter is null)
             {
                 await harness.Orchestrator.ProcessGossipBlockAsync(block, CancellationToken.None, verdict);
                 return;
             }
 
-            (ForkedSignedBeaconBlock Block, GossipVerdict Verdict)? received = null;
-            router.BeaconBlockReceived += (decoded, pending) => received = (decoded, pending);
-            MessageValidity immediate = router.Handle(GossipTopics.BeaconBlock, block is ForkedSignedBeaconBlock.OfGloas, payload, verdict);
-            if (received is { } item)
+            TestBlockQueue queue = new();
+            MessageValidity immediate = createRouter(queue).Handle(GossipTopics.BeaconBlock, block is ForkedSignedBeaconBlock.OfGloas, payload, verdict);
+            if (queue.Offered is [var item])
                 await harness.Orchestrator.ProcessGossipBlockAsync(item.Block, CancellationToken.None, item.Verdict);
             else
                 verdict.Complete(immediate);

@@ -7,6 +7,7 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
@@ -213,8 +214,8 @@ public class GossipMessageValidatorTests
     [Test]
     public void Block_is_ignored_once_its_slot_and_proposer_have_a_block_with_a_valid_signature()
     {
-        (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
-        router.MarkProposalSeen(WallSlot, GloasBlock().Message!.ProposerIndex);
+        (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create(out ISeenProposals seenProposals);
+        seenProposals.MarkProposalSeen(WallSlot, GloasBlock().Message!.ProposerIndex);
 
         MessageValidity validity = validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock())), GossipVerdict.None);
 
@@ -298,7 +299,9 @@ public class GossipMessageValidatorTests
             "the held block is raised when the next message arrives in its slot, before that message");
     }
 
-    private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(ManualTimestamper? timestamper = null)
+    private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(ManualTimestamper? timestamper = null) => Create(out _, timestamper);
+
+    private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(out ISeenProposals seenProposals, ManualTimestamper? timestamper = null)
     {
         timestamper ??= new ManualTimestamper(SlotStart(WallSlot).AddSeconds(6));
         SlotClock clock = new(Sepolia, timestamper);
@@ -306,9 +309,11 @@ public class GossipMessageValidatorTests
         {
             CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
         List<object> raised = [];
-        router.BeaconBlockReceived += (message, _) => raised.Add(message);
+        BeaconChainStore store = BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot);
+        BeaconBlockGossipHandler blocks = BeaconTestServices.CreateBlockGossipHandler(Sepolia, clock, store, status, queue: new Lazy<IGossipBeaconBlockQueue>(new TestBlockQueue((message, _) => raised.Add(message))));
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, status, blocks: blocks);
+        seenProposals = blocks;
         router.AggregateAndProofReceived += (message, _) => raised.Add(message);
         router.GloasAggregateAndProofReceived += (message, _) => raised.Add(message);
         router.AttesterSlashingReceived += (message, _) => raised.Add(message);

@@ -3,7 +3,6 @@
 
 using System.Collections;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
@@ -12,13 +11,11 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
 /// <summary>
-/// The eth2 gossip topics other than the data column ones: checks each message, raises those that pass as typed events, and is told
+/// The eth2 gossip topics other than the data column ones: checks each message, hands blocks that pass to <see cref="BeaconBlockGossipHandler"/> and raises the rest as typed events, and is told
 /// what the import pipeline found, so it ignores later copies.
 /// </summary>
 public interface IGossipRouter
 {
-    /// <summary>Raised with the block decoded as the SSZ shape of its topic's fork.</summary>
-    event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
     event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
     event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
     event Action<AttesterSlashing, GossipVerdict>? AttesterSlashingReceived;
@@ -56,13 +53,6 @@ public interface IGossipRouter
     /// <summary>Raises the held next-slot messages whose slot has started.</summary>
     /// <remarks>Runs before every handled message and on each slot tick, so a held message does not wait for later traffic.</remarks>
     void ReleaseDueMessages();
-
-    /// <summary>Whether a block with a valid proposer signature has been seen for <paramref name="slot"/> and <paramref name="proposerIndex"/>.</summary>
-    bool IsProposalSeen(ulong slot, ulong proposerIndex);
-
-    /// <summary>Records that a block for <paramref name="slot"/> by <paramref name="proposerIndex"/> passed its proposer signature check.</summary>
-    /// <remarks>The spec IGNOREs later blocks for the pair only once one with a valid signature is seen, so a forged block must never mark it.</remarks>
-    void MarkProposalSeen(ulong slot, ulong proposerIndex);
 
     /// <summary>Records that an envelope for <paramref name="blockRoot"/> from <paramref name="builderIndex"/> passed every gossip check, its signature included.</summary>
     /// <remarks>The spec IGNOREs later envelopes for the pair only once a valid one is seen, so an unverified envelope must never mark it.</remarks>
