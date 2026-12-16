@@ -48,6 +48,9 @@ internal static partial class SpecFlags
     public const bool ConstEip7805 = false;
 
     /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip7851 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
     public const bool ConstEip7906 = false;
 
     /// <inheritdoc cref="ConstEip150"/>
@@ -88,6 +91,8 @@ internal static partial class SpecFlags
 
     /// <remarks>No guest code reads EIP-7805; the rule exists so <see cref="Validate"/> rejects a spec that enables it.</remarks>
     public static bool Eip7805(IReleaseSpec spec) => ConstEip7805;
+
+    public static bool Eip7851(IReleaseSpec spec) => ConstEip7851;
 
     public static bool Eip7906(IReleaseSpec spec) => ConstEip7906;
 
@@ -148,6 +153,7 @@ internal static partial class SpecFlags
         Check(spec.IsEip5920Enabled, ConstEip5920, "EIP-5920");
         Check(spec.SelfdestructOnlyOnSameTransaction, ConstEip6780, "EIP-6780");
         Check(spec.IsEip7805Enabled, ConstEip7805, "EIP-7805");
+        Check(spec.IsEip7851Enabled, ConstEip7851, "EIP-7851");
         Check(spec.IsEip7906Enabled, ConstEip7906, "EIP-7906");
         Check(spec.IsEip7979Enabled, ConstEip7979, "EIP-7979");
         Check(spec.IsEip8141Enabled, ConstEip8141, "EIP-8141");

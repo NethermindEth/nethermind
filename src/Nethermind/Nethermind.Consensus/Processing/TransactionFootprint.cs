@@ -75,16 +75,18 @@ internal sealed class TransactionFootprint(
     [SkipLocalsInit]
     public bool Matches(IWorldState state)
     {
-        foreach (ref readonly AccountPrecondition account in accounts.AsSpan())
-        {
-            if (!account.IsMet(state)) return false;
-        }
-
+        int nextAccount = 0;
         foreach (ref readonly SlotPrecondition slot in slots.AsSpan())
         {
+            while (nextAccount < slot.AccountsBefore)
+                if (!accounts[nextAccount++].IsMet(state)) return false;
+
             state.Get(in slot.Cell, out UInt256 value);
             if (value != slot.Value) return false;
         }
+
+        for (; nextAccount < accounts.Length; nextAccount++)
+            if (!accounts[nextAccount].IsMet(state)) return false;
 
         return true;
     }
@@ -167,6 +169,7 @@ internal struct SlotPrecondition
 {
     public StorageCell Cell;
     public UInt256 Value;
+    public int AccountsBefore;
     public bool Read;
     public bool Written;
 }

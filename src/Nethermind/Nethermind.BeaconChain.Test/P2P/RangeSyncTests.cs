@@ -63,7 +63,7 @@ public partial class RangeSyncTests
         StubPeer peer = new("peer", headSlot: target, (startSlot, count) =>
             // The third request is the second into the gap, after an empty reply.
             ++requests == 3 ? throw new PeerRequestBudgetExhaustedException("over limit") : ServeRange(chain, startSlot, count));
-        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         int flushes = 0;
 

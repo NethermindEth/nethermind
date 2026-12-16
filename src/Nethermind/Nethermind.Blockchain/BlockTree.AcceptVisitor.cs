@@ -49,7 +49,8 @@ namespace Nethermind.Blockchain
                     for (int blockIndex = 0; blockIndex < numberOfBlocksAtThisLevel; blockIndex++)
                     {
                         // if we delete blocks during the process then the number of blocks at this level will be falling and we need to adjust the index
-                        Hash256 hash = level!.BlockInfos[blockIndex - (numberOfBlocksAtThisLevel - level.BlockInfos.Length)].BlockHash;
+                        BlockInfo info = level!.BlockInfos[blockIndex - (numberOfBlocksAtThisLevel - level.BlockInfos.Length)];
+                        Hash256 hash = info.BlockHash;
                         Block block = FindBlock(hash, BlockTreeLookupOptions.None);
                         if (block is null)
                         {
@@ -65,7 +66,8 @@ namespace Nethermind.Blockchain
                         }
                         else
                         {
-                            if (visitor.CalculateTotalDifficultyIfMissing && (block.TotalDifficulty is null || block.TotalDifficulty == 0))
+                            // A beacon body can arrive before its parent. There is no difficulty chain to walk yet.
+                            if (visitor.CalculateTotalDifficultyIfMissing && !info.IsBeaconInfo && (block.TotalDifficulty is null || block.TotalDifficulty == 0))
                             {
                                 if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number}. Old TD: {block.TotalDifficulty}.");
                                 SetTotalDifficulty(block.Header);
