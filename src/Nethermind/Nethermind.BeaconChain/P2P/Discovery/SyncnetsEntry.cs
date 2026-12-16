@@ -9,9 +9,9 @@ namespace Nethermind.BeaconChain.P2P.Discovery;
 
 /// <summary>The altair <c>syncnets</c> ENR entry: the SSZ <c>Bitvector[SYNC_COMMITTEE_SUBNET_COUNT]</c> of <c>MetaData.syncnets</c> as an RLP byte string.</summary>
 /// <remarks>Shaped like <see cref="AttnetsEntry"/>; published by <see cref="BeaconNodeRecordProvider"/> while any subnet bit is set.</remarks>
-internal sealed class SyncnetsEntry(byte[] syncnets) : EnrContentEntry<byte[]>(syncnets)
+internal sealed class SyncnetsEntry(Syncnets syncnets) : EnrContentEntry<Syncnets>(syncnets)
 {
     public override string Key => "syncnets";
-    protected override int GetRlpLengthOfValue() => Rlp.LengthOf(Value);
-    protected override void EncodeValue(ref RlpWriter writer) => writer.Encode(Value);
+    protected override int GetRlpLengthOfValue() => Rlp.LengthOf(Value.ToBytes());
+    protected override void EncodeValue(ref RlpWriter writer) => writer.Encode(Value.ToBytes());
 }

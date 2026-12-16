@@ -604,16 +604,15 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// Joins the <c>sync_committee_{subnet_id}</c> topic of each subnet set in <paramref name="subnets"/>, and while any is set
     /// <c>sync_committee_contribution_and_proof</c>, on every subscribed pre-Gloas digest, and leaves the others.
     /// </summary>
-    /// <param name="subnets">One bit for each subnet, subnet 0 lowest.</param>
     /// <remarks>
     /// Checking a contribution needs the head state, which is captured only while a validator client uses the node, so the contribution
     /// topic is joined only while one of its validators is in the sync committee. Digests subscribed later join the same topics.
     /// </remarks>
-    internal void SetSyncCommitteeSubnets(ulong subnets)
+    internal void SetSyncCommitteeSubnets(Syncnets subnets)
     {
         lock (_subscriptionLock)
         {
-            ulong topicBits = subnets == 0 ? 0 : subnets | 1UL << ContributionTopicBit;
+            ulong topicBits = subnets.IsEmpty ? 0 : subnets.ToBytes()[0] | 1UL << ContributionTopicBit;
             Volatile.Write(ref _syncCommitteeTopicBits, topicBits);
             foreach ((byte[] digest, ITopic?[] topics) in _syncCommitteeTopics.Values)
             {

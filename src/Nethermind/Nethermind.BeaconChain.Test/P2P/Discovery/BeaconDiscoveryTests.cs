@@ -315,12 +315,12 @@ public class BeaconDiscoveryTests
         Attnets attnets = Attnets.None.With(5);
 
         discovery.UpdateLocalAttnets(attnets);
-        discovery.UpdateLocalSyncnets(new BitArray([false, true, false, true]));
+        discovery.UpdateLocalSyncnets(Syncnets.None.With(1).With(3));
         discovery.CreateDiscv5Services(PublicIp);
 
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(attnets));
-        Assert.That(discovery.LocalNodeRecord.GetObj<byte[]>("syncnets"), Is.EqualTo(new byte[] { 0b1010 }));
+        Assert.That(discovery.LocalNodeRecord.GetObj<Syncnets>("syncnets")?.ToBytes(), Is.EqualTo(new byte[] { 0b1010 }));
     }
 
     [Test]

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
-using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
@@ -79,7 +78,7 @@ public sealed class BeaconDiscovery(
 
     private BeaconNodeRecordProvider? _localEnr;
     private Attnets _localAttnets = Attnets.None;
-    private byte[]? _localSyncnets;
+    private Syncnets _localSyncnets = Syncnets.None;
     private CryptoRandom? _cryptoRandom;
     private PrivateKey? _nodeKey;
     private IContainer? _discv5Services;
@@ -336,13 +335,11 @@ public sealed class BeaconDiscovery(
     /// altair/p2p-interface.md: the entry mirrors <c>MetaData.syncnets</c>. Before <see cref="Start"/> there is no record to update; the record
     /// carries the latest <paramref name="syncnets"/> once it is built.
     /// </remarks>
-    internal void UpdateLocalSyncnets(BitArray syncnets)
+    internal void UpdateLocalSyncnets(Syncnets syncnets)
     {
-        byte[] bytes = new byte[(syncnets.Length + 7) / 8];
-        syncnets.CopyTo(bytes, 0);
         lock (_enrLock)
         {
-            _localSyncnets = syncnets.HasAnySet() ? bytes : null;
+            _localSyncnets = syncnets;
             if (_localEnr is not null) PublishLocalSyncnets();
         }
     }
@@ -809,7 +806,7 @@ public sealed class BeaconDiscovery(
         {
             _localEnr = localEnr;
             if (!_localAttnets.IsEmpty) PublishLocalAttnets();
-            if (_localSyncnets is not null) PublishLocalSyncnets();
+            if (!_localSyncnets.IsEmpty) PublishLocalSyncnets();
         }
 
         _adapter = discv5Services.Resolve<IKademliaAdapter>();

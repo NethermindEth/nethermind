@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Logging;
@@ -29,16 +28,7 @@ public sealed class SyncCommitteeSubnets(GossipRouter gossip, LocalMetadataSourc
 
     // The first epoch each subnet is no longer needed in; zero when no subscription named it.
     private readonly ulong[] _untilEpochs = new ulong[SyncCommitteeContribution.SubnetCount];
-    private ulong _joined;
-
-    /// <summary>The subnets joined now, one bit each, subnet 0 lowest.</summary>
-    internal ulong Joined
-    {
-        get
-        {
-            lock (_lock) return _joined;
-        }
-    }
+    private Syncnets _joined = Syncnets.None;
 
     /// <summary>Records that a local validator needs <paramref name="subnet"/> until <paramref name="untilEpoch"/>, exclusive.</summary>
     /// <remarks>At most one entry is held for each subnet, the latest end asked for.</remarks>
@@ -52,19 +42,18 @@ public sealed class SyncCommitteeSubnets(GossipRouter gossip, LocalMetadataSourc
     {
         lock (_lock)
         {
-            ulong wanted = 0;
-            for (int subnet = 0; subnet < _untilEpochs.Length; subnet++)
+            Syncnets wanted = Syncnets.None;
+            for (ulong subnet = 0; subnet < SyncCommitteeContribution.SubnetCount; subnet++)
             {
-                if (_untilEpochs[subnet] > currentEpoch) wanted |= 1UL << subnet;
+                if (_untilEpochs[subnet] > currentEpoch) wanted = wanted.With(subnet);
             }
 
             if (wanted == _joined) return;
             _joined = wanted;
             gossip.SetSyncCommitteeSubnets(wanted);
-            BitArray syncnets = new(BitConverter.GetBytes(wanted)) { Length = SyncCommitteeContribution.SubnetCount };
-            metadata.SetSyncnets(syncnets);
-            discovery.UpdateLocalSyncnets(syncnets);
-            if (_logger.IsDebug) _logger.Debug($"Joined sync committee subnets 0x{wanted:x} at epoch {currentEpoch}");
+            metadata.SetSyncnets(wanted);
+            discovery.UpdateLocalSyncnets(wanted);
+            if (_logger.IsDebug) _logger.Debug($"Joined sync committee subnets {wanted} at epoch {currentEpoch}");
         }
     }
 }

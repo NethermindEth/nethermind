@@ -30,7 +30,7 @@ public sealed class BeaconNodeRecordProvider : INodeRecordProvider
     private EnrForkId _forkId;
     private byte[] _nextForkDigest;
     private Attnets _attnets = Attnets.None;
-    private byte[]? _syncnets;
+    private Syncnets _syncnets = Syncnets.None;
 
     /// <param name="externalIp">The advertised address, under <c>ip</c>/<c>tcp</c>/<c>udp</c> when IPv4 and <c>ip6</c>/<c>tcp6</c>/<c>udp6</c> when IPv6; <c>null</c> advertises no endpoint.</param>
     /// <param name="sequence">The sequence of the first record, above any this identity published before.</param>
@@ -98,14 +98,14 @@ public sealed class BeaconNodeRecordProvider : INodeRecordProvider
         }
     }
 
-    /// <summary>Publishes <paramref name="syncnets"/> under the <c>syncnets</c> entry, or drops the entry for <c>null</c>, and bumps the ENR sequence when it changed.</summary>
-    /// <param name="syncnets">The SSZ sync committee subnet bitvector, <c>null</c> when no bit is set.</param>
+    /// <summary>Publishes <paramref name="syncnets"/> under the <c>syncnets</c> entry, and bumps the ENR sequence when it changed.</summary>
+    /// <remarks>The entry is left out while no subnet is set.</remarks>
     /// <returns><see langword="true"/> when a new record was published; <see langword="false"/> when unchanged.</returns>
-    internal bool UpdateSyncnets(byte[]? syncnets)
+    internal bool UpdateSyncnets(Syncnets syncnets)
     {
         lock (_updateLock)
         {
-            if (syncnets is null ? _syncnets is null : _syncnets is not null && Bytes.AreEqual(syncnets, _syncnets))
+            if (syncnets == _syncnets)
             {
                 return false;
             }
@@ -166,7 +166,7 @@ public sealed class BeaconNodeRecordProvider : INodeRecordProvider
         record.SetEntry(new CustodyGroupCountEntry(_custodyGroupCount));
         record.SetEntry(new NfdEntry(nextForkDigest));
         if (!_attnets.IsEmpty) record.SetEntry(new AttnetsEntry(_attnets));
-        if (_syncnets is not null) record.SetEntry(new SyncnetsEntry(_syncnets));
+        if (!_syncnets.IsEmpty) record.SetEntry(new SyncnetsEntry(_syncnets));
         record.EnrSequence = sequence;
         _signer.Sign(record);
         return record;
