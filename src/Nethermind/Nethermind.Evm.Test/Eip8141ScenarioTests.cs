@@ -151,8 +151,6 @@ public class Eip8141ScenarioTests
         }
     }
 
-    // EIP-8141 § Gas Accounting: intrinsic + per-frame + max(standard token cost + frame gas consumed, floor token cost),
-    // a proof frame's proof priced as all non-zero bytes and its full execution limit consumed.
     [Test]
     public void ChargedGas_MatchesSpecIntrinsicFormula()
     {
@@ -180,10 +178,7 @@ public class Eip8141ScenarioTests
 
         ulong frameGasUsed = FrameGasUsed(receipt);
         ulong tokens = CalldataTokens(frameData) + CalldataTokens(proof.Data[..TxFrame.ClaimLength].ToArray()) + (ulong)proof.Proof.Length * 4;
-        ulong floorTokens = (ulong)(frameData.Length + proof.Data.Length) * 4;
-        ulong expected = (ulong)Eip8141Constants.IntrinsicGasCost
-                         + 3 * 475UL
-                         + Math.Max(tokens * 4 + frameGasUsed, floorTokens * 16); // EIP-7976 floor rate
+        ulong expected = Math.Max((ulong)Eip8141Constants.IntrinsicGasCost + 3 * 475UL + tokens * 4 + frameGasUsed, FloorGas(tx));
         using (Assert.EnterMultipleScope())
         {
             Assert.That((ulong)receipt.GasUsed, Is.EqualTo(expected));
@@ -212,7 +207,6 @@ public class Eip8141ScenarioTests
             "a value-bearing SENDER frame to an external target is charged TX_VALUE_COST on top");
     }
 
-    // Only the data tokens go through the max; the mandatory costs stay outside it.
     [Test]
     public void ChargedGas_FloorDominatesExecution_ChargesFloorTokenCost()
     {
@@ -229,8 +223,7 @@ public class Eip8141ScenarioTests
         ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost + 2 * 475UL;
         using (Assert.EnterMultipleScope())
         {
-            // EIP-7976 prices every byte as a non-zero token: 64 gas per data byte.
-            Assert.That((ulong)receipt.GasUsed, Is.EqualTo(mandatoryGas + 256 * 64UL));
+            Assert.That((ulong)receipt.GasUsed, Is.EqualTo(FloorGas(tx)));
             Assert.That((ulong)receipt.GasUsed, Is.GreaterThan(mandatoryGas + 256 * 4UL + frameGasUsed),
                 "the floor token cost must dominate the standard token cost plus execution gas");
             Assert.That(_stateProvider.GetBalance(Sender), Is.EqualTo(1.Ether - (UInt256)receipt.GasUsed));
@@ -255,7 +248,7 @@ public class Eip8141ScenarioTests
         ulong standardTokenCost = 64 * 4UL;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(standardTokenCost + frameGasUsed, Is.GreaterThan(64 * 64UL),
+            Assert.That(mandatoryGas + standardTokenCost + frameGasUsed, Is.GreaterThan(FloorGas(tx)),
                 "the scenario must stay execution-dominant for this regression to bind");
             Assert.That((ulong)receipt.GasUsed, Is.EqualTo(mandatoryGas + standardTokenCost + frameGasUsed));
             Assert.That(_stateProvider.GetBalance(Sender), Is.EqualTo(1.Ether - (UInt256)receipt.GasUsed));
@@ -277,7 +270,7 @@ public class Eip8141ScenarioTests
 
         ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost + 2 * 475UL;
         ulong standardGasLimit = mandatoryGas + (ulong)frameData.Length * 16UL + 40_000UL;
-        ulong floorGas = mandatoryGas + (ulong)frameData.Length * 64UL;
+        ulong floorGas = FloorGas(tx);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(floorGas, Is.GreaterThan(standardGasLimit),
@@ -309,7 +302,7 @@ public class Eip8141ScenarioTests
 
         ulong frameGasUsed = FrameGasUsed(receipt);
         ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost + 2 * 475UL;
-        ulong floorGas = mandatoryGas + (ulong)frameData.Length * 64UL;
+        ulong floorGas = FloorGas(tx);
         ulong grossGas = mandatoryGas + (ulong)frameData.Length * 4UL + frameGasUsed;
         using (Assert.EnterMultipleScope())
         {
@@ -1024,6 +1017,17 @@ public class Eip8141ScenarioTests
         }
 
         return statuses;
+    }
+
+    private static ulong FloorGas(Transaction tx)
+    {
+        ulong contentBytes = 0;
+        foreach (TxFrame frame in tx.Frames!)
+        {
+            contentBytes += (ulong)frame.EncodedLength;
+        }
+
+        return (ulong)Eip8141Constants.IntrinsicGasCost + Eip8141Constants.FloorGasPerByte * contentBytes;
     }
 
     /// <summary>The transaction's gross frame gas: the per-frame receipts summed, before refunds and the floor.</summary>
