@@ -38,8 +38,8 @@ public class PeerRequestBudgetTests
 
     private static readonly (long Limit, long TekuLimit, long Cost)[] Trackers =
     [
-        (PeerManager.MaxRequestsPerWindow, 100, 1),
-        (PeerManager.MaxBlocksPerWindow, 500, 16),
+        (BeaconPeerManager.MaxRequestsPerWindow, 100, 1),
+        (BeaconPeerManager.MaxBlocksPerWindow, 500, 16),
     ];
 
     [Test]
@@ -49,7 +49,7 @@ public class PeerRequestBudgetTests
     {
         (long limit, long tekuLimit, long cost) = tracker;
         long now = 0;
-        PeerRequestBudget budget = new(limit, PeerManager.RequestBudgetWindow, () => now);
+        PeerRequestBudget budget = new(limit, BeaconPeerManager.RequestBudgetWindow, () => now);
         // Teku's RateTrackerImpl: a request keyed by its whole second counts until entries older than now - 60 s are pruned.
         Queue<(long Second, long Cost)> tracked = new();
         long trackedCost = 0;

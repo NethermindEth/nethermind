@@ -112,7 +112,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             startTransactionWork?.Invoke();
             try
             {
-                blockAccessList = BlockAccessListDecoder.DecodeCommitted(prepared.Encoded, new Hash256(prepared.Hash));
+                blockAccessList = prepared.TakeDecoded() ?? BlockAccessListDecoder.DecodeCommitted(prepared.Encoded, new Hash256(prepared.Hash));
                 if (!IsWithinItemLimit(blockAccessList.ItemCount, gasLimit, out error))
                 {
                     isOverItemLimit = true;

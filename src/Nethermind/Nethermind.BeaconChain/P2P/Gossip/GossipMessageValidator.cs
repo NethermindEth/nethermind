@@ -31,7 +31,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// lookahead expects.
 /// </para>
 /// </remarks>
-public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRouter columns, BeaconChainSpec spec, SlotClock slotClock)
+public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRouter columns, BeaconChainSpec spec, SlotClock slotClock)
 {
     private const string UnhandledTopicLabel = "unhandled";
 
@@ -121,7 +121,7 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
         subnetId = 0;
 
         // phase0 p2p: MUST reject messages with an unknown topic.
-        if (!GossipTopics.TryParse(topic, out byte[]? digest, out name) || !GossipTopics.IsEth2TopicName(name!))
+        if (!GossipTopics.TryParse(topic, out ForkDigest digest, out name) || !GossipTopics.IsEth2TopicName(name!))
         {
             return MessageValidity.Rejected;
         }
@@ -133,7 +133,7 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
             return MessageValidity.Rejected;
         }
 
-        return TryGetFork(digest!, out gloas) && (column || attestation || IsHandled(name!, gloas)) ? null : MessageValidity.Ignored;
+        return TryGetFork(digest, out gloas) && (column || attestation || IsHandled(name!, gloas)) ? null : MessageValidity.Ignored;
     }
 
     private static string[] CreateColumnTopicNames()
@@ -154,7 +154,7 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
         Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || (gloas && Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0);
 
     /// <summary>Whether <paramref name="digest"/> is in effect at an epoch near the wall clock's, and if so whether that epoch is Gloas.</summary>
-    private bool TryGetFork(byte[] digest, out bool gloas)
+    private bool TryGetFork(ForkDigest digest, out bool gloas)
     {
         ulong epoch = slotClock.CurrentEpoch;
         DigestWindow? window = _window;
@@ -163,9 +163,9 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
             _window = window = DigestWindow.Create(spec, epoch);
         }
 
-        foreach ((byte[] candidate, bool candidateGloas) in window.Digests)
+        foreach ((ForkDigest candidate, bool candidateGloas) in window.Digests)
         {
-            if (candidate.AsSpan().SequenceEqual(digest))
+            if (candidate == digest)
             {
                 gloas = candidateGloas;
                 return true;
@@ -183,7 +183,7 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
     }
 
     // Acceptance uses the subscription window, so a topic this node subscribes is never ignored as unknown.
-    private sealed record DigestWindow(ulong Epoch, (byte[] Digest, bool Gloas)[] Digests)
+    private sealed record DigestWindow(ulong Epoch, (ForkDigest Digest, bool Gloas)[] Digests)
     {
         public static DigestWindow Create(BeaconChainSpec spec, ulong epoch) => new(epoch, GossipTopics.DigestsAround(spec, epoch));
     }

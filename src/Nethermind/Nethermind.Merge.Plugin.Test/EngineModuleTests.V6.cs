@@ -224,7 +224,7 @@ public partial class EngineModuleTests
 
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -261,7 +261,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -291,7 +291,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -1370,7 +1370,7 @@ public partial class EngineModuleTests
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
 
         BlobCellMask custodyMask = BlobCellMask.FromIndices([1, 4, 9]);
-        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash, chain.BlockTree.HeadHash, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!);
         IResultWrapper result = await ForkchoiceUpdatedWithCustodyColumns(rpcModule, version, forkchoiceState, ToBitArray(custodyMask));
 
         using (Assert.EnterMultipleScope())
@@ -1388,7 +1388,7 @@ public partial class EngineModuleTests
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
 
         BlobCellMask custodyMask = BlobCellMask.FromIndices([2, 7]);
-        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash, TestItem.KeccakF, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash!, TestItem.KeccakF, chain.BlockTree.HeadHash!);
         IResultWrapper result = await ForkchoiceUpdatedWithCustodyColumns(rpcModule, version, forkchoiceState, ToBitArray(custodyMask));
 
         using (Assert.EnterMultipleScope())
@@ -1406,7 +1406,7 @@ public partial class EngineModuleTests
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
 
-        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash, chain.BlockTree.HeadHash, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoiceState = new(chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!, chain.BlockTree.HeadHash!);
         IResultWrapper result = await ForkchoiceUpdatedWithCustodyColumns(rpcModule, version, forkchoiceState, new BitArray(0));
 
         using (Assert.EnterMultipleScope())
@@ -1426,7 +1426,7 @@ public partial class EngineModuleTests
 
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };
@@ -1469,7 +1469,7 @@ public partial class EngineModuleTests
         IBlobCustodyTracker blobCustodyTracker = chain.Container.Resolve<IBlobCustodyTracker>();
         var forkchoiceState = new
         {
-            headBlockHash = chain.BlockTree.HeadHash.ToString(true),
+            headBlockHash = chain.BlockTree.HeadHash!.ToString(true),
             safeBlockHash = chain.BlockTree.HeadHash.ToString(true),
             finalizedBlockHash = chain.BlockTree.HeadHash.ToString(true)
         };

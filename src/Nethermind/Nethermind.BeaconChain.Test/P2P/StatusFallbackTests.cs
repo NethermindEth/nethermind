@@ -168,18 +168,18 @@ public class StatusFallbackTests
         Hash256 head = Keccak.Compute("head");
         holder.Publish(new StatusMessageV2
         {
-            ForkDigest = ForkDigest.Compute(spec, epoch - 1),
+            ForkDigest = ForkDigest.Compute(spec, epoch - 1).ToArray(),
             HeadRoot = head,
             HeadSlot = 42,
             FinalizedRoot = Hash256.Zero,
             EarliestAvailableSlot = 10,
         }, head);
         if (earliestSource) holder.EarliestAvailableSlotSource = () => 11;
-        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch - 1)));
+        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch - 1).ToArray()));
         time.Set(DateTime.UnixEpoch.AddSeconds(seconds));
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
-        Assert.That(holder.CurrentHead.Status.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch)));
+        Assert.That(holder.CurrentStatus.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
+        Assert.That(holder.CurrentHead.Status.ForkDigest, Is.EqualTo(ForkDigest.Compute(spec, epoch).ToArray()));
         Assert.That(holder.CurrentHead.FullHeadRoot, Is.EqualTo(head));
         Assert.That(holder.CurrentStatus.HeadSlot, Is.EqualTo(42));
         Assert.That(holder.CurrentStatus.EarliestAvailableSlot, Is.EqualTo(earliestSource ? 11 : 10));

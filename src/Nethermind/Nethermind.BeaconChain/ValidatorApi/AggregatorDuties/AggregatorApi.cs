@@ -28,7 +28,7 @@ public sealed class AggregatorApi(
     SlotClock slotClock,
     HeadSnapshotHolder headSnapshots,
     BeaconSyncOrchestrator orchestrator,
-    GossipRouter gossip,
+    IGossipRouter gossip,
     AttestationPool attestationPool,
     AttestationSubnets attestationSubnets,
     ValidatorApiHead apiHead) : IAggregatorApi
@@ -149,7 +149,7 @@ public sealed class AggregatorApi(
         (ulong TargetEpoch, ulong AggregatorIndex) held = (attestation.Data.Target.Epoch, message.AggregatorIndex);
         TaskCompletionSource<MessageValidity> verdictGiven = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GossipVerdict verdict = new(verdictGiven.TrySetResult, null);
-        MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, compressed, verdict);
+        MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, compressed, verdict, source: null);
         if (!verdict.IsHandedOff) verdict.Complete(checkedHere);
 
         try
