@@ -22,7 +22,7 @@ public class BlockTreeTestDouble : IBlockTree
     private BlockHeader? _bestSuggestedHeader;
     private BlockHeader? _lowestInsertedHeader;
     private BlockHeader? _lowestInsertedBeaconHeader;
-    private (ulong BlockNumber, Hash256 BlockHash) _syncPivot;
+    private (ulong BlockNumber, Hash256? BlockHash) _syncPivot;
 
     protected IBlockTree? Inner { get; }
 
@@ -116,7 +116,7 @@ public class BlockTreeTestDouble : IBlockTree
 
     // A wrapped tree answers null until it has a best suggested block, so only the absence of a tree is
     // "not implemented"; coalescing on the result instead would turn that legitimate null into a throw.
-    public virtual BlockHeader FindBestSuggestedHeader() =>
+    public virtual BlockHeader? FindBestSuggestedHeader() =>
         Inner is not null ? Inner.FindBestSuggestedHeader() : throw new NotImplementedException();
 
     public virtual Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
@@ -160,7 +160,7 @@ public class BlockTreeTestDouble : IBlockTree
     public virtual ulong BestKnownNumber => Inner?.BestKnownNumber ?? Head?.Number ?? 0UL;
     public virtual ulong BestKnownBeaconNumber => Inner?.BestKnownBeaconNumber ?? 0UL;
     public virtual bool CanAcceptNewBlocks => Inner?.CanAcceptNewBlocks ?? true;
-    public virtual (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+    public virtual (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => Inner?.SyncPivot ?? _syncPivot;
         set => _syncPivot = value;

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.IO;
 using Nethermind.Core;
@@ -113,7 +115,7 @@ public partial class BlockTree
         {
             ulong? persistedNumber = _stateBoundary.BestPersistedState;
             ulong blockNumber = persistedNumber ?? BestSuggestedHeader.Number;
-            ChainLevelInfo chainLevelInfo = LoadLevel(blockNumber);
+            ChainLevelInfo? chainLevelInfo = LoadLevel(blockNumber);
             BlockInfo? canonicalBlock = chainLevelInfo?.MainChainBlock;
             if (canonicalBlock?.WasProcessed == true && FindBlock(canonicalBlock.BlockHash, BlockTreeLookupOptions.None) is not null)
             {
@@ -196,9 +198,10 @@ public partial class BlockTree
     private void LoadBestKnown()
     {
         ulong pivotOrLowest = Math.Max(SyncPivot.BlockNumber, LowestInsertedHeader?.Number ?? 0);
-        ulong left = (Head?.Number ?? 0) == 0
+        ulong headNumber = Head?.Number ?? 0;
+        ulong left = headNumber == 0
             ? pivotOrLowest.SaturatingSub(1)
-            : Head.Number;
+            : headNumber;
 
         ulong right = left + BestKnownSearchLimit;
 
@@ -403,7 +406,7 @@ public partial class BlockTree
         }
         else
         {
-            byte[] data = _blockInfoDb.Get(HeadAddressInDb);
+            byte[]? data = _blockInfoDb.Get(HeadAddressInDb);
             if (data is not null)
             {
                 startBlock = FindBlock(new Hash256(data), BlockTreeLookupOptions.None);
@@ -431,7 +434,7 @@ public partial class BlockTree
                 "An attempt to set a head block that has not been stored in the DB.");
         ChainLevelInfo? level = LoadLevel(headBlock.Number);
         int? index = level?.FindIndex(headHash);
-        if (!index.HasValue)
+        if (level is null || !index.HasValue)
         {
             throw new InvalidDataException("Head block data missing from chain info");
         }
