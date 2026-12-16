@@ -58,6 +58,10 @@ namespace Nethermind.TxPool
 
         public void ForgetRejectedBlobTransaction(Hash256 hash) { }
 
+        /// <inheritdoc/>
+        [Obsolete("The pool forgets the hash when it rejects a copy for its sidecar. Submit the corrected copy directly.")]
+        public bool ForgetInvalidBlobProofs(Hash256 hash) => false;
+
         public bool RemoveTransaction(Hash256? hash) => false;
 
         public bool EvictTransaction(MempoolTransaction tx) => false;
