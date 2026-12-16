@@ -462,7 +462,7 @@ public partial class GasEstimator
             // A proof pays its full limit. Try the verifier's actual cost first and preserve a successful
             // verification even when simulation would accept a revert for a placeholder proof.
             bool proof = execution && frame.IsProof;
-            ulong? proofGas = proof ? _tracer.ProofGas(index) : null;
+            ulong? proofGas = proof ? _tracer.ProofGas : null;
             if (proof || measured?.Status != TxFrameReceipt.StatusSuccess) measured = null;
             ulong high = execution ? frame.ExecutionGasLimit : frame.StateGasLimit;
             ulong low = measured is null ? proofGas ?? 0 : Math.Min(Used(measured, execution), high);
@@ -472,7 +472,7 @@ public partial class GasEstimator
             for (int attempt = 0; (proof || attempt < 8) && _probes < MaxFrameProbes - 1; attempt++)
             {
                 _frames[index] = WithGas(frame, execution ? candidate : frame.ExecutionGasLimit, execution ? frame.StateGasLimit : candidate);
-                if (TryProbe(index, atUpperLimits: false) && (proofGas is null || _tracer.ProofGas(index) is not null))
+                if (TryProbe(index, atUpperLimits: false) && (proofGas is null || _tracer.ProofGas is not null))
                 {
                     high = candidate;
                     if (!proof && measured is null && _receipts is not null)
@@ -506,7 +506,7 @@ public partial class GasEstimator
         // only a reservation until its own turn and may react to the gas it has; a smaller limit must not change that.
         private bool TryProbe(int index, bool atUpperLimits)
         {
-            bool succeeded = Probe();
+            bool succeeded = Probe(index);
             (int? Frame, EvmExceptionType? Error) failure = (_tracer.FailedFrame, _tracer.FrameError);
             bool reservationBound = failure.Frame > index && (atUpperLimits || failure == _reservationFailure);
             if (!succeeded && !reservationBound) return false;
@@ -521,9 +521,10 @@ public partial class GasEstimator
                 ? CannotEstimateGasExceeded
                 : ProbeError();
 
+        /// <param name="targetIndex">The frame whose verifier cost to measure, or null for a whole-transaction probe.</param>
         /// <param name="verifying">Whether this is the final probe, which checks normal gas reservation and payment.</param>
         /// <returns>Whether the probe ran every frame successfully.</returns>
-        private bool Probe(bool verifying = false)
+        private bool Probe(int? targetIndex = null, bool verifying = false)
         {
             _token.ThrowIfCancellationRequested();
             _probes++;
@@ -538,7 +539,7 @@ public partial class GasEstimator
                 if (!verifying) probe.GasPrice = _searchTip;
             }
             _probeHeader.GasUsed = 0;
-            _tracer.Clear();
+            _tracer.Clear(targetIndex);
             _processor.SetBlockExecutionContext(in _probeContext);
             ExecutionOptions options = ExecutionOptions.CommitAndRestore;
             if (!verifying) options |= ExecutionOptions.FrameGasEstimation;
@@ -555,12 +556,14 @@ public partial class GasEstimator
 
     private sealed class FrameEstimateTracer : CallOutputTracer, IFrameTxReceiptTracer, IContractProofTracer
     {
-        private ulong?[]? _proofGas;
+        private int? _targetIndex;
 
-        public void ReportContractProof(int frameIndex, ulong gasUsed) =>
-            (_proofGas ??= new ulong?[Eip8141Constants.MaxFrames])[frameIndex] = gasUsed;
+        public ulong? ProofGas { get; private set; }
 
-        public ulong? ProofGas(int frameIndex) => _proofGas?[frameIndex];
+        public void ReportContractProof(int frameIndex, ulong gasUsed)
+        {
+            if (frameIndex == _targetIndex) ProofGas = gasUsed;
+        }
 
         public TxFrameReceipt[]? Receipts { get; private set; }
         public int? FailedFrame { get; private set; }
@@ -575,10 +578,11 @@ public partial class GasEstimator
         }
         public void ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts) => Receipts = frameReceipts;
 
-        public void Clear()
+        public void Clear(int? targetIndex)
         {
             Reset();
-            if (_proofGas is not null) Array.Clear(_proofGas);
+            _targetIndex = targetIndex;
+            ProofGas = null;
             Receipts = null;
             FailedFrame = null;
             FrameError = null;
