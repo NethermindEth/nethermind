@@ -23,7 +23,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <summary>The context bytes of a sidecar chunk: the fork digest of the sidecar's block's slot epoch.</summary>
     /// <remarks>Callers must ensure <paramref name="sidecar"/> has a non-null <c>SignedBlockHeader.Message</c> first (see <see cref="ReadSidecarChunksAsync"/>); this indexes into it unconditionally.</remarks>
     protected byte[] ContextBytesFor(DataColumnSidecar sidecar) =>
-        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot));
+        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot)).ToArray();
 
     /// <param name="overallTimeout">Overrides <see cref="MaxSidecarsResponseDuration"/>; the by-range dial scales it by the chunks it expects.</param>
     /// <param name="onSidecar">Called with each chunk that passed every check, before the next is read; may throw to refuse the chunk.</param>
@@ -133,7 +133,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <summary>The context bytes of a Gloas sidecar chunk: the fork digest of the sidecar's slot epoch.</summary>
     /// <remarks>gloas/p2p-interface.md gives no context table for the Gloas sidecar, which has no block header, so the epoch comes from its own <c>slot</c>.</remarks>
     protected byte[] ContextBytesFor(DataColumnSidecarGloas sidecar) =>
-        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.Slot));
+        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.Slot)).ToArray();
 
     /// <summary>Reads Gloas-shaped sidecar chunks until the stream ends, refusing any chunk that fails a check that needs no bid.</summary>
     /// <remarks>

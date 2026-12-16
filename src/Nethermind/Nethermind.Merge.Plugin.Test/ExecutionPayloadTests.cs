@@ -520,6 +520,80 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void Preparation_keeps_the_withdrawals_hook_and_releases_the_worker_after_conversion()
+    {
+        byte[][] transactions = EncodeTxs(64);
+        WithdrawalProbe payload = new() { Transactions = transactions, Withdrawals = [new Withdrawal { Address = TestItem.AddressA }] };
+        using ExecutionPayloadPreparation preparation = new(payload);
+        Block block = preparation.TryGetBlock().Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.WithdrawalsRoot, Is.SameAs(Keccak.EmptyTreeHash));
+            Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(transactions)));
+            Assert.That(payload.PendingRoot, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Preparation_releases_the_worker_when_conversion_throws()
+    {
+        WithdrawalProbe payload = new() { Transactions = EncodeTxs(64), Withdrawals = [new Withdrawal { Address = TestItem.AddressA }], Throws = true };
+        using ExecutionPayloadPreparation preparation = new(payload);
+
+        Assert.Throws<InvalidOperationException>(() => preparation.TryGetBlock());
+        Assert.That(payload.PendingRoot, Is.Null);
+    }
+
+    [Test]
+    public void Conversion_builds_withdrawals_root_before_it_takes_the_pending_transactions_root()
+    {
+        List<string> calls = [];
+        Hash256 pendingRoot = Keccak.Compute("pending root");
+        OrderProbe payload = new(calls) { Transactions = EncodeTxs(2), Withdrawals = [], PendingRoot = new RecordingRootSource(calls, pendingRoot) };
+        Block block = payload.TryGetBlock().Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls, Is.EqualTo(new[] { "withdrawals", "transactions" }));
+            Assert.That(block.TxRoot, Is.SameAs(pendingRoot));
+        }
+    }
+
+    private sealed class WithdrawalProbe : ExecutionPayload
+    {
+        public bool Throws { get; init; }
+
+        protected override Hash256? BuildWithdrawalsRoot()
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(TransactionsRoot, Is.Null);
+                Assert.That(PendingRoot is not null, Is.EqualTo(!Core.Cpu.RuntimeInformation.IsSingleProcessor));
+            }
+            return Throws ? throw new InvalidOperationException() : Keccak.EmptyTreeHash;
+        }
+    }
+
+    private sealed class OrderProbe(List<string> calls) : ExecutionPayload
+    {
+        protected override Hash256? BuildWithdrawalsRoot()
+        {
+            calls.Add("withdrawals");
+            return base.BuildWithdrawalsRoot();
+        }
+    }
+
+    private sealed class RecordingRootSource(List<string> calls, Hash256 root) : ExecutionPayload.ITransactionRootSource
+    {
+        public Hash256? GetTransactionsRoot(byte[][] transactions)
+        {
+            calls.Add("transactions");
+            return root;
+        }
+    }
+
+    [Test]
     public void Preparation_recomputes_tx_root_when_transactions_change([Values] bool decoded)
     {
         byte[][] originalRlps = EncodeTxs(count: 64);

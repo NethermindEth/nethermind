@@ -279,9 +279,9 @@ public partial class RangeSyncTests
             new(new IIPResolver.NethermindIp(ip, ip));
     }
 
-    internal sealed class StubPool(params IBeaconSyncPeer[] peers) : IBeaconSyncPeerPool
+    internal sealed class StubPool(params IBeaconSyncPeer[] peers) : StubPeerManager
     {
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) =>
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) =>
             [.. peers.Where(p => p.HeadSlot >= minHeadSlot)];
     }
 }

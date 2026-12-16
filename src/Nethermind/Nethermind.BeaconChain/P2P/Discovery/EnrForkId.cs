@@ -65,7 +65,7 @@ public sealed class EnrForkId : IEquatable<EnrForkId>
     {
         ulong nextEpoch = NextDigestEpoch(spec, epoch);
         byte[] nextForkVersion = spec.VersionForEpoch(nextEpoch == Presets.FarFutureEpoch ? epoch : nextEpoch);
-        return new EnrForkId(Spec.ForkDigest.Compute(spec, epoch), nextForkVersion, nextEpoch);
+        return new EnrForkId(Spec.ForkDigest.Compute(spec, epoch).ToArray(), nextForkVersion, nextEpoch);
     }
 
     /// <summary>
@@ -113,7 +113,7 @@ public sealed class EnrForkId : IEquatable<EnrForkId>
     public static byte[]? NextForkDigest(BeaconChainSpec spec, ulong epoch)
     {
         ulong nextEpoch = NextDigestEpoch(spec, epoch);
-        return nextEpoch == Presets.FarFutureEpoch ? null : Spec.ForkDigest.Compute(spec, nextEpoch);
+        return nextEpoch == Presets.FarFutureEpoch ? null : Spec.ForkDigest.Compute(spec, nextEpoch).ToArray();
     }
 
     public bool Equals(EnrForkId? other) =>
