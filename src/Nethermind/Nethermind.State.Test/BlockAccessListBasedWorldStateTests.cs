@@ -459,7 +459,7 @@ public class BlockAccessListBasedWorldStateTests
     private sealed class ParentDecorator(IWorldState state) : WorldStateDecorator(state);
 
     [Test]
-    public void Storage_only_check_reads_each_decorated_parent_account_once_per_block()
+    public void Storage_only_check_reads_each_decorated_parent_account_once_per_transaction()
     {
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
             Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithNonceChanges(new NonceChange(0, 5)).TestObject,
