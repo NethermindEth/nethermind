@@ -2523,7 +2523,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlockExecutionContext.Header.BaseFeePerGas), ref slot);
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in EvmInstructions.OpBaseFee<TGasPolicy>.Operation(vm))), ref slot);
         }
 
         /// <summary>BLOBBASEFEE: the block's blob base fee, which only a block with an excess blob gas has.</summary>
@@ -3346,6 +3346,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                     vm.WorldState.AddAccountRead(delegated);
                     codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
+                }
+
+                // As on the node: a call to a protocol verifier halts whatever code its account holds.
+                if (ProtocolVerifiers.IsActive(codeSource, spec))
+                {
+                    codeInfo = ProtocolVerifiers.HaltingCode;
                 }
 
                 if (!TSpec.TryReserveChildGas(ref policy, in gasLimit, spec, out ulong childGas))

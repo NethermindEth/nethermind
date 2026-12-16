@@ -259,8 +259,8 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             Author = FeeRecipient,
             IsPostMerge = true,
             TotalDifficulty = totalDifficulty,
-            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
+            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(encodedTransactions) ?? TxTrie.CalculateRoot(encodedTransactions),
         };
 
         Block block = new(header, new BlockBody(transactions.Data, [], Withdrawals))
@@ -283,6 +283,12 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
+    internal ITransactionRootSource? PendingRoot { get; set; }
+
+    internal interface ITransactionRootSource
+    {
+        Hash256? GetTransactionsRoot(byte[][] transactions);
+    }
 
     /// <summary>
     /// Decodes and returns an array of <see cref="Transaction"/> from <see cref="Transactions"/>.

@@ -96,58 +96,50 @@ public class InputData
             throw new T8nException("frame transaction requires a sender or a secretKey", T8nErrorCodes.ErrorJson);
         }
 
-        if (privateKey is null || transaction.FrameSignatures is null)
+        if (privateKey is null || transaction.Frames is null)
         {
             return;
         }
 
-        bool[] fillable = new bool[transaction.FrameSignatures.Length];
-        for (int i = 0; i < fillable.Length; i++)
+        // A secp256k1 proof frame over the canonical signature hash with no proof yet is filled with the secret key's
+        // signature. The hash commits to the proof's length, so the placeholder is sized before it is taken.
+        TxFrame[] frames = transaction.Frames;
+        bool[] fillable = new bool[frames.Length];
+        for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
-            TxFrameSignature entry = transaction.FrameSignatures[i];
-            if (entry.Signature.IsEmpty && entry.Scheme == TxFrameSignature.SchemeSecp256k1 && entry.SignsCanonicalHash)
+            TxFrame frame = frames[i];
+            if (frame.Proof.IsEmpty && frame.Data.Length == TxFrame.ClaimLength
+                && (frame.Target ?? transaction.SenderAddress) == Eip8141Constants.Secp256k1VerifierAddress && frame.ProvesSigHash)
             {
+                if (!frame.GetProofKey()[(32 - Address.Size)..].SequenceEqual(privateKey.Address.Bytes))
+                {
+                    throw new T8nException($"proof frame {i} key does not match secretKey", T8nErrorCodes.ErrorJson);
+                }
+
                 fillable[i] = true;
-                transaction.FrameSignatures[i] = new TxFrameSignature(entry.Scheme, entry.Signer, entry.Msg,
-                    new byte[TxFrameSignature.Secp256k1SignatureLength]);
+                frames[i] = WithProof(frame, new byte[Eip8141Constants.Secp256k1ProofLength]);
             }
         }
 
         Ecdsa ecdsa = new();
         ValueHash256 sigHash = FrameTxSigHash.ComputeValue(transaction);
-
-        for (int i = 0; i < transaction.FrameSignatures.Length; i++)
+        for (int i = 0; i < frames.Length; i++)
         {
-            TxFrameSignature signature = transaction.FrameSignatures[i];
-            if (!fillable[i])
-            {
-                if (!signature.Signature.IsEmpty || signature.Scheme == TxFrameSignature.SchemeArbitrary)
-                {
-                    continue;
-                }
-
-                // An explicit-digest entry's bytes stay in the sigHash preimage, so filling one here would
-                // invalidate every canonical signature this loop has already produced.
-                throw new T8nException($"cannot fill frame signature {i}: only canonical-hash secp256k1 entries are fillable",
-                    T8nErrorCodes.ErrorJson);
-            }
-
-            if (signature.Signer is not null && signature.Signer != privateKey.Address)
-            {
-                throw new T8nException("frame signature signer does not match secretKey", T8nErrorCodes.ErrorJson);
-            }
-
-            if (signature.Signer is null && transaction.SenderAddress != privateKey.Address)
-            {
-                throw new T8nException("frame transaction sender does not match secretKey", T8nErrorCodes.ErrorJson);
-            }
+            if (!fillable[i]) continue;
 
             Signature ecdsaSignature = ecdsa.Sign(privateKey, in sigHash);
-            byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
+            byte[] vrs = new byte[Eip8141Constants.Secp256k1ProofLength];
             vrs[0] = ecdsaSignature.RecoveryId;
             ecdsaSignature.Bytes.CopyTo(vrs.AsSpan(1));
-
-            transaction.FrameSignatures[i] = new TxFrameSignature(signature.Scheme, signature.Signer, signature.Msg, vrs);
+            frames[i] = WithProof(frames[i], vrs);
         }
+    }
+
+    private static TxFrame WithProof(TxFrame frame, byte[] proof)
+    {
+        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
+        frame.Data.Span[..TxFrame.ClaimLength].CopyTo(data);
+        proof.CopyTo(data, TxFrame.ClaimLength);
+        return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data);
     }
 }

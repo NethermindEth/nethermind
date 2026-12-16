@@ -24,8 +24,8 @@ public class ColumnGossipRouterSubscriptionTests
     private const ulong Bpo2Epoch = 419_072;
 
     private static readonly BeaconChainSpec Spec = BeaconChainSpec.Mainnet;
-    private static readonly byte[] Bpo1Digest = ForkDigest.Compute(Spec, Bpo1Epoch);
-    private static readonly byte[] Bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
+    private static readonly ForkDigest Bpo1Digest = ForkDigest.Compute(Spec, Bpo1Epoch);
+    private static readonly ForkDigest Bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
 
     [Test]
     public void Each_digest_subscribes_the_started_subnets_once_and_unsubscribes_only_its_own()
@@ -40,8 +40,8 @@ public class ColumnGossipRouterSubscriptionTests
 
         router.Start(id => { requested.Add(id); return topics[id] = new RecordingTopic(); }, Bpo1Digest, subnets);
         router.SubscribeDigest(Bpo2Digest);
-        router.SubscribeDigest([.. Bpo2Digest]);
-        router.UnsubscribeDigest([.. Bpo1Digest]);
+        router.SubscribeDigest(Bpo2Digest);
+        router.UnsubscribeDigest(Bpo1Digest);
         router.UnsubscribeDigest(Bpo1Digest);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -49,19 +49,6 @@ public class ColumnGossipRouterSubscriptionTests
             "every digest subscribes exactly the started subnets, each once");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo1Digest, s)].IsSubscribed), Is.All.False, "the unsubscribed digest drops all its subnets");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo2Digest, s)].IsSubscribed), Is.All.True, "the other digest keeps its subnets");
-    }
-
-    [Test]
-    public void Digest_must_be_four_bytes([Values(0, 3, 5)] int length)
-    {
-        using IContainer container = BuildContainer();
-        ColumnGossipRouter router = container.Resolve<ColumnGossipRouter>();
-        router.Start(_ => new RecordingTopic(), Bpo1Digest, [0]);
-        byte[] invalid = new byte[length];
-
-        using System.IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(() => router.SubscribeDigest(invalid), Throws.ArgumentException);
-        Assert.That(() => router.UnsubscribeDigest(invalid), Throws.ArgumentException);
     }
 
     [Test]
@@ -130,7 +117,7 @@ public class ColumnGossipRouterSubscriptionTests
         Assert.That(crossSeeded, Is.EquivalentTo(retired ? [] : Enumerable.Range(required + 1, required - 1).Select(column => SubnetTopic(Bpo2Digest, (ulong)column))));
     }
 
-    private static string SubnetTopic(byte[] digest, ulong subnet) => GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(subnet));
+    private static string SubnetTopic(ForkDigest digest, ulong subnet) => GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(subnet));
 
     private static IContainer BuildContainer() =>
         BeaconChainTestContainer.Builder()
