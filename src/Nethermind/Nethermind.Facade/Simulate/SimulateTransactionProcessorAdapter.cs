@@ -14,6 +14,7 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 
 namespace Nethermind.Facade.Simulate;
 
@@ -48,7 +49,23 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         Debug.Assert(receiptsTracer is not null, $"Simulate must be traced through a {nameof(BlockReceiptsTracer)}.");
         ulong cumulativeStateGasBefore = receiptsTracer?.BlockStateGasUsed ?? 0;
         ExecutionOptions mode = simulateRequestState.Validate ? ExecutionOptions.Commit : ExecutionOptions.SkipValidationAndCommit;
-        TransactionResult result = transactionProcessor.Process(transaction, txTracer, mode | ExecutionOptions.SkipRollupFees);
+        // execution-apis: without validation, BLOBBASEFEE still reads the block's fee, but a call with no blob fee cap pays none.
+        UInt256? blockBlobBaseFeeOverride = simulateRequestState.BlobBaseFeeOverride;
+        if (!simulateRequestState.Validate)
+        {
+            simulateRequestState.BlobBaseFeeOverride = BlockchainBridge.GetBlobBaseFeeOverride(transaction, blockBlobBaseFeeOverride);
+        }
+
+        TransactionResult result;
+        try
+        {
+            result = transactionProcessor.Process(transaction, txTracer, mode | ExecutionOptions.SkipRollupFees);
+        }
+        finally
+        {
+            simulateRequestState.BlobBaseFeeOverride = blockBlobBaseFeeOverride;
+        }
+
         if (result.Error == TransactionResult.ErrorType.GasLimitBelowIntrinsicGas)
         {
             // Like geth's applyMessageWithEVM, whose wrapped error eth_simulateV1 returns as is.

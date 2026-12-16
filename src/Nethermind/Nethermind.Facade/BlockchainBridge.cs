@@ -346,7 +346,7 @@ namespace Nethermind.Facade
         /// An omitted cap of such a call is set to zero on <paramref name="tx"/>. A frame transaction is priced by its
         /// <c>max_fee</c>, which covers its blob gas.
         /// </summary>
-        private static UInt256? GetBlobBaseFeeOverride(Transaction tx, UInt256? blobBaseFeeOverride)
+        internal static UInt256? GetBlobBaseFeeOverride(Transaction tx, UInt256? blobBaseFeeOverride)
         {
             if (!tx.CarriesBlobs || !(tx.MaxFeePerBlobGas ?? UInt256.Zero).IsZero || (tx.Type == TxType.FrameTx && !tx.MaxFee.IsZero))
                 return blobBaseFeeOverride;
