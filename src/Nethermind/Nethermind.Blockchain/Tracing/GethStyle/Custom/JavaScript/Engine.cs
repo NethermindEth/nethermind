@@ -21,6 +21,9 @@ public partial class Engine : IDisposable
 {
     private const bool IsDebugging = false;
 
+    internal const int DefaultMaxCollectionLength = 1 << 24;
+    internal const int DefaultMaxJsonParseLength = 1 << 25;
+
     /// <summary>
     /// How often an external interrupt is sent again: V8 drops an interrupt that arrives while no script runs, so a
     /// script entered just after it would otherwise run on.
@@ -55,18 +58,24 @@ public partial class Engine : IDisposable
     /// <summary>
     /// Creates an engine in a runtime of its own, released together with the engine.
     /// </summary>
-    public Engine(IReleaseSpec spec) : this(spec, new TracerRuntime(), ownsRuntime: true)
+    public Engine(IReleaseSpec spec) : this(spec, new TracerRuntime(), ownsRuntime: true, DefaultMaxCollectionLength, DefaultMaxJsonParseLength)
     {
     }
 
     /// <summary>
     /// Creates an engine in its block tracer's runtime, which outlives the engine and is released by its owner.
     /// </summary>
-    internal Engine(IReleaseSpec spec, TracerRuntime runtime) : this(spec, runtime, ownsRuntime: false)
+    /// <param name="spec">The release spec of the traced block.</param>
+    /// <param name="runtime">The runtime that holds the engine.</param>
+    /// <param name="maxCollectionLength">The most elements a guarded built-in may handle in one call.</param>
+    /// <param name="maxJsonParseLength">The most characters <c>JSON.parse</c> accepts.</param>
+    internal Engine(IReleaseSpec spec, TracerRuntime runtime,
+        int maxCollectionLength = DefaultMaxCollectionLength, int maxJsonParseLength = DefaultMaxJsonParseLength)
+        : this(spec, runtime, ownsRuntime: false, maxCollectionLength, maxJsonParseLength)
     {
     }
 
-    private Engine(IReleaseSpec spec, TracerRuntime runtime, bool ownsRuntime)
+    private Engine(IReleaseSpec spec, TracerRuntime runtime, bool ownsRuntime, int maxCollectionLength, int maxJsonParseLength)
     {
         _spec = spec;
         _runtime = runtime;
@@ -82,7 +91,7 @@ public partial class Engine : IDisposable
             // error the tracer can catch and loop on.
             scriptEngine.EnableRuntimeInterruptPropagation = true;
             V8Engine = scriptEngine;
-            Initialize();
+            Initialize(maxCollectionLength, maxJsonParseLength);
         }
         catch
         {
@@ -109,7 +118,7 @@ public partial class Engine : IDisposable
     /// <summary>
     /// Registers the host functions and evaluates the built-in scripts into the script engine.
     /// </summary>
-    private void Initialize()
+    private void Initialize(int maxCollectionLength, int maxJsonParseLength)
     {
         Func<object, ITypedArray<byte>> toWord = ToWord;
         Func<object?, string> toHex = ToHex;
@@ -132,7 +141,7 @@ public partial class Engine : IDisposable
         _createUint8Array = V8Engine.Evaluate(_runtime.CreateUint8Array);
         _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
         _toUint8Array = V8Engine.Evaluate(_runtime.ToUint8Array);
-        V8Engine.Execute(_runtime.CollectionLimits);
+        ((ScriptObject)V8Engine.Evaluate(_runtime.CollectionLimits)).Invoke(false, maxCollectionLength, maxJsonParseLength);
     }
 
     /// <summary>

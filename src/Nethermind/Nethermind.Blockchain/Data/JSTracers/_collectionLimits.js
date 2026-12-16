@@ -5,24 +5,27 @@
 // grows a table past its fixed capacity, for example new Array(5e8).fill(0).
 // These wrappers refuse such calls before they reach V8, so only the trace fails.
 // A built-in reads the length of its receiver once, so a guard can trust a length only where script cannot change
-// what the built-in reads: strings, arrays that are not proxies and the internal length of typed arrays. Other
-// receivers are copied in script, and built-ins that read more than one input run in script.
+// what the built-in reads: strings, arrays that are not proxies, the internal length of typed arrays and a length
+// that is a number in a data property. Other receivers are copied in script, and built-ins that read more than one
+// input run in script.
 // Syntax such as spread ([...a], f(...a)) and for-in builds its list in V8 without a call that script can replace,
 // so these wrappers do not cover it.
-(function () {
+// The script evaluates to a function that installs the wrappers with the limits the node configures.
+(function (maxLength, maxJsonLength) {
     'use strict';
-    const maxLength = 1 << 20;
     // The default comparator converts every element to a string, which makes sort the slowest call per element.
-    const maxSortLength = 1 << 16;
+    const maxSortLength = Math.min(maxLength, 1 << 16);
     const apply = Reflect.apply;
     const defineProperty = Object.defineProperty;
     const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
     const getPrototypeOf = Object.getPrototypeOf;
+    const hasOwn = Object.hasOwn;
     const ownKeys = Reflect.ownKeys;
     const isArray = Array.isArray;
     const floor = Math.floor;
     const toString = String;
     const ObjectConstructor = Object;
+    const ArrayConstructor = Array;
     const RangeErrorConstructor = RangeError;
     const TypeErrorConstructor = TypeError;
     const iteratorSymbol = Symbol.iterator;
@@ -116,6 +119,20 @@
         return copy;
     }
 
+    // The length a built-in reads from an object, or -1 when reading it can run script: a getter, a proxy or a
+    // valueOf. A built-in reads the length before it runs any script, so the guard can trust a plain data value.
+    function plainLength(target) {
+        for (let o = target; o !== null; o = getPrototypeOf(o)) {
+            if (isProxy(o)) return -1;
+            const descriptor = getOwnPropertyDescriptor(o, 'length');
+            if (descriptor === undefined) continue;
+            if (!hasOwn(descriptor, 'value')) return -1;
+            const value = descriptor.value;
+            return typeof value === 'number' || value === undefined ? toLength(value) : -1;
+        }
+        return 0;
+    }
+
     function writeBack(target, copy, oldLength) {
         const length = copy.length;
         for (let i = 0; i < length; i++) {
@@ -152,6 +169,12 @@
                 return apply(original, self, args);
             }
             const target = ObjectConstructor(self);
+            // The built-in gets the original receiver, so callbacks see it and its element reads as usual.
+            const length = plainLength(target);
+            if (length >= 0) {
+                check(length, max);
+                return apply(original, self, args);
+            }
             const copy = copyOf(target, max);
             const oldLength = copy.length;
             const result = apply(original, copy, args);
@@ -277,10 +300,10 @@
         } else {
             if (typeof iterate !== 'function') throw new TypeErrorConstructor('Array.from items are not iterable');
             const iterator = apply(iterate, items, []);
-            const next = iterator.next;
-            for (let result = apply(next, iterator, []); !result.done; result = apply(next, iterator, [])) add(result.value);
+            // for...of closes the iterator when add or the mapper throws, as the built-in does.
+            for (const value of { [iteratorSymbol]: () => iterator }) add(value);
         }
-        return apply(original, self, [list]);
+        return self === ArrayConstructor ? list : apply(original, self, [list]);
     });
 
     function firstArgumentCount(original, self, args) {
@@ -320,7 +343,6 @@
 
     // JSON.parse builds each array and object in one call. The text length bounds their size far below the capacity
     // where V8 ends the process, and leaves room for the large results that tracers parse.
-    const maxJsonLength = 1 << 25;
     wrap(JSON, 'parse', function (original, self, args) {
         // The built-in throws its own TypeError for a symbol.
         if (args.length > 0 && typeof args[0] !== 'symbol') {
@@ -353,4 +375,4 @@
             }
         }.toArray);
     }
-})()
+})

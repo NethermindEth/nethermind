@@ -90,6 +90,9 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("new Uint8Array([3, 1, 2]).sort().join()", "\"1,2,3\"")]
     [TestCase("Object.keys({ length: 1 << 21 })", "[\"length\"]")]
     [TestCase("(function () { var c = 0, p = new Proxy([], { get: function (t, k) { return k === 'length' ? (c++ ? 1 << 30 : 1) : t[k]; } }); Array.prototype.fill.call(p, 7); return p[0]; })()", "7")]
+    [TestCase("(function () { var o = { length: 1, 0: 'a' }; return Array.prototype.map.call(o, function (v, i, s) { return s === o; }); })()", "[true]")]
+    [TestCase("(function () { var closed = false; function* g() { try { yield 1; } finally { closed = true; } } try { Array.from(g(), function () { throw 0; }); } catch (e) { } return closed; })()", "true")]
+    [TestCase("(function () { class A extends Array { } return Array.from.call(A, [1, 2]) instanceof A; })()", "true")]
     public void Javascript_results_match_json_stringify(string expression, string expected)
     {
         using Engine engine = new(Shanghai.Instance);
@@ -125,9 +128,33 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("new Uint8Array(n).join()")]
     public void Javascript_collection_builtins_refuse_lengths_over_the_limit(string expression)
     {
-        using Engine engine = new(Shanghai.Instance);
-        dynamic tracer = engine.CreateTracer("{result:function(){var n = (1 << 20) + 1; " + expression + ";}}");
+        // Below the default, so the guard and not the heap limit stops the call.
+        const int limit = 1 << 20;
+        using TracerRuntime runtime = new();
+        using Engine engine = new(Shanghai.Instance, runtime, maxCollectionLength: limit);
+        dynamic tracer = engine.CreateTracer("{result:function(){var n = " + (limit + 1) + "; " + expression + ";}}");
         Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit"));
+    }
+
+    [Test]
+    public void Javascript_builtins_enforce_configured_limits([Values] bool jsonParse, [Values] bool overLimit)
+    {
+        const int limit = 1000;
+        using TracerRuntime runtime = new();
+        using Engine engine = new(Shanghai.Instance, runtime,
+            jsonParse ? Engine.DefaultMaxCollectionLength : limit,
+            jsonParse ? limit : Engine.DefaultMaxJsonParseLength);
+        string expression = jsonParse ? "JSON.parse(' '.repeat(n - 1) + '0')" : "new Array(n).fill(0).length";
+        dynamic tracer = engine.CreateTracer("{result:function(){var n = " + (overLimit ? limit + 1 : limit) + "; return " + expression + ";}}");
+
+        if (overLimit)
+        {
+            Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit of " + limit));
+        }
+        else
+        {
+            Assert.That(() => tracer.result(), Throws.Nothing);
+        }
     }
 
     [Test]

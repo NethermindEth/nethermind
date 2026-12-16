@@ -461,10 +461,20 @@ public class DebugRpcModule(
         bool refuseInlineTracer = current.RefuseInlineTracer || (current.Tracer is { Length: > 0 } && !jsonRpcConfig.EnableInlineJsTracers);
         long limit = max > 0 && (current.Limit == 0 || current.Limit > max) ? max : current.Limit;
         bool deadline = current.EnforceExecutionDeadline || enforceDeadline;
-        if (refuseInlineTracer == current.RefuseInlineTracer && limit == current.Limit && deadline == current.EnforceExecutionDeadline)
+        int maxCollectionLength = jsonRpcConfig.JsTracerMaxCollectionLength;
+        int maxJsonParseLength = jsonRpcConfig.JsTracerMaxJsonParseLength;
+        if (refuseInlineTracer == current.RefuseInlineTracer && limit == current.Limit && deadline == current.EnforceExecutionDeadline
+            && maxCollectionLength == current.JavaScriptMaxCollectionLength && maxJsonParseLength == current.JavaScriptMaxJsonParseLength)
             return current;
 
-        return current with { RefuseInlineTracer = refuseInlineTracer, Limit = limit, EnforceExecutionDeadline = deadline };
+        return current with
+        {
+            RefuseInlineTracer = refuseInlineTracer,
+            Limit = limit,
+            EnforceExecutionDeadline = deadline,
+            JavaScriptMaxCollectionLength = maxCollectionLength,
+            JavaScriptMaxJsonParseLength = maxJsonParseLength
+        };
     }
 
     private GethTraceOptions WithBufferedLimit(GethTraceOptions? options, bool enforceDeadline = false) =>

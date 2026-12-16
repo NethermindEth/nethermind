@@ -70,7 +70,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         SetTransactionCtx(tx);
         _runtime ??= new TracerRuntime(options.JavaScriptRuntimeCount);
-        Engine engine = new(spec, _runtime);
+        Engine engine = new(spec, _runtime, options.JavaScriptMaxCollectionLength, options.JavaScriptMaxJsonParseLength);
         try
         {
             return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, options)
