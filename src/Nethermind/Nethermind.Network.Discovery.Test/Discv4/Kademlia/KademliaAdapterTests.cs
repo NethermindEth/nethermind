@@ -985,6 +985,63 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task Concurrent_identical_pongs_each_complete_a_pending_bond(CancellationToken token)
+        {
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(requestTimeoutMs: 1_000);
+
+            ValueHash256 sharedMdc = TestItem.KeccakA.ValueHash256;
+            IPEndPoint[] farAddresses = new IPEndPoint[2];
+            int sendCount = 0;
+            TaskCompletionSource bothSendsRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _msgSender.SendMsg(Arg.Any<PingMsg>()).Returns(callInfo =>
+            {
+                PingMsg sent = callInfo.Arg<PingMsg>();
+                sent.Mdc = sharedMdc;
+                int index = Interlocked.Increment(ref sendCount) - 1;
+                farAddresses[index] = sent.FarAddress
+                    ?? throw new InvalidOperationException("A sent ping must carry its far address.");
+                if (index == 1) bothSendsRegistered.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+            using CountdownEvent verdictsEntered = new(2);
+            using ManualResetEventSlim releaseVerdicts = new(false);
+            _nodeHealthTracker
+                .OnIncomingMessageFrom(Arg.Any<Node>())
+                .Returns(_ =>
+                {
+                    verdictsEntered.Signal();
+                    releaseVerdicts.Wait();
+                    return BucketAddResult.Added;
+                });
+
+            Task<bool> firstPing = _adapter.Ping(_receiver, token);
+            Task<bool> secondPing = _adapter.Ping(_receiver, token);
+            await bothSendsRegistered.Task.WaitAsync(token);
+
+            Task firstDispatch = Task.Run(() => _adapter.OnIncomingMsg(CreatePong(sharedMdc, farAddresses[0])), token);
+            Task secondDispatch = Task.Run(() => _adapter.OnIncomingMsg(CreatePong(sharedMdc, farAddresses[1])), token);
+            try
+            {
+                Assert.That(verdictsEntered.Wait(TimeSpan.FromSeconds(5), token), Is.True);
+            }
+            finally
+            {
+                releaseVerdicts.Set();
+            }
+
+            await Task.WhenAll(firstDispatch, secondDispatch);
+            Assert.That(await Task.WhenAll(firstPing, secondPing), Is.EqualTo(new[] { true, true }));
+
+            PongMsg CreatePong(ValueHash256 mdc, IPEndPoint farAddress) => new(_receiver.Id, _timestamper.UnixTime.SecondsLong + 1, mdc)
+            {
+                FarAddress = farAddress
+            };
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task FindNeighbours_should_return_nodes(CancellationToken token)
         {
             Node[] expected = Enumerable.Repeat(new Node(TestItem.PublicKeyD, "192.168.1.3", 30303), 16).ToArray();

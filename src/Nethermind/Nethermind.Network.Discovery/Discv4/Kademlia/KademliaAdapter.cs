@@ -187,11 +187,11 @@ public class KademliaAdapter(
         using CancellationTokenSource timeoutCts = new(timeout);
         using CancellationTokenSource sendCts = CancellationTokenSource.CreateLinkedTokenSource(token, timeoutCts.Token);
         using CancellationTokenRegistration cancelRegistration = token.Register(
-            static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
-            messageHandler.TaskCompletionSource);
+            static state => ((ITaskCompleter<T>)state!).TryComplete(DiscoveryResponse<T>.None),
+            messageHandler);
         using CancellationTokenRegistration timeoutRegistration = timeoutCts.Token.Register(
-            static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
-            messageHandler.TaskCompletionSource);
+            static state => ((ITaskCompleter<T>)state!).TryComplete(DiscoveryResponse<T>.None),
+            messageHandler);
 
         AddMessageHandler(msgType, receiver.IdHash, messageHandler);
         try
@@ -202,7 +202,7 @@ public class KademliaAdapter(
             }
             catch (OperationCanceledException) when (sendCts.IsCancellationRequested)
             {
-                messageHandler.TaskCompletionSource.TrySetResult(DiscoveryResponse<T>.None);
+                messageHandler.TryComplete(DiscoveryResponse<T>.None);
             }
 
             DiscoveryResponse<T> response = await messageHandler.TaskCompletionSource.Task;
@@ -768,39 +768,37 @@ public class KademliaAdapter(
         return false;
     }
 
-    /// <summary>Completes the pending bond for a pong, carrying its receipt-time verdict first.</summary>
+    /// <summary>Claims a pending bond for a pong and completes it with its receipt-time verdict.</summary>
     /// <param name="node">The sender the pong was attributed to.</param>
     /// <param name="pong">The pong to match against the pending bond.</param>
     /// <remarks>
-    /// The outbound publish gate runs after an ENR round-trip, so the verdict is recorded and carried
-    /// before the bonder wakes: the woken bonder then reads exactly this pong's verdict, and a later
-    /// bond for the same peer cannot replace it. Completion targets the handler matched above; a
-    /// rescan could complete another concurrently registered bond whose verdict is unset, suppressing
-    /// its candidate. An unmatched pong records nothing, as before.
+    /// The claim is atomic with timeout and cancellation, and is taken before liveness is recorded, so a
+    /// pong that loses the race records nothing and scans the next matching waiter. The verdict is
+    /// recorded and carried into completion of the claimed waiter, so the outbound publish gate consumes
+    /// exactly this pong's decision. An unmatched pong records nothing.
     /// </remarks>
     private void HandlePongResponse(Node node, PongMsg pong)
     {
-        PongMsgHandler? handler = GetMatchingPongHandler(node, pong);
-        if (handler is null) return;
-
-        GetSession(node).RecordStatsForIncomingMsg(pong);
-        handler.Complete(pong, nodeHealthTracker.Value.OnIncomingMessageFrom(node));
-    }
-
-    /// <summary>Finds the pending bond whose ping the pong echoes.</summary>
-    /// <param name="node">The sender the pong was attributed to.</param>
-    /// <param name="pong">The pong to match.</param>
-    /// <returns>The matching handler, or <see langword="null"/> when the pong completes no pending bond.</returns>
-    private PongMsgHandler? GetMatchingPongHandler(Node node, PongMsg pong)
-    {
         (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, pong.MsgType);
-        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers) || handlers is null) return null;
-        foreach (IMessageHandler handler in handlers)
-        {
-            if (handler is PongMsgHandler pongHandler && pongHandler.Matches(pong)) return pongHandler;
-        }
+        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers) || handlers is null) return;
 
-        return null;
+        foreach (IMessageHandler messageHandler in handlers)
+        {
+            if (messageHandler is not PongMsgHandler pongHandler || !pongHandler.TryClaim(pong)) continue;
+
+            BucketAddResult? verdict = null;
+            try
+            {
+                GetSession(node).RecordStatsForIncomingMsg(pong);
+                verdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
+            }
+            finally
+            {
+                pongHandler.CompleteClaimed(pong, verdict);
+            }
+
+            return;
+        }
     }
 
     public ValueTask DisposeAsync()
