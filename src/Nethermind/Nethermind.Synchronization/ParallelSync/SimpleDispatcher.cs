@@ -131,6 +131,7 @@ public class SimpleDispatcher<T>(
         long dispatchTime = Stopwatch.GetTimestamp();
         using (allocation)
         {
+            Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 1, static (_, count) => count + 1);
             try
             {
                 await downloader.Dispatch(peer, request, token);
@@ -151,13 +152,20 @@ public class SimpleDispatcher<T>(
             {
                 if (_logger.IsWarn) _logger.Warn($"Failure when executing request ({e.GetType().Name}) {e:hide}");
             }
+            finally
+            {
+                Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 0, static (_, count) => count - 1);
+            }
             Metrics.SyncDispatcherDispatchTimeMicros.Observe(
                 Stopwatch.GetElapsedTime(dispatchTime).TotalMicroseconds, new StringLabel(_feedName));
 
             if (token.IsCancellationRequested) return;
 
             // Holding the peer across this wait provides backpressure while responses queue for processing.
+            long waitTime = Stopwatch.GetTimestamp();
             await processingSemaphore.WaitAsync(CancellationToken.None);
+            Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(
+                Stopwatch.GetElapsedTime(waitTime).TotalMicroseconds, new StringLabel(_feedName));
         }
 
         try
