@@ -241,7 +241,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         ref int slotHint)
     {
         AssertCurrentStorageValue(in storageCell, in currentValue);
-        if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear))
+        if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear) || TryGetStorageBeforeWipe(generatingBlockAccessList, in storageCell, out beforeClear))
             generatingBlockAccessList.RecordReadAndGet(storageCell.Address).SeedPreTxStorage(in storageCell.Index, in beforeClear);
         generatingBlockAccessList.AddStorageChange(storageCell.Address, in storageCell.Index, in currentValue, in newValue, ref slotHint);
     }
@@ -498,10 +498,27 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     private bool HoldsPreBlockStorage(Address address)
         => base.TryGetAccount(address, out AccountStruct account) && account.HasStorage;
 
-    /// <summary>Whether a creation in this transaction cleared the cell's pre-block storage and the transaction has not written the cell since.</summary>
+    /// <summary>Whether a creation in this transaction cleared the cell's pre-block storage.</summary>
+    /// <remarks>The original value stays zero after later writes to the cell: only the current value follows them.</remarks>
     private bool WipedInTransaction(in StorageCell storageCell)
-        => _generatingBlockAccessList?.GetAccountChanges(storageCell.Address) is { PreBlockStorageWipe: PreBlockStorageWipe.Created } changes
-            && !changes.StorageChanges.TryGetValue(in storageCell.Index, out _);
+        => _generatingBlockAccessList?.GetAccountChanges(storageCell.Address)?.PreBlockStorageWipe == PreBlockStorageWipe.Created;
+
+    /// <summary>Reads the value a slot held before a creation in this transaction wiped its pre-block storage.</summary>
+    /// <remarks>
+    /// The block access list nets a write against that value, not against the wiped zero. The decorated state on the
+    /// parallel path ignores the wipe, so it still holds the value.
+    /// </remarks>
+    private bool TryGetStorageBeforeWipe(BlockAccessListAtIndex generatingBlockAccessList, in StorageCell storageCell, out UInt256 value)
+    {
+        if (parallel && generatingBlockAccessList.MayHavePreBlockStorageWipes && WipedInTransaction(in storageCell))
+        {
+            base.Get(in storageCell, out value);
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
 
     public override void DecrementNonce(Address address, ulong delta)
     {

@@ -6,7 +6,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Ethereum.Test.Base;
 using Nethermind.Config;
@@ -22,7 +21,9 @@ namespace Ethereum.Blockchain.Block.Test.StorageOnlyAccounts;
 /// <remarks>
 /// The fixtures were filled with <c>fill --fork Amsterdam</c> on ethereum/execution-specs at d62ed50 from blockchain
 /// tests written for this case, which are not upstream: <c>create_onto_storage_only_account</c> deploys onto the
-/// account with init code that touches no slot, overwrites a stored slot, or reads one, and
+/// account with init code that touches no slot, overwrites a stored slot, or reads one,
+/// <c>create_onto_storage_only_account_writes_slot_twice</c> writes a stored slot and then clears it, so the second
+/// write prices against an original value of zero and the list nets it against the value before the creation, and
 /// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next block, so the
 /// post state expects an account with 1 wei and no storage. The parallel layouts must keep every block parallel, with no
 /// sequential retry.
@@ -50,30 +51,28 @@ public class StorageOnlyAccountTests(bool parallel, PreWarmMode? preWarming) : B
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_executions.AnyRanInParallel, Is.EqualTo(parallel));
+            Assert.That(_executions.RanInParallel, Has.Count.EqualTo(test.Blocks!.Length).And.All.EqualTo(parallel));
             Assert.That(_executions.Retries, Is.Empty);
         }
     }
 
     private sealed class ExecutionRecorder : IBlockAccessListExecutionReport
     {
-        private int _parallelBlocks;
+        private readonly ConcurrentQueue<bool> _ranInParallel = new();
         private readonly ConcurrentQueue<CoreBlock> _retries = new();
 
-        public bool AnyRanInParallel => _parallelBlocks > 0;
+        /// <summary>Whether each processed block took the parallel path.</summary>
+        public IReadOnlyCollection<bool> RanInParallel => _ranInParallel;
 
         public IReadOnlyCollection<CoreBlock> Retries => _retries;
 
         public void Clear()
         {
-            _parallelBlocks = 0;
+            _ranInParallel.Clear();
             _retries.Clear();
         }
 
-        public void OnExecutionPathChosen(CoreBlock block, string sequentialReason)
-        {
-            if (sequentialReason is null) Interlocked.Increment(ref _parallelBlocks);
-        }
+        public void OnExecutionPathChosen(CoreBlock block, string sequentialReason) => _ranInParallel.Enqueue(sequentialReason is null);
 
         public void OnSequentialRetry(CoreBlock block, Exception parallelError, Exception sequentialError) => _retries.Enqueue(block);
     }
