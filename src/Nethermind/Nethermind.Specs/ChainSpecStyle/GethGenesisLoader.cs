@@ -399,6 +399,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         chainSpec.PragueTimestamp = chainSpec.Parameters.Eip7002TransitionTimestamp;
         chainSpec.OsakaTimestamp = chainSpec.Parameters.Eip7594TransitionTimestamp;
         chainSpec.AmsterdamTimestamp = chainSpec.Parameters.Eip7928TransitionTimestamp;
+        chainSpec.BogotaTimestamp = chainSpec.Parameters.BogotaTransitionTimestamp;
         chainSpec.MergeForkIdBlockNumber = chainSpec.Parameters.MergeForkIdTransition;
         chainSpec.TerminalTotalDifficulty = chainSpec.Parameters.TerminalTotalDifficulty;
 

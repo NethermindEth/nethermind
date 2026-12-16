@@ -1344,6 +1344,23 @@ public class GethGenesisLoaderTests
         }
     }
 
+    [Test]
+    public void BogotaTime_schedules_a_timestamp_without_enabling_Eip7805()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"bogotaTime\": 26, \"terminalTotalDifficulty\": \"0x0\"");
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainSpec.Parameters.BogotaTransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.BogotaTimestamp, Is.EqualTo(26));
+            Assert.That(provider.TransitionActivations, Does.Contain(new ForkActivation(0, 26)));
+            Assert.That(provider.TransitionActivations.Count(static activation => activation.Timestamp == 26), Is.EqualTo(1));
+            Assert.That(provider.GetSpec(new ForkActivation(0, 26)).IsEip7805Enabled, Is.False);
+            Assert.That(provider.GetSpec(new ForkActivation(0, 26)).Name, Is.EqualTo("Bogota"));
+        }
+    }
+
     public static IEnumerable<TestCaseData> HoodiEip7949Activations
     {
         get

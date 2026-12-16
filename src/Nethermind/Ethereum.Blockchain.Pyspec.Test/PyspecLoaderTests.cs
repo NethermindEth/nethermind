@@ -62,7 +62,7 @@ public class PyspecLoaderTests
     [Test]
     public void Focil_archive_alias_resolves_Bogota_to_Eip7805Prototype()
     {
-        ForkAliases.Set(["Bogota=Eip7805Prototype"]);
+        _ = PyspecBogotaEngineBlockchainTestFixture.LoadTests();
 
         IReleaseSpec spec = SpecNameParser.Parse(ForkAliases.Resolve("Bogota"));
 
@@ -77,6 +77,36 @@ public class PyspecLoaderTests
 
         Assert.That(spec, Is.SameAs(Bogota.Instance));
         Assert.That(spec.IsEip7805Enabled, Is.False);
+    }
+
+    [Test]
+    public void Discovered_references_keep_archive_specific_fork_aliases()
+    {
+        File.WriteAllText(_file, """
+            {
+              "sample": {
+                "network": "Bogota",
+                "lastblockhash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+                "pre": {},
+                "blocks": []
+              }
+            }
+            """);
+
+        ForkAliases.Set(["Bogota=Eip7805Prototype"]);
+        PyspecTestRef focil = (PyspecTestRef)PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests").Single().Arguments[0];
+        ForkAliases.Set([]);
+        PyspecTestRef ordinary = (PyspecTestRef)PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests").Single().Arguments[0];
+
+        BlockchainTest focilTest = PyspecLoader.LoadTest<BlockchainTest>(focil);
+        ForkAliases.Set(["Bogota=Eip8141Prototype"]);
+        BlockchainTest ordinaryTest = PyspecLoader.LoadTest<BlockchainTest>(ordinary);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(focilTest.Network, Is.SameAs(Eip7805Prototype.Instance));
+            Assert.That(ordinaryTest.Network, Is.SameAs(Bogota.Instance));
+        }
     }
 
     [TestCase(true, "FileNotFoundException")]

@@ -43,7 +43,7 @@ public class SpecNameParserTests
     }
 
     [Test]
-    public void Parse_maps_Eip7805Prototype_to_the_FOCIL_fork()  =>
+    public void Parse_maps_Eip7805Prototype_to_the_FOCIL_fork() =>
         Assert.That(SpecNameParser.Parse("Eip7805Prototype"), Is.SameAs(Eip7805Prototype.Instance));
 
     [TestCase("NotAFork", "NotAFork")]

@@ -148,7 +148,10 @@ internal sealed class HardforkLabel<T> : IHardforkLabel
         _readValue = readValue;
         _eips = [.. eips.Select(static e => new EipAccessor(e.GetName(), e.Compile(), e.GetSetter()))];
         EipPropertyNames = [.. _eips.Select(static e => e.Name)];
-        Eips = [.. EipPropertyNames.Select(ParseCanonicalEip).Distinct()];
+        Eips = [.. EipPropertyNames
+            .Where(static propertyName => propertyName.StartsWith("Eip", StringComparison.Ordinal))
+            .Select(ParseCanonicalEip)
+            .Distinct()];
     }
 
     public void Apply(ChainParameters target, IHasNamedForks source)

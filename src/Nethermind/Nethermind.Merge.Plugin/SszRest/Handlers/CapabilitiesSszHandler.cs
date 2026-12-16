@@ -46,7 +46,7 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     {
         IReleaseSpec spec = focil ? Forks.Eip7805Prototype.Instance : Forks.Bogota.Instance;
         string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.GetSupportedForks(spec), SszRestJsonContext.Default.IEnumerableString);
-        string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(), SszRestJsonContext.Default.IEnumerableString);
+        string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(focil), SszRestJsonContext.Default.IEnumerableString);
         string blobVersionsJson = JsonSerializer.Serialize(BlobVersionNames(), SszRestJsonContext.Default.IEnumerableString);
 
         return Encoding.UTF8.GetBytes(
@@ -61,8 +61,9 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     }
 
     // The spec advertises POST bodies/hash and GET bodies together as one "bodies" family.
-    private static IEnumerable<string> ForkScopedEndpointNames() =>
+    private static IEnumerable<string> ForkScopedEndpointNames(bool focil) =>
         SszRestPaths.ForkScopedEndpoints
+            .Where(endpoint => focil || !endpoint.Resource.Equals(SszRestPaths.InclusionList, StringComparison.OrdinalIgnoreCase))
             .Select(static endpoint => endpoint.Resource is SszRestPaths.PayloadBodiesByHash ? SszRestPaths.PayloadBodiesByRange : endpoint.Resource)
             .Distinct(StringComparer.OrdinalIgnoreCase);
 

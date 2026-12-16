@@ -863,6 +863,30 @@ public class SszMiddlewareTests
     }
 
     [Test]
+    public async Task Capabilities_advertises_inclusion_list_only_for_explicit_FOCIL()
+    {
+        foreach (IReleaseSpec spec in new[] { Bogota.Instance, TestReleaseSpecs.FocilBogota })
+        {
+            _specProvider.GetFinalSpec().Returns(spec);
+            DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
+
+            await _middleware.InvokeAsync(ctx);
+
+            using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
+            string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
+                .Select(static fork => fork.GetString()!).ToArray();
+            string[] endpoints = response.RootElement.GetProperty("fork_scoped_endpoints").EnumerateArray()
+                .Select(static endpoint => endpoint.GetString()!).ToArray();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(spec)));
+                Assert.That(endpoints.Contains(SszRestPaths.InclusionList), Is.EqualTo(spec.IsEip7805Enabled));
+            }
+        }
+    }
+
+    [Test]
     public async Task Capabilities_selects_the_cached_variant_for_alternating_specs()
     {
         foreach (IReleaseSpec spec in new[] { Bogota.Instance, TestReleaseSpecs.FocilBogota, Bogota.Instance, TestReleaseSpecs.FocilBogota })
@@ -875,13 +899,20 @@ public class SszMiddlewareTests
             using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
             string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
                 .Select(static fork => fork.GetString()!).ToArray();
-            Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(spec)));
+            string[] endpoints = response.RootElement.GetProperty("fork_scoped_endpoints").EnumerateArray()
+                .Select(static endpoint => endpoint.GetString()!).ToArray();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(forks, Is.EqualTo(SszRestPaths.GetSupportedForks(spec)));
+                Assert.That(endpoints.Contains(SszRestPaths.InclusionList), Is.EqualTo(spec.IsEip7805Enabled));
+            }
         }
     }
 
     [Test]
-    public async Task Capabilities_advertises_every_fork_scoped_endpoint()
+    public async Task Capabilities_advertises_every_fork_scoped_endpoint_for_explicit_FOCIL()
     {
+        _specProvider.GetFinalSpec().Returns(TestReleaseSpecs.FocilBogota);
         DefaultHttpContext ctx = MakeGetContext("/engine/v1/capabilities");
         await _middleware.InvokeAsync(ctx);
 

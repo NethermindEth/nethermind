@@ -9,7 +9,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipelines;
-using System.Linq;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
@@ -365,7 +364,8 @@ public sealed class SszMiddleware
         }
 
         if (!SszRestPaths.SupportedForks.Contains(headerValue) &&
-            !SszRestPaths.GetSupportedForks(_specProvider.GetFinalSpec()).Contains(headerValue, StringComparer.OrdinalIgnoreCase))
+            (!_specProvider.GetFinalSpec().IsEip7805Enabled ||
+            !headerValue.Equals("bogota", StringComparison.OrdinalIgnoreCase)))
         {
             error = SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
                 $"Fork '{headerValue}' is not supported by this EL", MergeErrorCodes.UnsupportedFork);

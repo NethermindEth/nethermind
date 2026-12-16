@@ -210,7 +210,9 @@ public abstract class PyspecTransactionTestFixture<TSelf> : TransactionTestBase
 /// on demand inside the test body via <see cref="PyspecLoader.LoadTest{T}"/>, so discovery
 /// only retains these small handles instead of every parsed fixture for the whole run.
 /// </summary>
-public sealed record PyspecTestRef(string File, long Offset, int Length, int Index, TestType TestType);
+#nullable enable
+public sealed record PyspecTestRef(string File, long Offset, int Length, int Index, TestType TestType, IReadOnlyList<string>? ForkAliases = null);
+#nullable restore
 
 /// <summary>
 /// NUnit-retained handle to a single zkEVM stateless case (one block of one fixture).
@@ -256,8 +258,10 @@ internal static class PyspecLoader
             throw new InvalidDataException($"Pyspec fixture '{testRef.File}' could not be loaded during discovery.");
         }
 
+        IReadOnlyList<string> previousAliases = ForkAliases.Capture();
         try
         {
+            ForkAliases.Set(testRef.ForkAliases ?? []);
             using FileStream stream = File.OpenRead(testRef.File);
             stream.Seek(testRef.Offset, SeekOrigin.Begin);
             byte[] property = new byte[testRef.Length];
@@ -265,13 +269,18 @@ internal static class PyspecLoader
             List<T> tests = ConvertProperty<T>(testRef.File, Path.GetDirectoryName(testRef.File) ?? string.Empty, testRef.TestType, property);
             if ((uint)testRef.Index >= (uint)tests.Count)
                 throw new InvalidOperationException($"Pyspec fixture '{testRef.File}' property holds {tests.Count} tests but case #{testRef.Index} was requested.");
-            return tests[testRef.Index];
+            T result = tests[testRef.Index];
+            return result;
         }
         catch (Exception e) when (e is IOException or JsonException)
         {
             // A changed file can invalidate a saved byte range; re-read only on failure to report the fixture's load error.
             ThrowIfFileFails(testRef.File, testRef.TestType);
             throw new InvalidDataException($"Pyspec fixture '{testRef.File}': {e}", e);
+        }
+        finally
+        {
+            ForkAliases.Set(previousAliases);
         }
     }
 
@@ -318,7 +327,7 @@ internal static class PyspecLoader
 
     private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir) where T : EthereumTest
     {
-        string key = $"{strategy.ArchiveVersion}\0{strategy.ArchiveName}\0{testsDir}\0{typeof(T).FullName}";
+        string key = $"{strategy.ArchiveVersion}\0{strategy.ArchiveName}\0{testsDir}\0{typeof(T).FullName}\0{string.Join('\0', ForkAliases.Capture())}";
         return s_refsCache.GetOrAdd(key, _ => new(() => BuildRefs<T>(strategy, testsDir), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
@@ -333,6 +342,7 @@ internal static class PyspecLoader
             return [];
 
         TestType testType = LoadPyspecTestsStrategy.GetTestType(testsDir);
+        IReadOnlyList<string> aliases = ForkAliases.Capture();
         return ExpandFiles(rootDir, testType, (file, directory, type) =>
         {
             if (!TryLoadSlicedTests<T>(file, directory, type, out List<SlicedTest<T>> tests))
@@ -343,7 +353,7 @@ internal static class PyspecLoader
             {
                 T test = sliced.Test;
                 string name = test.Name ?? test.ToString() ?? test.GetType().Name;
-                refs.Add(new RefEntry(new PyspecTestRef(file, sliced.Offset, sliced.Length, sliced.Index, type), name, test.Category ?? string.Empty));
+                refs.Add(new RefEntry(new PyspecTestRef(file, sliced.Offset, sliced.Length, sliced.Index, type, aliases), name, test.Category ?? string.Empty));
             }
 
             return refs;
