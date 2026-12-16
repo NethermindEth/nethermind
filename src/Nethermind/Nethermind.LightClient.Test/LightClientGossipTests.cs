@@ -79,7 +79,7 @@ public class LightClientGossipTests
             optimisticReceived.Writer.TryWrite(update.AttestedHeader!.Beacon!.Slot);
             return Task.FromResult(store.OptimisticHeader.Beacon!.Slot > before);
         }, token);
-        byte[] digest = ForkDigest.Compute(ConsensusTests.Spec, 0);
+        ForkDigest digest = ForkDigest.Compute(ConsensusTests.Spec, 0);
         string finalityTopic = GossipTopics.Topic(digest, GossipTopics.LightClientFinalityUpdate);
         string optimisticTopic = GossipTopics.Topic(digest, GossipTopics.LightClientOptimisticUpdate);
         ITopic finalityPublisher = sender.GetTopic(finalityTopic);

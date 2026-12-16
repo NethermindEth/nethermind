@@ -171,10 +171,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
-    private readonly Dictionary<uint, List<ITopic>> _subscriptions = [];
+    private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
 
     // The beacon_attestation_{subnet_id} topics of each subscribed pre-Gloas digest, indexed by subnet; null where not joined.
-    private readonly Dictionary<uint, (byte[] Digest, ITopic?[] Topics)> _attestationTopics = [];
+    private readonly Dictionary<ForkDigest, ITopic?[]> _attestationTopics = [];
 
     // The attestation subnets to join; written under _subscriptionLock, read on the network thread.
     private Attnets _attestationSubnets = Attnets.None;
@@ -448,7 +448,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     /// <inheritdoc/>
     /// <remarks><paramref name="forkDigest"/> also fixes the fork of the single-digest <c>Handle*</c> overloads and <see cref="HandlerFor(string)"/>.</remarks>
-    public void Start(Func<string, ITopic> getTopic, byte[] forkDigest)
+    public void Start(Func<string, ITopic> getTopic, ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
         {
@@ -459,7 +459,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <inheritdoc/>
-    public void SubscribeDigest(byte[] forkDigest)
+    public void SubscribeDigest(ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
         {
@@ -468,8 +468,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 throw new InvalidOperationException($"{nameof(GossipRouter)} is not started");
             }
 
-            uint key = ForkDigest.ToKey(forkDigest);
-            if (_subscriptions.ContainsKey(key))
+            if (_subscriptions.ContainsKey(forkDigest))
             {
                 return;
             }
@@ -484,25 +483,24 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 subscriptions.Add(topic);
             }
 
-            _subscriptions[key] = subscriptions;
+            _subscriptions[forkDigest] = subscriptions;
             if (fork != BeaconFork.Gloas)
             {
                 ITopic?[] attestationTopics = new ITopic?[GossipTopics.AttestationSubnetCount];
-                _attestationTopics[key] = (forkDigest, attestationTopics);
+                _attestationTopics[forkDigest] = attestationTopics;
                 JoinAttestationSubnets(forkDigest, attestationTopics);
             }
 
-            if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
+            if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{forkDigest}");
         }
     }
 
     /// <inheritdoc/>
-    public void UnsubscribeDigest(byte[] forkDigest)
+    public void UnsubscribeDigest(ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
         {
-            uint key = ForkDigest.ToKey(forkDigest);
-            if (!_subscriptions.Remove(key, out List<ITopic>? subscriptions))
+            if (!_subscriptions.Remove(forkDigest, out List<ITopic>? subscriptions))
             {
                 return;
             }
@@ -512,15 +510,15 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 topic.Unsubscribe();
             }
 
-            if (_attestationTopics.Remove(key, out (byte[] Digest, ITopic?[] Topics) attestationTopics))
+            if (_attestationTopics.Remove(forkDigest, out ITopic?[]? attestationTopics))
             {
-                foreach (ITopic? topic in attestationTopics.Topics)
+                foreach (ITopic? topic in attestationTopics)
                 {
                     topic?.Unsubscribe();
                 }
             }
 
-            if (_logger.IsInfo) _logger.Info($"Unsubscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
+            if (_logger.IsInfo) _logger.Info($"Unsubscribed beacon gossip topics for fork digest 0x{forkDigest}");
         }
     }
 
@@ -533,7 +531,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         lock (_subscriptionLock)
         {
             Volatile.Write(ref _attestationSubnets, subnets);
-            foreach ((byte[] digest, ITopic?[] topics) in _attestationTopics.Values)
+            foreach ((ForkDigest digest, ITopic?[] topics) in _attestationTopics)
             {
                 JoinAttestationSubnets(digest, topics);
             }
@@ -541,7 +539,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     // Callers hold _subscriptionLock.
-    private void JoinAttestationSubnets(byte[] forkDigest, ITopic?[] topics)
+    private void JoinAttestationSubnets(ForkDigest forkDigest, ITopic?[] topics)
     {
         for (int subnet = 0; subnet < topics.Length; subnet++)
         {
@@ -1392,11 +1390,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <summary>Gloas when <paramref name="digest"/> is one of the digests in effect from the Gloas fork onward, otherwise Fulu.</summary>
-    private BeaconFork DigestFork(byte[] digest)
+    private BeaconFork DigestFork(ForkDigest digest)
     {
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, spec.GloasForkEpoch))
         {
-            if (ForkDigest.Compute(spec, epoch).AsSpan().SequenceEqual(digest))
+            if (ForkDigest.Compute(spec, epoch) == digest)
             {
                 return BeaconFork.Gloas;
             }

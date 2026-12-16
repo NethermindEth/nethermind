@@ -54,7 +54,7 @@ public class ManagedPeerEnvelopeTests
         {
             CurrentStatus = new StatusMessageV2
             {
-                ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)),
+                ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)).ToArray(),
                 FinalizedRoot = Hash256.Zero,
                 FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
                 HeadRoot = Hash256.Zero,

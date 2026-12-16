@@ -16,8 +16,8 @@ namespace Nethermind.BeaconChain.Test.P2P.Gossip;
 // fork digest fixes the message type (phase0 p2p: MUST reject messages containing an incorrect type).
 public partial class GossipRouterTests
 {
-    private static readonly byte[] SepoliaFuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
-    private static readonly byte[] SepoliaGloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
+    private static readonly ForkDigest SepoliaFuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
+    private static readonly ForkDigest SepoliaGloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
 
     [Test]
     public void Block_is_raised_only_in_the_shape_of_its_topic_fork([Values] bool gloasTopic, [Values] bool gloasBlock, [Values] bool viaStartDigestOverload)
@@ -26,7 +26,7 @@ public partial class GossipRouterTests
         List<ForkedSignedBeaconBlock> received = [];
         router.BeaconBlockReceived += (message, _) => received.Add(message);
         Dictionary<string, FakeTopic> topics = [];
-        byte[] digest = gloasTopic ? SepoliaGloasDigest : SepoliaFuluDigest;
+        ForkDigest digest = gloasTopic ? SepoliaGloasDigest : SepoliaFuluDigest;
         router.Start(id => topics[id] = new FakeTopic(), digest);
 
         if (viaStartDigestOverload)

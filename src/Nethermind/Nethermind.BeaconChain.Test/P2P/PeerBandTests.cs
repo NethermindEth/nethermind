@@ -998,12 +998,12 @@ public class PeerBandTests
 
     internal static void SetMatchingStatus(params Node[] nodes)
     {
-        byte[] forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
+        ForkDigest forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
         foreach (Node node in nodes)
         {
             node.StatusHolder.CurrentStatus = new StatusMessageV2
             {
-                ForkDigest = forkDigest,
+                ForkDigest = forkDigest.ToArray(),
                 FinalizedRoot = Hash256.Zero,
                 FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
                 HeadRoot = Hash256.Zero,

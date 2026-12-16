@@ -294,7 +294,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         ];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
             foreach (string name in names)
             {
                 yield return GossipTopics.Topic(digest, name);

@@ -147,7 +147,7 @@ public class BeaconPeerTransportTests
             else Assert.That(await stream.ReadAsync(new byte[1], token), Is.Zero);
             if (failure != LightClientWireFailure.Empty)
             {
-                byte[] context = ForkDigest.Compute(ConsensusTests.Spec, 0);
+                byte[] context = ForkDigest.Compute(ConsensusTests.Spec, 0).ToArray();
                 if (failure == LightClientWireFailure.WrongContext) context[0] ^= 1;
                 await ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, context, payload, token);
                 if (failure == LightClientWireFailure.ExtraChunk)

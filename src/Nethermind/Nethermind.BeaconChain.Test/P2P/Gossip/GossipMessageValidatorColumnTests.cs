@@ -27,7 +27,7 @@ public class GossipMessageValidatorColumnTests
     private const ulong Subnet = 5;
     private const ulong MainnetSlot = 13_410_304;
     private static readonly BeaconChainSpec Mainnet = BeaconChainSpec.Mainnet;
-    private static readonly byte[] MainnetDigest = ForkDigest.Compute(Mainnet, Mainnet.GetEpoch(MainnetSlot));
+    private static readonly ForkDigest MainnetDigest = ForkDigest.Compute(Mainnet, Mainnet.GetEpoch(MainnetSlot));
 
     private static IEnumerable<TestCaseData> FuluCases()
     {
@@ -125,7 +125,7 @@ public class GossipMessageValidatorColumnTests
         SlotClock clock = new(Sepolia, new ManualTimestamper(SlotStart(Sepolia, FirstGloasSlot + 1).AddSeconds(6)));
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter columns = new(Sepolia, clock, LimboLogs.Instance, pool, store);
-        byte[] digest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
+        ForkDigest digest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
         columns.Start(_ => new GossipDigestWindowTests.SilentTopic(), digest, [Subnet]);
         GossipMessageValidator validator = new(BeaconTestServices.CreateGossipRouter(Sepolia, clock), columns, Sepolia, clock);
         DataColumnSidecarGloas sidecar = DataColumnSidecarGloasTestFixture.BuildSidecar(Subnet, FirstGloasSlot + 1, root);
@@ -144,7 +144,7 @@ public class GossipMessageValidatorColumnTests
         SlotClock clock = new(Mainnet, timestamper);
         BeaconChainStatusHolder status = new(Mainnet, timestamper)
         {
-            CurrentStatus = new StatusMessageV2 { ForkDigest = MainnetDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = finalizedEpoch, HeadRoot = Hash256.Zero },
+            CurrentStatus = new StatusMessageV2 { ForkDigest = MainnetDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = finalizedEpoch, HeadRoot = Hash256.Zero },
         };
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter columns = new(Mainnet, clock, LimboLogs.Instance, pool, status: status);

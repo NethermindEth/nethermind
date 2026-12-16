@@ -46,7 +46,7 @@ public partial class GossipRouterTests
         });
         int verified = 0;
         pubsub.VerifyMessage = (_, _) => { verified++; return MessageValidity.Ignored; };
-        byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
+        ForkDigest digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
         GossipRouter gossip = CreateRouter();
         ColumnGossipRouter columns = new(Spec, new SlotClock(Spec, new ManualTimestamper(
             DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot))), LimboLogs.Instance);
@@ -357,8 +357,8 @@ public partial class GossipRouterTests
     [Test]
     public void Start_subscribes_all_topics_and_rotation_moves_them_to_the_new_digest()
     {
-        byte[] bpo1Digest = ForkDigest.Compute(Spec, 412_672);
-        byte[] bpo2Digest = ForkDigest.Compute(Spec, 419_072);
+        ForkDigest bpo1Digest = ForkDigest.Compute(Spec, 412_672);
+        ForkDigest bpo2Digest = ForkDigest.Compute(Spec, 419_072);
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = CreateRouter();
         int blocks = 0;
@@ -389,9 +389,9 @@ public partial class GossipRouterTests
     public void Gloas_topics_are_subscribed_only_on_a_Gloas_digest_and_survive_digest_rotation()
     {
         BeaconChainSpec spec = DataColumnSidecarTestFixture.WithBlobEntry(Sepolia, new BlobScheduleEntry(Sepolia.GloasForkEpoch + 1, 21));
-        byte[] fuluDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch - 1);
-        byte[] bpo1Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
-        byte[] bpo2Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch + 1);
+        ForkDigest fuluDigest = ForkDigest.Compute(spec, spec.GloasForkEpoch - 1);
+        ForkDigest bpo1Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
+        ForkDigest bpo2Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch + 1);
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))));
         int envelopes = 0;
@@ -423,18 +423,6 @@ public partial class GossipRouterTests
         Assert.That(topics.Keys, Does.Contain(envelopeTopicBpo2), "Gloas topics rotate to the new digest automatically");
         Assert.That(topics[envelopeTopicBpo2].IsSubscribed, Is.True);
         Assert.That(envelopes, Is.Zero);
-    }
-
-    [Test]
-    public void Digest_must_be_four_bytes([Values(0, 3, 5)] int length)
-    {
-        GossipRouter router = CreateRouter();
-        router.Start(_ => new FakeTopic(), ForkDigest.Compute(Spec, 412_672));
-        byte[] invalid = new byte[length];
-
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(() => router.SubscribeDigest(invalid), Throws.ArgumentException);
-        Assert.That(() => router.UnsubscribeDigest(invalid), Throws.ArgumentException);
     }
 
     public enum EnvelopeCase
@@ -758,7 +746,7 @@ public partial class GossipRouterTests
             Timestamper = new ManualTimestamper(SepoliaSlotStart(WallSlot).AddSeconds(6));
             BeaconChainStatusHolder status = new(Sepolia, Timestamper)
             {
-                CurrentStatus = new StatusMessageV2 { ForkDigest = SepoliaGloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = finalizedEpoch ?? FinalizedEpoch, HeadRoot = Hash256.Zero },
+                CurrentStatus = new StatusMessageV2 { ForkDigest = SepoliaGloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = finalizedEpoch ?? FinalizedEpoch, HeadRoot = Hash256.Zero },
             };
             BlockRoot = PutGloasBlock(WallSlot, Hash256.Zero);
             FinalizedRoot = PutGloasBlock(FinalizedBlockSlot, Hash256.Zero);

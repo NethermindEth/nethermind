@@ -96,7 +96,7 @@ public class BeaconChainPluginTests
         List<string> missing = [];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
             string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
             for (ulong subnet = 0; subnet < Eip7594DasConstants.DataColumnSidecarSubnetCount; subnet++)
             {

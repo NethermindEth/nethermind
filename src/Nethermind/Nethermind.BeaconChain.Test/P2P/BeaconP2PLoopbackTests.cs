@@ -399,10 +399,10 @@ public class BeaconP2PLoopbackTests
             TestChain.BuildLinkedChain(AnchorSlot, AnchorSlot + 1, AnchorSlot + 2, AnchorSlot + 4);
         Hash256[] chainRoots = [.. chain.Select(b => SszRoots.HashTreeRoot(b.Message!))];
 
-        byte[] forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
+        ForkDigest forkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(Spec.GetSlotAtTime((ulong)Timestamper.Default.UnixTime.Seconds)));
         StatusMessageV2 serverStatus = new()
         {
-            ForkDigest = forkDigest,
+            ForkDigest = forkDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
             HeadRoot = chainRoots[^1],
@@ -419,7 +419,7 @@ public class BeaconP2PLoopbackTests
         Node client = CreateNode();
         client.StatusHolder.CurrentStatus = new StatusMessageV2
         {
-            ForkDigest = forkDigest,
+            ForkDigest = forkDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
             HeadRoot = anchorRoot,
@@ -476,7 +476,7 @@ public class BeaconP2PLoopbackTests
         Hash256 pendingRoot = Keccak.Compute("pending Gloas block");
         StatusMessageV2 status = new()
         {
-            ForkDigest = ForkDigest.Compute(spec, spec.GetEpoch(gloasSlot)),
+            ForkDigest = ForkDigest.Compute(spec, spec.GetEpoch(gloasSlot)).ToArray(),
             FinalizedRoot = Hash256.Zero,
             HeadRoot = heldRoot,
             HeadSlot = gloasSlot,

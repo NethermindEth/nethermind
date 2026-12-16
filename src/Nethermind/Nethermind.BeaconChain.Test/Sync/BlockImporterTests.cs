@@ -614,7 +614,7 @@ public class BlockImporterTests
         importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
         importer.ComputeHead();
         ColumnGossipRouter router = new(chain.Spec, chain.ClockAtSlot(childSlot), LimboLogs.Instance, forkChoice: snapshots, pubkeys: chain.Pubkeys, proposerLookahead: lookaheads);
-        router.Start(_ => Substitute.For<ITopic>(), [0, 0, 0, 0], [column]);
+        router.Start(_ => Substitute.For<ITopic>(), default, [column]);
         // The fixture's lookahead is all zeros, so validator 0 is the expected proposer of the child's slot.
         DataColumnSidecar sidecar = DataColumnSidecarTestFixture.BuildValidSidecar(column, childSlot, proposerIndex: expectedProposer ? 0UL : 1UL);
         sidecar.SignedBlockHeader!.Message!.ParentRoot = chain.BlockRoot;

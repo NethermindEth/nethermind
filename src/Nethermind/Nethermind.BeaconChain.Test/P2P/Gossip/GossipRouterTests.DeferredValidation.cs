@@ -116,7 +116,7 @@ public partial class GossipRouterTests
     public async Task One_rpc_of_votes_or_columns_from_one_peer_is_held_to_its_share([Values] bool votes)
     {
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 128, maxPendingBytes: 1 << 24, TimeSpan.FromSeconds(30), maxPendingVotes: 128);
-        byte[] digest = ForkDigest.Compute(GloasSpec, GloasSpec.GetEpoch(CurrentSlot));
+        ForkDigest digest = ForkDigest.Compute(GloasSpec, GloasSpec.GetEpoch(CurrentSlot));
         string Topic(int index) => GossipTopics.Topic(digest, votes ? GossipTopics.BeaconAggregateAndProof : GossipTopics.DataColumnSidecarTopicName((ulong)index));
         MessageValidity[] messages = [.. Enumerable.Range(0, 128).Select(subnet => fixture.Validation.Verify(fixture.Sender,
             new Message { Topic = Topic(subnet), Data = ByteString.CopyFrom([(byte)subnet]) }))];
@@ -593,7 +593,7 @@ public partial class GossipRouterTests
     {
         const int share = ColumnGossipRouter.PendingGloasVerdictsPerSource;
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: share, maxPendingBytes: 1 << 24, TimeSpan.FromSeconds(30), gloasColumns: true);
-        byte[] digest = ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot));
+        ForkDigest digest = ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot));
         Message Column(ulong index, Hash256 root) => new()
         {
             Topic = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(index)),

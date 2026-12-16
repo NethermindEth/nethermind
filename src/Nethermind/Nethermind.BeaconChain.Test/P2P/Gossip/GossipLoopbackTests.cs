@@ -32,7 +32,7 @@ public class GossipLoopbackTests
     public async Task Block_published_on_one_host_reaches_the_gossip_router_on_the_other(CancellationToken token)
     {
         SlotClock slotClock = new(Spec, Timestamper.Default);
-        byte[] digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
+        ForkDigest digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock);
 
@@ -70,7 +70,7 @@ public class GossipLoopbackTests
         const ulong slot = 13_410_304;
         const ulong reconstructed = Eip7594DasConstants.RequiredColumnsForReconstruction;
         SlotClock slotClock = new(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + slot * Spec.SecondsPerSlot + 6)));
-        byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
+        ForkDigest digest = ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
         string topicId = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(reconstructed));
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DataColumnSidecarTestFixture.StoreAsImported(store, DataColumnSidecarTestFixture.BuildValidSidecar(0, slot));
@@ -119,7 +119,7 @@ public class GossipLoopbackTests
         // A Gloas block waits for the import pipeline's verdict; a Fulu one is settled on its header.
         BeaconChainSpec spec = Spec with { GloasForkEpoch = new SlotClock(Spec, Timestamper.Default).CurrentEpoch - 2 };
         SlotClock slotClock = new(spec, Timestamper.Default);
-        byte[] digest = ForkDigest.Compute(spec, slotClock.CurrentEpoch);
+        ForkDigest digest = ForkDigest.Compute(spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, slotClock);
         TaskCompletionSource<GossipVerdict> raised = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -174,7 +174,7 @@ public class GossipLoopbackTests
         const ulong slot = 13_410_304;
         const ulong column = 5;
         SlotClock slotClock = new(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + slot * Spec.SecondsPerSlot + 6)));
-        byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
+        ForkDigest digest = ForkDigest.Compute(Spec, Spec.GetEpoch(slot));
         string topicId = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(column));
         DataColumnSidecar sidecar = DataColumnSidecarTestFixture.BuildValidSidecar(column, slot);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
@@ -210,8 +210,8 @@ public class GossipLoopbackTests
     public async Task Retired_topics_are_left_on_the_wire_and_not_announced_to_a_later_peer(CancellationToken token)
     {
         SlotClock slotClock = new(Spec, Timestamper.Default);
-        byte[] retiredDigest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
-        byte[] currentDigest = ForkDigest.Compute(Spec, 0);
+        ForkDigest retiredDigest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
+        ForkDigest currentDigest = ForkDigest.Compute(Spec, 0);
         string retired = GossipTopics.Topic(retiredDigest, GossipTopics.BeaconBlock);
         string current = GossipTopics.Topic(currentDigest, GossipTopics.BeaconBlock);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock);

@@ -78,7 +78,7 @@ public class AggregatorApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Store.EnsureSchemaVersion();
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
         node.Gossip.Start(topicId => topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : topics[topicId] = new GossipDigestWindowTests.RecordingTopic(), digest);
         node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong sequence = node.Metadata.Current.SeqNumber;
@@ -94,7 +94,7 @@ public class AggregatorApiTests
         await node.Aggregator.SubscribeToBeaconCommittees([soon, later, attestOnly], CancellationToken.None);
         (ulong[], ulong[], ulong[], ulong) subscribed = Advertised(node, topics, digest);
         // A digest subscribed later, here the next BPO one, joins the same subnets.
-        byte[] laterDigest = GossipTopics.NextRotation(node.Spec, HeadEpoch)!.Value.Digest;
+        ForkDigest laterDigest = GossipTopics.NextRotation(node.Spec, HeadEpoch)!.Value.Digest;
         node.Gossip.SubscribeDigest(laterDigest);
         ulong[] onLaterDigest = Advertised(node, topics, laterDigest).Topics;
         node.Subnets.Update(HeadSlot + 2);
@@ -225,7 +225,7 @@ public class AggregatorApiTests
     };
 
     /// <summary>The subnets joined on <paramref name="digest"/>, set in <c>MetaData.attnets</c> and in the ENR <c>attnets</c> entry, and the metadata sequence number.</summary>
-    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest)
+    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, ForkDigest digest)
     {
         IEnumerable<ulong> subnets = Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Select(static subnet => (ulong)subnet);
         Attnets? enr = node.Discovery.LocalNodeRecord.GetObj<Attnets>("attnets");

@@ -272,9 +272,9 @@ public sealed class BeaconSyncOrchestrator(
 
     private long _headStepMs;
     private int _pendingCount;
-    private byte[] _currentDigest = [];
-    private (ulong Epoch, byte[] Digest)? _nextRotation;
-    private (byte[] Digest, bool Gloas)[] _gossipDigests = [];
+    private ForkDigest _currentDigest;
+    private (ulong Epoch, ForkDigest Digest)? _nextRotation;
+    private (ForkDigest Digest, bool Gloas)[] _gossipDigests = [];
     private ulong _reconciledEpoch;
     private bool _columnGossipStarted;
     private Func<string, ITopic>? _getTopic;
@@ -360,7 +360,7 @@ public sealed class BeaconSyncOrchestrator(
     internal bool GossipStarted { get; set; }
     /// <summary>A work item or vote that holds the worker at least this long is logged at Debug with what it was.</summary>
     internal TimeSpan SlowWorkItemThreshold { get; set; } = TimeSpan.FromSeconds(1);
-    internal byte[] CurrentGossipDigest => _currentDigest;
+    internal ForkDigest CurrentGossipDigest => _currentDigest;
     internal (Hash256 Root, ulong Slot) SyncTip => (_syncTip.Root, _syncTip.Slot);
     internal ChannelWriter<WorkItem> WorkWriter => _work.Writer;
     /// <summary>Completes when a work item is queued, without taking it; for tests that drive the worker by hand.</summary>
@@ -533,7 +533,7 @@ public sealed class BeaconSyncOrchestrator(
         if (engine is EngineDriver driver) driver.IsCatchingUp = () => IsForkchoiceHeadCatchingUp;
         StatusMessageV2 anchorStatus = new()
         {
-            ForkDigest = _currentDigest,
+            ForkDigest = _currentDigest.ToArray(),
             FinalizedRoot = anchorRoot,
             FinalizedEpoch = _anchorCheckpointEpoch,
             HeadRoot = anchorRoot,
@@ -2879,7 +2879,7 @@ public sealed class BeaconSyncOrchestrator(
         statusHolder.ExecutionInSync = executionInSync;
         StatusMessageV2 headStatus = new()
         {
-            ForkDigest = _currentDigest,
+            ForkDigest = _currentDigest.ToArray(),
             FinalizedRoot = head.Finalized.Root,
             FinalizedEpoch = finalizedEpoch,
             HeadRoot = head.HeadRoot,
@@ -3028,7 +3028,7 @@ public sealed class BeaconSyncOrchestrator(
             _currentDigest = rotation.Digest;
             _nextRotation = GossipTopics.NextRotation(spec, rotation.Epoch);
             discovery?.UpdateLocalEnr();
-            if (_logger.IsInfo) _logger.Info($"Rotated beacon gossip fork digest to 0x{Convert.ToHexStringLower(rotation.Digest)} at epoch {epoch}");
+            if (_logger.IsInfo) _logger.Info($"Rotated beacon gossip fork digest to 0x{rotation.Digest} at epoch {epoch}");
         }
 
         // Empty until StartGossip has started the routers.
@@ -3177,10 +3177,10 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         _reconciledEpoch = epoch;
-        (byte[] Digest, bool Gloas)[] wanted = GossipTopics.DigestsAround(spec, epoch);
-        foreach ((byte[] digest, bool _) in _gossipDigests)
+        (ForkDigest Digest, bool Gloas)[] wanted = GossipTopics.DigestsAround(spec, epoch);
+        foreach ((ForkDigest digest, bool _) in _gossipDigests)
         {
-            if (!Array.Exists(wanted, w => w.Digest.AsSpan().SequenceEqual(digest)))
+            if (!Array.Exists(wanted, w => w.Digest == digest))
             {
                 gossipRouter.UnsubscribeDigest(digest);
                 if (_columnGossipStarted)
@@ -3190,7 +3190,7 @@ public sealed class BeaconSyncOrchestrator(
             }
         }
 
-        foreach ((byte[] digest, bool _) in wanted)
+        foreach ((ForkDigest digest, bool _) in wanted)
         {
             gossipRouter.SubscribeDigest(digest);
             if (_columnGossipStarted)

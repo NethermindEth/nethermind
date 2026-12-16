@@ -32,7 +32,7 @@ internal static class PeerSessionNodes
 
     public static StatusMessageV2 Status => new()
     {
-        ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)),
+        ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)).ToArray(),
         FinalizedRoot = Hash256.Zero,
         FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
         HeadRoot = Hash256.Zero,

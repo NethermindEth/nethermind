@@ -26,9 +26,9 @@ public class GossipMessageValidatorTests
     private static readonly ulong WallSlot = FirstGloasSlot + 1;
     private static readonly ulong FuluSlot = FirstGloasSlot - 1;
     private static readonly ulong FinalizedEpoch = Sepolia.GloasForkEpoch - 2;
-    private static readonly byte[] GloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
+    private static readonly ForkDigest GloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
     private const long MaximumGossipClockDisparityMs = GossipRouter.MaximumGossipClockDisparityMs;
-    private static readonly byte[] FuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
+    private static readonly ForkDigest FuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
 
     private static IEnumerable<TestCaseData> Cases()
     {
@@ -304,7 +304,7 @@ public class GossipMessageValidatorTests
         SlotClock clock = new(Sepolia, timestamper);
         BeaconChainStatusHolder status = new(Sepolia, timestamper)
         {
-            CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
+            CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
         List<object> raised = [];
@@ -324,7 +324,7 @@ public class GossipMessageValidatorTests
         new TestCaseData(topic, data, expected, consumedAs, reason).SetName(name);
 
     private static Message Message(string topic, byte[] data) => new() { Topic = topic, Data = ByteString.CopyFrom(data) };
-    private static string Topic(byte[] digest, string name) => GossipTopics.Topic(digest, name);
+    private static string Topic(ForkDigest digest, string name) => GossipTopics.Topic(digest, name);
     private static byte[] Compress(byte[] ssz) => Snappy.CompressToArray(ssz);
     private static byte[] Encode(SignedBeaconBlockGloas block) => Compress(SignedBeaconBlockGloas.Encode(block));
     internal static byte[] Encode(SignedAggregateAndProofGloas aggregate) => Compress(SignedAggregateAndProofGloas.Encode(aggregate));

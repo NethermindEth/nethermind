@@ -727,14 +727,14 @@ public partial class BeaconSyncOrchestratorTests
         const ulong Bpo2Epoch = 419_072;
         ulong preRotationSlot = (Bpo2Epoch - 1) * Spec.SlotsPerEpoch + 2;
         Harness harness = CreateHarness(anchorSlot: preRotationSlot - 10, wallSlot: preRotationSlot);
-        byte[] bpo1Digest = ForkDigest.Compute(Spec, Bpo2Epoch - 1);
-        byte[] bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
+        ForkDigest bpo1Digest = ForkDigest.Compute(Spec, Bpo2Epoch - 1);
+        ForkDigest bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
 
         Dictionary<string, FakeTopic> topics = [];
         harness.Orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
 
         await harness.Orchestrator.ProcessSlotAsync(preRotationSlot, CancellationToken.None);
-        byte[] digestBeforeBoundary = harness.Orchestrator.CurrentGossipDigest;
+        ForkDigest digestBeforeBoundary = harness.Orchestrator.CurrentGossipDigest;
         await harness.Orchestrator.ProcessSlotAsync(Bpo2Epoch * Spec.SlotsPerEpoch, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -796,7 +796,7 @@ public partial class BeaconSyncOrchestratorTests
         ulong boundarySlot = Bpo2Epoch * Spec.SlotsPerEpoch;
 
         Assert.That(async () => await harness.Orchestrator.ProcessSlotAsync(boundarySlot, CancellationToken.None), Throws.Nothing);
-        byte[] digestAfterFault = harness.Orchestrator.CurrentGossipDigest;
+        ForkDigest digestAfterFault = harness.Orchestrator.CurrentGossipDigest;
         await harness.Orchestrator.ProcessSlotAsync(boundarySlot + 1, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
