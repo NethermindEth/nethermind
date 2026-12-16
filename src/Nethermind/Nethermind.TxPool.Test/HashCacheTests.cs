@@ -51,5 +51,4 @@ public class HashCacheTests
 
         Assert.That(hashes.Where(hash => cache.Get(hash)), Is.EqualTo(new[] { TestItem.KeccakE }));
     }
-
 }

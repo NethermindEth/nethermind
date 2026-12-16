@@ -119,6 +119,13 @@ namespace Nethermind.TxPool
         /// Allows a rejected sparse blob transaction to be retried with a different sidecar proof tuple.
         /// </summary>
         void ForgetRejectedBlobTransaction(Hash256 hash);
+        /// <summary>
+        /// Does nothing. The pool forgets the hash when it rejects a copy for its sidecar.
+        /// </summary>
+        /// <remarks>Kept so that plugins compiled against an earlier version still load.</remarks>
+        /// <returns>Always <c>false</c>.</returns>
+        [Obsolete("The pool forgets the hash when it rejects a copy for its sidecar. Submit the corrected copy directly.")]
+        bool ForgetInvalidBlobProofs(Hash256 hash) => false;
         bool RemoveTransaction(Hash256? hash);
 
         /// <summary>
