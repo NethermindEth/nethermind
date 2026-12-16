@@ -149,17 +149,16 @@ public sealed class BlockInfoSkipList(
             if (number == 0) return null;
 
             ulong skipNumber = GetSkipNumber(number);
-            if (strategy.GetHighestAnchorNumberBelow(number) > skipNumber)
+            if (strategy.GetHighestAnchorNumberBelow(number) > skipNumber || (entry ??= BuildEntry(current!)) is null)
             {
-                // Skipping would jump over an anchor, so step to the parent.
+                // Skipping would jump over an anchor, or a header the skip spans is missing, as below the total
+                // difficulty an earlier version stored, so step to the parent.
                 accumulated += difficulty;
                 number--;
                 hash = entry?.ParentHash ?? current!.ParentHash!.ValueHash256;
             }
             else
             {
-                entry ??= BuildEntry(current!);
-                if (entry is null) return null;
                 accumulated += entry.Value.SkipDifficulty;
                 number = skipNumber;
                 hash = entry.Value.SkipHash;

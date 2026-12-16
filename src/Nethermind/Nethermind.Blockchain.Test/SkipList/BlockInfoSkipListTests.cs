@@ -93,7 +93,7 @@ public class BlockInfoSkipListTests
                 context.Levels.PersistLevel((ulong)n, new ChainLevelInfo(true, new BlockInfo(chain[n].Hash!, Sum(chain, 0, (ulong)n))));
             }
 
-            context.Store(chain[..(AnchorNumber + 1)], Insertion.Lazy);
+            context.Store(chain[AnchorNumber..(AnchorNumber + 1)], Insertion.Lazy);
             context.Store(chain[(AnchorNumber + 1)..], insertion);
         }
         else
