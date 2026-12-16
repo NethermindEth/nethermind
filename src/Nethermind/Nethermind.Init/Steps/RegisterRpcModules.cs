@@ -51,7 +51,11 @@ public class RegisterRpcModules(
 
         // lets add threads to support parallel eth_getLogs
         ThreadPool.GetMinThreads(out int workerThreads, out int completionPortThreads);
-        ThreadPool.SetMinThreads(workerThreads + Environment.ProcessorCount, completionPortThreads + Environment.ProcessorCount);
+        ThreadPool.GetMaxThreads(out int maxWorkerThreads, out int maxCompletionPortThreads);
+        // SetMinThreads changes neither minimum when one value is above its maximum.
+        ThreadPool.SetMinThreads(
+            Math.Min(workerThreads + Environment.ProcessorCount, maxWorkerThreads),
+            Math.Min(completionPortThreads + Environment.ProcessorCount, maxCompletionPortThreads));
 
         RpcLimits.Init(jsonRpcConfig.RequestQueueLimit, jsonRpcConfig.MaxConcurrentSharedRequests);
 

@@ -57,7 +57,8 @@ Regex.CacheSize = 128;
 // only about twice a second. A synced node keeps about 40 pool threads, so the floor sits above that.
 const int MinWorkerThreadsFloor = 64;
 ThreadPool.GetMinThreads(out int minWorkerThreads, out int minCompletionPortThreads);
-ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, MinWorkerThreadsFloor), minCompletionPortThreads);
+ThreadPool.GetMaxThreads(out int maxWorkerThreads, out _);
+ThreadPool.SetMinThreads(Math.Max(minWorkerThreads, Math.Min(MinWorkerThreadsFloor, maxWorkerThreads)), minCompletionPortThreads);
 BlocksConfig.SetDefaultExtraDataWithVersion();
 // EventSource stays enabled for EVM stub resolution; without this prometheus-net attaches a permanent Informational
 // EventCounter listener to System.Runtime, Kestrel and System.Net on the first scrape.
