@@ -100,7 +100,8 @@ public class PeerBandTests
         resolver.SetValue(client.P2P.LocalPeerForTest!, new MultiaddrResolver(lookup));
         client.Config.StaticPeers = LoopbackAddress(server.P2P).Replace("/ip4/127.0.0.1/", $"/dns4/{hostname}/", StringComparison.Ordinal);
         Assert.That(client.Config.StaticPeers, Does.StartWith($"/dns4/{hostname}/"));
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        ManualTimestamper clock = new();
+        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, timestamper: clock);
 
         await manager.RunMaintenanceRoundAsync(token);
         using (Assert.EnterMultipleScope())
@@ -110,6 +111,7 @@ public class PeerBandTests
             Assert.That(client.P2P.SessionCountForTest, Is.Zero);
         }
 
+        clock.Add(PeerManager.StaticPeerMaximumBackoff);
         await manager.RunMaintenanceRoundAsync(token);
         using (Assert.EnterMultipleScope())
         {

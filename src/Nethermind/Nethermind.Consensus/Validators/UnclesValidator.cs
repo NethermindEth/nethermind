@@ -26,8 +26,12 @@ namespace Nethermind.Consensus.Validators
             private BlockHeader _element0;
         }
 
-        public bool Validate(BlockHeader header, BlockHeader[] uncles)
+        public bool Validate(BlockHeader header, BlockHeader[] uncles) =>
+            Validate(header, uncles, out _);
+
+        public bool Validate(BlockHeader header, BlockHeader[] uncles, out string? error)
         {
+            error = null;
             if (uncles.Length > 2)
             {
                 _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - too many uncles");
@@ -66,9 +70,9 @@ namespace Nethermind.Consensus.Validators
             {
                 BlockHeader uncle = uncles[i];
                 BlockHeader? uncleParent = _blockTree.FindParentHeader(uncle, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-                if (!_headerValidator.Validate(uncle, uncleParent, true, out string? err))
+                if (!_headerValidator.Validate(uncle, uncleParent, true, out error))
                 {
-                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's header invalid. Error: {err}");
+                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's header invalid. Error: {error}");
                     return false;
                 }
 

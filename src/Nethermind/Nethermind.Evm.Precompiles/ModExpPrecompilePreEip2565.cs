@@ -85,8 +85,10 @@ public partial class ModExpPrecompilePreEip2565 : IPrecompile<ModExpPrecompilePr
 
         UInt256 complexity = MultComplexity(UInt256.Max(baseLength, modulusLength));
 
-        ReadOnlySpan<byte> expSignificantBytes =
-            inputData.Span.SliceWithZeroPaddingEmptyOnError(96 + (int)baseLength, (int)UInt256.Min(expLength, 32));
+        // An exponent that starts past int.MaxValue lies beyond any input, so it reads as zero.
+        ReadOnlySpan<byte> expSignificantBytes = baseLength <= int.MaxValue - 96
+            ? inputData.Span.SliceWithZeroPaddingEmptyOnError(96 + (int)baseLength, (int)UInt256.Min(expLength, 32))
+            : default;
 
         UInt256 lengthOver32 = expLength <= 32 ? 0 : expLength - 32;
         UInt256 adjusted = AdjustedExponentLength(lengthOver32, expSignificantBytes);

@@ -157,7 +157,7 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
         {
             if (transactions[i] is not { Transaction: { } transaction }) continue;
             transaction.SenderAddress = lookups[i].Sender;
-            transaction.Timestamp = lookups[i].Timestamp;
+            transactions[i]!.Timestamp = lookups[i].Timestamp;
             found++;
         }
         return found;

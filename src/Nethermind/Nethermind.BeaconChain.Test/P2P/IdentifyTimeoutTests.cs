@@ -144,12 +144,8 @@ public class IdentifyTimeoutTests
         if (localClose)
         {
             await unanswered!.Requested.Task.WaitAsync(token);
-            LocalPeer.Session session;
-            lock (node.LocalPeerForTest!.Sessions)
-            {
-                session = node.LocalPeerForTest.Sessions[0];
-            }
-
+            ISession session = node.LocalPeerForTest?.Sessions.Single()
+                ?? throw new AssertionException("Identify must have a registered session");
             await session.DisconnectAsync();
         }
 

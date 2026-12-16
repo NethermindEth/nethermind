@@ -19,7 +19,13 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.ValidatorClient;
+using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -83,12 +89,17 @@ public class BeaconChainModule : Module
             .AddSingleton<LocalMetadataSource>()
             .AddSingleton<SlotClock>()
             .AddSingleton<ColumnStoreWriter>()
+            .Bind<IColumnWriteScheduler, ColumnStoreWriter>()
+            .AddSingleton<StoredDataColumnSidecars>()
+            .Bind<IDataColumnSidecarPersistence, StoredDataColumnSidecars>()
             .AddSingleton<DataColumnSidecarPool>()
             .AddSingleton<ExecutionPayloadEnvelopePool>()
+            .Bind<IExecutionPayloadEnvelopePool, ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
             .Bind<IGossipPublisher, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipRouter>()
+            .AddSingleton<AttestationPool>()
             .AddSingleton<SingleAttestationValidator>()
             .AddSingleton<AttestationSubnets>()
             .AddSingleton<GossipMessageValidator>()
@@ -100,8 +111,15 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
+            .AddSingleton<ValidatorApiHead>()
             .AddSingleton<IBeaconNodeValidatorApi, BeaconNodeValidatorApi>()
+            .AddSingleton<IAttesterApi, AttesterApi>()
+            .AddSingleton<IAggregatorApi, AggregatorApi>()
+            .AddSingleton<IProposerApi, ProposerApi>()
+            .AddSingleton<ISyncCommitteeApi, SyncCommitteeApi>()
             .AddSingleton<IValidatorSigner, Web3SignerClient>()
+            .AddSingleton<Attester>()
+            .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
             .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
