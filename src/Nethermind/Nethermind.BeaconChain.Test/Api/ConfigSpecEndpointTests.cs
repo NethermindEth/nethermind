@@ -160,12 +160,12 @@ public class ConfigSpecEndpointTests
     }
 
     [Test]
-    public async Task A_network_config_file_serves_its_own_value_for_every_key_this_node_does_not_run_with_another([Values] bool throughContainer)
+    public async Task A_network_config_file_serves_its_own_value_for_every_key_this_node_does_not_run_with_another()
     {
         // The node runs with these whatever the file says, and ThrowIfContradicts does not check them.
         (string Key, string Value)[] runByThisNode = [("INCLUSION_LIST_DUE_BPS", "6667"), ("SUBNETS_PER_NODE", "2"), ("AGGREGATE_DUE_BPS", "6667"), ("SYNC_COMMITTEE_SIZE", "512")];
         string config = BeaconChainSpecTests.DevnetConfig + "\nSUBNETS_PER_NODE: 4\nAGGREGATE_DUE_BPS: 5555\nSYNC_COMMITTEE_SIZE: 256";
-        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null, throughContainer: throughContainer);
+        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null);
         JsonElement served = await ServedSpecAsync(spec, overrides);
         Dictionary<string, string> configured = Scalars(config);
 

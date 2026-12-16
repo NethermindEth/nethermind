@@ -16,19 +16,22 @@ namespace Nethermind.BeaconChain.Api;
 /// <param name="BlobSchedule">The <c>BLOB_SCHEDULE</c> to serve.</param>
 public sealed record ConfigSpecOverrides(IReadOnlyDictionary<string, string> Values, BlobScheduleEntry[] BlobSchedule)
 {
-    /// <summary>The values of the network config file <paramref name="config"/> names, or none beyond <paramref name="spec"/>'s blob schedule for a built-in network.</summary>
-    public static ConfigSpecOverrides For(BeaconChainSpec spec, IBeaconChainConfig config)
-    {
-        if (config.NetworkConfigFile is not { } networkConfigFile) return new(new Dictionary<string, string>(), spec.BlobSchedule);
+    /// <summary>The values of a built-in network: none beyond <paramref name="spec"/>'s blob schedule.</summary>
+    public static ConfigSpecOverrides ForBuiltIn(BeaconChainSpec spec) => new(new Dictionary<string, string>(), spec.BlobSchedule);
 
-        BeaconNetworkConfig networkConfig = BeaconNetworkConfig.Load(networkConfigFile, spec.ChainId);
+    /// <summary>The values of the network config file <paramref name="config"/> names, or <see cref="ForBuiltIn"/> without one.</summary>
+    /// <param name="networkConfig">The file as <see cref="BeaconChainSpec.ForNetworkConfig(BeaconNetworkConfig, Core.Specs.ISpecProvider, string?, IEnumerable{ulong}?)"/> loaded and checked it.</param>
+    internal static ConfigSpecOverrides For(BeaconChainSpec spec, IBeaconChainConfig config, Lazy<BeaconNetworkConfig> networkConfig)
+    {
+        if (config.NetworkConfigFile is null) return ForBuiltIn(spec);
+
         Dictionary<string, string> values = [];
         foreach (string key in NetworkKeys)
         {
-            if (networkConfig.Scalars.TryGetValue(key, out string? value)) values[key] = value;
+            if (networkConfig.Value.Scalars.TryGetValue(key, out string? value)) values[key] = value;
         }
 
-        return new(values, networkConfig.BlobSchedule);
+        return new(values, networkConfig.Value.BlobSchedule);
     }
 
     private static readonly string[] NetworkKeys =

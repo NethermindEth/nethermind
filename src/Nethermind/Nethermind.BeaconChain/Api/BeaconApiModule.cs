@@ -22,7 +22,7 @@ public class BeaconApiModule : Module
 
         builder
             .AddSingleton<HeadSnapshotHolder, IBeaconApiConfig>(config => new HeadSnapshotHolder { CaptureState = config.Enabled })
-            .AddSingleton<ConfigSpecOverrides, BeaconChainSpec, IBeaconChainConfig>(ConfigSpecOverrides.For)
+            .AddSingleton<ConfigSpecOverrides, BeaconChainSpec, IBeaconChainConfig, Lazy<BeaconNetworkConfig>>(ConfigSpecOverrides.For)
             .AddStep(typeof(StartBeaconApi));
 
         builder.RegisterType<BeaconApiHost>().SingleInstance();

@@ -69,12 +69,15 @@ public class BeaconChainModule : Module
             .AddSingleton<ProcessStallWatchdog>()
             // The network and its fork timing come from the execution layer's chainspec, so both sides follow the same schedule.
             .AddSingleton<ISignatureVerifier>(BlsSignatureVerifier.Instance)
-            .AddSingleton<BeaconChainSpec, ISpecProvider, IBeaconChainConfig, ChainSpec, ISignatureVerifier>((specProvider, chainConfig, chainSpec, signatureVerifier) =>
+            // Resolved only for a BeaconChain.NetworkConfigFile, so the spec and the beacon API share one loaded and checked copy.
+            .AddSingleton<BeaconNetworkConfig, IBeaconChainConfig, ISpecProvider>(static (chainConfig, specProvider) =>
+                BeaconNetworkConfig.Load(chainConfig.NetworkConfigFile ?? throw new InvalidOperationException("BeaconChain.NetworkConfigFile is not set."), specProvider.ChainId))
+            .AddSingleton<BeaconChainSpec, ISpecProvider, IBeaconChainConfig, ChainSpec, ISignatureVerifier, Lazy<BeaconNetworkConfig>>((specProvider, chainConfig, chainSpec, signatureVerifier, networkConfig) =>
             {
                 BeaconPresetSelection.Initialize(specProvider.ChainId);
                 IEnumerable<ulong>? blobScheduleTimestamps = chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp);
-                BeaconChainSpec spec = chainConfig.NetworkConfigFile is { } networkConfigFile
-                    ? BeaconChainSpec.ForNetworkConfig(networkConfigFile, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
+                BeaconChainSpec spec = chainConfig.NetworkConfigFile is not null
+                    ? BeaconChainSpec.ForNetworkConfig(networkConfig.Value, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
                     : BeaconChainSpec.ForExecution(specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps);
                 spec = spec with { SignatureVerifier = signatureVerifier };
                 ValidatePreset(spec);

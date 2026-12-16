@@ -67,7 +67,7 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         apiConfig.Enabled = true;
         apiConfig.Host = "127.0.0.1";
         apiConfig.Port = 0;
-        Host = new BeaconApiHost(apiConfig, spec, configSpecOverrides ?? ConfigSpecOverrides.For(spec, chainConfig), StatusHolder, Clock, Store,
+        Host = new BeaconApiHost(apiConfig, spec, configSpecOverrides ?? ConfigSpecOverrides.ForBuiltIn(spec), StatusHolder, Clock, Store,
             metadataSource, engine ?? new NoOpEngineDriver(), new NoOpProcessExitSource(), logManager ?? LimboLogs.Instance, validatorApis, validatorApis, validatorApis, validatorApis, new(), peerManager: PeerManager, forkChoiceSnapshots: forkChoiceSnapshots, headSnapshots: headSnapshots, driver: driver);
     }
 

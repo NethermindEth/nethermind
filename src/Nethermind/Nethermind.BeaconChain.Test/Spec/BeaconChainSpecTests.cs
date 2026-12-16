@@ -295,9 +295,31 @@ public class BeaconChainSpecTests
         """;
 
     internal static BeaconChainSpec ForDevnet(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false) =>
-        ForDevnetWithOverrides(config, writeGenesisState, chainspecGenesisTime, throughContainer, scheduleAmsterdam).Spec;
+        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam, (configFile, chainSpec) =>
+        {
+            if (!throughContainer)
+                return BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
 
-    internal static (BeaconChainSpec Spec, ConfigSpecOverrides Overrides) ForDevnetWithOverrides(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false)
+            using IContainer container = DevnetContainer(configFile, chainSpec);
+            return container.Resolve<BeaconChainSpec>();
+        });
+
+    internal static (BeaconChainSpec Spec, ConfigSpecOverrides Overrides) ForDevnetWithOverrides(string config, bool writeGenesisState, ulong? chainspecGenesisTime) =>
+        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam: false, static (configFile, chainSpec) =>
+        {
+            using IContainer container = DevnetContainer(configFile, chainSpec);
+            BeaconChainSpec spec = container.Resolve<BeaconChainSpec>();
+            // The overrides must come from the copy the spec loaded and checked, not from a second read.
+            File.Delete(configFile);
+            return (spec, container.Resolve<ConfigSpecOverrides>());
+        });
+
+    private static IContainer DevnetContainer(string configFile, ChainSpec chainSpec) =>
+        BeaconChainTestContainer.Builder(
+            config: new BeaconChainConfig { NetworkConfigFile = configFile },
+            execution: new ChainSpecBasedSpecProvider(chainSpec), chainSpec: chainSpec).Build();
+
+    private static T WithDevnet<T>(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool scheduleAmsterdam, Func<string, ChainSpec, T> load)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
@@ -311,15 +333,7 @@ public class BeaconChainSpecTests
         if (scheduleAmsterdam) genesis["config"]!["amsterdamTime"] = 0;
         using MemoryStream genesisJson = new(Encoding.UTF8.GetBytes(genesis.ToJsonString()));
         ChainSpec chainSpec = new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(genesisJson);
-        if (throughContainer)
-        {
-            using IContainer container = BeaconChainTestContainer.Builder(
-                config: new BeaconChainConfig { NetworkConfigFile = configFile },
-                execution: new ChainSpecBasedSpecProvider(chainSpec), chainSpec: chainSpec).Build();
-            return (container.Resolve<BeaconChainSpec>(), container.Resolve<ConfigSpecOverrides>());
-        }
-        BeaconChainSpec spec = BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
-        return (spec, ConfigSpecOverrides.For(spec, new BeaconChainConfig { NetworkConfigFile = configFile }));
+        return load(configFile, chainSpec);
     }
 
     // Sepolia activated Gloas on 2026-10-06 under consensus-specs v1.7.0-beta.3, before v1.7.0-beta.5 changed upgrade_to_gloas

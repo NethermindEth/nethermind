@@ -332,9 +332,13 @@ public partial record BeaconChainSpec
     /// <param name="blobScheduleTimestamps">The activation timestamps of the chainspec's <c>blobSchedule</c> entries, or <c>null</c>.</param>
     /// <exception cref="InvalidConfigurationException">The file or its <c>genesis.ssz</c> is unreadable or contradicts the resolved spec, or
     /// <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> refuses the execution schedule.</exception>
-    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
+    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps) =>
+        ForNetworkConfig(BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId), execution, gloasForkVersion, blobScheduleTimestamps);
+
+    /// <inheritdoc cref="ForNetworkConfig(string, ISpecProvider, string?, IEnumerable{ulong}?)"/>
+    /// <param name="config">The loaded <c>BeaconChain.NetworkConfigFile</c>.</param>
+    internal static BeaconChainSpec ForNetworkConfig(BeaconNetworkConfig config, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
     {
-        BeaconNetworkConfig config = BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId);
         BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
         config.ThrowIfContradicts(spec, execution);
         return spec;
