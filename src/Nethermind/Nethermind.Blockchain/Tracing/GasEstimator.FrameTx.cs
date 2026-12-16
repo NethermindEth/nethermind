@@ -62,7 +62,7 @@ public partial class GasEstimator
             executionReverted = search.LastProbeReverted;
             return Result<TxFrame[]>.Fail(error);
         }
-        if (!search.FitsRooms()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
+        if (!search.FitsRooms() && !search.TryFitEncodingBoundaries()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
         return search.Verify(out executionReverted);
     }
 
@@ -262,6 +262,29 @@ public partial class GasEstimator
             TryPrice(out ulong totalGas, out _, out ulong reservedExecution, out ulong reservedState)
             && FitsBlockRooms(reservedExecution, reservedState)
             && totalGas <= _gasCap;
+
+        /// <summary>Lowers filled limits that sit within the error margin above an RLP length boundary onto it, since the
+        /// extra encoded byte raises the floor; the final probe still checks the lowered limits.</summary>
+        public bool TryFitEncodingBoundaries()
+        {
+            for (int i = 0; i < _frames.Length; i++)
+            {
+                TxFrame frame = _frames[i];
+                ulong execution = _fillExecution[i] ? LowerToEncodingBoundary(frame.ExecutionGasLimit) : frame.ExecutionGasLimit;
+                ulong state = _fillState[i] ? LowerToEncodingBoundary(frame.StateGasLimit) : frame.StateGasLimit;
+                _frames[i] = WithGas(frame, execution, state);
+                if (FitsRooms()) return true;
+            }
+            return false;
+        }
+
+        private readonly ulong LowerToEncodingBoundary(ulong limit)
+        {
+            int length = sizeof(ulong) - Bytes.LeadingZeroBytes(limit);
+            if (limit < 0x80) return limit;
+            ulong boundary = length == 1 ? 0x7f : (1UL << 8 * (length - 1)) - 1;
+            return limit - boundary <= limit * (ulong)_errorMargin / 10000 ? boundary : limit;
+        }
 
         /// <summary>Runs the filled transaction at its real fees, which decides the outcome.</summary>
         public Result<TxFrame[]> Verify(out bool executionReverted)
