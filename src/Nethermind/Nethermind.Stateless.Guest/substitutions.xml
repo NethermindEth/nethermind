@@ -22,7 +22,7 @@
     </type>
   </assembly>
   <assembly fullname="Nethermind.Core">
-    <!-- Formatting a block, header, transaction or signature pulls in DateTime, time zone and number
+    <!-- Formatting core data structures pulls in DateTime, time zone and number
          formatting. The guest reaches these only from log sites behind a NullLogManager and from failure
          messages it never publishes; a throw exits through ZkvmThrow with the same failure output. Stubs
          cannot return a string, so they throw instead. -->
