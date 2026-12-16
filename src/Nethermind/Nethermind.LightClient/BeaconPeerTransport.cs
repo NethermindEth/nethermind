@@ -98,7 +98,8 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         };
         _ipResolver = new IPResolver(new NetworkConfig(), logManager);
         _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store, validateStoreSchema: false),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), logManager,
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
+            new MemoryExecutionPayloadEnvelopePool(config), logManager,
             peerPool: new Lazy<IBeaconSyncPeerPool>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
         _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock);

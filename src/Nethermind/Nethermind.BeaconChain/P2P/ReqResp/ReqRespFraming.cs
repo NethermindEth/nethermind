@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Text;
 using Nethermind.Network.Libp2p;
 using Snappier;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.BeaconChain.P2P.ReqResp;
 
@@ -73,18 +74,8 @@ public static class ReqRespFraming
     // The masked CRC-32C of no data (0xa282ead8), little-endian, as the snappy framing format stores it.
     private static readonly byte[] EmptyDataChecksum = [0xd8, 0xea, 0x82, 0xa2];
 
-    public static async Task WriteRequestAsync(Stream stream, ReadOnlyMemory<byte> ssz, CancellationToken token)
-    {
-        using MemoryStream buffer = new();
-        WriteVarint(buffer, (ulong)ssz.Length);
-        using (SnappyStream snappy = new(buffer, CompressionMode.Compress, leaveOpen: true))
-        {
-            snappy.Write(ssz.Span);
-            snappy.Flush();
-        }
-
-        await stream.WriteAsync(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), token);
-    }
+    public static Task WriteRequestAsync(Stream stream, ReadOnlyMemory<byte> ssz, CancellationToken token) =>
+        WriteFramedAsync(stream, null, default, ssz.Span, token);
 
     /// <param name="allowEmpty">Whether the request SSZ type has a zero minimum size (a bare list), so a zero length-prefix is within its bounds.</param>
     public static async Task<byte[]> ReadRequestAsync(Stream stream, int maxSize, CancellationToken token, bool allowEmpty = false) =>
@@ -112,19 +103,36 @@ public static class ReqRespFraming
         }
     }
 
-    public static Task WriteResponseChunkAsync(Stream stream, byte result, ReadOnlyMemory<byte> contextBytes, ReadOnlySpan<byte> ssz, CancellationToken token)
+    public static Task WriteResponseChunkAsync(Stream stream, byte result, ReadOnlyMemory<byte> contextBytes, ReadOnlySpan<byte> ssz, CancellationToken token) =>
+        WriteFramedAsync(stream, result, contextBytes.Span, ssz, token);
+
+    private static Task WriteFramedAsync(Stream stream, byte? result, ReadOnlySpan<byte> contextBytes, ReadOnlySpan<byte> ssz, CancellationToken token)
     {
-        using MemoryStream buffer = new();
-        buffer.WriteByte(result);
-        buffer.Write(contextBytes.Span);
-        WriteVarint(buffer, (ulong)ssz.Length);
-        using (SnappyStream snappy = new(buffer, CompressionMode.Compress, leaveOpen: true))
+        if (token.IsCancellationRequested) return Task.FromCanceled(token);
+        if (stream is ChannelStreamAdapter channel)
         {
-            snappy.Write(ssz);
-            snappy.Flush();
+            using PooledFrameStream pooled = new();
+            WriteFraming(pooled, result, contextBytes, ssz);
+            return pooled.WriteToAsync(channel, token);
         }
 
+        using MemoryStream buffer = new();
+        WriteFraming(buffer, result, contextBytes, ssz);
         return stream.WriteAsync(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), token).AsTask();
+    }
+
+    private static void WriteFraming(Stream buffer, byte? result, ReadOnlySpan<byte> contextBytes, ReadOnlySpan<byte> ssz)
+    {
+        if (result is { } code)
+        {
+            buffer.WriteByte(code);
+            buffer.Write(contextBytes);
+        }
+
+        WriteVarint(buffer, (ulong)ssz.Length);
+        using SnappyStream snappy = new(buffer, CompressionMode.Compress, leaveOpen: true);
+        snappy.Write(ssz);
+        snappy.Flush();
     }
 
     public static Task WriteErrorChunkAsync(Stream stream, byte result, string message, CancellationToken token)
@@ -490,6 +498,57 @@ public static class ReqRespFraming
         }
 
         stream.WriteByte((byte)value);
+    }
+
+    // Snappy requires a Stream sink. Grow with the compressed output to keep the retained storage proportional to the frame size.
+    private sealed class PooledFrameStream : Stream
+    {
+        private PooledBuffer _buffer = PooledBuffer.Rent(256);
+        private int _length;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _length;
+        public override long Position
+        {
+            get => _length;
+            set => throw new NotSupportedException();
+        }
+
+        public Task WriteToAsync(ChannelStreamAdapter channel, CancellationToken token) =>
+            channel.WriteFrameAsync(_buffer, _length, token).AsTask();
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer) => buffer.CopyTo(Append(buffer.Length));
+        public override void WriteByte(byte value) => Append(1)[0] = value;
+
+        private Span<byte> Append(int length)
+        {
+            int nextLength = checked(_length + length);
+            if (nextLength > _buffer.Length)
+            {
+                int capacity = (int)Math.Min(int.MaxValue, Math.Max(nextLength, 2L * _buffer.Length));
+                PooledBuffer next = PooledBuffer.Rent(capacity);
+                _buffer.Span[.._length].CopyTo(next.Span);
+                _buffer.Dispose();
+                _buffer = next;
+            }
+
+            Span<byte> target = _buffer.Span.Slice(_length, length);
+            _length = nextLength;
+            return target;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _buffer.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private static async Task<ulong> ReadVarintAsync(Stream stream, CancellationToken token)
