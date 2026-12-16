@@ -270,9 +270,9 @@ public partial class GasEstimator
         }
 
         /// <summary>Lowers filled limits that sit within the error margin above an RLP length boundary onto it, since the
-        /// extra encoded byte raises the floor; the final probe still checks the lowered limits.</summary>
+        /// extra encoded byte raises the floor; a probe checks the lowered limits before they are accepted.</summary>
         /// <remarks>A limit is never lowered below the bound its search proved, and once the rooms fit, earlier lowerings
-        /// the fit does not need are undone.</remarks>
+        /// the fit does not need are undone. A lowering that the probe rejects is taken back.</remarks>
         public bool TryFitEncodingBoundaries()
         {
             TxFrame[] filled = (TxFrame[])_frames.Clone();
@@ -289,7 +289,8 @@ public partial class GasEstimator
                     _frames[j] = filled[j];
                     if (!FitsRooms()) _frames[j] = lowered;
                 }
-                return true;
+                if (_probes >= MaxFrameProbes - 1 || Probe()) return true;
+                _frames[i] = frame;
             }
             filled.CopyTo(_frames, 0);
             return false;
