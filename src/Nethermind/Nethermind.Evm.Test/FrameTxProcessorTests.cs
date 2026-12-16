@@ -4841,20 +4841,49 @@ public partial class FrameTxProcessorTests
         Transaction tx = fromFrame
             ? FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: verifier))
             : OrdinaryCall(verifier);
+
+        FrameReceiptTracer tracer = ProcessVerifierCall(tx, verifier);
+
+        if (fromFrame) Assert.That(tracer.FrameReceipts?[1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+        else Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+    }
+
+    [Test]
+    public void Execute_NestedCallToAProtocolVerifier_RecordsVerifierWithoutDelegate(
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
+    {
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+        Prepare caller = call switch
+        {
+            Instruction.CALL => Prepare.EvmCode.Call(verifier, 10_000),
+            Instruction.CALLCODE => Prepare.EvmCode.CallCode(verifier, 10_000),
+            Instruction.DELEGATECALL => Prepare.EvmCode.DelegateCall(verifier, 10_000),
+            Instruction.STATICCALL => Prepare.EvmCode.StaticCall(verifier, 10_000),
+            _ => throw new ArgumentOutOfRangeException(nameof(call))
+        };
+        DeployContract(Observer, caller.STOP().Done);
+
+        FrameReceiptTracer tracer = ProcessVerifierCall(OrdinaryCall(Observer), verifier);
+
+        Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+    }
+
+    private FrameReceiptTracer ProcessVerifierCall(Transaction tx, Address verifier)
+    {
         (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
         FrameReceiptTracer tracer = new();
 
         TransactionResult result = Process(processor, tx, tracer: tracer);
 
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        BlockAccessListAtIndex? bal = state.GetGeneratingBlockAccessList();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            if (fromFrame) Assert.That(tracer.FrameReceipts?[1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            else Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
-            BlockAccessListAtIndex? bal = state.GetGeneratingBlockAccessList();
             Assert.That(bal?.GetAccountChanges(verifier), Is.Not.Null);
             Assert.That(bal?.GetAccountChanges(Recipient), Is.Null, "a verifier's stored delegation is ignored");
         }
+        return tracer;
     }
 
     [Test]
