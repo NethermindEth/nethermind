@@ -245,19 +245,64 @@ public class NodeHealthTrackerTests
         Assert.That(routing.TryGet(retainedHash, out _), Is.False);
     }
 
+    [Test]
+    [CancelAfter(10000)]
+    public async Task Refresh_ShouldPreserveKnownTcpPort_WhenPongArrivesFromSameDiscoveryEndpoint(CancellationToken token)
+    {
+        IPAddress address = IPAddress.Parse("192.0.2.11");
+        Node incumbent = new(TestItem.PublicKeyB, new IPEndPoint(address, 30303), 30304);
+        Node other = new(TestItem.PublicKeyC, "192.0.2.12", 30303, 30304);
+        Node pongNode = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, new IPEndPoint(address, 30304));
+        ValueHash256 incumbentHash = incumbent.Id.Hash.ValueHash256;
+        TaskCompletionSource pongHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IKademliaMessageSender<PublicKey, Node> sender = Substitute.For<IKademliaMessageSender<PublicKey, Node>>();
+        (NodeHealthTracker<PublicKey, Node, ValueHash256> tracker, KBucketTree<Node, ValueHash256> routing) =
+            CreateNodeTracker(
+                failureThreshold: 1,
+                sender: sender,
+                configure: config =>
+                {
+                    config.KSize = 1;
+                    config.Beta = -100;
+                    config.RefreshPingDelay = TimeSpan.Zero;
+                });
+        sender.PingForRefresh(incumbent, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                tracker.OnIncomingMessageFrom(pongNode);
+                pongHandled.TrySetResult();
+                return Task.FromResult(true);
+            });
+
+        tracker.OnIncomingMessageFrom(incumbent);
+        tracker.OnIncomingMessageFrom(other);
+        await pongHandled.Task.WaitAsync(token);
+        tracker.Dispose();
+
+        Assert.That(routing.TryGet(incumbentHash, out Node? retained), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retained!.Port, Is.EqualTo(30303));
+            Assert.That(retained.DiscoveryPort, Is.EqualTo(30304));
+        }
+    }
+
     private static (NodeHealthTracker<PublicKey, Node, ValueHash256> Tracker, KBucketTree<Node, ValueHash256> Routing) CreateNodeTracker(
-        int failureThreshold)
+        int failureThreshold,
+        IKademliaMessageSender<PublicKey, Node>? sender = null,
+        Action<KademliaConfig<Node>>? configure = null)
     {
         Node currentNode = new(TestItem.PublicKeyA, "192.0.2.10", 30304, true);
         KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, [], new DiscoveryConfig());
         config.NodeRequestFailureThreshold = failureThreshold;
+        configure?.Invoke(config);
         FromKeyNodeHashProvider<PublicKey, Node, ValueHash256> nodeHashProvider = new(new PublicKeyKeyOperator());
         KBucketTree<Node, ValueHash256> routing = new(config, nodeHashProvider, ValueHash256KademliaDistance.Instance);
         NodeHealthTracker<PublicKey, Node, ValueHash256> tracker = new(
             config,
             routing,
             nodeHashProvider,
-            Substitute.For<IKademliaMessageSender<PublicKey, Node>>());
+            sender ?? Substitute.For<IKademliaMessageSender<PublicKey, Node>>());
         return (tracker, routing);
     }
 
