@@ -59,7 +59,12 @@ public static partial class EvmInstructions
         return Math2ParamCore<TOpMath, TTracingInst, OnFlag>(ref stack);
     }
 
-    // Dispatch has already charged MUL and checked for two operands.
+    /// <summary>Executes MUL and consumes eligible ADD, POP, PUSH32 and DUP2 through DUP16 followed by MUL.</summary>
+    /// <remarks>
+    /// Dispatch must charge MUL and check for two operands first. Each additional instruction advances
+    /// <paramref name="pc"/> and increments <paramref name="opCodeCount"/>. The two-byte lookahead after
+    /// a truncated PUSH32 requires the 34 bytes of CodeInfo.ExecutionPadding.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void MultiplyAndContinue(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
     {
