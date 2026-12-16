@@ -289,7 +289,7 @@ public partial class BeaconSyncOrchestratorTests
         ColumnBackfill? columnBackfill = backfilledFrom is { } from
             ? new ColumnBackfill(store, pool, rangeSync, peers, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(null), LimboLogs.Instance) { CompleteFrom = from }
             : null;
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             spec,
             store,

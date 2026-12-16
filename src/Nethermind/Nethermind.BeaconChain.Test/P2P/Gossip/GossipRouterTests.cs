@@ -428,7 +428,6 @@ public partial class GossipRouterTests
         PreGloasSlotBeforeFinalized,
         BlockNotHeld,
         BlockFailedValidation,
-        NoStore,
         BlockNotGloas,
         StoredBlockUnreadable,
         BeforeFinalized,
@@ -458,7 +457,6 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.PreGloasSlotBeforeFinalized, MessageValidity.Ignored, GossipDropReason.BeforeFinalized, false)]
     [TestCase(EnvelopeCase.BlockNotHeld, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.BlockFailedValidation, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
-    [TestCase(EnvelopeCase.NoStore, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.BlockNotGloas, MessageValidity.Ignored, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.StoredBlockUnreadable, MessageValidity.Ignored, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BeforeFinalized, MessageValidity.Ignored, GossipDropReason.BeforeFinalized, false)]
@@ -480,7 +478,7 @@ public partial class GossipRouterTests
     public void Envelope_verdict_and_consumption_follow_the_gossip_rules(EnvelopeCase testCase, MessageValidity expected, GossipDropReason? reason, bool raised)
     {
         // Finality before the fork leaves a pre-Gloas payload slot above the finalized slot, so only the slot match can refuse it.
-        EnvelopeFixture fixture = new(withStore: testCase != EnvelopeCase.NoStore,
+        EnvelopeFixture fixture = new(
             finalizedEpoch: testCase is EnvelopeCase.PreGloasSlotNotHeld or EnvelopeCase.PreGloasSlotForHeldGloasBlock ? Sepolia.GloasForkEpoch - 1 : null);
         SignedExecutionPayloadEnvelope envelope = fixture.Envelope();
         ExecutionPayloadEnvelope message = envelope.Message!;
@@ -580,7 +578,7 @@ public partial class GossipRouterTests
     [Test]
     public void Envelope_for_a_block_not_held_is_checked_against_its_bid_once_the_block_is_stored()
     {
-        EnvelopeFixture fixture = new(withStore: true);
+        EnvelopeFixture fixture = new();
         Hash256 lateRoot = fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.OfAnEmptyString, store: false);
 
         MessageValidity early = fixture.Handle(fixture.Envelope(lateRoot));
@@ -595,7 +593,7 @@ public partial class GossipRouterTests
     [Test]
     public void Envelopes_for_unseen_blocks_are_throttled_past_their_byte_budget_until_the_import_pipeline_ends_their_verdicts()
     {
-        EnvelopeFixture fixture = new(withStore: true);
+        EnvelopeFixture fixture = new();
         ulong laterSlot = EnvelopeFixture.WallSlot + 3;
         SignedExecutionPayloadEnvelope Unseen(int index, ulong slot = 0)
         {
@@ -637,7 +635,7 @@ public partial class GossipRouterTests
     [Test]
     public void Unseen_envelopes_without_a_consumer_do_not_hold_the_budget_or_seen_claims()
     {
-        EnvelopeFixture fixture = new(withStore: true, subscribe: false);
+        EnvelopeFixture fixture = new(subscribe: false);
         SignedExecutionPayloadEnvelope envelope = fixture.Envelope(Keccak.Compute("unseen block"));
         MessageValidity Send() => fixture.Router.Handle(GossipTopics.ExecutionPayload, gloasTopic: true,
             Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(envelope)), new GossipVerdict(static _ => true, null));
@@ -675,7 +673,7 @@ public partial class GossipRouterTests
     [Test]
     public void Held_block_is_decoded_once_for_every_envelope_naming_it()
     {
-        EnvelopeFixture fixture = new(withStore: true);
+        EnvelopeFixture fixture = new();
         fixture.Handle(fixture.Envelope());
         long reads = fixture.BlockReads;
 
@@ -700,7 +698,7 @@ public partial class GossipRouterTests
     [Test]
     public void Uncached_store_decodes_are_bounded_per_slot_except_for_the_canonical_block_at_a_recent_slot([Values(0UL, 1UL)] ulong slotsSinceWallSlot)
     {
-        EnvelopeFixture fixture = new(withStore: true);
+        EnvelopeFixture fixture = new();
         ulong now = EnvelopeFixture.WallSlot + slotsSinceWallSlot;
         fixture.Timestamper.Set(SepoliaSlotStart(now));
         Hash256[] roots = [.. Enumerable.Range(0, GossipRouter.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
@@ -732,7 +730,7 @@ public partial class GossipRouterTests
 
         private readonly MemColumnsDb<BeaconChainDbColumns> _db = new();
 
-        public EnvelopeFixture(bool withStore, ulong? finalizedEpoch = null, bool subscribe = true)
+        public EnvelopeFixture(ulong? finalizedEpoch = null, bool subscribe = true)
         {
             Store = new BeaconChainStore(_db, Sepolia);
             Timestamper = new ManualTimestamper(SepoliaSlotStart(WallSlot).AddSeconds(6));
@@ -746,7 +744,7 @@ public partial class GossipRouterTests
             SignedBeaconBlock fulu = CreateMinimalBlock(FirstGloasSlot - 1);
             FuluRoot = SszRoots.HashTreeRoot(fulu.Message!);
             Store.PutBlock(FuluRoot, fulu);
-            Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), withStore ? Store : null, status, FailedBlocks);
+            Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), Store, status, FailedBlocks);
             if (subscribe) Router.ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
         }
 

@@ -53,7 +53,7 @@ public class GossipDigestWindowTests
         ManualTimestamper timestamper = new(EpochStart(spec, boundary - 3));
         Dictionary<string, RecordingTopic> topics = [];
         using IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper)
-            .AddSingleton<IGossipTopicSource>(new TestTopicSource(id => topics[id] = new RecordingTopic())).Build();
+            .AddSingleton<IBeaconP2P>(new StubBeaconP2P(id => topics[id] = new RecordingTopic())).Build();
         GossipRouter router = container.Resolve<GossipRouter>();
         GossipMessageValidator validator = container.Resolve<GossipMessageValidator>();
         BeaconSyncOrchestrator orchestrator = container.Resolve<BeaconSyncOrchestrator>();

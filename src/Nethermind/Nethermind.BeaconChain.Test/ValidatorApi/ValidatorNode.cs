@@ -18,12 +18,13 @@ using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.Core;
+using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 
 namespace Nethermind.BeaconChain.Test.ValidatorApi;
 
 /// <summary>The validator API as the container wires it, on a wall clock at <paramref name="millisecondsIntoSlot"/> into <paramref name="wallSlot"/>, recording what it publishes.</summary>
-public sealed class ValidatorNode : IDisposable, IGossipPublisher, IGossipTopicSource
+public sealed class ValidatorNode : IDisposable, IBeaconP2P
 {
     private readonly IContainer _container;
 
@@ -34,8 +35,7 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher, IGossipTopicS
         _container = BeaconChainTestContainer.Builder()
             .AddSingleton(spec)
             .AddSingleton<ITimestamper>(Clock)
-            .AddSingleton<IGossipPublisher>(this)
-            .AddSingleton<IGossipTopicSource>(this)
+            .AddSingleton<IBeaconP2P>(this)
             .Build();
     }
 
@@ -61,13 +61,17 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher, IGossipTopicS
     public BeaconChainStore Store => _container.Resolve<BeaconChainStore>();
     public FailedBlockRoots FailedBlocks => _container.Resolve<FailedBlockRoots>();
 
-    void IGossipPublisher.Publish(string topicId, byte[] data)
+    PeerId? IBeaconP2P.LocalPeerId => null;
+
+    Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
+
+    void IBeaconP2P.Publish(string topicId, byte[] data)
     {
         if (PublishFails) throw new InvalidOperationException("no peers on the topic");
         Published.Add((topicId, data));
     }
 
-    ITopic IGossipTopicSource.GetTopic(string topicId) =>
+    ITopic IBeaconP2P.GetTopic(string topicId) =>
         Topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : Topics[topicId] = new GossipDigestWindowTests.RecordingTopic();
 
     public void Dispose() => _container.Dispose();

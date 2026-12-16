@@ -81,7 +81,7 @@ public class BeaconChainPluginTests
         await p2p.StartAsync(token);
         router.SubscribeDigest(digest);
 
-        Assert.That(p2p.GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock)).IsSubscribed);
+        Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), subscribe: false).IsSubscribed);
     }
 
     [Test]
@@ -178,7 +178,7 @@ public class BeaconChainPluginTests
     {
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Discv5Port = 0 }).Build();
         BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
-        PeerManager peerManager = container.Resolve<PeerManager>();
+        BeaconPeerManager peerManager = container.Resolve<BeaconPeerManager>();
 
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 

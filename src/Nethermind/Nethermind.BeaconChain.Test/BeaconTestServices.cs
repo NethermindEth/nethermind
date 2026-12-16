@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Net;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -17,8 +20,10 @@ using Nethermind.BeaconChain.Test.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
+using NSubstitute;
 
 namespace Nethermind.BeaconChain.Test;
 
@@ -90,7 +95,44 @@ internal static class BeaconTestServices
         return new(spec, clock, logManager, store, status, failedBlocks, headers,
             blocks ?? CreateBlockGossipHandler(spec, clock, store, status, headers, logManager, new Lazy<IGossipBeaconBlockQueue>(blockQueue ?? new TestBlockQueue())),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
-            new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+            new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+    }
+
+    /// <summary>An orchestrator whose networking components, unless given, never start: no peer id and no custody.</summary>
+    public static BeaconSyncOrchestrator CreateBeaconSyncOrchestrator(
+        IBeaconChainConfig config,
+        BeaconChainSpec spec,
+        BeaconChainStore store,
+        IBlockImporterFactory importerFactory,
+        IEngineDriver engine,
+        IBeaconPeerManager peerManager,
+        RangeSync rangeSync,
+        SlotClock slotClock,
+        IGossipRouter gossipRouter,
+        ISeenProposals seenProposals,
+        BeaconChainStatusHolder statusHolder,
+        ILogManager logManager,
+        IBeaconP2P? p2p = null,
+        BeaconDiscovery? discovery = null,
+        ColumnGossipRouter? columnRouter = null,
+        DataColumnSidecarPool? columnPool = null,
+        ExecutionPayloadEnvelopePool? envelopePool = null,
+        HeadSnapshotHolder? headSnapshots = null,
+        ColumnBackfill? columnBackfill = null)
+    {
+        discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
+        columnPool ??= CreateDataColumnSidecarPool();
+        headSnapshots ??= new HeadSnapshotHolder();
+        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, seenProposals, statusHolder, logManager,
+            p2p ?? Substitute.For<IBeaconP2P>(),
+            discovery,
+            columnRouter ?? new ColumnGossipRouter(spec, slotClock, logManager),
+            columnPool,
+            envelopePool ?? CreateExecutionPayloadEnvelopePool(store),
+            headSnapshots,
+            columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
+            new ForkChoiceSnapshotHolder(),
+            new AttestationSubnets(spec, gossipRouter, new LocalMetadataSource(), discovery, headSnapshots, new CommitteeCacheLru(), logManager));
     }
 }
 
@@ -112,7 +154,10 @@ internal sealed class TestBlockQueue(Action<ForkedSignedBeaconBlock, GossipVerdi
 }
 
 /// <summary>Gives the topics <paramref name="getTopic"/> makes, in place of a started P2P host.</summary>
-internal sealed class TestTopicSource(Func<string, ITopic> getTopic) : IGossipTopicSource
+internal sealed class StubBeaconP2P(Func<string, ITopic> getTopic) : IBeaconP2P
 {
+    public PeerId? LocalPeerId => null;
+    public Task StartAsync(CancellationToken token) => Task.CompletedTask;
     public ITopic GetTopic(string topicId) => getTopic(topicId);
+    public void Publish(string topicId, byte[] data) { }
 }
