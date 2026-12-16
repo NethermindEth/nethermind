@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,7 +19,6 @@ using Nethermind.State;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Blocks;
-using Nethermind.Synchronization.DbTuner;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -66,7 +66,7 @@ public class SynchronizerModuleTests
             .AddSingleton(Substitute.For<IWorldStateManager>())
             .Build();
 
-        ISyncFeed<BlockAccessListsSyncBatch> feed = container.Resolve<ISyncFeed<BlockAccessListsSyncBatch>>();
+        IBarrierSyncFeed<BlockAccessListsSyncBatch> feed = container.Resolve<IBarrierSyncFeed<BlockAccessListsSyncBatch>>();
 
         Assert.That(feed, Is.TypeOf<BlockAccessListsSyncFeed>());
     }
@@ -166,7 +166,7 @@ public class SynchronizerModuleTests
             await synchronizer.DisposeAsync().AsTask().WaitAsync(cancellationToken);
 
             Assert.That(
-                logger.LogList.Where(static l => l.Contains($"State sync did not stop within {budgetMs}ms")),
+                logger.LogList.Where(static l => l.Contains($"State or old blocks sync did not stop within {budgetMs}ms")),
                 Is.Not.Empty,
                 $"WARN/ERROR lines: {string.Join(" | ", logger.LogList)}");
         }
@@ -175,6 +175,44 @@ public class SynchronizerModuleTests
             // Unconditional: nothing else will ever release a runner substituted as a gate.
             runnerGate.TrySetResult();
         }
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task Old_blocks_sync_runs_only_after_state_sync_succeeds([Values] bool stateSyncFails, CancellationToken cancellationToken)
+    {
+        TaskCompletionSource stateSync = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IStateSyncRunner stateSyncRunner = Substitute.For<IStateSyncRunner>();
+        stateSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(stateSync.Task);
+        TaskCompletionSource oldBlocksStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource oldBlocksSync = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IOldBlocksSyncRunner oldBlocksSyncRunner = Substitute.For<IOldBlocksSyncRunner>();
+        oldBlocksSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            oldBlocksStarted.TrySetResult();
+            return oldBlocksSync.Task;
+        });
+        await using IContainer container = BuildSyncContainer(stateSyncRunner, oldBlocksSyncRunner: oldBlocksSyncRunner);
+        ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
+
+        synchronizer.Start();
+        _ = oldBlocksSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+
+        if (stateSyncFails)
+        {
+            stateSync.SetException(new InvalidOperationException("state sync failed"));
+            // Joins the chain, so nothing can start after it.
+            await synchronizer.DisposeAsync().AsTask().WaitAsync(cancellationToken);
+            _ = oldBlocksSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+            return;
+        }
+
+        stateSync.SetResult();
+        await oldBlocksStarted.Task.WaitAsync(cancellationToken);
+        Task disposeTask = synchronizer.DisposeAsync().AsTask();
+        bool disposedEarly = await Task.WhenAny(disposeTask, Task.Delay(200, cancellationToken)) == disposeTask;
+        oldBlocksSync.SetResult();
+        await disposeTask.WaitAsync(cancellationToken);
+        Assert.That(disposedEarly, Is.False, "DisposeAsync must wait for the old blocks sync runner");
     }
 
     [Test]
@@ -216,7 +254,8 @@ public class SynchronizerModuleTests
         IStateSyncRunner? stateSyncRunner = null,
         ISyncFeed<BlocksRequest>? fullSyncFeed = null,
         ILogManager? logManager = null,
-        bool fastSync = true)
+        bool fastSync = true,
+        IOldBlocksSyncRunner? oldBlocksSyncRunner = null)
     {
         SyncConfig syncConfig = new() { FastSync = fastSync, SnapSync = fastSync };
 
@@ -233,6 +272,7 @@ public class SynchronizerModuleTests
         }
 
         if (logManager is not null) builder.AddSingleton(logManager);
+        if (oldBlocksSyncRunner is not null) builder.AddSingleton(oldBlocksSyncRunner);
 
         return builder.Build();
     }
@@ -253,10 +293,7 @@ public class SynchronizerModuleTests
             container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed)),
             container.Resolve<IStateSyncRunner>(),
             container.ResolveNamed<SyncFeedComponent<HeadersSyncBatch>>(nameof(HeadersSyncFeed)),
-            container.Resolve<SyncFeedComponent<BodiesSyncBatch>>(),
-            container.Resolve<SyncFeedComponent<ReceiptsSyncBatch>>(),
-            container.Resolve<SyncFeedComponent<BlockAccessListsSyncBatch>>(),
-            container.Resolve<SyncDbTuner>(),
+            container.Resolve<IOldBlocksSyncRunner>(),
             container.Resolve<MallocTrimmer>(),
             container.Resolve<IProcessExitSource>())
         {

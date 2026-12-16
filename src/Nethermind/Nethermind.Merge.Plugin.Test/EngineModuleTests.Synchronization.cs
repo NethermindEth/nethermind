@@ -1249,9 +1249,9 @@ public partial class EngineModuleTests
             new FullStateFinder(chain.BlockTree, chain.StateReader),
             new SyncConfig(),
             Substitute.For<ISyncFeed<HeadersSyncBatch?>>(),
-            Substitute.For<ISyncFeed<BodiesSyncBatch?>>(),
-            Substitute.For<ISyncFeed<ReceiptsSyncBatch?>>(),
-            Substitute.For<ISyncFeed<BlockAccessListsSyncBatch?>>());
+            Substitute.For<IBarrierSyncFeed<BodiesSyncBatch>>(),
+            Substitute.For<IBarrierSyncFeed<ReceiptsSyncBatch>>(),
+            Substitute.For<IBarrierSyncFeed<BlockAccessListsSyncBatch>>());
 
         MultiSyncModeSelector multiSyncModeSelector = new(syncProgressResolver,
             syncPeerPool, new SyncConfig(), No.BeaconSync,

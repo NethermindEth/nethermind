@@ -33,7 +33,7 @@ using Nethermind.History;
 
 namespace Nethermind.Synchronization.FastBlocks
 {
-    public class ReceiptsSyncFeed : BarrierSyncFeed<ReceiptsSyncBatch?>
+    public class ReceiptsSyncFeed : BarrierSyncFeed<ReceiptsSyncBatch>
     {
         protected override ulong? LowestInsertedNumber => _syncPointers.LowestInsertedReceiptBlockNumber;
         protected override int BarrierWhenStartedMetadataDbKey => MetadataDbKeys.ReceiptsBarrierWhenStarted;
@@ -66,11 +66,10 @@ namespace Nethermind.Synchronization.FastBlocks
 
         private SyncStatusList _syncStatusList;
 
-        private bool ShouldFinish => !_syncConfig.DownloadReceiptsInFastSync || AllDownloaded;
+        protected override bool ShouldFinish => !_syncConfig.DownloadReceiptsInFastSync || AllDownloaded;
         private bool AllDownloaded => (_syncPointers.LowestInsertedReceiptBlockNumber ?? ulong.MaxValue) <= _barrier;
 
         public override bool IsFinished => AllDownloaded;
-        public override string FeedName => nameof(ReceiptsSyncFeed);
 
         public ReceiptsSyncFeed(
             ISpecProvider specProvider,
@@ -85,7 +84,7 @@ namespace Nethermind.Synchronization.FastBlocks
             IHistoryPruner historyPruner,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
             ILogManager logManager)
-            : base(metadataDb, specProvider, logManager?.GetClassLogger<ReceiptsSyncFeed>() ?? default)
+            : base(syncConfig, metadataDb, specProvider, logManager?.GetClassLogger<ReceiptsSyncFeed>() ?? default)
         {
             _receiptStorage = receiptStorage;
             _receiptsRootCalculator = receiptsRootCalculator;
@@ -118,7 +117,6 @@ namespace Nethermind.Synchronization.FastBlocks
                 ResetSyncStatusList();
                 InitializeMetadataDb();
             }
-            base.InitializeFeed();
             _syncReport.FastBlocksReceipts.Reset(0, _pivotNumber - _barrier);
         }
 
@@ -128,56 +126,35 @@ namespace Nethermind.Synchronization.FastBlocks
                 _syncPointers.LowestInsertedReceiptBlockNumber,
                 _barrier);
 
-        protected override SyncMode ActivationSyncModes { get; }
-            = SyncMode.FastReceipts & ~SyncMode.FastBlocks;
-
-        public override bool IsMultiFeed => true;
-
-        public override AllocationContexts Contexts => AllocationContexts.Receipts;
-
-        private bool ShouldBuildANewBatch()
+        protected override void OnFinished()
         {
-            if (ShouldFinish)
-            {
-                ResetSyncStatusList();
-                Finish();
-                PostFinishCleanUp();
-                return false;
-            }
-            return true;
-        }
-
-        private void PostFinishCleanUp()
-        {
+            ResetSyncStatusList();
             _syncReport.FastBlocksReceipts.Update(_pivotNumber - _barrier);
             _syncReport.FastBlocksReceipts.MarkEnd();
         }
 
-        public override async Task<ReceiptsSyncBatch?> PrepareRequest(CancellationToken token = default)
+        protected override async Task<ReceiptsSyncBatch?> TryPrepareBatch(CancellationToken token)
         {
             ReceiptsSyncBatch? batch = null;
-            if (ShouldBuildANewBatch())
+            // Set the request size depending on the approximate allocation strategy.
+            int requestSize =
+                (await _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, _approximateAllocationStrategy, AllocationContexts.Receipts, token))
+                ?? GethSyncLimits.MaxReceiptFetch;
+
+            BlockInfo?[] infos;
+            while (!_syncStatusList.TryGetInfosForBatch(requestSize, _receiptDownloadStrategy, out infos))
             {
-                // Set the request size depending on the approximate allocation strategy.
-                int requestSize =
-                    (await _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, _approximateAllocationStrategy, AllocationContexts.Receipts, token))
-                    ?? GethSyncLimits.MaxReceiptFetch;
+                token.ThrowIfCancellationRequested();
+                _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
+                UpdateSyncReport();
+            }
 
-                BlockInfo?[] infos;
-                while (!_syncStatusList.TryGetInfosForBatch(requestSize, _receiptDownloadStrategy, out infos))
+            if (infos[0] is not null)
+            {
+                batch = new ReceiptsSyncBatch(infos)
                 {
-                    token.ThrowIfCancellationRequested();
-                    _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;
-                    UpdateSyncReport();
-                }
-
-                if (infos[0] is not null)
-                {
-                    batch = new ReceiptsSyncBatch(infos)
-                    {
-                        Prioritized = true
-                    };
-                }
+                    Prioritized = true
+                };
             }
 
             _syncPointers.LowestInsertedReceiptBlockNumber = _syncStatusList.LowestInsertWithoutGaps;

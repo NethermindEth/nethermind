@@ -107,7 +107,6 @@ public class BodiesSyncFeedTests
     public void TearDown()
     {
         _blocksDb?.Dispose();
-        _feed?.Dispose();
         _metadataDb?.Dispose();
         _syncPeerPool?.DisposeAsync();
     }
@@ -151,7 +150,7 @@ public class BodiesSyncFeedTests
         const ulong presentBodies = 7_400;
         using FullFlushDb blocksDb = new();
         FlushTrackingSyncPointers syncPointers = new(blocksDb);
-        using BodiesSyncFeed feed = CreateFeedWithPresentBodies(blocksDb, syncPointers, chainLength, presentBodies);
+        BodiesSyncFeed feed = CreateFeedWithPresentBodies(blocksDb, syncPointers, chainLength, presentBodies);
 
         using BodiesSyncBatch? batch = await feed.PrepareRequest();
 
@@ -169,7 +168,7 @@ public class BodiesSyncFeedTests
         const ulong presentBodies = 7_400;
         using FullFlushDb blocksDb = new();
         FlushTrackingSyncPointers syncPointers = new(blocksDb);
-        using BodiesSyncFeed feed = CreateFeedWithPresentBodies(blocksDb, syncPointers, chainLength, presentBodies);
+        BodiesSyncFeed feed = CreateFeedWithPresentBodies(blocksDb, syncPointers, chainLength, presentBodies);
         blocksDb.FailFlush = true;
 
         Assert.That(() => feed.PrepareRequest(), Throws.InstanceOf<IOException>());
@@ -378,7 +377,7 @@ public class BodiesSyncFeedTests
         blockValidator
             .ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), out Arg.Any<string?>())
             .Returns(false);
-        using BodiesSyncFeed feed = CreateFeed(blockValidator);
+        BodiesSyncFeed feed = CreateFeed(blockValidator);
         feed.InitializeFeed();
 
         using BodiesSyncBatch req = (await feed.PrepareRequest())!;
@@ -511,7 +510,7 @@ public class BodiesSyncFeedTests
         syncReport.FastBlocksBodies.Returns(progress);
         _syncConfig.AncientBodiesBarrier = barrier;
         _syncPointers.LowestInsertedBodyNumber = barrier;
-        using BodiesSyncFeed feed = CreateFeed(CreateBlockValidator(), syncReport);
+        BodiesSyncFeed feed = CreateFeed(CreateBlockValidator(), syncReport);
         feed.InitializeFeed();
 
         using BodiesSyncBatch? _ = await feed.PrepareRequest();
@@ -539,21 +538,22 @@ public class BodiesSyncFeedTests
 
         using BodiesSyncBatch retry = (await _feed.PrepareRequest())!;
         Assert.That(retry.Infos[0]!.BlockNumber, Is.EqualTo(barrier));
-        using BodiesSyncBatch? _ = await _feed.PrepareRequest();
+        Task<BodiesSyncBatch?> waiting = _feed.PrepareRequest();
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(waiting.IsCompleted, Is.False, "the last body is still in flight");
             Assert.That(_feed.IsFinished, Is.False);
             Assert.That(_syncPointers.LowestInsertedBodyNumber, Is.GreaterThan(barrier));
         }
 
         retry.Response = new OwnedBlockBodies([BodyOf(retry.Infos[0]!)]);
         _feed.HandleResponse(retry);
-        using BodiesSyncBatch? __ = await _feed.PrepareRequest();
-        using BodiesSyncBatch? ___ = await _feed.PrepareRequest();
+        using BodiesSyncBatch? last = await waiting;
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(last, Is.Null);
             Assert.That(_feed.IsFinished, Is.True);
             Assert.That(_syncingToBlockTree.FindBlock(barrier, BlockTreeLookupOptions.None)?.Body, Is.Not.Null);
         }

@@ -17,7 +17,6 @@ using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.Blocks;
-using Nethermind.Synchronization.DbTuner;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -40,11 +39,8 @@ namespace Nethermind.Synchronization
         [KeyFilter(nameof(FastSyncFeed))] SyncFeedComponent<BlocksRequest> fastSyncComponent,
         IStateSyncRunner stateSyncRunner,
         [KeyFilter(nameof(HeadersSyncFeed))] SyncFeedComponent<HeadersSyncBatch> fastHeaderComponent,
-        SyncFeedComponent<BodiesSyncBatch> oldBodiesComponent,
-        SyncFeedComponent<ReceiptsSyncBatch> oldReceiptsComponent,
-        SyncFeedComponent<BlockAccessListsSyncBatch> oldBlockAccessListsComponent,
+        IOldBlocksSyncRunner oldBlocksSyncRunner,
 #pragma warning disable CS9113 // Parameter is unread. But it need to be instantiated to function
-        SyncDbTuner syncDbTuner,
         MallocTrimmer mallocTrimmer,
 #pragma warning restore CS9113 // Parameter is unread.
         IProcessExitSource exitSource)
@@ -62,7 +58,7 @@ namespace Nethermind.Synchronization
         /// </remarks>
         internal const int DefaultStateSyncTerminationTimeout = 60_000;
 
-        /// <summary>How long <see cref="DisposeAsync"/> waits for the state sync runner before giving up on it.</summary>
+        /// <summary>How long <see cref="DisposeAsync"/> waits for the state and old blocks sync runners before giving up on them.</summary>
         /// <remarks>
         /// Settable rather than a <c>const</c> so the give-up branch can be exercised in milliseconds; nothing outside
         /// the tests sets it. See <see cref="DefaultStateSyncTerminationTimeout"/> for why this wait exists and why it
@@ -83,6 +79,9 @@ namespace Nethermind.Synchronization
         private readonly Lock _startStopLock = new();
 
         private Task _stateSyncTask = Task.CompletedTask;
+
+        /// <summary>Completes once the block tree accepts blocks and the sync pivot is resolved.</summary>
+        private readonly TaskCompletionSource _startupGates = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private bool _disposed;
 
@@ -118,7 +117,7 @@ namespace Nethermind.Synchronization
 
                     StartFastSyncComponents();
 
-                    StartSnapAndStateSyncComponents();
+                    _stateSyncTask = RunStateAndOldBlocksSync(gateToken);
                 }
             }
 
@@ -152,6 +151,7 @@ namespace Nethermind.Synchronization
                     await Task.Delay(TimeSpan.FromMilliseconds(syncConfig.MultiSyncModeSelectorLoopTimerMs), cancellationToken);
                 }
                 await syncPivotResolver.EnsureSyncPivot(cancellationToken);
+                _startupGates.TrySetResult();
                 await SyncModeSelector.StartAsync();
             }
             catch (OperationCanceledException) { }
@@ -212,18 +212,33 @@ namespace Nethermind.Synchronization
                 }
             });
 
-        private void StartSnapAndStateSyncComponents() =>
-            _stateSyncTask = stateSyncRunner.Run(_syncCancellation!.Token).ContinueWith(t =>
+        private async Task RunStateAndOldBlocksSync(CancellationToken cancellationToken)
+        {
+            try
             {
-                if (t.IsFaulted)
-                {
-                    if (_logger.IsError) _logger.Error("State sync failed", t.Exception);
-                }
-                else
-                {
-                    if (_logger.IsInfo) _logger.Info("State sync task completed.");
-                }
-            });
+                await stateSyncRunner.Run(cancellationToken);
+                if (_logger.IsInfo) _logger.Info("State sync task completed.");
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsError) _logger.Error("State sync failed", e);
+                return;
+            }
+
+            try
+            {
+                // State sync also returns normally when cancelled.
+                cancellationToken.ThrowIfCancellationRequested();
+                // State sync returns at once on a node that has the state, possibly before the gates are met.
+                await _startupGates.Task.WaitAsync(cancellationToken);
+                await oldBlocksSyncRunner.Run(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (Exception e)
+            {
+                if (_logger.IsError) _logger.Error("Old blocks sync failed", e);
+            }
+        }
 
         private void StartFastBlocksComponents()
         {
@@ -238,54 +253,6 @@ namespace Nethermind.Synchronization
                     if (_logger.IsInfo) _logger.Info("Fast blocks headers task completed.");
                 }
             });
-
-            if (syncConfig.DownloadHeadersInFastSync)
-            {
-                if (syncConfig.DownloadBodiesInFastSync)
-                {
-                    Task bodiesTask = oldBodiesComponent.Dispatcher.Start(_syncCancellation.Token).ContinueWith(t =>
-                    {
-                        if (t.IsFaulted)
-                        {
-                            if (_logger.IsError) _logger.Error("Fast bodies sync failed", t.Exception);
-                        }
-                        else
-                        {
-                            if (_logger.IsInfo) _logger.Info("Fast blocks bodies task completed.");
-                        }
-                    });
-                }
-
-                if (syncConfig.DownloadReceiptsInFastSync)
-                {
-                    Task receiptsTask = oldReceiptsComponent.Dispatcher.Start(_syncCancellation.Token).ContinueWith(t =>
-                    {
-                        if (t.IsFaulted)
-                        {
-                            if (_logger.IsError) _logger.Error("Fast receipts sync failed", t.Exception);
-                        }
-                        else
-                        {
-                            if (_logger.IsInfo) _logger.Info("Fast blocks receipts task completed.");
-                        }
-                    });
-                }
-
-                if (syncConfig.DownloadBlockAccessListsInFastSync)
-                {
-                    Task blockAccessListsTask = oldBlockAccessListsComponent.Dispatcher.Start(_syncCancellation.Token).ContinueWith(t =>
-                    {
-                        if (t.IsFaulted)
-                        {
-                            if (_logger.IsError) _logger.Error("Fast block access lists sync failed", t.Exception);
-                        }
-                        else
-                        {
-                            if (_logger.IsInfo) _logger.Info("Fast blocks access lists task completed.");
-                        }
-                    });
-                }
-            }
         }
 
         private static NodeStatsEventType Convert(SyncEvent syncEvent) => syncEvent switch
@@ -329,21 +296,18 @@ namespace Nethermind.Synchronization
             Task feedsTask = Task.WhenAll(
                 fullSyncComponent.Feed.FeedTask,
                 fastSyncComponent.Feed.FeedTask,
-                fastHeaderComponent.Feed.FeedTask,
-                oldBodiesComponent.Feed.FeedTask,
-                oldReceiptsComponent.Feed.FeedTask,
-                oldBlockAccessListsComponent.Feed.FeedTask);
+                fastHeaderComponent.Feed.FeedTask);
 
             if (await Task.WhenAny(feedsTimeout, feedsTask) == feedsTimeout && _logger.IsWarn)
             {
                 _logger.Warn("Sync feeds dispose timeout");
             }
 
-            // The state sync runner is joined separately: the databases are disposed right after this returns, so
-            // its dispatcher must have drained its in-flight workers by then.
+            // The state and old blocks sync runners are joined separately: the databases are disposed right after this
+            // returns, so their dispatchers must have drained their in-flight workers by then.
             if (await Task.WhenAny(stateSyncTimeout, stateSyncTask) == stateSyncTimeout && _logger.IsWarn)
             {
-                _logger.Warn($"State sync did not stop within {StateSyncTerminationTimeout}ms, databases are disposed under in-flight sync work");
+                _logger.Warn($"State or old blocks sync did not stop within {StateSyncTerminationTimeout}ms, databases are disposed under in-flight sync work");
             }
 
             timeoutCts.Cancel();
@@ -356,9 +320,6 @@ namespace Nethermind.Synchronization
             WireFeedWithModeSelector(fullSyncComponent.Feed);
             WireFeedWithModeSelector(fastSyncComponent.Feed);
             WireFeedWithModeSelector(fastHeaderComponent.Feed);
-            WireFeedWithModeSelector(oldBodiesComponent.Feed);
-            WireFeedWithModeSelector(oldReceiptsComponent.Feed);
-            WireFeedWithModeSelector(oldBlockAccessListsComponent.Feed);
         }
 
         public void WireFeedWithModeSelector<T>(ISyncFeed<T>? feed)
@@ -388,7 +349,6 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             .AddSingleton<ISyncModeSelector, MultiSyncModeSelector>()
             .AddSingleton<ISyncProgressResolver, SyncProgressResolver>()
             .AddSingleton<ISyncReport, SyncReport>()
-            .AddSingleton<SyncDbTuner>()
             .AddSingleton<MallocTrimmer>()
             .AddSingleton<ISyncPointers, SyncPointers>()
             .AddSingleton<IBeaconSyncStrategy>(No.BeaconSync)
@@ -431,6 +391,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
         ConfigureReceiptSyncComponent(builder);
         ConfigureBlockAccessListsSyncComponent(builder);
         ConfigureBodiesSyncComponent(builder);
+        builder.AddSingleton<IOldBlocksSyncRunner, OldBlocksSyncRunner>();
 
         builder
             .RegisterNamedComponentInItsOwnLifetime<SyncFeedComponent<HeadersSyncBatch>>(nameof(HeadersSyncFeed), ConfigureFastHeader)
@@ -511,35 +472,35 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
 
     private void ConfigureReceiptSyncComponent(ContainerBuilder serviceCollection)
     {
-        ConfigureSingletonSyncFeed<ReceiptsSyncBatch, ReceiptsSyncFeed, ReceiptsSyncDispatcher, FastBlocksPeerAllocationStrategyFactory>(serviceCollection);
+        ConfigureBarrierSyncFeed<ReceiptsSyncBatch, ReceiptsSyncFeed, ReceiptsSyncDispatcher>(serviceCollection, AllocationContexts.Receipts);
 
         if (!syncConfig.FastSync || !syncConfig.DownloadHeadersInFastSync ||
             !syncConfig.DownloadBodiesInFastSync ||
             !syncConfig.DownloadReceiptsInFastSync)
         {
-            serviceCollection.AddSingleton<ISyncFeed<ReceiptsSyncBatch>, NoopSyncFeed<ReceiptsSyncBatch>>();
+            serviceCollection.AddSingleton<IBarrierSyncFeed<ReceiptsSyncBatch>, NoopBarrierSyncFeed<ReceiptsSyncBatch>>();
         }
     }
 
     private void ConfigureBlockAccessListsSyncComponent(ContainerBuilder serviceCollection)
     {
-        ConfigureSingletonSyncFeed<BlockAccessListsSyncBatch, BlockAccessListsSyncFeed, BlockAccessListsSyncDispatcher, FastBlocksPeerAllocationStrategyFactory>(serviceCollection);
+        ConfigureBarrierSyncFeed<BlockAccessListsSyncBatch, BlockAccessListsSyncFeed, BlockAccessListsSyncDispatcher>(serviceCollection, AllocationContexts.BlockAccessLists);
 
         if (!syncConfig.FastSync || !syncConfig.DownloadHeadersInFastSync ||
             !syncConfig.DownloadBlockAccessListsInFastSync)
         {
-            serviceCollection.AddSingleton<ISyncFeed<BlockAccessListsSyncBatch>, NoopSyncFeed<BlockAccessListsSyncBatch>>();
+            serviceCollection.AddSingleton<IBarrierSyncFeed<BlockAccessListsSyncBatch>, NoopBarrierSyncFeed<BlockAccessListsSyncBatch>>();
         }
     }
 
     private void ConfigureBodiesSyncComponent(ContainerBuilder serviceCollection)
     {
-        ConfigureSingletonSyncFeed<BodiesSyncBatch, BodiesSyncFeed, BodiesSyncDownloader, FastBlocksPeerAllocationStrategyFactory>(serviceCollection);
+        ConfigureBarrierSyncFeed<BodiesSyncBatch, BodiesSyncFeed, BodiesSyncDownloader>(serviceCollection, AllocationContexts.Bodies);
 
         if (!syncConfig.FastSync || !syncConfig.DownloadHeadersInFastSync ||
             !syncConfig.DownloadBodiesInFastSync)
         {
-            serviceCollection.AddSingleton<ISyncFeed<BodiesSyncBatch>, NoopSyncFeed<BodiesSyncBatch>>();
+            serviceCollection.AddSingleton<IBarrierSyncFeed<BodiesSyncBatch>, NoopBarrierSyncFeed<BodiesSyncBatch>>();
         }
 
     }
@@ -569,11 +530,25 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             .SingleInstance();
     }
 
-    private static void ConfigureSingletonSyncFeed<TBatch, TFeed, TDownloader, TAllocationStrategy>(ContainerBuilder serviceCollection) where TFeed : class, ISyncFeed<TBatch> where TDownloader : class, ISyncDownloader<TBatch> where TAllocationStrategy : class, IPeerAllocationStrategyFactory<TBatch> => serviceCollection
-            .AddSingleton<ISyncFeed<TBatch>, TFeed>()
-            .AddSingleton<SyncFeedComponent<TBatch>>()
+    private static void ConfigureBarrierSyncFeed<TBatch, TFeed, TDownloader>(ContainerBuilder serviceCollection, AllocationContexts contexts)
+        where TBatch : FastBlocksBatch
+        where TFeed : class, IBarrierSyncFeed<TBatch>
+        where TDownloader : class, ISyncDownloader<TBatch>
+    {
+        serviceCollection
+            .AddSingleton<IBarrierSyncFeed<TBatch>, TFeed>()
             .AddSingleton<ISyncDownloader<TBatch>, TDownloader>()
-            .AddSingleton<IPeerAllocationStrategyFactory<TBatch>, TAllocationStrategy>()
-            .AddSingleton<SyncDispatcher<TBatch>>();
+            .AddSingleton<IPeerAllocationStrategyFactory<TBatch>, FastBlocksPeerAllocationStrategyFactory>();
 
+        serviceCollection.Register(ctx => new SimpleDispatcher<TBatch>(
+            ctx.Resolve<IBarrierSyncFeed<TBatch>>(),
+            ctx.Resolve<ISyncDownloader<TBatch>>(),
+            ctx.Resolve<IPeerAllocationStrategyFactory<TBatch>>(),
+            contexts,
+            ctx.Resolve<ISyncPeerPool>(),
+            ctx.Resolve<ISyncConfig>(),
+            ctx.Resolve<ILogManager>()))
+            .AsSelf()
+            .SingleInstance();
+    }
 }
