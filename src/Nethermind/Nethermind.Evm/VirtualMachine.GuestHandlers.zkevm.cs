@@ -2523,7 +2523,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlockExecutionContext.Header.BaseFeePerGas), ref slot);
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in EvmInstructions.OpBaseFee<TGasPolicy>.Operation(vm))), ref slot);
         }
 
         /// <summary>BLOBBASEFEE: the block's blob base fee, which only a block with an excess blob gas has.</summary>

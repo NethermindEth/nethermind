@@ -95,6 +95,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     {
         Layout = "${date:format=dd MMM HH\\:mm\\:ss} | ${message} ${exception:format=message}",
     };
+    consoleTarget.UseNLog5RowColors();
     loggingConfiguration.AddTarget(consoleTarget);
     loggingConfiguration.LoggingRules.Add(new LoggingRule("Microsoft.*", NLog.LogLevel.Warn, NLog.LogLevel.Fatal, consoleTarget) { Final = true });
     loggingConfiguration.LoggingRules.Add(new LoggingRule("System.*", NLog.LogLevel.Warn, NLog.LogLevel.Fatal, consoleTarget) { Final = true });
@@ -108,7 +109,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
         string[] categories =
         [
             "BeaconChain.P2P.BeaconP2P",
-            "BeaconChain.P2P.PeerManager",
+            "BeaconChain.P2P.BeaconPeerManager",
             "Network.PeerManager",
             "Network.ProtocolsManager",
             "Network.ProtocolValidator",

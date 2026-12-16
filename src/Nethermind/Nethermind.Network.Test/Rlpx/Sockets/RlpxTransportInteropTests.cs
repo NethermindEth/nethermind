@@ -92,6 +92,50 @@ public class RlpxTransportInteropTests
         }
     }
 
+    /// <summary>
+    /// A dial that loses a crossing-dial conflict is disconnected before its handshake completes, so the Disconnect
+    /// follows the Hello before the peer's Hello arrives, and goes out uncompressed.
+    /// </summary>
+    [Test]
+    public async Task Disconnect_sent_before_the_peers_hello_is_read_despite_snappy(
+        [Values(RlpxTransport.DotNetty, RlpxTransport.Sockets)] RlpxTransport serverTransport,
+        [Values(RlpxTransport.DotNetty, RlpxTransport.Sockets)] RlpxTransport clientTransport)
+    {
+        using CancellationTokenSource cancellation = new(Timeout);
+        (int serverPort, int clientPort) = GetDistinctAvailablePorts();
+        IContainer server = CreateNode(TestItem.PrivateKeyA, serverTransport, serverPort);
+        IContainer client = CreateNode(TestItem.PrivateKeyB, clientTransport, clientPort);
+        try
+        {
+            await StartNetwork(server);
+            await StartNetwork(client);
+
+            client.Resolve<IRlpxHost>().SessionCreated += static (_, args) =>
+                args.Session.InitiateDisconnect(DisconnectReason.ReplacingSessionWithOppositeDirection, "crossing dial");
+            TaskCompletionSource<DisconnectEventArgs> serverDisconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.Resolve<IRlpxHost>().SessionDisconnected += (_, _, args) => serverDisconnected.TrySetResult(args);
+
+            IEnode serverEnode = server.Resolve<IEnode>();
+            await client.Resolve<IRlpxHost>().ConnectAsync(new Node(serverEnode.PublicKey, new IPEndPoint(serverEnode.HostIp, serverEnode.Port)), cancellation.Token);
+
+            DisconnectEventArgs disconnect = await serverDisconnected.Task.WaitAsync(cancellation.Token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(disconnect.DisconnectType, Is.EqualTo(DisconnectType.Remote));
+                Assert.That(disconnect.DisconnectReason, Is.EqualTo(DisconnectReason.AlreadyConnected));
+                Assert.That(disconnect.Details, Is.EqualTo("message"));
+            }
+        }
+        finally
+        {
+            foreach (IContainer node in (IContainer[])[client, server])
+            {
+                await node.Resolve<IRlpxHost>().Shutdown();
+                await node.DisposeAsync();
+            }
+        }
+    }
+
     [Test]
     public async Task Socket_host_stops_with_the_node()
     {
