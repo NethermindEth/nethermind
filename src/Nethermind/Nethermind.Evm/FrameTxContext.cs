@@ -131,10 +131,25 @@ public sealed class FrameTxContext(
 
     /// <summary><c>HASCLAIM</c>: whether some proof frame proves the claim <c>(verifier, key, msg)</c>, compared as whole words
     /// with its resolved target, left-padded, and the <c>key</c> and <c>msg</c> that <c>resolve_claim</c> returns for it.</summary>
-    /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup,
-    /// which the instruction's cost of 3 assumes. A zero <paramref name="msg"/> is the digest zero, not the signature hash.</remarks>
-    public bool HasClaim(in ValueHash256 verifier, in ValueHash256 key, in ValueHash256 msg) =>
-        (_claims ??= ResolveClaims()).Contains(new FrameClaim(verifier, key, msg));
+    /// <remarks>The claims are fixed once the proof frames have run. Zero or one claim needs no set; multiple claims are
+    /// indexed on first use for constant-time lookup, which the instruction's cost of 3 assumes.
+    /// A zero <paramref name="msg"/> is the digest zero, not the signature hash.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasClaim(in ValueHash256 verifier, in ValueHash256 key, in ValueHash256 msg)
+    {
+        if (_claims is not null) return _claims.Contains(new FrameClaim(verifier, key, msg));
+        if (Frames.Length == 0 || !Frames[0].IsProof) return false;
+
+        if (Frames.Length == 1 || !Frames[1].IsProof)
+        {
+            TxFrame frame = Frames[0];
+            return verifier == AddressWord(ResolvedTarget(0))
+                && frame.GetProofKey().SequenceEqual(key.Bytes)
+                && (frame.ProvesSigHash ? SigHash : new ValueHash256(frame.GetProofMsg())) == msg;
+        }
+
+        return (_claims = ResolveClaims()).Contains(new FrameClaim(verifier, key, msg));
+    }
 
     /// <inheritdoc cref="HasClaim(in ValueHash256, in ValueHash256, in ValueHash256)"/>
     public bool HasClaim(Address verifier, Address key, in ValueHash256 msg) =>

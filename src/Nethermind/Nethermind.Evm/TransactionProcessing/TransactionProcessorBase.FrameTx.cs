@@ -1048,7 +1048,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // prove a claim a node would reject.
         if (ZkEvmFlag.IsActive) ThrowContractVerifierUnsupportedInGuest();
 
-        ReadOnlyMemory<byte> inputData = ResolveClaimInput(frame, frameContext);
+        ReadOnlyMemory<byte> inputData = frame.ProvesSigHash ? frame.ResolveClaimInput(frameContext.SigHash) : frame.Data;
         if (EvmPooledMemory.IsSwizzled) inputData = SwizzledMemory.FromNatural(inputData.Span);
 
         using ExecutionEnvironment env = ExecutionEnvironment.Rent(
@@ -1127,16 +1127,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return protocolVerifier.Verify(key, msg, frame.Proof.Span, in frame.ProofDigest.ValueHash256, spec)
             ? DefaultCodeSuccess()
             : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
-    }
-
-    /// <summary>A proof frame's <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
-    private static ReadOnlyMemory<byte> ResolveClaimInput(TxFrame frame, FrameTxContext frameContext)
-    {
-        if (!frame.ProvesSigHash) return frame.Data;
-
-        byte[] input = frame.Data.ToArray();
-        frameContext.SigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
-        return input;
     }
 
     [DoesNotReturn, StackTraceHidden]

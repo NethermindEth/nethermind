@@ -467,7 +467,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             From = frame.Mode == FrameMode.Sender ? _sender : Eip8141Constants.EntryPointAddress,
             To = frame.Target ?? _sender,
             Value = isStatic ? null : frame.Value,
-            Input = frame.Data,
+            Input = FrameTxTraceInput.Resolve(frame, _frameTx!),
             Error = UndispatchedFrameError(frameIndex, frameReceipt)
         };
     }

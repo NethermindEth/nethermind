@@ -1723,6 +1723,36 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, new UInt256(expected, isBigEndian: true));
     }
 
+    [Test]
+    public void HasClaim_ResolvesLeadingProofs([Values(0, 1, 2)] int proofCount, [Values] bool implicitTarget, [Values] bool zeroMessage)
+    {
+        Address verifier = implicitTarget ? Sender : Eip8141Constants.Secp256k1VerifierAddress;
+        TxFrame[] frames = new TxFrame[proofCount + 1];
+        for (int i = 0; i < proofCount; i++)
+        {
+            Address key = i == 0 ? TestItem.AddressB : TestItem.AddressC;
+            frames[i] = FrameTxTestFrames.Proof(implicitTarget ? null : verifier, AddressAsWord(key).ToBigEndian(),
+                zeroMessage ? default : TestItem.KeccakB.Bytes, [], 5_000);
+        }
+        frames[proofCount] = SelfVerifyFrame();
+        Transaction tx = FrameTx(nonce: 0, frames);
+        ValueHash256 sigHash = TestItem.KeccakA.ValueHash256;
+        FrameTxContext context = new(Sender, 0, frames, tx, sigHash, UInt256.Zero, UInt256.Zero, UInt256.Zero);
+        ValueHash256 message = zeroMessage ? sigHash : TestItem.KeccakB.ValueHash256;
+
+        for (int lookup = 0; lookup < 2; lookup++)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(context.HasClaim(verifier, TestItem.AddressB, message), Is.EqualTo(proofCount > 0));
+                Assert.That(context.HasClaim(verifier, TestItem.AddressC, message), Is.EqualTo(proofCount > 1));
+                Assert.That(context.HasClaim(verifier, TestItem.AddressD, message), Is.False);
+                Assert.That(context.HasClaim(TestItem.AddressD, TestItem.AddressB, message), Is.False);
+                Assert.That(context.HasClaim(verifier, TestItem.AddressB, default), Is.False);
+            }
+        }
+    }
+
     /// <summary>EIP-8141 § HASCLAIM: 1 only for a claim some proof frame proves, compared as whole words, with the message
     /// the verifier checked.</summary>
     [TestCase(0, 7, false, 1, TestName = "Execute_HasClaim_ProvenClaim_PushesOne")]
@@ -6287,6 +6317,49 @@ public partial class FrameTxProcessorTests
                     SimulateCallResult result = blockTracer.BuildResult().Single();
                     return (result.Status == StatusCode.Failure, result.Logs.Count, receipt);
                 }
+        }
+    }
+
+    [Test]
+    public void Execute_ProtocolProofTracedWithPrestateTracer_OnlyCapturesOrdinaryReferences([Values] bool ordinaryReference)
+    {
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.STOP().Done, 1.Ether);
+        DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes], 1.Ether);
+        TxFrame[] frames = ordinaryReference
+            ? [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame(), Frame(FrameMode.Default, target: verifier)]
+            : [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame()];
+
+        using JsonDocument document = TraceThroughReceiptsTracer(FrameTx(nonce: 0, frames), PrestateOptions(diffMode: false), 0, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(document.RootElement.TryGetProperty(verifier.ToString(), out _), Is.EqualTo(ordinaryReference));
+            Assert.That(document.RootElement.TryGetProperty(Recipient.ToString(), out _), Is.EqualTo(ordinaryReference));
+        }
+    }
+
+    [Test]
+    public void Execute_DelegatedContractProofTracedWithPrestateTracer_DoesNotCaptureDelegate()
+    {
+        Address verifier = TestItem.AddressD;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.STOP().Done, 1.Ether);
+        DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes], 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000), SelfVerifyFrame());
+        using NativePrestateTracer tracer = new(_stateProvider, PrestateOptions(diffMode: false), Hash256.Zero, Sender,
+            transaction: tx, releaseSpec: Spec);
+
+        AssertProofClaimDoesNotHold(Process(tx, tracer: tracer));
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        Dictionary<AddressAsKey, NativePrestateTracerAccount> accounts =
+            (Dictionary<AddressAsKey, NativePrestateTracerAccount>)trace.CustomTracerResult!.Value!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accounts.ContainsKey(verifier), Is.True);
+            Assert.That(accounts.ContainsKey(Recipient), Is.False);
         }
     }
 

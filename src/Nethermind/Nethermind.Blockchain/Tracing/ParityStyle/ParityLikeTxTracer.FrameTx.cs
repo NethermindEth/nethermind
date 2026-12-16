@@ -9,6 +9,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain.Tracing.ParityStyle;
 
@@ -222,6 +223,8 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             action.To = frame.Target ?? tx.SenderAddress;
             action.Value = frame.Value;
             action.Input = tracer.CopyActionInput(frame.Data);
+            if (action.Input.IsNotNullOrEmpty && frame.IsProof && frame.ProvesSigHash)
+                frame.ResolveClaimInput(action.Input.AsSpan(), FrameTxSigHash.ComputeValue(tx));
             action.Error = receipt.Status switch
             {
                 TxFrameReceipt.StatusSuccess => null,
