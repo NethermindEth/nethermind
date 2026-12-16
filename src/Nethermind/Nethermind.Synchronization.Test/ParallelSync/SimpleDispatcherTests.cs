@@ -65,6 +65,8 @@ public class SimpleDispatcherTests
         public int MaxConcurrentHandling => Volatile.Read(ref _maxConcurrentHandling);
         public int CurrentlyHandling => Volatile.Read(ref _handling);
 
+        public SyncResponseHandlingResult HandlingResult { get; set; } = SyncResponseHandlingResult.OK;
+
         public void LockHandleResponse() => _handleGate.Reset();
         public void UnlockHandleResponse() => _handleGate.Set();
 
@@ -89,7 +91,7 @@ public class SimpleDispatcherTests
             _handleGate.Wait();
             Interlocked.Increment(ref _handled);
             Interlocked.Decrement(ref _handling);
-            return SyncResponseHandlingResult.OK;
+            return HandlingResult;
         }
     }
 
@@ -158,32 +160,40 @@ public class SimpleDispatcherTests
 
         try
         {
+            // A timed-out request is replaced by one request only, even though processing is idle.
+            feed.HandlingResult = SyncResponseHandlingResult.LesserQuality;
             await downloader.WaitForStarted(InFlightCap, cancellationToken);
+            downloader.Release(1);
+            await downloader.WaitForStarted(InFlightCap + 1, cancellationToken);
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started, Is.EqualTo(InFlightCap + 1), "a timeout must not raise the limit");
 
-            // Each response finds processing idle and the limit reached, so two requests replace it.
+            // Each useful response finds processing idle and the limit reached, so two requests replace it.
+            feed.HandlingResult = SyncResponseHandlingResult.OK;
             for (int added = 1; added <= addedSlots; added++)
             {
                 downloader.Release(1);
-                await downloader.WaitForStarted(InFlightCap + 2 * added, cancellationToken);
+                await downloader.WaitForStarted(InFlightCap + 1 + 2 * added, cancellationToken);
             }
 
-            // Processing stalls. The two responses that reach it still add a slot each; the rest queue.
+            // Processing stalls: two responses reach it and the rest queue, so nothing new starts.
             feed.LockHandleResponse();
-            int limitAtStall = InFlightCap + addedSlots + MaxThreads;
-            int startedAtStall = downloader.Started + MaxThreads;
+            int startedAtStall = downloader.Started;
+            int handledAfterStall = feed.HandledCount + InFlightCap + addedSlots;
             downloader.Release(InFlightCap + addedSlots);
-            await downloader.WaitForStarted(startedAtStall, cancellationToken);
+            while (feed.CurrentlyHandling < MaxThreads) await Task.Delay(10, cancellationToken);
             await Task.Delay(200, cancellationToken);
             Assert.That(downloader.Started, Is.EqualTo(startedAtStall), "queued responses must hold back new requests");
 
-            // Handling the queue gives slots up, down to the starting limit at most.
+            // The two handled responses may still add a slot each, but the queue behind them gives slots up.
+            int limitWithoutShrinking = InFlightCap + addedSlots + MaxThreads;
             feed.UnlockHandleResponse();
-            while (feed.HandledCount < 2 * addedSlots + InFlightCap || downloader.Started - feed.HandledCount < InFlightCap)
+            while (feed.HandledCount < handledAfterStall || downloader.Started - feed.HandledCount < InFlightCap)
             {
                 await Task.Delay(10, cancellationToken);
             }
             await Task.Delay(200, cancellationToken);
-            Assert.That(downloader.Started - feed.HandledCount, Is.InRange(InFlightCap, limitAtStall - 1));
+            Assert.That(downloader.Started - feed.HandledCount, Is.InRange(InFlightCap, limitWithoutShrinking - 1));
         }
         finally
         {

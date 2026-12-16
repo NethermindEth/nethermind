@@ -198,12 +198,17 @@ public class SimpleDispatcher<T>(
         if (token.IsCancellationRequested) return;
 
         long waitTime = Stopwatch.GetTimestamp();
-        await inFlightLimit.WaitForProcessingSlot();
+        bool processingWasIdleAtLimit = await inFlightLimit.WaitForProcessingSlot();
         Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(
             Stopwatch.GetElapsedTime(waitTime).TotalMicroseconds, new StringLabel(_feedName));
         try
         {
-            if (!token.IsCancellationRequested) HandleResponse(request, peer);
+            if (!token.IsCancellationRequested
+                && HandleResponse(request, peer) == SyncResponseHandlingResult.OK
+                && processingWasIdleAtLimit)
+            {
+                inFlightLimit.Grow();
+            }
         }
         finally
         {
@@ -211,21 +216,24 @@ public class SimpleDispatcher<T>(
         }
     }
 
-    private void HandleResponse(T request, PeerInfo? peer)
+    private SyncResponseHandlingResult HandleResponse(T request, PeerInfo? peer)
     {
         long handleTime = Stopwatch.GetTimestamp();
         try
         {
             SyncResponseHandlingResult result = feed.HandleResponse(request, peer);
             ReactToHandlingResult(result, peer);
+            return result;
         }
         catch (ObjectDisposedException)
         {
             if (_logger.IsInfo) _logger.Info("Ignoring sync response as the DB has already closed.");
+            return SyncResponseHandlingResult.Ignored;
         }
         catch (Exception e)
         {
             if (_logger.IsError) _logger.Error("Error when handling response", e);
+            return SyncResponseHandlingResult.InternalError;
         }
         finally
         {
@@ -256,9 +264,10 @@ public class SimpleDispatcher<T>(
     /// Limits in-flight dispatches by how well processing keeps up with the downloads.
     /// </summary>
     /// <remarks>
-    /// Starts at <see cref="InFlightRequestsPerProcessingThread"/> per processing thread. It grows by one when a
-    /// response finds a processing slot idle while the limit holds requests back, and shrinks by one, never below
-    /// its start, when a dispatch ends with more responses waiting than there are processing threads.
+    /// Starts at <see cref="InFlightRequestsPerProcessingThread"/> per processing thread. It grows by one after a
+    /// useful response that found a processing slot idle while the limit held requests back; a timeout or bad
+    /// response must not add load. It shrinks by one, never below its start, when a dispatch ends with more
+    /// responses waiting than there are processing threads.
     /// </remarks>
     private sealed class InFlightLimit(int processingThreads) : IDisposable
     {
@@ -269,21 +278,21 @@ public class SimpleDispatcher<T>(
 
         public Task WaitForInFlightSlot(CancellationToken token) => _inFlightSlots.WaitAsync(token);
 
-        public async Task WaitForProcessingSlot()
+        /// <returns>Whether a processing slot was idle while every in-flight slot was taken.</returns>
+        public async Task<bool> WaitForProcessingSlot()
         {
-            if (_processingSlots.Wait(0))
-            {
-                if (_inFlightSlots.CurrentCount == 0)
-                {
-                    Interlocked.Increment(ref _addedInFlightSlots);
-                    _inFlightSlots.Release();
-                }
-                return;
-            }
+            if (_processingSlots.Wait(0)) return _inFlightSlots.CurrentCount == 0;
 
             Interlocked.Increment(ref _waitingResponses);
             await _processingSlots.WaitAsync();
             Interlocked.Decrement(ref _waitingResponses);
+            return false;
+        }
+
+        public void Grow()
+        {
+            Interlocked.Increment(ref _addedInFlightSlots);
+            _inFlightSlots.Release();
         }
 
         public void ReleaseProcessingSlot() => _processingSlots.Release();
