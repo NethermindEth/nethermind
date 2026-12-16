@@ -105,6 +105,22 @@ internal class HeaderVerificationTests
     }
 
     [Test]
+    public void EpochSwitchBlock_With_Trailing_Partial_Penalty_Passes([Values(1, 19)] int trailingBytes)
+    {
+        XdcBlockHeader header = GetLastHeader(true);
+        BlockHeader parent = xdcTestBlockchain.BlockTree.FindHeader(header.ParentHash!)!;
+        PrivateKey leaderKey = xdcTestBlockchain.MasterNodeCandidates.First(k => k.Address == header.Beneficiary);
+        header.Penalties = [.. header.Penalties ?? [], .. new byte[trailingBytes]];
+        header.PenaltiesAddress = null;
+        header.Validator = new EthereumEcdsa(0).Sign(leaderKey, new XdcHeaderDecoder().ComputeValueHash(header, RlpBehaviors.ForSealing)).BytesWithRecovery;
+        header.Hash = header.CalculateHash().ToHash256();
+
+        bool result = xdcHeaderValidator.Validate(header, parent, false, out string? error);
+
+        Assert.That(result, Is.True, error);
+    }
+
+    [Test]
     public void EpochSwitchBlock_With_NotLegit_ValidatorsSet_Fails()
     {
         XdcBlockHeader validatorsNotLegit = GetLastHeader(true);
