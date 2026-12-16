@@ -23,15 +23,18 @@ namespace Nethermind.Init.Test;
 [TestFixture, NonParallelizable]
 public class RegisterRpcModulesTests
 {
-    [Test]
-    public async Task Execute_raises_both_minimums_when_the_worker_request_is_above_the_maximum()
+    [TestCase(true, 8, false, false, Description = "The floor applies after the RPC share")]
+    [TestCase(true, 100, false, true, Description = "Both shares are added; the I/O request is capped")]
+    [TestCase(true, 100, true, false, Description = "The worker request is capped and the I/O minimum is still raised")]
+    [TestCase(false, 8, false, false, Description = "Without RPC only the floor applies")]
+    public async Task Execute_sets_thread_pool_minimums(bool rpcEnabled, int startWorkers, bool capWorkers, bool capIo)
     {
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
         ThreadPool.GetMaxThreads(out int maxWorkers, out int maxIo);
         using FilterStore filterStore = new(new TimerFactory());
         RegisterRpcModules step = new(
             new Lazy<IRpcModuleProvider>(Substitute.For<IRpcModuleProvider>()),
-            new JsonRpcConfig { Enabled = true },
+            new JsonRpcConfig { Enabled = rpcEnabled },
             Substitute.For<ISubscriptionFactory>(),
             Substitute.For<IBlockTree>(),
             Substitute.For<ISpecProvider>(),
@@ -47,16 +50,18 @@ public class RegisterRpcModulesTests
             LimboLogs.Instance);
         try
         {
-            // The step requests minWorkers + ProcessorCount workers, which is above this maximum.
-            Assert.That(ThreadPool.SetMaxThreads(minWorkers, maxIo), Is.True, "fixture");
+            bool fixture = ThreadPool.SetMinThreads(startWorkers, minIo)
+                && ThreadPool.SetMaxThreads(capWorkers ? startWorkers : maxWorkers, capIo ? minIo : maxIo);
+            Assert.That(fixture, Is.True, "fixture");
 
             await step.Execute(CancellationToken.None);
 
+            int rpcThreads = rpcEnabled ? Environment.ProcessorCount : 0;
             ThreadPool.GetMinThreads(out int workers, out int io);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(workers, Is.EqualTo(minWorkers));
-                Assert.That(io, Is.EqualTo(minIo + Environment.ProcessorCount));
+                Assert.That(workers, Is.EqualTo(capWorkers ? startWorkers : Math.Max(startWorkers + rpcThreads, 64)));
+                Assert.That(io, Is.EqualTo(capIo ? minIo : minIo + rpcThreads));
             }
         }
         finally
