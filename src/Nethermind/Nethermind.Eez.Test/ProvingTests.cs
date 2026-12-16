@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -13,6 +14,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
@@ -29,6 +31,9 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Specs.Test;
+using Nethermind.State;
+using Nethermind.Trie;
+using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -242,8 +247,38 @@ public class ProvingTests
     public void ForgetThrough_Finalized_PrunesEverythingUpToIt()
     {
         IWitnessStore store = Substitute.For<IWitnessStore>();
-        new WitnessRecorder(Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>(), store).ForgetThrough(9);
+        new WitnessRecorder(Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>(), store, Substitute.For<IWorldStateManager>()).ForgetThrough(9);
         store.Received(1).PruneBelow(10);
+    }
+
+    [Test]
+    public void ExtensionChildren_KeyLeavingAnExtension_AddsTheBranchBelowIt()
+    {
+        // The root branches into an extension over 123.. and 125..; 17.. leaves it, so the minimal witness stops there.
+        IScopedTrieStore trie = new RawScopedTrieStore(new TestMemDb());
+        PatriciaTree tree = new(trie, LimboLogs.Instance) { RootHash = Keccak.EmptyTreeHash };
+        foreach (string key in new[] { "123", "125", "3" }) tree.Set(new Hash256($"0x{key.PadRight(64, '0')}").Bytes, [0xaa]);
+        tree.Commit();
+        WitnessNodes witness = new();
+        PatriciaTrieWitnessGenerator.Generate(trie, tree.RootHash,
+            [new(new Hash256($"0x{"17".PadRight(64, '0')}").ValueHash256, PatriciaTrieWitnessGenerator.AccessType.Upsert)], witness);
+
+        List<byte[]> missing = WitnessRecorder.ExtensionChildren(witness.Rlp, [(trie, tree.RootHash)]);
+
+        TrieNode branch = new(NodeType.Unknown, missing.Single());
+        branch.ResolveNode(NullTrieNodeResolver.Instance, TreePath.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(branch.IsBranch, "the branch below the extension is added");
+            Assert.That(WitnessRecorder.ExtensionChildren([.. witness.Rlp, .. missing], [(trie, tree.RootHash)]), Is.Empty);
+        }
+    }
+
+    private sealed class WitnessNodes : PatriciaTrieWitnessGenerator.ISink
+    {
+        public List<byte[]> Rlp { get; } = [];
+
+        public void Add(in TreePath path, TrieNode node) => Rlp.Add(node.FullRlp.ToArray()!);
     }
 
     [TestCase(Mutation.None, null, TestName = "Valid")]
