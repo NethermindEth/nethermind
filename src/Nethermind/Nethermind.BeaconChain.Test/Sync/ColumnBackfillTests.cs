@@ -141,7 +141,7 @@ public partial class ColumnBackfillTests
         }
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(spec.GenesisTime + 33 * spec.SecondsPerSlot)).UtcDateTime);
         SlotClock clock = new(spec, time);
-        DataColumnSidecarPool pool = new(store: store, clock: clock);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: clock);
         await pool.SeedCompletelyServableFloor(32, token);
         PubkeyCache pubkeys = new();
         pubkeys.Build(gloas.PostState.Validators!);
@@ -502,7 +502,7 @@ public partial class ColumnBackfillTests
         store.SetAnchor(childRoot, child.Message.Slot);
         store.PutForkedBlock(childRoot, chain[3]);
         store.ApplyCanonicalIndexChanges([(child.Message.Slot, childRoot)], child.Message.Slot);
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong[] sampled = [.. new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns];
@@ -663,7 +663,7 @@ public partial class ColumnBackfillTests
 
         private void UseFreshPool(ColumnStoreWriter? storeWriter = null)
         {
-            Pool = new DataColumnSidecarPool(store: Store, clock: Clock, storeWriter: storeWriter);
+            Pool = BeaconTestServices.CreateDataColumnSidecarPool(store: Store, clock: Clock, storeWriter: storeWriter);
             _floorCheck = Pool.SeedCompletelyServableFloor(Math.Max(AnchorSlot, Store.GetCanonicalIndexTopSlot() ?? 0));
         }
 

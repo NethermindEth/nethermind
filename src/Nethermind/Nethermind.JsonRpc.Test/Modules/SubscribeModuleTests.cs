@@ -2360,14 +2360,13 @@ namespace Nethermind.JsonRpc.Test.Modules
         [Repeat(20)]
         public async Task Concurrent_add_unsubscribe_and_client_close_do_not_corrupt_the_bag()
         {
-            ISubscriptionFactory factory = Substitute.For<ISubscriptionFactory>();
-            factory
-                .CreateSubscription(Arg.Any<IJsonRpcDuplexClient>(), Arg.Any<string>(), Arg.Any<string?>())
-                .Returns(ci => new NoopSubscription((IJsonRpcDuplexClient)ci[0]));
+            // NSubstitute substitutes are not used here: invoking them from many threads at once intermittently
+            // throws inside their interceptors, which would fail the test without any bug in the manager.
+            SubscriptionFactory factory = new();
+            factory.RegisterSubscriptionType("test", static client => new NoopSubscription(client));
             SubscriptionManager manager = new(factory, new JsonRpcConfig(), LimboLogs.Instance);
 
-            IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
-            client.Id.Returns("concurrent-client");
+            using ClosedHandlerCountingClient client = new();
 
             const int adders = 8;
             const int perAdder = 100;

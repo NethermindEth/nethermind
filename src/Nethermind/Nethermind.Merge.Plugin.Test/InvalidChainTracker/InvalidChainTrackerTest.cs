@@ -3,14 +3,19 @@
 
 using System;
 using System.Collections.Generic;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -28,6 +33,61 @@ public class InvalidChainTrackerTest
         BlockCacheService blockCacheService = new();
 
         _tracker = new(NoPoS.Instance, blockFinder, blockCacheService, new TestLogManager());
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Child_inherits_only_permanent_seal_failures(bool retryable)
+    {
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        BlockHeader terminal = Build.A.BlockHeader.WithParent(parent).TestObject;
+        BlockHeader child = Build.A.BlockHeader.WithParent(terminal).TestObject;
+        ITimeDependentSealValidator seals = Substitute.For<ITimeDependentSealValidator>();
+        seals.ValidateParams(parent, terminal, false, out Arg.Any<bool>())
+            .Returns(call => { call[3] = retryable; return false; }, call => { call[3] = false; return true; });
+        MergeSealValidator merge = new(NoPoS.Instance, seals);
+        InvalidChainTracker.InvalidHeaderSealInterceptor validator = new(merge, _tracker, LimboLogs.Instance);
+        Assert.That(validator.ValidateParams(parent, terminal), Is.False);
+        if (retryable) Assert.That(validator.ValidateParams(parent, terminal), Is.True);
+
+        Hash256 terminalHash = terminal.Hash ?? throw new AssertionException("Missing terminal hash.");
+        Hash256 childHash = child.Hash ?? throw new AssertionException("Missing child hash.");
+        _tracker.SetChildParent(childHash, terminalHash);
+        Assert.That(_tracker.IsOnKnownInvalidChain(childHash, out _), Is.EqualTo(!retryable));
+    }
+
+    [Test]
+    public void Uncle_error_only_marks_the_child_invalid_for_a_permanent_failure([Values] bool temporary)
+    {
+        IBlockTree tree = Build.A.BlockTree().OfChainLength(3).TestObject;
+        BlockHeader parent = tree.FindHeader(2, BlockTreeLookupOptions.None) ?? throw new AssertionException("Missing parent.");
+        BlockHeader grandparent = tree.FindHeader(1, BlockTreeLookupOptions.None) ?? throw new AssertionException("Missing grandparent.");
+        Block uncle = Build.A.Block.WithParent(grandparent).WithExtraData([1]).TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithUncles(uncle.Header).TestObject;
+        Block child = Build.A.Block.WithParent(block).TestObject;
+        ManualTimestamper clock = new(DateTime.UnixEpoch);
+        IHeaderValidator headers = Substitute.For<IHeaderValidator>();
+        headers.Validate(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), true, out Arg.Any<string?>())
+            .Returns(call =>
+            {
+                if (temporary && clock.UnixTime.Seconds > 0) return true;
+                call[3] = temporary ? BlockErrorMessages.FutureSealParameters : BlockErrorMessages.InvalidSealParameters;
+                return false;
+            });
+        MergeUnclesValidator uncles = new(NoPoS.Instance, new UnclesValidator(tree, headers, LimboLogs.Instance));
+        BlockValidator validator = new(Always.Valid, Always.Valid, uncles, new TestSingleReleaseSpecProvider(Byzantium.Instance), LimboLogs.Instance);
+        InvalidChainTracker.InvalidBlockInterceptor interceptor = new(validator, _tracker, LimboLogs.Instance);
+
+        bool valid = interceptor.ValidateSuggestedBlock(block, parent, out string? error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(temporary ? BlockErrorMessages.FutureSealParameters : BlockErrorMessages.InvalidUncle));
+        }
+        clock.Add(TimeSpan.FromSeconds(1));
+        if (temporary) Assert.That(interceptor.ValidateSuggestedBlock(block, parent, out error), Is.True, error);
+        _tracker.SetChildParent(child.GetOrCalculateHash(), block.GetOrCalculateHash());
+        Assert.That(_tracker.IsOnKnownInvalidChain(child.GetOrCalculateHash(), out _), Is.EqualTo(!temporary));
     }
 
     private List<Hash256> MakeChain(int n, bool connectInReverse = false)
