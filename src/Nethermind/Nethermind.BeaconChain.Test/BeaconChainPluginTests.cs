@@ -81,7 +81,7 @@ public class BeaconChainPluginTests
         await p2p.StartAsync(token);
         router.SubscribeDigest(digest);
 
-        Assert.That(p2p.GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock)).IsSubscribed);
+        Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), subscribe: false).IsSubscribed);
     }
 
     [Test]
