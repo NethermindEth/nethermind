@@ -285,6 +285,8 @@ public class BeaconHeadersSyncTests
         ctx.SetupRemoteBlockTreeOfLength(111);
         ctx.BeaconPivot.EnsurePivot(ctx.RemoteBlockTree.FindHeader(pivot));
         AllocatePeers(ctx);
+        ctx.PeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<int?>(10));
         TaskCompletionSource<CancellationToken> firstDispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseFirstDispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ISyncDownloader<HeadersSyncBatch> downloader = Substitute.For<ISyncDownloader<HeadersSyncBatch>>();
@@ -292,7 +294,7 @@ public class BeaconHeadersSyncTests
             .Returns(async call =>
             {
                 HeadersSyncBatch batch = call.Arg<HeadersSyncBatch>();
-                if (firstDispatch.TrySetResult(call.Arg<CancellationToken>())) await releaseFirstDispatch.Task;
+                if (batch.EndNumber == pivot - 1 && firstDispatch.TrySetResult(call.Arg<CancellationToken>())) await releaseFirstDispatch.Task;
                 BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
             });
         SyncMode currentMode = SyncMode.BeaconHeaders;
@@ -301,6 +303,7 @@ public class BeaconHeadersSyncTests
         using CancellationTokenSource cancellation = new();
         Task run = runner.Run(cancellation.Token);
         CancellationToken firstPassToken = await firstDispatch.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(() => Dependencies(ctx.Feed), Is.Not.Empty.After(10_000, 10), "responses wait for the first one when the pass stops");
 
         currentMode = SyncMode.Full;
         Assert.That(() => firstPassToken.IsCancellationRequested, Is.True.After(10_000, 10));
