@@ -419,7 +419,8 @@ public class BlockDecoderTests
         Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy).TestObject;
         byte[] encoded = new BlockDecoder().Encode(block);
-        BlockBodyDecoder.HashTransactionsOfBlock(encoded).Dispose();
+        for (int i = 0; i < 8; i++)
+            BlockBodyDecoder.HashTransactionsOfBlock(encoded).Dispose();
 
         long start = GC.GetAllocatedBytesForCurrentThread();
         using ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
