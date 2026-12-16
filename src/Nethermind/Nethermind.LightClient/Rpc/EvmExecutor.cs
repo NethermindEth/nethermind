@@ -281,6 +281,9 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         Transaction tx = converted.Data;
         tx.SenderAddress ??= Address.Zero;
         tx.Hash = tx.Type <= TxType.FrameTx ? null : tx.CalculateHash();
+        FrameTransactionForRpc? frameRequest = kind != SingleCallKind.TraceCall && model is FrameTransactionForRpc frame && frame.NeedsFrameGas()
+            ? frame : null;
+        (bool[] fillExecution, bool[] fillState) = frameRequest?.PrepareFrameGasEstimation(tx, spec) ?? ([], []);
         bool zeroBlobFee = tx.CarriesBlobs && (tx.MaxFeePerBlobGas ?? UInt256.Zero).IsZero;
         if (zeroBlobFee) tx.MaxFeePerBlobGas = UInt256.Zero;
         UInt256? blobFeeOverride = zeroBlobFee ? UInt256.Zero : blockOverrides?.BlobBaseFee;
@@ -319,7 +322,8 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                                 IOverridableCodeInfoRepository codes = environment.Resolve<IOverridableCodeInfoRepository>();
                                 state.ApplyStateOverrides(codes, stateOverrides, spec, callHeader.Number, merkleize: false);
                             }
-                            if (tx.NonceKeys is null) tx.Nonce = state.GetNonce(tx.SenderAddress);
+                            if (!KeyedNonceManager.UsesKeyedNonce(tx))
+                                FrameTransactionForRpc.SetAccountNonce(tx, state.GetNonce(tx.SenderAddress), spec);
                             ITransactionProcessor processor = environment.Resolve<ITransactionProcessor>();
                             BlockExecutionContext context = blobFeeOverride is { } overriddenFee ? new(callHeader, spec, overriddenFee) : new(callHeader, spec);
                             if (!discovered)
@@ -331,7 +335,10 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                             }
                             if (discovered)
                             {
-                                T result = run(processor, state, tx, model, in context, token);
+                                Transaction attemptTx = frameRequest is not null
+                                    ? FillFrameGas(processor, state, tx, frameRequest, in context, fillExecution, fillState, token)
+                                    : tx;
+                                T result = run(processor, state, attemptTx, model, in context, token);
                                 // A pass that read unauthenticated placeholders only discovers state; its result is discarded.
                                 if (misses.Count == 0)
                                 {
@@ -381,32 +388,29 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         }
     }
 
+    private static Transaction FillFrameGas(ITransactionProcessor processor, IWorldState state, Transaction tx,
+        FrameTransactionForRpc model, in BlockExecutionContext context, bool[] fillExecution, bool[] fillState, CancellationToken token)
+    {
+        GasEstimator estimator = new(processor, state);
+        Func<ulong, UInt256>? maxFeeAt = model.MaxFee is null
+            ? maxGas => model.PerGasBudget(tx, maxGas).GetValueOrDefault() : null;
+        Result<TxFrame[]> filled = estimator.EstimateFrameGas(tx, context, fillExecution, fillState, GasCap,
+            GasEstimator.DefaultErrorMargin, maxFeeAt, token, out bool reverted);
+        if (filled.IsError) throw new RpcException(reverted ? 3 : -32000, reverted ? "execution reverted" : filled.Error);
+
+        // A retry after fetching authenticated state must start without the previous attempt's limits or gas memo.
+        Transaction attempt = new();
+        tx.CopyTo(attempt);
+        attempt.Frames = filled.Data;
+        attempt.GasLimit = FrameTxValidation.TotalGasLimit(attempt.Frames);
+        model.ApplyFeeBudget(attempt, context.Spec);
+        return attempt;
+    }
+
     private static string EstimateGas(ITransactionProcessor processor, IWorldState state, Transaction tx,
         TransactionForRpc model, in BlockExecutionContext context, CancellationToken token)
     {
         GasEstimator estimator = new(processor, state);
-        if (model is FrameTransactionForRpc { Frames: { } frames } frameModel)
-        {
-            bool[] fillExecution = new bool[frames.Length];
-            bool[] fillState = new bool[frames.Length];
-            bool missing = false;
-            for (int i = 0; i < frames.Length; i++)
-            {
-                fillExecution[i] = frames[i].ExecutionGas is null;
-                fillState[i] = frames[i].StateGas is null;
-                missing |= fillExecution[i] || fillState[i];
-            }
-            if (missing)
-            {
-                Func<ulong, UInt256>? maxFeeAt = frameModel.PerGasBudget(tx, GasCap) is null
-                    ? null : maxGas => frameModel.PerGasBudget(tx, maxGas)!.Value;
-                Result<TxFrame[]> filled = estimator.EstimateFrameGas(tx, context, fillExecution, fillState, GasCap,
-                    GasEstimator.DefaultErrorMargin, maxFeeAt, token, out bool reverted);
-                if (filled.IsError) throw new RpcException(reverted ? 3 : -32000, reverted ? "execution reverted" : filled.Error);
-                tx.Frames = filled.Data;
-                tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
-            }
-        }
         GasEstimation estimation = estimator.Estimate(tx, in context, gasCap: GasCap, token: token);
         if (estimation.Reverted)
             throw new RpcException(3, TransactionSubstate.BuildRevertMessage(estimation.RevertData ?? [], estimation.Error),

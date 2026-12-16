@@ -2034,6 +2034,7 @@ public partial class FrameTxProcessorTests
         const ulong blockGasLimit = 30_000_000;
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(),
             Frame(FrameMode.Sender, target: Recipient, stateGasLimit: 29_900_000));
+        tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         BlockHeader header = Build.A.BlockHeader.WithNumber(1)
             .WithBeneficiary(Beneficiary)
             .WithGasLimit(blockGasLimit).TestObject;

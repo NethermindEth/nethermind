@@ -299,6 +299,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // prove it, but not one its frame cannot afford, so a gas search still sizes the frame.
                 if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas)
                 {
+                    if (frameContext.SkipFeeReservation) frameReceiptTracer?.ReportFrameEnd(i, substate.EvmExceptionType);
                     WorldState.Restore(txSnapshot);
                     return TransactionResult.ErrorType.MalformedTransaction.WithDetail(FrameTxValidation.ProofClaimDoesNotHold);
                 }
@@ -1079,6 +1080,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             WorldState.Restore(snapshot);
             VirtualMachineStatics.RestoreRipemdTouch(WorldState, spec, substate.ShouldRestoreRipemdTouch);
+        }
+        else if (frameContext.SkipFeeReservation)
+        {
+            tracer.GetTracer<IContractProofTracer>()?.ReportContractProof(frameContext.CurrentFrameIndex,
+                TGasPolicy.GetPreRefundGas(in state.Gas, frame.ExecutionGasLimit));
         }
 
         return substate;

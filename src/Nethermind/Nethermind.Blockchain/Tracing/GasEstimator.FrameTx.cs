@@ -11,6 +11,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp.TxDecoders;
 
 namespace Nethermind.Blockchain.Tracing;
 
@@ -25,8 +26,8 @@ public partial class GasEstimator
     /// <remarks>Every probe keeps its omitted execution and state limits within the rooms the final limits must fit,
     /// and its frame limits within <paramref name="gasCap"/>, the work bound
     /// <c>FrameTransactionForRpc.ToTransaction</c> enforces on explicit limits. Frames are minimised in order: the
-    /// frame being searched takes what the others leave, while each later frame holds a reservation measured by a
-    /// first probe that splits the rooms evenly. Probes retain the requested fees, or for a call priced per gas a
+    /// leading proofs can use the full remaining execution budget. For other frames, later frames hold a reservation
+    /// measured by a first probe that splits the rooms evenly. Probes retain the requested fees, or for a call priced per gas a
     /// finite <c>max_fee</c> over their own <c>max_gas</c>, while deferring the payer's gas reservation, so balance-dependent frame code observes the pre-escrow balance during the search. A final probe
     /// checks the filled limits with normal approval and settlement.</remarks>
     /// <param name="context">The block the estimate runs in; each probe runs in a copy of its header.</param>
@@ -49,12 +50,19 @@ public partial class GasEstimator
         TxFrame[] frames = (TxFrame[])transaction.Frames.Clone();
         tx.Frames = frames;
         tx.SenderAddress ??= Address.Zero;
-        tx.Nonce = stateProvider.GetNonce(tx.SenderAddress);
+        if (!KeyedNonceManager.UsesKeyedNonce(tx)) tx.Nonce = stateProvider.GetNonce(tx.SenderAddress);
+        MeasureFrameNonce(tx, context.Spec);
 
         Span<FrameReservation> reservations = stackalloc FrameReservation[Eip8141Constants.MaxFrames];
-        FrameGasSearch search = new(transactionProcessor, tx, context, fillExecution, fillState, gasCap, errorMargin, maxFeeAt, token,
+        Span<bool> pendingExecution = stackalloc bool[Eip8141Constants.MaxFrames];
+        fillExecution.AsSpan(0, frames.Length).CopyTo(pendingExecution);
+        FrameGasSearch search = new(transactionProcessor, tx, context, pendingExecution, fillState, gasCap, errorMargin, maxFeeAt, token,
             reservations[..frames.Length]);
-        if (!search.TryPartitionRooms(out string? error)) return Result<TxFrame[]>.Fail(error);
+        if (!search.TryPartitionRooms(out string? error))
+        {
+            executionReverted = search.LastProbeReverted;
+            return Result<TxFrame[]>.Fail(error);
+        }
         search.ReserveEvenSplit();
         search.MeasureReservations();
         if (!search.TryMinimizeFrames(out error))
@@ -64,6 +72,13 @@ public partial class GasEstimator
         }
         if (!search.FitsRooms()) return Result<TxFrame[]>.Fail(CannotEstimateGasExceeded);
         return search.Verify(out executionReverted);
+    }
+
+    private static void MeasureFrameNonce(Transaction tx, IReleaseSpec spec)
+    {
+        // RPC calls can replace the account nonce after conversion, and a zero fee skips fee-budget pricing.
+        if (spec.IsEip8250Enabled && tx.NonceKeys is not { Length: > Eip8250Constants.MaxNonceKeys })
+            tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
     }
 
     private static ulong Used(TxFrameReceipt receipt, bool execution) => execution ? receipt.ExecutionGasUsed : receipt.StateGasUsed;
@@ -93,7 +108,7 @@ public partial class GasEstimator
         private readonly ITransactionProcessor _processor;
         private readonly Transaction _tx;
         private readonly TxFrame[] _frames;
-        private readonly bool[] _fillExecution;
+        private readonly Span<bool> _fillExecution;
         private readonly bool[] _fillState;
         private readonly Span<FrameReservation> _reservations;
         private readonly IReleaseSpec _spec;
@@ -108,7 +123,7 @@ public partial class GasEstimator
         private readonly ulong _executionCap;
         private readonly ulong _stateCap;
         private readonly int _errorMargin;
-        private readonly int _executionCount;
+        private int _executionCount;
         private readonly int _stateCount;
         private ulong _executionRoom;
         private ulong _stateRoom;
@@ -121,7 +136,7 @@ public partial class GasEstimator
         private TxFrameReceipt[]? _receipts;
         private (int? Frame, EvmExceptionType? Error) _reservationFailure;
 
-        public FrameGasSearch(ITransactionProcessor processor, Transaction tx, in BlockExecutionContext context, bool[] fillExecution,
+        public FrameGasSearch(ITransactionProcessor processor, Transaction tx, in BlockExecutionContext context, Span<bool> fillExecution,
             bool[] fillState, ulong gasCap, int errorMargin, Func<ulong, UInt256>? maxFeeAt, CancellationToken token,
             Span<FrameReservation> reservations)
         {
@@ -155,19 +170,22 @@ public partial class GasEstimator
         public bool TryPartitionRooms([NotNullWhen(false)] out string? error)
         {
             error = CannotEstimateGasExceeded;
-            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas)) return false;
+            if (!FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out ulong intrinsicGas, out _, out ulong totalGas)) return false;
             if (totalGas > _gasCap)
             {
                 error = $"{GasExceedsAllowanceMsgPrefix} ({_gasCap})";
                 return false;
             }
             if (_maxFeeAt is not null) _searchTip = TipBoughtAt(totalGas);
-            if (!TryReserveBlockRooms(out ulong reservedExecution, out ulong reservedState)) return false;
-            ulong fixedGas = FixedGas();
+            if (!FitsBlockRooms()) return false;
+            (ulong fixedExecution, ulong fixedState) = FixedGas();
 
-            ulong fillBudget = _gasCap - fixedGas;
-            _executionRoom = _executionCap - reservedExecution;
-            _stateRoom = _stateCap - reservedState;
+            ulong fillBudget = _gasCap - fixedExecution - fixedState;
+            // The calldata floor is a minimum reservation. Execution below that floor still fits.
+            _executionRoom = _executionCap - intrinsicGas - fixedExecution;
+            _stateRoom = _stateCap - fixedState;
+            _capLimited = fillBudget < _executionRoom;
+            if (!TrySizeProofs(ref fillBudget, out error)) return false;
             _executionPool = _executionCount == 0 ? 0 : Math.Min(_executionRoom, fillBudget);
             _statePool = _stateCount == 0 ? 0 : Math.Min(_stateRoom, fillBudget);
             // When the gas cap cannot cover both rooms, neither dimension is squeezed below half of the budget.
@@ -179,6 +197,34 @@ public partial class GasEstimator
                 if (_executionPool <= half) _statePool = fillBudget - _executionPool;
                 else if (_statePool <= half) _executionPool = fillBudget - _statePool;
                 else (_executionPool, _statePool) = (half, fillBudget - half);
+            }
+            error = null;
+            return true;
+        }
+
+        // A gas-sensitive proof can revert instead of running out of gas, and simulation accepts reverts for
+        // unsigned proofs. Probe each pure verifier at its true upper bound before reserving gas for later frames.
+        private bool TrySizeProofs(ref ulong fillBudget, [NotNullWhen(false)] out string? error)
+        {
+            for (int i = 0; i < _frames.Length && _frames[i].IsProof; i++)
+            {
+                if (!_fillExecution[i]) continue;
+                _frames[i] = WithGas(_frames[i], Math.Min(_executionRoom, fillBudget), _frames[i].StateGasLimit);
+                if (_probes >= MaxFrameProbes - 2)
+                {
+                    error = $"frame gas search exhausted its {MaxFrameProbes} probes before sizing proof frame {i}";
+                    return false;
+                }
+                if (!TryProbe(i, atUpperLimits: true))
+                {
+                    error = ProbeFailure(i);
+                    return false;
+                }
+                Minimize(i, execution: true, measured: null);
+                _fillExecution[i] = false;
+                _executionCount--;
+                fillBudget -= _frames[i].ExecutionGasLimit;
+                _executionRoom -= _frames[i].ExecutionGasLimit;
             }
             error = null;
             return true;
@@ -230,6 +276,7 @@ public partial class GasEstimator
         /// absorbs usage that shifts as earlier frames are minimised.</summary>
         public void MeasureReservations()
         {
+            if (_probes >= MaxFrameProbes - 1 || (_executionCount == 0 && _stateCount == 0)) return;
             Probe();
             TxFrameReceipt[]? split = _tracer.Receipts;
             for (int i = 0; i < _frames.Length; i++)
@@ -262,7 +309,7 @@ public partial class GasEstimator
         {
             // The search fills the frames in place, and the gas budget memo is not keyed on their limits.
             _tx.IntrinsicGasMemo = null;
-            return TryReserveBlockRooms(out _, out _)
+            return FitsBlockRooms()
                 && FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas)
                 && totalGas <= _gasCap;
         }
@@ -366,16 +413,19 @@ public partial class GasEstimator
                 : execution ? reservation.Execution : reservation.State;
         }
 
-        private bool TryReserveBlockRooms(out ulong execution, out ulong state) =>
-            FrameTxValidation.TryCalculateBlockGasReservations(_tx, _spec, out execution, out state)
+        private bool FitsBlockRooms() =>
+            FrameTxValidation.TryCalculateBlockGasReservations(_tx, _spec, out ulong execution, out ulong state)
             && execution <= _executionCap && state <= _stateCap;
 
-        private ulong FixedGas()
+        private (ulong Execution, ulong State) FixedGas()
         {
-            ulong fixedGas = 0;
+            ulong execution = 0, state = 0;
             for (int i = 0; i < _frames.Length; i++)
-                fixedGas = fixedGas.SaturatingAdd(_fillExecution[i] ? 0 : _frames[i].ExecutionGasLimit).SaturatingAdd(_fillState[i] ? 0 : _frames[i].StateGasLimit);
-            return fixedGas;
+            {
+                if (!_fillExecution[i]) execution += _frames[i].ExecutionGasLimit;
+                if (!_fillState[i]) state += _frames[i].StateGasLimit;
+            }
+            return (execution, state);
         }
 
         // Frames before index hold their final limits and later frames their reservations; index takes the rest,
@@ -408,21 +458,24 @@ public partial class GasEstimator
         // Seeded from the frame's measured use; without one, the first accepted probe supplies it.
         private void Minimize(int index, bool execution, TxFrameReceipt? measured)
         {
-            // A receipt of the frame failing, which can be all there is once probes run out, bounds nothing it needs.
-            if (measured?.Status != TxFrameReceipt.StatusSuccess) measured = null;
             TxFrame frame = _frames[index];
+            // A proof pays its full limit. Try the verifier's actual cost first and preserve a successful
+            // verification even when simulation would accept a revert for a placeholder proof.
+            bool proof = execution && frame.IsProof;
+            ulong? proofGas = proof ? _tracer.ProofGas(index) : null;
+            if (proof || measured?.Status != TxFrameReceipt.StatusSuccess) measured = null;
             ulong high = execution ? frame.ExecutionGasLimit : frame.StateGasLimit;
-            ulong low = measured is null ? 0 : Math.Min(Used(measured, execution), high);
-            ulong candidate = measured is null ? high / 2 : Optimistic(low, high, execution);
+            ulong low = measured is null ? proofGas ?? 0 : Math.Min(Used(measured, execution), high);
+            ulong candidate = measured is null ? proofGas ?? high / 2 : Optimistic(low, high, execution);
             // Out of probes: take a limit unverified; the final probe checks the whole assignment.
             if (_probes >= MaxFrameProbes - 1) (high, _probesExhausted) = (measured is null ? Unmeasured(index, execution, high) : candidate, true);
-            for (int attempt = 0; attempt < 8 && _probes < MaxFrameProbes - 1; attempt++)
+            for (int attempt = 0; (proof || attempt < 8) && _probes < MaxFrameProbes - 1; attempt++)
             {
                 _frames[index] = WithGas(frame, execution ? candidate : frame.ExecutionGasLimit, execution ? frame.StateGasLimit : candidate);
-                if (TryProbe(index, atUpperLimits: false))
+                if (TryProbe(index, atUpperLimits: false) && (proofGas is null || _tracer.ProofGas(index) is not null))
                 {
                     high = candidate;
-                    if (measured is null && _receipts is not null)
+                    if (!proof && measured is null && _receipts is not null)
                     {
                         measured = _receipts[index];
                         low = Math.Max(low, Math.Min(Used(measured, execution), high));
@@ -500,8 +553,15 @@ public partial class GasEstimator
             ?? (_tracer.FailedFrame is { } index ? $"frame {index} failed: {_tracer.FrameError}" : "frame transaction simulation failed");
     }
 
-    private sealed class FrameEstimateTracer : CallOutputTracer, IFrameTxReceiptTracer
+    private sealed class FrameEstimateTracer : CallOutputTracer, IFrameTxReceiptTracer, IContractProofTracer
     {
+        private ulong?[]? _proofGas;
+
+        public void ReportContractProof(int frameIndex, ulong gasUsed) =>
+            (_proofGas ??= new ulong?[Eip8141Constants.MaxFrames])[frameIndex] = gasUsed;
+
+        public ulong? ProofGas(int frameIndex) => _proofGas?[frameIndex];
+
         public TxFrameReceipt[]? Receipts { get; private set; }
         public int? FailedFrame { get; private set; }
         public EvmExceptionType? FrameError { get; private set; }
@@ -518,6 +578,7 @@ public partial class GasEstimator
         public void Clear()
         {
             Reset();
+            if (_proofGas is not null) Array.Clear(_proofGas);
             Receipts = null;
             FailedFrame = null;
             FrameError = null;

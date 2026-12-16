@@ -26,6 +26,7 @@ using System.Threading;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth;
+using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.State;
 using Nethermind.Config;
 using Nethermind.Facade.Find;
@@ -596,12 +597,11 @@ namespace Nethermind.Facade
         {
             transaction.SenderAddress ??= Address.Zero;
 
-            // Ignore nonce on all CallAndRestore calls. Read it from the executing world state rather
-            // than through a root-resolved reader: that reflects any state override and avoids building
-            // a second state snapshot per call.
-            transaction.Nonce = nonceSource.GetNonce(transaction.SenderAddress);
-
             IReleaseSpec releaseSpec = specProvider.GetSpec(blockHeader);
+            // Account nonces reflect state overrides. A keyed sequence is independent of the account nonce.
+            if (!KeyedNonceManager.UsesKeyedNonce(transaction))
+                FrameTransactionForRpc.SetAccountNonce(transaction, nonceSource.GetNonce(transaction.SenderAddress), releaseSpec);
+
             UInt256 blobBaseFee = UInt256.Zero;
 
             if (releaseSpec.IsEip4844Enabled)

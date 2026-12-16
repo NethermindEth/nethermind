@@ -92,7 +92,9 @@ public abstract class TransactionForRpc
     }
 
     public virtual Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
-        => new Transaction { Type = ResolveType(spec) };
+        => CreateTransaction(ResolveType(spec), spec);
+
+    internal virtual Transaction CreateTransaction(TxType type, IReleaseSpec? spec) => new() { Type = type };
 
     /// <summary>
     /// Converts the request with its input validated, rejecting a fee cap below the priority fee as well; a call that

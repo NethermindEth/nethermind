@@ -714,6 +714,130 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold), response);
     }
 
+    [TestCase("0x00", 0UL, 1)]
+    [TestCase("0x60015000", 5UL, Eip8141Constants.MaxFrames - 3)]
+    [TestCase("0x6127105a11600b575f5ffd5b00", 10_006UL, 1)] // Reverts unless GAS > 10,000.
+    public async Task FrameGas_ContractProof_ReservesOnlyTheGasNeededByTheVerifier(string code, ulong execution, int count)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        ctx.Test.RpcConfig.GasCap = 1_000_000;
+        ctx.Test.RpcConfig.EstimateErrorMargin = 0;
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        FrameForRpc contract = PlaceholderProofFrame();
+        contract.Target = TestItem.AddressD;
+        tx.Frames = [.. Enumerable.Repeat(contract, count), .. tx.Frames ?? []];
+        foreach (FrameForRpc frame in tx.Frames) frame.StateGas = 0;
+        Dictionary<string, object> overrides = new() { [TestItem.AddressD.ToString()] = new { code } };
+
+        string estimate = await ctx.Test.TestEthRpc("eth_estimateGas", tx, "latest", overrides);
+        contract.ExecutionGas = Eip8141Prototype.Instance.GasCosts.ColdAccountAccessCost + execution;
+        string expected = await ctx.Test.TestEthRpc("eth_estimateGas", tx, "latest", overrides);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(expected)["error"], Is.Null, expected);
+            Assert.That(JToken.Parse(estimate)["result"], Is.EqualTo(JToken.Parse(expected)["result"]), estimate);
+        }
+    }
+
+    public enum CompanionFrame { EarlierProof, LaterProof, Sender, SenderWithOmittedStateGas, VerifyAndSender }
+
+    [Test]
+    public async Task FrameGas_ContractProof_CanUseMoreThanItsEvenShare([Values] CompanionFrame companion, [Values] bool gasCheck)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        bool sender = companion is not (CompanionFrame.EarlierProof or CompanionFrame.LaterProof);
+        ctx.Test.RpcConfig.GasCap = companion == CompanionFrame.VerifyAndSender ? 115_000UL : sender ? 165_000UL : 220_000UL;
+        ctx.Test.RpcConfig.EstimateErrorMargin = 0;
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        FrameForRpc[] original = tx.Frames ?? throw new InvalidOperationException();
+        FrameForRpc expensive = PlaceholderProofFrame();
+        FrameForRpc cheap = sender ? original[2] : PlaceholderProofFrame();
+        expensive.Target = TestItem.AddressD;
+        cheap.Target = TestItem.AddressE;
+        cheap.ExecutionGas = null;
+        tx.Frames = companion switch
+        {
+            CompanionFrame.EarlierProof => [cheap, expensive, .. original],
+            CompanionFrame.LaterProof => [expensive, cheap, .. original],
+            _ => [expensive, .. original],
+        };
+        if (companion == CompanionFrame.VerifyAndSender) original[1].ExecutionGas = null;
+        else if (companion != CompanionFrame.SenderWithOmittedStateGas)
+            foreach (FrameForRpc frame in tx.Frames) frame.StateGas = 0;
+        Dictionary<string, object> overrides = new()
+        {
+            // Require GAS > 65,535 or hash 128 KiB. Both need more than half of the remaining budget.
+            [TestItem.AddressD.ToString()] = new { code = gasCheck ? "0x61ffff5a11600b575f5ffd5b00" : "0x6202000060002000" },
+            [TestItem.AddressE.ToString()] = new { code = "0x61a00060002000" } // KECCAK256 over 40 KiB.
+        };
+
+        string estimate = await ctx.Test.TestEthRpc("eth_estimateGas", tx, "latest", overrides);
+        ulong cold = Eip8141Prototype.Instance.GasCosts.ColdAccountAccessCost;
+        expensive.ExecutionGas = cold + (gasCheck ? 65_541UL : 69_668UL);
+        if (!sender) cheap.ExecutionGas = cold + 14_756;
+        string expected = await ctx.Test.TestEthRpc("eth_estimateGas", tx, "latest", overrides);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(expected)["error"], Is.Null, expected);
+            Assert.That(JToken.Parse(estimate)["result"], Is.EqualTo(JToken.Parse(expected)["result"]), estimate);
+        }
+    }
+
+    [Test]
+    public async Task FrameGas_NonceCalldata_IsPricedIndependentlyOfFees([Values] bool fillState)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        if (!fillState)
+            foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
+
+        string free = await ctx.Test.TestEthRpc("eth_estimateGas", tx);
+        tx.MaxFeePerGas = 1;
+        string priced = await ctx.Test.TestEthRpc("eth_estimateGas", tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(priced)["error"], Is.Null, priced);
+            Assert.That(JToken.Parse(free)["result"], Is.EqualTo(JToken.Parse(priced)["result"]), free);
+        }
+    }
+
+    [Test]
+    public async Task FrameGas_CallPricesTheOverriddenAccountNonce([Values] bool explicitBudget)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        foreach (FrameForRpc frame in tx.Frames ?? []) frame.StateGas = 0;
+        tx.MaxFeePerGas = explicitBudget ? null : 1;
+        if (explicitBudget) tx.MaxFee = 1;
+        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x80", balance = OneEther } };
+
+        string response = await ctx.Test.TestEthRpc("eth_call", tx, "latest", overrides, new { baseFeePerGas = "0x1" });
+
+        JToken? error = JToken.Parse(response)["error"];
+        if (explicitBudget) Assert.That(error?["message"]?.Value<string>(), Does.Contain("max fee less than required max fee"), response);
+        else Assert.That(error, Is.Null, response);
+    }
+
+    [Test]
+    public async Task FrameGas_KeyedSequence_IsIndependentOfAccountNonce([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
+        FrameTransactionForRpc tx = UnsignedFrameRequest();
+        tx.NonceKeys = [7];
+        tx.Nonce = 42;
+        byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.TXPARAM).PushData(42).Op(Instruction.EQ)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).Op(Instruction.MUL)
+            .PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        Dictionary<string, object> overrides = new() { [TestItem.AddressC.ToString()] = new { code = code.ToHexString(true) } };
+
+        string response = await ctx.Test.TestEthRpc(method, tx, "latest", overrides);
+
+        Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+    }
+
     /// <summary>A proof frame may not carry state gas, so filling one that omits it leaves it at zero.</summary>
     [Test]
     public async Task FrameGas_ProofFrameOmittingStateGas_IsFilledWithNone([Values("eth_call", "eth_estimateGas", "eth_fillTransaction")] string method)
