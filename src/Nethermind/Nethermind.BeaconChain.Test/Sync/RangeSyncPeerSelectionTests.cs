@@ -599,12 +599,12 @@ public class RangeSyncPeerSelectionTests
         return (true, yielded);
     }
 
-    private sealed class OfferingPool(params IBeaconSyncPeer[] peers) : IBeaconSyncPeerPool
+    private sealed class OfferingPool(params IBeaconSyncPeer[] peers) : StubPeerManager
     {
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) => peers;
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) => peers;
     }
 
-    private sealed class StaleStatusPool(IBeaconSyncPeer peer, ulong staleHeadSlot, Action<int>? onLookup = null) : IBeaconSyncPeerPool
+    private sealed class StaleStatusPool(IBeaconSyncPeer peer, ulong staleHeadSlot, Action<int>? onLookup = null) : StubPeerManager
     {
         private ulong _statusHeadSlot = staleHeadSlot;
 
@@ -612,32 +612,32 @@ public class RangeSyncPeerSelectionTests
         public List<ulong> Refreshes { get; } = [];
         public List<ulong> ChainClaims { get; } = [];
 
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot)
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot)
         {
             onLookup?.Invoke(++Lookups);
             return _statusHeadSlot >= minHeadSlot ? [peer] : [];
         }
 
-        public void RefreshStatusesBelow(ulong slot, string reason)
+        public override void RefreshStatusesBelow(ulong slot, string reason)
         {
             Refreshes.Add(slot);
             _statusHeadSlot = peer.HeadSlot;
         }
 
-        public void RefreshStatusesBehind(ulong slot, string reason)
+        public override void RefreshStatusesBehind(ulong slot, string reason)
         {
             ChainClaims.Add(slot);
             RefreshStatusesBelow(slot, reason);
         }
     }
 
-    private sealed class CountingPool(IBeaconSyncPeer peer) : IBeaconSyncPeerPool
+    private sealed class CountingPool(IBeaconSyncPeer peer) : StubPeerManager
     {
         private int _calls;
 
         public int Calls => Volatile.Read(ref _calls);
 
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot)
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot)
         {
             Interlocked.Increment(ref _calls);
             return peer.HeadSlot >= minHeadSlot ? [peer] : [];

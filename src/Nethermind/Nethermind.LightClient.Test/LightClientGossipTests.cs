@@ -85,7 +85,7 @@ public class LightClientGossipTests
         ITopic finalityPublisher = sender.GetTopic(finalityTopic);
         ITopic optimisticPublisher = sender.GetTopic(optimisticTopic);
         int senderQuicPort = quic ? ListenPort(sender, quic) : 0;
-        PeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
+        BeaconPeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
             new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance);
         int port = ListenPort(receiver, quic);
         string transport = quic ? $"udp/{port}/quic-v1" : $"tcp/{port}";

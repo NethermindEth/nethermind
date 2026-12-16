@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Net;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -13,12 +16,14 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
+using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Test.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
+using NSubstitute;
 
 namespace Nethermind.BeaconChain.Test;
 
@@ -78,6 +83,42 @@ internal static class BeaconTestServices
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
             new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+    }
+
+    /// <summary>An orchestrator whose networking components, unless given, never start: no peer id and no custody.</summary>
+    public static BeaconSyncOrchestrator CreateBeaconSyncOrchestrator(
+        IBeaconChainConfig config,
+        BeaconChainSpec spec,
+        BeaconChainStore store,
+        IBlockImporterFactory importerFactory,
+        IEngineDriver engine,
+        IBeaconPeerManager peerManager,
+        RangeSync rangeSync,
+        SlotClock slotClock,
+        IGossipRouter gossipRouter,
+        BeaconChainStatusHolder statusHolder,
+        ILogManager logManager,
+        IBeaconP2P? p2p = null,
+        BeaconDiscovery? discovery = null,
+        ColumnGossipRouter? columnRouter = null,
+        DataColumnSidecarPool? columnPool = null,
+        ExecutionPayloadEnvelopePool? envelopePool = null,
+        HeadSnapshotHolder? headSnapshots = null,
+        ColumnBackfill? columnBackfill = null)
+    {
+        discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
+        columnPool ??= CreateDataColumnSidecarPool();
+        headSnapshots ??= new HeadSnapshotHolder();
+        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, statusHolder, logManager,
+            p2p ?? Substitute.For<IBeaconP2P>(),
+            discovery,
+            columnRouter ?? new ColumnGossipRouter(spec, slotClock, logManager),
+            columnPool,
+            envelopePool ?? CreateExecutionPayloadEnvelopePool(store),
+            headSnapshots,
+            columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
+            new ForkChoiceSnapshotHolder(),
+            new AttestationSubnets(spec, gossipRouter, new LocalMetadataSource(), discovery, headSnapshots, new CommitteeCacheLru(), logManager));
     }
 }
 
