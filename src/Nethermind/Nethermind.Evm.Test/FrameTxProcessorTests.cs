@@ -184,10 +184,12 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_NonceHigherThanAccount_ReturnsNonceTooHigh()
+    public void Execute_NonceHigherThanAccount_ReturnsNonceTooHigh([Values] bool systemSender)
     {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address sender = systemSender ? Address.SystemUser : Sender;
+        DeployContract(sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
         Transaction tx = FrameTx(nonce: 5, SelfVerifyFrame());
+        tx.SenderAddress = sender;
 
         TransactionResult result = Process(tx);
 
