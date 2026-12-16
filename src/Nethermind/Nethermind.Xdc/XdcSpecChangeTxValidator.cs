@@ -32,5 +32,7 @@ internal sealed class XdcSpecChangeTxValidator(ISpecChangeTxValidator specChange
         specChangeTxValidator.IsWellFormedAfterFullValidation(transaction, releaseSpec);
 
     public ValidationResult IsWellFormedLight(LightTransaction transaction, IReleaseSpec releaseSpec) =>
-        lightTxValidator.IsWellFormedLight(transaction, releaseSpec);
+        transaction.Type == TxType.Blob
+            ? TxErrorMessages.InvalidTxType(releaseSpec.Name)
+            : lightTxValidator.IsWellFormedLight(transaction, releaseSpec);
 }

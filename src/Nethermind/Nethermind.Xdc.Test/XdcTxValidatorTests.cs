@@ -13,6 +13,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.TxPool;
@@ -102,6 +103,8 @@ internal class XdcTxValidatorTests
         {
             Assert.That(StandardTxValidator.IsWellFormed(blobTx, Spec).Error, Is.Null);
             Assert.That(validator.IsWellFormed(blobTx, Spec).Error, Is.EqualTo(TxErrorMessages.InvalidTxType(Spec.Name)));
+            if (validator is ILightTxValidator lightTxValidator)
+                Assert.That(lightTxValidator.IsWellFormedLight(new LightTransaction(blobTx), Spec).Error, Is.EqualTo(TxErrorMessages.InvalidTxType(Spec.Name)));
         }
     }
 
@@ -144,13 +147,33 @@ internal class XdcTxValidatorTests
 
         Block forkBlock = await chain.AddBlock();
         Assert.That(chain.TxPool.SubmitTx(gapFiller, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+        // Waits for the pool's sweep for the fork spec only once the gap is filled: a sender none of whose
+        // transactions is at the account nonce is dropped whatever the validator.
+        Assert.That(() => chain.TxPool.GetPendingForProduction(forkBlock.Header, false, UInt256.Zero).IsRevalidated, Is.True.After(5000, 50));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.TxPool.TryGetPendingTransaction(gapFiller.Hash, out _), Is.True);
+            Assert.That(chain.TxPool.TryGetPendingTransaction(pendingAcrossFork.Hash, out _), Is.True);
+        }
+
         Block nextBlock = await chain.AddBlock();
+        ITxValidator blockTxValidator = chain.Container.Resolve<ITxValidator>();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(forkBlock.Transactions.Select(t => t.Hash), Does.Contain(includedAtFork.Hash));
             Assert.That(nextBlock.Transactions.Select(t => t.Hash), Does.Contain(gapFiller.Hash).And.Contain(pendingAcrossFork.Hash));
             Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(nextBlock.Hash));
+
+            // Locally produced blocks skip block validation, so check their transactions as it does.
+            foreach (Block block in new[] { forkBlock, nextBlock })
+            {
+                foreach (Transaction tx in block.Transactions)
+                {
+                    Assert.That(blockTxValidator.IsWellFormed(tx, chain.SpecProvider.GetSpec(block.Header), block.Header.GasLimit).AsBool(), Is.True, $"transaction {tx.Hash} in block {block.Number}");
+                }
+            }
         }
     }
 

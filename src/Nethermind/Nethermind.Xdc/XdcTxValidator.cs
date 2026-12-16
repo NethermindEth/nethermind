@@ -16,8 +16,9 @@ namespace Nethermind.Xdc;
 /// Cancun's opcodes.
 /// </para>
 /// <para>
-/// Special transactions skip the intrinsic gas and EIP-7623 floor checks: XDPoSChain applies them without
-/// charging gas, as <see cref="XdcTransactionProcessor"/> does.
+/// Sign transactions, and XDCX transactions while <see cref="IXdcReleaseSpec.IsTIPXDCXReceiver"/> is active, skip the
+/// intrinsic gas and EIP-7623 floor checks: XDPoSChain applies them without charging gas, as
+/// <see cref="XdcTransactionProcessor"/> does. Randomize transactions are charged, so they are still checked.
 /// </para>
 /// </remarks>
 internal sealed class XdcTxValidator(ITxValidator txValidator) : ITxValidator
@@ -47,7 +48,10 @@ internal sealed class XdcTxValidator(ITxValidator txValidator) : ITxValidator
             ? new XdcSpecChangeTxValidator(specChangeTxValidator, lightTxValidator)
             : new XdcTxValidator(txValidator);
 
-    /// <summary>Accepts a special transaction whose only failure is its intrinsic gas or EIP-7623 floor.</summary>
+    /// <summary>
+    /// Accepts a transaction that <see cref="XdcExtensions.RequiresSpecialHandling"/> covers when its only failure is its
+    /// intrinsic gas or EIP-7623 floor.
+    /// </summary>
     /// <remarks>
     /// The standard validators check intrinsic gas last, so an intrinsic gas failure means every other rule passed.
     /// </remarks>
