@@ -229,6 +229,10 @@ public class WalletTests
         Assert.Throws<OverflowException>(() => ctx.Wallet.TrySignTransaction(tx, ulong.MaxValue));
     }
 
+    [Test]
+    public void TrySignTransaction_WhenSenderIsMissing_ReturnsFalse([Values] WalletType walletType) =>
+        Assert.That(_cachedWallets[walletType].Wallet.TrySignTransaction(new Transaction(), 1), Is.False);
+
     [TestCase(WalletType.KeyStore, false, TestName = "KeyStore, locked")]
     [TestCase(WalletType.KeyStore, true, TestName = "KeyStore, unlocked")]
     [TestCase(WalletType.ProtectedKeyStore, false, TestName = "ProtectedKeyStore, locked")]
