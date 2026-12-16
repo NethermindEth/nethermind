@@ -1,0 +1,73 @@
+name: Frame tx base cost node benchmark
+
+on:
+  push:
+    branches: [daniil/frame-tx-base-cost-node-bench]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [1, 2, 3]
+    runs-on: [gcp-broker, "id=frame-tx-base-cost-${{ github.run_id }}-${{ matrix.vm }}", machine=c2-standard-8, lssd=1, model=SPOT_OR_STANDARD, duration=3h, zones=listed]
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Describe machine
+        run: |
+          nproc
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
+          free -g
+          lsblk || true
+          df -h . "${RUNNER_TEMP}"
+          findmnt -T "${RUNNER_TEMP}" || true
+      - name: Build
+        run: |
+          dotnet build src/Nethermind/Nethermind.Runner/Nethermind.Runner.csproj -c Release
+          dotnet build tools/FrameTxBaseCostBench/FrameTxBaseCostBench.csproj -c Release
+      - name: Generate, init, build payloads
+        env:
+          WORK: ${{ runner.temp }}/ftb
+        run: |
+          set -euo pipefail
+          T=tools/FrameTxBaseCostBench
+          A="--work ${WORK} --nethermind src/Nethermind/artifacts/bin/Nethermind.Runner/release/nethermind.dll --generator tools/artifacts/bin/FrameTxBaseCostBench/release/FrameTxBaseCostBench.dll --template ${T}/genesis-template.json --fillers 3000000 --rounds 20 --warmup 2"
+          python3 ${T}/bench.py generate ${A}
+          python3 ${T}/bench.py init ${A}
+          python3 ${T}/bench.py build ${A}
+          du -sh "${WORK}/pristine" "${WORK}/genesis.json" "${WORK}/payloads"
+      - name: Replay
+        env:
+          WORK: ${{ runner.temp }}/ftb
+        run: |
+          set -euo pipefail
+          T=tools/FrameTxBaseCostBench
+          A="--work ${WORK} --nethermind src/Nethermind/artifacts/bin/Nethermind.Runner/release/nethermind.dll --rounds 20 --warmup 2 --drop-cache --seed ${{ matrix.vm }}"
+          python3 ${T}/bench.py replay ${A} --label vm${{ matrix.vm }}-allcores
+          python3 ${T}/bench.py replay ${A} --label vm${{ matrix.vm }}-1core --cpus 1
+          python3 ${T}/bench.py analyze --results ${WORK}/result-*.json --out ${WORK}/summary.json
+      - name: Collect
+        if: always()
+        env:
+          WORK: ${{ runner.temp }}/ftb
+        run: |
+          mkdir -p out
+          cp "${WORK}"/result-*.json "${WORK}"/summary.json "${WORK}"/manifest.json "${WORK}"/genesis-block.json out/ 2>/dev/null || true
+          cp "${WORK}"/*.log out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: frame-tx-base-cost-vm${{ matrix.vm }}
+          path: out
