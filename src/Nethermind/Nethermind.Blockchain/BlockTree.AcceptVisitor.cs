@@ -67,7 +67,8 @@ namespace Nethermind.Blockchain
                         }
                         else
                         {
-                            if (visitor.CalculateTotalDifficultyIfMissing && blockInfo.TotalDifficulty.IsZero && !block.IsGenesis && !IsTotalDifficultyAlwaysZero())
+                            // A beacon body can arrive before its parent. There is no difficulty chain to walk yet.
+                            if (visitor.CalculateTotalDifficultyIfMissing && !blockInfo.IsBeaconInfo && blockInfo.TotalDifficulty.IsZero && !block.IsGenesis && !IsTotalDifficultyAlwaysZero())
                             {
                                 UInt256 totalDifficulty = CalculateTotalDifficulty(block.Header);
                                 if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number} to {totalDifficulty}.");

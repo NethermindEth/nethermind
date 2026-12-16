@@ -52,7 +52,7 @@ namespace Nethermind.JsonRpc.Test.Modules
     public class TestRpcBlockchain : TestBlockchain
     {
 
-        public IJsonRpcConfig RpcConfig { get; private set; } = new JsonRpcConfig() { Timeout = -1 };
+        public IJsonRpcConfig RpcConfig { get; private set; } = new JsonRpcConfig { Timeout = -1, EnableInlineJsTracers = true };
         public IEthRpcModule EthRpcModule { get; private set; } = null!;
         public IDebugRpcModule DebugRpcModule => Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         public ITraceRpcModule TraceRpcModule => Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create();
