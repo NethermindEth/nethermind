@@ -23,6 +23,10 @@ public sealed class Discv5DiscoveryEndpointSelector(NetworkListenerState listene
     private readonly bool _allowNonRoutable = allowNonRoutable;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Comparison is scope-insensitive: the socket carries an IPv6 scope for a link-local source while
+    /// a record never does, so <see cref="IPEndPoint.Equals"/> would reject the seated endpoint.
+    /// </remarks>
     public bool AdvertisesSeatedEndpoint(NodeRecord enr, IPEndPoint seatedEndpoint)
     {
         IPAddress localIp = _listenerState.DiscoveryAddress ?? _listenerState.PreferredAddress;
@@ -32,7 +36,8 @@ public sealed class Discv5DiscoveryEndpointSelector(NetworkListenerState listene
                    localIp,
                    preferredEndpoint: seatedEndpoint,
                    out IPEndPoint? advertised) &&
-               advertised.Equals(seatedEndpoint);
+               advertised.Port == seatedEndpoint.Port &&
+               KademliaAdapterBase.HasSameAddressBytes(advertised.Address, seatedEndpoint.Address);
     }
 
     /// <summary>

@@ -362,6 +362,32 @@ namespace Nethermind.Network.Discovery.Test.Discv4
 
         [Test]
         [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_ScopedLinkLocalSeatedEndpoint_KeepsEnrForm(
+            [Values] bool useV5Selector,
+            CancellationToken cancellationToken)
+        {
+            // The socket carries an IPv6 scope for a link-local source while a record never does.
+            // The selectors compare address bytes plus port so the scoped seated endpoint still matches
+            // the scope-less advertised endpoint instead of degrading to the enode form.
+            IPAddress scoped = IPAddress.Parse("fe80::2%3");
+            IPAddress unscoped = IPAddress.Parse("fe80::2");
+            Node node = new(TestItem.PrivateKeyA.PublicKey, new IPEndPoint(scoped, 30303), 30304);
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, unscoped, tcpPort: 30303, udpPort: 30304);
+            node.SetVerifiedEnr(record);
+
+            IDiscoveryEndpointSelector selector = useV5Selector
+                ? CreateV5Selector(IPAddress.IPv6Any, allowNonRoutable: true)
+                : new Discv4DiscoveryEndpointSelector(
+                    new NetworkListenerState(IPAddress.IPv6Any, IPAddress.IPv6Any, LimboLogs.Instance));
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, selector: selector);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnrForm(persistedNodes[0], record);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task RunDiscoveryPersistenceCommit_V5RestoreFiltersNonRoutableIpv4_PersistsEnrForm(
             CancellationToken cancellationToken)
         {
