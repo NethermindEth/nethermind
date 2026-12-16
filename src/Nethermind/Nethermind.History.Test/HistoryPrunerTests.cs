@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
@@ -1010,7 +1011,7 @@ public class HistoryPrunerTests
     }
 
     [Test]
-    public async Task First_load_persists_the_discovered_oldest_block_only_when_pruning([Values] bool pruneFirst, [Values] bool restartWithPruning)
+    public async Task First_load_keeps_the_discovered_oldest_block_off_disk([Values] bool pruneFirst, [Values] bool restartWithPruning)
     {
         const int blocks = 100;
         HistoryConfig historyConfig = new() { Pruning = PruningModes.Rolling, RetentionEpochs = 1, PruningInterval = 0 };
@@ -1025,10 +1026,32 @@ public class HistoryPrunerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(expectedOldest));
-            Assert.That(metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer) is { } pointer ? RlpCodec.Read(pointer, static (ref RlpReader r) => r.DecodeULong()) : (ulong?)null,
-                Is.EqualTo(restartWithPruning ? expectedOldest : null));
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
             if (!pruneFirst && !restartWithPruning) Assert.That(metadataDb.KeyExists(MetadataDbKeys.BlockAccessListPruningDeletePointer), Is.False);
         }
+    }
+
+    [Test]
+    public async Task A_lowered_barrier_backfill_moves_the_oldest_block_down_after_restart([Values] bool firstPassPrunes)
+    {
+        HistoryConfig historyConfig = new() { Pruning = PruningModes.UseAncientBarriers, PruningInterval = 0, BalRetentionEpochs = 1 };
+        using BasicTestBlockchain chain = await CreateBlockchainWithBlocks(historyConfig, 200, syncPivot: 200);
+        List<Block> backfill = [];
+        for (ulong n = 40; n < 60; n++) backfill.Add(chain.BlockTree.FindBlock(n, BlockTreeLookupOptions.None)!);
+        chain.BlockTree.DeleteOldBlockRange(1, 60);
+        chain.Container.Resolve<IDbProvider>().MetadataDb.Set(MetadataDbKeys.AncientBodiesDownloadComplete, [1]);
+        SyncConfig syncConfig = new() { AncientBodiesBarrier = 60, AncientReceiptsBarrier = 60, PivotNumber = 200, SnapSync = true };
+
+        HistoryPruner first = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+        if (firstPassPrunes) first.TryPruneHistory(CancellationToken.None);
+        Assert.That(first.OldestBlockHeader?.Number, Is.EqualTo(60UL));
+
+        IBlockStore blockStore = chain.Container.Resolve<IBlockStore>();
+        foreach (Block block in backfill) blockStore.Insert(block);
+        syncConfig.AncientBodiesBarrier = 40;
+        HistoryPruner restarted = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+
+        Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(40UL));
     }
 
     [Test]
@@ -2085,15 +2108,14 @@ public class HistoryPrunerTests
     }
 
     [Test]
-    public void A_discovered_boundary_is_persisted_by_a_pruning_pass_when_synchronization_is_enabled()
+    public void A_pruning_pass_without_progress_does_not_persist_a_discovered_boundary()
     {
         (HistoryPruner pruner, TestMemDb metadataDb, IPrunedReceiptRetention retention) = CreateFrontierFixture(synchronizationEnabled: true, markerPresent: true);
 
         Assert.That(pruner.OldestBlockHeader?.Number, Is.EqualTo(9_000UL));
         pruner.TryPruneHistory(CancellationToken.None);
 
-        Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.True,
-            "the suppression is scoped to the frozen path, not persistence outright");
+        Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
         retention.Received().OnPruningPassStarting(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<ulong>());
     }
 

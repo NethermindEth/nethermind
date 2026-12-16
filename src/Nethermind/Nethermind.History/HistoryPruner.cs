@@ -89,7 +89,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
     private Func<ulong, bool>? _sweepRetentionLookup;
     private ulong _balsDeletePointer = 1;
     private ulong _balAdmissionFloor;
-    private ulong _lastSavedBlocksDeletePointer = ulong.MaxValue;
+    private ulong _lastSavedBlocksDeletePointer = 1;
     private ulong _lastSavedBlocksReclaimCursor = 1;
     private ulong _sliceCleanupCursor = 1;
     private ulong _lastSavedSliceCleanupCursor = 1;
@@ -550,11 +550,9 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         if (oldestBlockNumber is not null)
         {
             UpdateBlocksDeletePointer(oldestBlockNumber.Value);
-            if (frontierFrozen)
-            {
-                _frontierFrozen = true;
-                _lastSavedBlocksDeletePointer = _blocksDeletePointer;
-            }
+            // Not pruning progress: a lowered barrier backfills below a discovered floor, and a persisted one is never re-derived.
+            _lastSavedBlocksDeletePointer = _blocksDeletePointer;
+            if (frontierFrozen) _frontierFrozen = true;
             return true;
         }
 
@@ -1348,7 +1346,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         _blocksReclaimCursor = persistedCursor is null
             ? _blocksDeletePointer
             : ulong.Max(persistedCursor.Value, _minDeletableBlockNumber);
-        _lastSavedBlocksReclaimCursor = persistedCursor is null ? ulong.MaxValue : _blocksReclaimCursor;
+        _lastSavedBlocksReclaimCursor = persistedCursor is null && persistedPointer is not null ? ulong.MaxValue : _blocksReclaimCursor;
 
         byte[]? balsVal = _metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer);
         // Until BAL pruning runs once, the BAL pointer trails the blocks pointer because BALs are
@@ -1388,8 +1386,6 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [_blobCompactionOwed ? (byte)1 : (byte)0]);
 
         _hasLoadedDeletePointers = true;
-        // Without pruning nothing re-derives a persisted boundary, so it would stay above a later downward backfill.
-        if (persistedPointer is null && _enabled) SaveDeletePointers();
         if (_logger.IsDebug) _logger.Debug($"Discovered oldest block stored #{_blocksDeletePointer}, oldest BAL stored #{_balsDeletePointer}.");
         return true;
     }
