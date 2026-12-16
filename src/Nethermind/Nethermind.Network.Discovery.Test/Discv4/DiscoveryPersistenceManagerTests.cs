@@ -238,9 +238,9 @@ namespace Nethermind.Network.Discovery.Test.Discv4
                 : new Node(TestItem.PublicKeyA, "192.168.1.1", tcpPort, discoveryPort);
             NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
 
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(persistedNodes, Has.Length.EqualTo(1));
                 Assert.That(persistedNodes[0].Port, Is.EqualTo(tcpPort));
                 Assert.That(persistedNodes[0].DiscoveryPort, Is.EqualTo(discoveryPort));
             }
@@ -537,11 +537,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             NetworkNode[] persistedNodes = await RunPersistenceCommit(
                 [corruptNode, healthyNode], cancellationToken);
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(persistedNodes, Has.Length.EqualTo(1));
-                AssertPersistedEnodeForm(TestItem.PublicKeyB, persistedNodes[0], "192.168.1.2", 30303, 30303);
-            }
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnodeForm(TestItem.PublicKeyB, persistedNodes[0], "192.168.1.2", 30303, 30303);
 
             // Key validation stays in the Node-building path used by the restore, and the string round-trip
             // gates before that: the signature binds the replaced key, so re-parsing rejects the record.

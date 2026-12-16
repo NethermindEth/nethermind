@@ -470,11 +470,8 @@ public class NodeHealthTrackerTests
         secondPingRelease.SetResult();
         await disposeTask.WaitAsync(token);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
-            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
-        }
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
     }
 
     [Test]
@@ -536,11 +533,8 @@ public class NodeHealthTrackerTests
         // A superseded success that disarmed the marker by hash would leave this at zero.
         secondPingRelease.SetResult();
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
-            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
-        }
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
 
         tracker.Dispose();
     }
@@ -761,11 +755,8 @@ public class NodeHealthTrackerTests
         // The newer registration survived: its own completion evicts exactly once.
         secondPingRelease.SetResult();
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
-            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
-        }
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
 
         tracker.Dispose();
     }
