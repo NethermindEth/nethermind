@@ -76,6 +76,9 @@ public class KademliaAdapter(
 
     private enum BondResult { Bonded, Failed, NotSent }
 
+    /// <summary><see cref="NotSent"/>: the message did not leave the outbound queue. <see cref="Failed"/>: the sender could not serialize or send it.</summary>
+    private enum SendResult { Sent, NotSent, Failed }
+
     private async Task<BondResult> EnsureOutgoingMessageBondedPeer(Node node, NodeSession nodeSession, CancellationToken token)
     {
         if (token.IsCancellationRequested) return BondResult.Failed;
@@ -193,17 +196,20 @@ public class KademliaAdapter(
         AddMessageHandler(msgType, receiver.IdHash, messageHandler);
         try
         {
-            bool sent;
+            SendResult sent;
             try
             {
                 sent = await SendMessage(session, msg, sendCts.Token);
             }
             catch (OperationCanceledException) when (sendCts.IsCancellationRequested)
             {
-                sent = false;
+                sent = SendResult.NotSent;
             }
 
-            if (!sent) return DiscoveryResponse<T>.Unsent;
+            if (sent is SendResult.NotSent) return DiscoveryResponse<T>.Unsent;
+            // A failed send gets no answer, so it counts as a missed answer now, without the wait for the response timeout.
+            // Otherwise an entry whose sends always fail could not be removed.
+            if (sent is SendResult.Failed) messageHandler.TaskCompletionSource.TrySetResult(DiscoveryResponse<T>.None);
 
             // Start the response timeout after the send: time in the outbound queue must not reduce the peer's time to answer.
             using CancellationTokenSource responseCts = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -227,11 +233,11 @@ public class KademliaAdapter(
     }
 
 
-    private async Task<bool> SendMessage(NodeSession session, DiscoveryMsg msg, CancellationToken token, bool isResponse = false)
+    private async Task<SendResult> SendMessage(NodeSession session, DiscoveryMsg msg, CancellationToken token, bool isResponse = false)
     {
         if (MsgSender is { } sender)
         {
-            if (token.IsCancellationRequested) return false;
+            if (token.IsCancellationRequested) return SendResult.NotSent;
             RateLimiter limiter = isResponse ? _responseRateLimiter : _outboundRateLimiter;
             // A response sent after the requester's timeout is wasted, and queueing it would let an inbound flood
             // push every later response further out. Drop it instead and let the backlog drain.
@@ -241,19 +247,18 @@ public class KademliaAdapter(
             if (isResponse && limiter.Backlog > _pingTimeout)
             {
                 if (Logger.IsTrace) Logger.Trace($"Dropping {msg.MsgType} response, outbound backlog {limiter.Backlog}");
-                return false;
+                return SendResult.NotSent;
             }
             Task ready = limiter.WaitAsync(token);
             await ready.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            if (token.IsCancellationRequested) return false;
+            if (token.IsCancellationRequested) return SendResult.NotSent;
             await ready;
 
             session.RecordStatsForOutgoingMsg(msg);
-            await sender.SendMsg(msg);
-            return true;
+            return await sender.SendMsg(msg) ? SendResult.Sent : SendResult.Failed;
         }
 
-        return false;
+        return SendResult.NotSent;
     }
 
     private long CalculateExpirationTime() => (long)(_expirationTime.TotalSeconds + timestamper.UnixTime.SecondsLong);
