@@ -866,6 +866,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     public void Usable_tracer_is_accepted_on_construction(string tracer) =>
         Assert.That(() => GetTracer(tracer).Dispose(), Throws.Nothing);
 
+    [TestCase("callTracer_legacy", true)]
+    [TestCase("{ result: function(ctx, db) { return null } }", false)]
+    [TestCase("{ ) }", false)]
+    public void Tracer_code_is_refused_on_construction_when_only_shipped_tracers_are_allowed(string tracer, bool accepted) =>
+        Assert.That(() => new GethLikeBlockJavaScriptTracer(TestState, Shanghai.Instance, GethTraceOptions.Default with { Tracer = tracer, RefuseInlineTracer = true }).Dispose(),
+            accepted ? Throws.Nothing : Throws.ArgumentException.With.Message.Contains("JsonRpc.EnableInlineJsTracers"));
+
     [Test]
     public void Tracer_does_not_request_per_operation_storage_or_return_data()
     {
