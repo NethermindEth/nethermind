@@ -25,6 +25,16 @@ public class MetricsTests
     }
 
     [Test]
+    public async Task ConsoleProgressReporter_CancelledMessageDoesNotBlockLaterMessages()
+    {
+        ConsoleProgressReporter reporter = new();
+
+        await Assert.CatchAsync<OperationCanceledException>(() => reporter.Message(new CancellationToken(true)));
+        await reporter.Message().WaitAsync(TimeSpan.FromSeconds(5));
+        await reporter.Message().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
     public async Task MemoryMetricsReporter_GeneratesValidReport()
     {
         MemoryMetricsReporter reporter = new();

@@ -33,7 +33,7 @@ public class EvmExecutorTests
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
-        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "signature", "execution-fee", "blob-fee",
+        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "proof", "execution-fee", "blob-fee",
             "execution-reservation", "state-reservation", "verify-gas-below", "verify-gas-limit", "verify-gas-over",
             "verify-state-below", "verify-state-limit", "verify-state-over", "prefix-work", "prefix-opcode", "prefix-opcode-abort")] string scenario)
     {
@@ -69,9 +69,16 @@ public class EvmExecutorTests
         MempoolTransaction mempoolTransaction = CreateFrameSubmission(executionGas, stateGas);
         Transaction transaction = mempoolTransaction.Transaction;
         transaction.Nonce = scenario == "nonce" ? 41UL : 42UL;
-        if (scenario == "signature")
-            transaction.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, Contract, default,
-                new byte[TxFrameSignature.Secp256k1SignatureLength])];
+        if (scenario == "proof")
+        {
+            // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
+            byte[] proof = new byte[TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength];
+            Contract.Bytes.CopyTo(proof.AsSpan(Hash256.Size - Address.Size));
+            transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+                Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+            transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        }
         if (scenario is "blob-valid" or "blob-fee")
         {
             mempoolTransaction = await AddFrameBlobAsync(transaction);
@@ -321,7 +328,6 @@ public class EvmExecutorTests
             GasPrice = 1,
             MaxFee = 1_000_000,
             BlobVersionedHashes = [],
-            FrameSignatures = [],
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null,
                 executionGas, stateGas, UInt256.Zero, data)],
         };
@@ -1699,6 +1705,7 @@ public class EvmExecutorTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task Simulate_runs_code_adopted_at_overridden_precompile_address()
     {
         byte[] return42 = Bytes.FromHexString("0x602a60005260206000f3");
@@ -1973,6 +1980,32 @@ public class EvmExecutorTests
 
         string? output = method == "eth_call" ? (string)result : ((JsonElement)result).GetProperty("output").GetString();
         Assert.That(output, Is.EqualTo(Hash256.Zero.ToString()));
+    }
+
+    /// <summary>
+    /// Number overrides clear <c>ParentHash</c> for EIP-2935 on the full-node path. The light client restores it
+    /// so <c>BLOCKHASH(base - 1)</c> still resolves (#16673 / #16791).
+    /// </summary>
+    [Test]
+    public async Task Call_blockhash_of_base_parent_survives_a_number_override([Values(1UL, 2UL, 10UL)] ulong offset)
+    {
+        // BLOCKHASH(NUMBER - (offset + 1)) under number = head + offset reads BLOCKHASH(head - 1).
+        byte depth = checked((byte)(offset + 1));
+        byte[] code = [0x43, 0x60, depth, 0x90, 0x03, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
+        FakeSource source = new(code);
+        using ShanghaiBackend backend = new(source);
+        Hash256 expectedParent = FakeSource.HashAt(source.Head, source.Head.Number - 1);
+        object[] parameters =
+        [
+            new { to = Contract.ToString() },
+            "latest",
+            new { },
+            new { number = $"0x{source.Head.Number + offset:x}" }
+        ];
+
+        object result = await backend.Rpc.InvokeAsync("eth_call", JsonSerializer.SerializeToElement(parameters), CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(expectedParent.ToString()));
     }
 
     [Test]

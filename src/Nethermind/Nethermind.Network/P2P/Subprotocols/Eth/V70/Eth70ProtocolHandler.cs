@@ -279,7 +279,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             ulong[]? transactionGasLimits;
             using (MemoryManager<byte>? blockRlp = SyncServer.FindBlockRlp(blockHash))
             {
-                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span);
+                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span, spec);
             }
 
             validationContexts.Add(new(header.GasUsed, header.GasLimit, transactionGasLimits,
