@@ -8,9 +8,9 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.History;
 using Nethermind.Logging;
 using Nethermind.State;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Xdc.Spec;
 using NSubstitute;
 using NUnit.Framework;
@@ -69,7 +69,7 @@ public class XdcBeaconSyncStrategyTests
     [Test]
     public void ShouldBeInBeaconModeControl_HeadersNotDownloaded_DoesNotHoldFullSync([Values] bool parentHeaderMissing)
     {
-        Chain chain = new() { DownloadHeaders = false };
+        Chain chain = new() { DownloadHeaders = false, BodiesFeedFinished = true };
         if (parentHeaderMissing)
         {
             chain.StoreBodies(46, Chain.DefaultPivot);
@@ -79,17 +79,13 @@ public class XdcBeaconSyncStrategyTests
         Assert.That(chain.CreateStrategy().ShouldBeInBeaconModeControl(), Is.False);
     }
 
-    [TestCase(false, null, true, 0UL, null, TestName = "Pivot state not synced yet")]
-    [TestCase(true, Chain.DefaultPivot + 2 * EpochLength, true, 0UL, null, TestName = "Head two epochs past the pivot")]
-    [TestCase(true, null, false, 0UL, null, TestName = "Bodies not downloaded in fast sync")]
-    [TestCase(true, null, true, 60UL, null, TestName = "Needed bodies below the ancient bodies barrier")]
-    [TestCase(true, null, true, 0UL, 60UL, TestName = "Needed bodies below the history pruning cutoff")]
-    public void ShouldBeInBeaconModeControl_NoGateNeeded_DoesNotHoldFullSync(bool pivotStateSynced, ulong? headNumber, bool downloadBodies, ulong ancientBodiesBarrier, ulong? historyCutoff)
+    [TestCase(false, null, false, TestName = "Pivot state not synced yet")]
+    [TestCase(true, Chain.DefaultPivot + 2 * EpochLength, false, TestName = "Head two epochs past the pivot")]
+    [TestCase(true, null, true, TestName = "Old bodies sync finished above the needed bodies")]
+    public void ShouldBeInBeaconModeControl_NoGateNeeded_DoesNotHoldFullSync(bool pivotStateSynced, ulong? headNumber, bool bodiesFeedFinished)
     {
-        Chain chain = new() { PivotStateSynced = pivotStateSynced, DownloadBodies = downloadBodies, AncientBodiesBarrier = ancientBodiesBarrier, HistoryCutoff = historyCutoff };
-        ulong lowestDownloadedBody = ulong.Max(ancientBodiesBarrier, historyCutoff ?? 0);
-        if (lowestDownloadedBody > 0)
-            chain.StoreBodies(lowestDownloadedBody, Chain.DefaultPivot);
+        Chain chain = new() { PivotStateSynced = pivotStateSynced, BodiesFeedFinished = bodiesFeedFinished };
+        chain.StoreBodies(60, Chain.DefaultPivot);
         if (headNumber is not null)
             chain.SetHead(headNumber.Value);
 
@@ -106,9 +102,7 @@ public class XdcBeaconSyncStrategyTests
         public IBlockTree BlockTree { get; } = Substitute.For<IBlockTree>();
         public bool PivotStateSynced { get; init; } = true;
         public bool DownloadHeaders { get; init; } = true;
-        public bool DownloadBodies { get; init; } = true;
-        public ulong AncientBodiesBarrier { get; init; }
-        public ulong? HistoryCutoff { get; init; }
+        public bool BodiesFeedFinished { get; init; }
         public ulong SwitchBlock { get; init; }
 
         private static XdcBlockHeader[] CreateHeaders(ulong count)
@@ -138,9 +132,7 @@ public class XdcBeaconSyncStrategyTests
             {
                 FastSync = true,
                 PivotNumber = pivot,
-                DownloadHeadersInFastSync = DownloadHeaders,
-                DownloadBodiesInFastSync = DownloadBodies,
-                AncientBodiesBarrier = AncientBodiesBarrier
+                DownloadHeadersInFastSync = DownloadHeaders
             };
 
             IStateReader stateReader = Substitute.For<IStateReader>();
@@ -156,10 +148,10 @@ public class XdcBeaconSyncStrategyTests
             ISpecProvider specProvider = Substitute.For<ISpecProvider>();
             specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
 
-            IHistoryPruner historyPruner = Substitute.For<IHistoryPruner>();
-            historyPruner.CutoffBlockNumber.Returns(HistoryCutoff);
+            ISyncProgressResolver syncProgressResolver = Substitute.For<ISyncProgressResolver>();
+            syncProgressResolver.IsFastBlocksBodiesFinished().Returns(BodiesFeedFinished);
 
-            return new XdcBeaconSyncStrategy(syncConfig, BlockTree, stateReader, epochSwitchManager, specProvider, historyPruner, LimboLogs.Instance);
+            return new XdcBeaconSyncStrategy(syncConfig, BlockTree, stateReader, epochSwitchManager, specProvider, syncProgressResolver, LimboLogs.Instance);
         }
     }
 }
