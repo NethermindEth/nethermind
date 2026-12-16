@@ -208,7 +208,7 @@ namespace Nethermind.Consensus.AuRa
                 IComparer<MempoolTransaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer.ForMempool());
 
                 return sameSenderNonceComparer
-                    .ThenBy(CompareTxByTimestamp.Instance.ForMempool())
+                    .ThenBy(CompareTxByTimestamp.Instance)
                     .ThenBy(CompareTxByPoolIndex.Instance)
                     .ThenBy(CompareTxByGasLimit.Instance.ForMempool());
             }

@@ -29,10 +29,10 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <param name="onSidecar">Called with each chunk that passed every check, before the next is read; may throw to refuse the chunk.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<DataColumnSidecar>> ReadSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, Action<DataColumnSidecar>? onSidecar = null, RequestTiming? timing = null)
+    protected async Task<IReadOnlyList<DataColumnSidecar>> ReadSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, Action<DataColumnSidecar>? onSidecar = null, RequestTiming? timing = null, CancellationToken invocation = default)
     {
         List<DataColumnSidecar> sidecars = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         bool failureRecorded = false;
         try
@@ -115,7 +115,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
             RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
             throw;
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(sidecars.Count, e);
@@ -144,11 +144,11 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <param name="overallTimeout">Overrides <see cref="MaxSidecarsResponseDuration"/>; test-only seam, production call sites omit it.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<DataColumnSidecarGloas>> ReadGloasSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null)
+    protected async Task<IReadOnlyList<DataColumnSidecarGloas>> ReadGloasSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null, CancellationToken invocation = default)
     {
         int maxChunkSize = (int)Math.Min(DataColumnSidecarGloasSize.ComputeMax(Spec), (ulong)ReqRespFraming.MaxPayloadSize);
         List<DataColumnSidecarGloas> sidecars = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         bool failureRecorded = false;
         try
@@ -212,7 +212,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
             RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
             throw;
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(sidecars.Count, e);

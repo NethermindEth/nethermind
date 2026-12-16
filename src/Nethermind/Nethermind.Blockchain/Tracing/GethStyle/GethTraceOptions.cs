@@ -26,6 +26,8 @@ public record GethTraceOptions
 
     public bool EnableReturnData { get; init; }
 
+    internal bool IsTraceCall { get; init; }
+
     internal bool CaptureJavaScriptErrors { get; init; }
 
     internal bool EnforceExecutionDeadline { get; init; }
@@ -50,6 +52,9 @@ public record GethTraceOptions
     /// The traceBlock, ByNumber, ByHash, traceTransaction and traceCall RPC entry points normalize their step-count limits separately from this byte budget.</remarks>
     [JsonConverter(typeof(LimitConverter))]
     public long Limit { get; init; }
+
+    /// <summary>Zero uses the full heap budget. A mux sets the number of runtimes sharing it across the tree.</summary>
+    internal int JavaScriptRuntimeCount { get; init; }
 
     internal long OpcodeStepLimit { get; init; }
 

@@ -3,6 +3,8 @@
   <Import Project="../tests.props" />
 
   <ItemGroup>
+    <!-- Used by the linked NLog.config -->
+    <PackageReference Include="NLog.RegEx" />
   </ItemGroup>
 
   <ItemGroup>
