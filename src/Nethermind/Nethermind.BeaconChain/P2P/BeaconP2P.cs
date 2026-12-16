@@ -94,7 +94,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         IBeaconChainStatusSource statusSource,
         LocalMetadataSource metadataSource,
         DataColumnSidecarPool dataColumnSidecarPool,
-        ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
+        IExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
         GossipMessageValidator? messageValidator = null,
         SlotClock? clock = null,
@@ -113,7 +113,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         IBeaconChainStatusSource statusSource,
         LocalMetadataSource metadataSource,
         DataColumnSidecarPool dataColumnSidecarPool,
-        ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
+        IExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
         int? quicListenPort,
         GossipMessageValidator? messageValidator = null,
@@ -320,6 +320,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     private void OnGoodbyeServed(PeerId peerId, Uint64Request request)
     {
         if (_logger.IsDebug) _logger.Debug($"Beacon chain peer {peerId} sent goodbye reason {request.Value}");
+        if (_peerPool?.Value is PeerManager manager) manager.OnGoodbyeReceived(peerId, request.Value);
     }
 
     /// <summary>Records a protocol violation by an inbound requester against the peer's failure count, when the peer is connected.</summary>

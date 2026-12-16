@@ -39,6 +39,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     private readonly CancellationToken _cancellationToken;
     private readonly bool _fillVmTraceSlot;
     private bool _streamVmTrace;
+    private bool _wroteVmFrame;
     private readonly int _flushIntervalEntries;
 
     private bool _hasPendingOp;
@@ -117,6 +118,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         if (_trace.StateChanges is not null) ReturnStateChanges(_trace.StateChanges);
 
         ResetTracerState(block, tx);
+        _wroteVmFrame = false;
         _streamVmTrace = StreamsVmTraceOf(tx);
 
         _hasPendingOp = false;
@@ -489,6 +491,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
 
         FinalizePendingOp(frame, closeWithNullSub: true);
 
+        _wroteVmFrame = true;
         if (frame.JsonObjectOpened)
         {
             _writer.WriteEndArray();
@@ -538,6 +541,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         {
             FinalizePendingOp(_streamingFrames.Count > 0 ? PeekLast(_streamingFrames) : null, closeWithNullSub: true);
         }
+        if (_streamVmTrace && !_wroteVmFrame) _writer.WriteNullValue();
         ParityTraceAction? action = _trace.Action;
         ParityLikeTxTrace result = base.BuildResult();
         if (_fillVmTraceSlot && IsTracingInstructions && !_streamVmTrace)
