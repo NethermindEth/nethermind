@@ -322,6 +322,32 @@ public class PeerPoolTests
     }
 
     [Test]
+    public async Task TryRemove_disconnects_a_session_whose_first_attachment_holds_the_peer_session_lock([Values] bool incoming)
+    {
+        PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
+        Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
+        ISession session = Substitute.For<ISession>();
+        Task<bool> removal;
+
+        lock (peer.SessionLock)
+        {
+            removal = Task.Run(() => pool.TryRemove(TestItem.PublicKeyA, out _));
+            // A removal that does not wait for the lock completes here and misses the session attached below.
+            removal.Wait(TimeSpan.FromMilliseconds(200));
+            if (incoming) peer.InSession = session;
+            else peer.OutSession = session;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await removal, Is.True);
+            session.Received(1).MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, Arg.Any<string>());
+            Assert.That(peer.InSession, Is.Null);
+            Assert.That(peer.OutSession, Is.Null);
+        }
+    }
+
+    [Test]
     public void TryRemove_disconnects_the_found_out_session_and_its_replacement()
     {
         PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
