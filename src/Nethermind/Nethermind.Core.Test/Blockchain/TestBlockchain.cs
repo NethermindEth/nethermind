@@ -356,8 +356,8 @@ public class TestBlockchain : IDisposable
 
         if (finalSpec?.PqRegistrationRequestsEnabled is true)
         {
-            state.CreateAccount(Eip8483Constants.LeanXmssVerifierAddress, 0, 1);
-            state.InsertCode(Eip8483Constants.LeanXmssVerifierAddress, Eip8483TestConstants.LeanXmssVerifier.CodeHash, Eip8483TestConstants.LeanXmssVerifier.Code, genesisSpec);
+            state.CreateAccount(Eip8483TestConstants.LeanXmssVerifier.Address, 0, 1);
+            state.InsertCode(Eip8483TestConstants.LeanXmssVerifier.Address, Eip8483TestConstants.LeanXmssVerifier.CodeHash, Eip8483TestConstants.LeanXmssVerifier.Code, genesisSpec);
 
             state.CreateAccount(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 0, Eip8483TestConstants.PqValidatorRegistration.Nonce);
             state.InsertCode(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483TestConstants.PqValidatorRegistration.CodeHash, Eip8483TestConstants.PqValidatorRegistration.Code, genesisSpec);

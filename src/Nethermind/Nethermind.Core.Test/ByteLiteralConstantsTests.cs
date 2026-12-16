@@ -63,7 +63,7 @@ public class ByteLiteralConstantsTests
         yield return new TestCaseData(Eip7251Constants.ConsolidationRequestPredeployAddress, "0x0000BBdDc7CE488642fb579F8B00f3a590007251").SetName("Eip7251");
         yield return new TestCaseData(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, "0x000014ed7ce674078324d6d3ee18e90b21b0352a").SetName("Eip8483Validator");
         yield return new TestCaseData(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, "0x00008b81f8ff6ac0b35b7a431daf335d9748a88f").SetName("Eip8483Builder");
-        yield return new TestCaseData(Eip8483Constants.LeanXmssVerifierAddress, "0x55a0529f56631235589839885be55f8a40f704f8").SetName("Eip8483Verifier");
+        yield return new TestCaseData(Eip8483TestConstants.LeanXmssVerifier.Address, "0x55a0529f56631235589839885be55f8a40f704f8").SetName("Eip8483Verifier");
     }
 
     private static IEnumerable<TestCaseData> HashCases()

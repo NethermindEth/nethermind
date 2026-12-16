@@ -15,6 +15,8 @@ namespace Nethermind.Merge.Plugin.Test;
 
 public partial class EngineModuleTests
 {
+    private const ulong PqRegistrationFee = 500_000_000_000_000;
+
     // execution-specs 9f2d117 chain-1 proofs, including a non-zero leaf; verified by the pinned EVM contract.
     private static readonly byte[] PqValidatorBlsPubkey = Bytes.FromHexString("0x6f4af9ead5144f054e6b36fa50a1e70623ee65c4250dd7b690b373cbf5d659b28b20d46fbfef7cdbc6427870558f835f");
     private static readonly byte[] PqValidatorXmssPubkey = Bytes.FromHexString("0x3db2f95a2350825447814336f8c138101de82451364b2a893afe1b4a7c72acce4b2e72f023df239a");
@@ -27,16 +29,17 @@ public partial class EngineModuleTests
     public async Task GetPayloadV6_returns_pq_registration_requests_from_the_predeploys([Values] bool consolidation)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Eip8483Prototype.Instance);
-        byte[] validatorPqData = [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 40)];
+        byte[] validatorPqData = consolidation
+            ? [.. new byte[32], .. PqBuilderBlsPubkey]
+            : [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 40)];
         byte[] sweepThreshold = consolidation ? [0, 0] : [0x34, 0x12];
-        if (consolidation) validatorPqData = [.. new byte[32], .. PqBuilderBlsPubkey];
         byte[] validatorInput = consolidation
             ? [.. PqValidatorBlsPubkey, .. validatorPqData]
             : [.. PqValidatorBlsPubkey, .. validatorPqData, .. sweepThreshold, .. PqValidatorProofOfPossession];
         Transaction[] registrations =
         [
-            Eip1559Tx(TestItem.PrivateKeyA, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 0, 10, 2_000_000, validatorInput, value: 500_000_000_000_000),
-            Eip1559Tx(TestItem.PrivateKeyB, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 0, 10, 2_000_000, [.. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey, .. PqBuilderProofOfPossession], value: 500_000_000_000_000),
+            Eip1559Tx(TestItem.PrivateKeyA, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 0, 10, 2_000_000, validatorInput, value: PqRegistrationFee),
+            Eip1559Tx(TestItem.PrivateKeyB, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 0, 10, 2_000_000, [.. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey, .. PqBuilderProofOfPossession], value: PqRegistrationFee),
         ];
         foreach (Transaction tx in registrations)
         {
