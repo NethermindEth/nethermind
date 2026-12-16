@@ -32,6 +32,8 @@ public record GethTraceOptions
 
     internal bool EnforceExecutionDeadline { get; init; }
 
+    internal bool DeferTimeoutValidation { get; init; }
+
     internal TimeProvider? DeadlineClock { get; init; }
 
     internal GethTraceDeadlineScope? DeadlineScope { get; init; }
@@ -69,7 +71,7 @@ public record GethTraceOptions
         init => ParsedTimeout = new(value);
     }
 
-    internal TimeSpan? ResolveTimeout() => ParsedTimeout.Error is null
+    internal TimeSpan? ResolveTimeout() => ParsedTimeout.Error is null || DeferTimeoutValidation
         ? ParsedTimeout.Value
         : throw new TraceDurationFormatException(ParsedTimeout.Error);
 
