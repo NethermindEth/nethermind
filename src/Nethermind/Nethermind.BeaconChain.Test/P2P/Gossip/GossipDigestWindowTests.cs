@@ -9,7 +9,6 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Test.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core;
-using Nethermind.Core.Extensions;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;

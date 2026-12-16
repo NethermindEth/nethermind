@@ -248,10 +248,11 @@ public partial class GossipRouterTests
         }
     }
 
-    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null)
+    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null, SeenSlashedIndices? seenSlashedIndices = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
-        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot), getTopic: getTopic);
+        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot), getTopic: getTopic,
+            seenSlashedIndices: seenSlashedIndices);
     }
 
     private static byte[] BlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slot, Hash256.Zero)));
@@ -499,10 +500,10 @@ public partial class GossipRouterTests
                 };
                 break;
             case EnvelopeCase.SeenForBlockAndBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
+                fixture.SeenEnvelopes.MarkSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
                 break;
             case EnvelopeCase.SeenForBlockFromAnotherBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
+                fixture.SeenEnvelopes.MarkSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
                 break;
             case EnvelopeCase.PreGloasSlotNotHeld:
                 message.BeaconBlockRoot = Keccak.OfAnEmptyString;
@@ -709,7 +710,7 @@ public partial class GossipRouterTests
         EnvelopeFixture fixture = new(withStore: true);
         ulong now = EnvelopeFixture.WallSlot + slotsSinceWallSlot;
         fixture.Timestamper.Set(SepoliaSlotStart(now));
-        Hash256[] roots = [.. Enumerable.Range(0, GossipRouter.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
+        Hash256[] roots = [.. Enumerable.Range(0, ExecutionPayloadEnvelopeRules.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
         fixture.Store.SetCanonicalRoot(EnvelopeFixture.WallSlot, fixture.BlockRoot);
 
         MessageValidity canonical = fixture.Handle(fixture.Envelope(builderIndex: EnvelopeFixture.BuilderIndex + 1));
@@ -752,12 +753,13 @@ public partial class GossipRouterTests
             SignedBeaconBlock fulu = CreateMinimalBlock(FirstGloasSlot - 1);
             FuluRoot = SszRoots.HashTreeRoot(fulu.Message!);
             Store.PutBlock(FuluRoot, fulu);
-            Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), withStore ? Store : null, status, FailedBlocks);
+            Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), withStore ? Store : null, status, FailedBlocks, seenEnvelopes: SeenEnvelopes);
             if (subscribe) Router.ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
         }
 
         public GossipRouter Router { get; }
         public FailedBlockRoots FailedBlocks { get; } = new();
+        public SeenEnvelopes SeenEnvelopes { get; } = new();
         public BeaconChainStore Store { get; }
         public ManualTimestamper Timestamper { get; }
         public Hash256 BlockRoot { get; }

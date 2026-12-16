@@ -248,11 +248,17 @@ public partial class GossipValidationTests
         Assert.That(Suites.SelectMany(static s => s.Handlers).Select(TopicOf).Distinct().Where(name => !Routes(probe, name)), Is.Empty, "driven handlers must reach a router arm");
     }
 
-    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
-        new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+    private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers)
+    {
+        SeenSlashedIndices seenSlashedIndices = new();
+        return new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
             new SeenGossipMessages(),
+            new FuluAttesterSlashingRules(seenSlashedIndices),
+            new GloasAttesterSlashingRules(seenSlashedIndices),
+            new ExecutionPayloadEnvelopeRules(spec, clock, store, status, failedBlocks, new SeenEnvelopes(), LimboLogs.Instance),
+            new SingleAttestationRules(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock))),
             new Lazy<IGossipTopicSource>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
+    }
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.
     [TestCase("current_time_ms: 12000\nmessages:\n- {offset_ms: 500, message: m, expected: valid}", 12500)]

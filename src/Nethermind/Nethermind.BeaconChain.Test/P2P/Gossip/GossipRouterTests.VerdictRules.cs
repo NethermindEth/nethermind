@@ -257,10 +257,11 @@ public partial class GossipRouterTests
     [TestCase(new ulong[] { 1, 2 }, new ulong[] { 3, 4 }, true, new ulong[0], GossipDropReason.InvalidField, false, TestName = "slashing with no intersecting index")]
     public void Attester_slashing_is_ignored_once_every_intersecting_index_is_seen(ulong[] indices1, ulong[] indices2, bool slashable, ulong[] seen, GossipDropReason? reason, bool rejected)
     {
-        GossipRouter router = CreateRouter();
+        SeenSlashedIndices seenSlashedIndices = new();
+        GossipRouter router = CreateRouter(seenSlashedIndices: seenSlashedIndices);
         int received = 0;
         router.AttesterSlashingReceived += (_, _) => received++;
-        router.MarkSlashedIndicesSeen(seen);
+        seenSlashedIndices.MarkSeen(seen);
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = slashable ? CreateIndexedAttestation(2, 3) : CreateIndexedAttestation(5, 6);
         first.AttestingIndices = indices1;

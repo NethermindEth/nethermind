@@ -479,8 +479,8 @@ public partial class BeaconSyncOrchestratorTests
         store.SetCanonicalRoot(first.Forked.Slot, first.Root);
         store.PutExecutionPayloadEnvelope(first.Root, first.Envelope);
         ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + 34 * chain.Spec.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, new SlotClock(chain.Spec, clock));
-        (BeaconSyncOrchestrator orchestrator, BlockImporter importer, SignedGloasChain.EnvelopeEngine engine) = CreateGloasOrchestrator(chain, store, clock, router);
+        SeenEnvelopes seenEnvelopes = new();
+        (BeaconSyncOrchestrator orchestrator, BlockImporter importer, SignedGloasChain.EnvelopeEngine engine) = CreateGloasOrchestrator(chain, store, clock, seenEnvelopes);
 
         await orchestrator.ReplayStoredBlocksAsync(CancellationToken.None);
         (Hash256 Head, Hash256 Safe, Hash256 Finalized)[] replayHeadStep = [.. engine.FcuCalls];
@@ -489,7 +489,7 @@ public partial class BeaconSyncOrchestratorTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(engine.EnvelopeCalls, Is.EqualTo(1), "the stored envelope is verified again by the engine");
         Assert.That(replayHeadStep.Select(call => call.Head), Does.Contain(first.Envelope.Message!.Payload!.BlockHash), "the replayed tip is head with its payload, before any child arrives");
-        Assert.That(router.IsEnvelopeSeen(first.Root, first.Envelope.Message!.BuilderIndex), Is.True, "replay records the envelope like any imported one");
+        Assert.That(seenEnvelopes.IsSeen(first.Root, first.Envelope.Message!.BuilderIndex), Is.True, "replay records the envelope like any imported one");
         Assert.That(importer.IsKnown(child.Root), Is.True, "the full child imports on the replayed payload");
     }
 
@@ -577,7 +577,7 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(GloasBlockImporterTests.DeferredCount(importer), Is.EqualTo(retryCapacity), "the refused block keeps no deferral entry");
     }
 
-    private static (BeaconSyncOrchestrator Orchestrator, BlockImporter Importer, SignedGloasChain.EnvelopeEngine Engine) CreateGloasOrchestrator(SignedGloasChain chain, BeaconChainStore? persisted = null, ManualTimestamper? clock = null, GossipRouter? router = null, SignedGloasChain.Block? gloasAnchor = null, IBeaconSyncPeer[]? peers = null, bool importOnClock = false, ExecutionPayloadEnvelopePool? envelopePool = null)
+    private static (BeaconSyncOrchestrator Orchestrator, BlockImporter Importer, SignedGloasChain.EnvelopeEngine Engine) CreateGloasOrchestrator(SignedGloasChain chain, BeaconChainStore? persisted = null, ManualTimestamper? clock = null, SeenEnvelopes? seenEnvelopes = null, SignedGloasChain.Block? gloasAnchor = null, IBeaconSyncPeer[]? peers = null, bool importOnClock = false, ExecutionPayloadEnvelopePool? envelopePool = null)
     {
         BeaconChainSpec spec = chain.Spec;
         ManualTimestamper timestamper = clock ?? new(DateTime.UnixEpoch.AddSeconds(spec.GenesisTime + 34 * spec.SecondsPerSlot).AddSeconds(6));
@@ -595,7 +595,9 @@ public partial class BeaconSyncOrchestratorTests
             pool,
             new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             slotClock,
-            router ?? BeaconTestServices.CreateGossipRouter(spec, slotClock),
+            BeaconTestServices.CreateGossipRouter(spec, slotClock),
+            new SeenSlashedIndices(),
+            seenEnvelopes ?? new SeenEnvelopes(),
             new BeaconChainStatusHolder(spec, timestamper),
             LimboLogs.Instance,
             envelopePool: envelopePool);

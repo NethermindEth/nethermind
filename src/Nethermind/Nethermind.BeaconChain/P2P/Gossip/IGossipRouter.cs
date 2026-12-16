@@ -5,7 +5,6 @@ using System.Collections;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
-using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 
@@ -64,28 +63,12 @@ public interface IGossipRouter
     /// <remarks>The spec IGNOREs later blocks for the pair only once one with a valid signature is seen, so a forged block must never mark it.</remarks>
     void MarkProposalSeen(ulong slot, ulong proposerIndex);
 
-    /// <summary>Records that an envelope for <paramref name="blockRoot"/> from <paramref name="builderIndex"/> passed every gossip check, its signature included.</summary>
-    /// <remarks>The spec IGNOREs later envelopes for the pair only once a valid one is seen, so an unverified envelope must never mark it.</remarks>
-    /// <returns>Whether the pair was not marked yet, so this envelope is the first valid one for it.</returns>
-    bool MarkEnvelopeSeen(Hash256 blockRoot, ulong builderIndex);
-
     /// <summary>Whether p2p-interface.md Seen covers this aggregate by its epoch/aggregator or its data, committee and bits.</summary>
     bool IsAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex);
 
     /// <summary>Records an aggregate that passed every gossip check, its selection proof and aggregator signature included.</summary>
     /// <remarks>The spec IGNOREs later aggregates by these sets only once a valid one is seen, so an unverified aggregate must never mark them.</remarks>
     void MarkAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex);
-
-    /// <summary>Whether an index in both sets is not yet marked by <see cref="MarkSlashedIndicesSeen"/>.</summary>
-    /// <param name="intersects">Whether the two sets share any index, seen or not.</param>
-    bool HasUnseenSlashingIndex(ulong[] indices1, ulong[] indices2, out bool intersects);
-
-    /// <summary>Records the intersecting indices of an attester slashing that passed every gossip check, its signatures included.</summary>
-    /// <remarks>
-    /// The spec IGNOREs a later slashing only once each of its intersecting indices is in this set, so an unverified slashing
-    /// must never mark them: a forged one would otherwise suppress the real slashing of the same validators.
-    /// </remarks>
-    void MarkSlashedIndicesSeen(IEnumerable<ulong> indices);
 
     /// <summary>Whether a payload attestation must come from a member of its slot's PTC, as told by <see cref="SetPtc"/>; unset, every validator index is tracked.</summary>
     bool RequiresPtc { set; }

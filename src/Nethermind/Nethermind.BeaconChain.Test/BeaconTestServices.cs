@@ -70,14 +70,21 @@ internal static class BeaconTestServices
 
     /// <summary>A router over an empty store whose default <paramref name="headers"/> has no fork-choice snapshot, so no block header verifies.</summary>
     public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
-        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null, Func<string, ITopic>? getTopic = null)
+        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, ILogManager? logManager = null, Func<string, ITopic>? getTopic = null,
+        SeenSlashedIndices? seenSlashedIndices = null, SeenEnvelopes? seenEnvelopes = null)
     {
         logManager ??= LimboLogs.Instance;
         failedBlocks ??= new FailedBlockRoots();
-        return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
+        store ??= CreateBeaconChainStore(spec: spec);
+        status ??= new BeaconChainStatusHolder(spec, Timestamper.Default);
+        seenSlashedIndices ??= new SeenSlashedIndices();
+        return new(spec, clock, logManager, store, status, failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
             new SeenGossipMessages(),
+            new FuluAttesterSlashingRules(seenSlashedIndices),
+            new GloasAttesterSlashingRules(seenSlashedIndices),
+            new ExecutionPayloadEnvelopeRules(spec, clock, store, status, failedBlocks, seenEnvelopes ?? new SeenEnvelopes(), logManager),
+            new SingleAttestationRules(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock))),
             new Lazy<IGossipTopicSource>(new TestTopicSource(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
     }
 }

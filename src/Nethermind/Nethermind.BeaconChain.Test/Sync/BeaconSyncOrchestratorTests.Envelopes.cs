@@ -236,7 +236,7 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(early, Is.EqualTo(ExecutionPayloadEnvelopeImportResult.UnknownBlock));
         Assert.That(harness.Importer.ImportOrder, Is.EqualTo(new[] { (true, root), (true, root), (false, root), (true, root) }), "both held, the first imported right after its block, then neither again");
         Assert.That(harness.EnvelopePool.TryGet(root, out _), Is.True);
-        Assert.That(harness.Router.IsEnvelopeSeen(root, envelope.Message!.BuilderIndex), Is.True);
+        Assert.That(harness.SeenEnvelopes.IsSeen(root, envelope.Message!.BuilderIndex), Is.True);
     }
 
     [TestCase(false, TestName = "Parked_full_child_imports_when_background_envelope_request_completes")]
@@ -606,7 +606,7 @@ public partial class BeaconSyncOrchestratorTests
         await harness.Orchestrator.ImportEnvelopeAsync(envelope, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex),
+        Assert.That(harness.SeenEnvelopes.IsSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex),
             Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic or ExecutionPayloadEnvelopeImportResult.AlreadyKnown));
         Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out SignedExecutionPayloadEnvelope? served) ? SignedExecutionPayloadEnvelope.Encode(served!) : null,
             Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic ? SignedExecutionPayloadEnvelope.Encode(envelope) : null));
@@ -653,7 +653,7 @@ public partial class BeaconSyncOrchestratorTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Importer.Known, Does.Contain(block.ComputeMessageRoot()), "the next item is still processed");
         Assert.That(harness.Importer.Envelopes, Has.Count.EqualTo(withoutMessage ? 0 : 1), "an envelope without a message never reaches the importer");
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, builderIndex), Is.False);
+        Assert.That(harness.SeenEnvelopes.IsSeen(TestItem.KeccakA, builderIndex), Is.False);
         Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out _), Is.False);
     }
 

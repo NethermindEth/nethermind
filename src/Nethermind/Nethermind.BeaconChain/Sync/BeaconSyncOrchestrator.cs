@@ -45,6 +45,8 @@ public sealed class BeaconSyncOrchestrator(
     RangeSync rangeSync,
     SlotClock slotClock,
     IGossipRouter gossipRouter,
+    ISeenSlashedIndices seenSlashedIndices,
+    ISeenEnvelopes seenEnvelopes,
     BeaconChainStatusHolder statusHolder,
     ILogManager logManager,
     BeaconP2P? p2p = null,
@@ -867,7 +869,7 @@ public sealed class BeaconSyncOrchestrator(
                 break;
             case GossipAttesterSlashingItem { Slashing: AttesterSlashing slashing } slashingItem:
                 // ethereum/consensus-specs p2p-interface.md: "[IGNORE] At least one index in the intersection has not yet been seen".
-                bool? slashingAccepted = gossipRouter.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
+                bool? slashingAccepted = seenSlashedIndices.HasUnseen(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
                     ? _importer!.OnGossipAttesterSlashing(slashing) : null;
                 if (slashingAccepted == true)
                 {
@@ -879,7 +881,7 @@ public sealed class BeaconSyncOrchestrator(
                 break;
             case GossipGloasAttesterSlashingItem { Slashing: AttesterSlashingGloas slashing } gloasSlashingItem:
                 // ethereum/consensus-specs p2p-interface.md: "[IGNORE] At least one index in the intersection has not yet been seen".
-                bool? gloasSlashingAccepted = gossipRouter.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
+                bool? gloasSlashingAccepted = seenSlashedIndices.HasUnseen(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
                     ? _importer!.OnGossipAttesterSlashing(slashing) : null;
                 if (gloasSlashingAccepted == true)
                 {
@@ -1066,7 +1068,7 @@ public sealed class BeaconSyncOrchestrator(
             }
         }
 
-        gossipRouter.MarkSlashedIndicesSeen(intersecting);
+        seenSlashedIndices.MarkSeen(intersecting);
     }
 
     private async Task ImportRangeBlockAsync(RangeBlockItem item, CancellationToken token)
@@ -1984,11 +1986,11 @@ public sealed class BeaconSyncOrchestrator(
             case ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic:
                 Hash256 blockRoot = message.BeaconBlockRoot!;
                 envelopePool?.Add(blockRoot, envelope, persisted: true);
-                gossipRouter.MarkEnvelopeSeen(blockRoot, message.BuilderIndex);
+                seenEnvelopes.MarkSeen(blockRoot, message.BuilderIndex);
                 await OnPayloadRecordedAsync(blockRoot, token);
                 break;
             case ExecutionPayloadEnvelopeImportResult.AlreadyKnown:
-                gossipRouter.MarkEnvelopeSeen(message.BeaconBlockRoot!, message.BuilderIndex);
+                seenEnvelopes.MarkSeen(message.BeaconBlockRoot!, message.BuilderIndex);
                 break;
             case ExecutionPayloadEnvelopeImportResult.UnknownBlock:
                 _pendingEnvelopesByBlock.Add(message.BeaconBlockRoot!, envelope, source, slotClock.CurrentSlot);
@@ -2179,7 +2181,7 @@ public sealed class BeaconSyncOrchestrator(
 
             // [IGNORE] a later envelope for a (block root, builder index) that already has a valid one; claimed before any data or engine wait.
             ExecutionPayloadEnvelope message = item.Envelope.Message!;
-            verdict?.Complete(signed == true && gossipRouter.MarkEnvelopeSeen(message.BeaconBlockRoot!, message.BuilderIndex) ? MessageValidity.Accepted : MessageValidity.Ignored);
+            verdict?.Complete(signed == true && seenEnvelopes.MarkSeen(message.BeaconBlockRoot!, message.BuilderIndex) ? MessageValidity.Accepted : MessageValidity.Ignored);
         }
 
         return await ImportEnvelopeAsync(item.Envelope, token, item.Source);

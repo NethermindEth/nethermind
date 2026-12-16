@@ -4,7 +4,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.Core.Extensions;
 
 namespace Nethermind.BeaconChain.P2P.Gossip;
 

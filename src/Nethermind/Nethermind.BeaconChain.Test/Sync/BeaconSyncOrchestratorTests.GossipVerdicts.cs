@@ -189,7 +189,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             harness.Router.Handle(GossipTopics.AttesterSlashing, gloas, payload, verdict);
             Assert.That(verdict.IsHandedOff, Is.True, "the slashing must reach the queue before another slashing marks its index");
-            harness.Router.MarkSlashedIndicesSeen([2]);
+            harness.SeenSlashedIndices.MarkSeen([2]);
             await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }, MessageValidity.Ignored);
     }
@@ -277,7 +277,7 @@ public partial class BeaconSyncOrchestratorTests
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex), Is.False);
+        Assert.That(harness.SeenEnvelopes.IsSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex), Is.False);
         Assert.That(harness.Importer.Envelopes, Has.Count.EqualTo(1), "the envelope still imports");
     }
 

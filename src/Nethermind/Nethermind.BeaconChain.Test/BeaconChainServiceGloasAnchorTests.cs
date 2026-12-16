@@ -137,6 +137,8 @@ public class BeaconChainServiceGloasAnchorTests
             new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             clock,
             BeaconTestServices.CreateGossipRouter(spec, clock, logManager: logManager),
+            new SeenSlashedIndices(),
+            new SeenEnvelopes(),
             new BeaconChainStatusHolder(spec, Timestamper.Default),
             logManager);
         using CheckpointSync checkpointSync = new(config, spec, store, logManager);

@@ -801,6 +801,8 @@ public class GloasAnchorImportTests
             new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
             clock,
             BeaconTestServices.CreateGossipRouter(chain.Spec, clock),
+            new SeenSlashedIndices(),
+            new SeenEnvelopes(),
             new BeaconChainStatusHolder(chain.Spec, Timestamper.Default),
             LimboLogs.Instance,
             columnRouter: columnRouter)

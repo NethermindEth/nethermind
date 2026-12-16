@@ -1587,7 +1587,10 @@ public partial class BeaconSyncOrchestratorTests
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
         sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
-        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot), getTopic: getTopic);
+        SeenSlashedIndices seenSlashedIndices = new();
+        SeenEnvelopes seenEnvelopes = new();
+        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot), getTopic: getTopic,
+            seenSlashedIndices: seenSlashedIndices, seenEnvelopes: seenEnvelopes);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
@@ -1601,6 +1604,8 @@ public partial class BeaconSyncOrchestratorTests
             rangeSync,
             slotClock,
             router,
+            seenSlashedIndices,
+            seenEnvelopes,
             statusHolder,
             logManager ?? LimboLogs.Instance,
             p2p: p2p,
@@ -1616,7 +1621,7 @@ public partial class BeaconSyncOrchestratorTests
         orchestrator.ApiCheckpointStateReader = apiCheckpointStateReader;
         orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
         rangeSync.VerifyBlockSignature = _ => Task.FromResult(blockSignature);
-        return new Harness(orchestrator, importer, engine, pool, router, statusHolder, timestamper, envelopePool);
+        return new Harness(orchestrator, importer, engine, pool, router, seenSlashedIndices, seenEnvelopes, statusHolder, timestamper, envelopePool);
     }
 
     private static HeadView CreateHead(Hash256 root, ulong slot, ulong finalizedEpoch, Hash256? execHash = null) => new(
@@ -1634,6 +1639,8 @@ public partial class BeaconSyncOrchestratorTests
         ScriptedEngine Engine,
         StubPool Pool,
         GossipRouter Router,
+        SeenSlashedIndices SeenSlashedIndices,
+        SeenEnvelopes SeenEnvelopes,
         BeaconChainStatusHolder StatusHolder,
         ManualTimestamper Timestamper,
         ExecutionPayloadEnvelopePool EnvelopePool);

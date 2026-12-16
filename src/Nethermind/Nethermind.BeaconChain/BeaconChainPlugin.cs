@@ -18,6 +18,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
@@ -100,6 +101,12 @@ public class BeaconChainModule : Module
             .Bind<IGossipTopicSource, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<ISeenGossipMessages, SeenGossipMessages>()
+            .AddSingleton<ISeenSlashedIndices, SeenSlashedIndices>()
+            .AddSingleton<ISeenEnvelopes, SeenEnvelopes>()
+            .AddSingleton<IGossipMessageRules<AttesterSlashing>, FuluAttesterSlashingRules>()
+            .AddSingleton<IGossipMessageRules<AttesterSlashingGloas>, GloasAttesterSlashingRules>()
+            .AddSingleton<IGossipMessageRules<SignedExecutionPayloadEnvelope>, ExecutionPayloadEnvelopeRules>()
+            .AddSingleton<IGossipMessageRules<SubnetAttestation>, SingleAttestationRules>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()
