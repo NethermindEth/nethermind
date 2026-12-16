@@ -59,7 +59,8 @@ public class OverridableCodeInfoRepository(
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
         _precompileOverrides.TryGetValue(codeSource, out CodeInfo? precompile) ? precompile.Precompile
-        : TryGetCodeOverride(codeSource, vmSpec, out CodeInfo? result) ? result.Precompile
+        // A protocol verifier is no precompile, so code overriding its account leaves it to the inner repository.
+        : !Eip8141Constants.IsProtocolVerifier(codeSource) && TryGetCodeOverride(codeSource, vmSpec, out CodeInfo? result) ? result.Precompile
         : codeInfoRepository.GetPrecompile(codeSource, vmSpec);
 
     public void InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
@@ -76,6 +77,7 @@ public class OverridableCodeInfoRepository(
         CodeInfo delegatedCodeInfo = value;
         if (!DisablePrecompileOnAccountOverride &&
             (!_codeOverrides.TryGetValue(key, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) previous) || previous.codeInfo.IsPrecompile) &&
+            !Eip8141Constants.IsProtocolVerifier(key) &&
             codeInfoRepository.GetPrecompile(key, vmSpec) is { } precompile)
         {
             value = new CodeInfo(precompile, value.Code);
