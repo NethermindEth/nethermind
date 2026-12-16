@@ -272,7 +272,14 @@ public partial class BlockAccessListManager(
     public ITransactionProcessorAdapter GetTxProcessor(uint? balIndex = null)
     {
         CheckInitialized();
-        return _txProcessorWithWorldStateManager.Get(balIndex).TxProcessorAdapter;
+        TxProcessorWithWorldState worker = _txProcessorWithWorldStateManager.Get(balIndex);
+        if (worker.TxProcessor is BalFootprintTransactionProcessor reuse)
+        {
+            reuse.SuggestedChangeCount = worker.WorldState.GetGeneratingBlockAccessList() is { Index: > 0 } slice
+                ? _suggestedValidationIndex?.Lanes.ChangeCount((int)slice.Index)
+                : null;
+        }
+        return worker.TxProcessorAdapter;
     }
 
     public void NextTransaction()

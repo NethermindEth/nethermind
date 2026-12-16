@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -25,11 +24,8 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     private readonly Hash256? _blockHash = block.Hash;
     private readonly ReadOnlyBlockAccessList _blockAccessList = block.BlockAccessList!;
     private readonly int _indices = block.Transactions.Length + 2;
-    private int[]? _changesAt;
-    private object? _changesAtLock;
 
     [ThreadStatic] private static Dictionary<AddressAsKey, AccountChange>? _accounts;
-    [ThreadStatic] private static HashSet<StorageCell>? _changedSlots;
 
     /// <summary>The run of <paramref name="tx"/>, at <paramref name="index"/> in the block <paramref name="header"/> heads.</summary>
     public TransactionFootprint? Find(int index, Transaction tx, BlockHeader header)
@@ -45,6 +41,7 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     /// there.
     /// </summary>
     /// <param name="preState">The state before the transaction, below any recording of accesses.</param>
+    /// <param name="listed">Total changes at this index in the suggested BAL validation index.</param>
     /// <param name="describe">Whether to build <paramref name="detail"/>; it costs an allocation per rejected run.</param>
     /// <param name="detail">What did not hold, for a log line; null when the run holds or <paramref name="describe"/> is false.</param>
     /// <returns>A reason from a closed set, fit for a metric label.</returns>
@@ -52,18 +49,13 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     /// Only runs that change balances, nonces and storage slots are taken: their changes follow from the starting values
     /// alone. Storage is read without marking a declared read as covered: coverage is block-wide, and a run that does not
     /// hold may have read slots execution does not. A value or slot the list does not declare throws, as execution would;
-    /// the caller treats any throw as the run not holding.
+    /// the caller falls back on undeclared accesses and propagates other failures.
     /// </remarks>
-    public string? Reject(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, bool describe, out string? detail)
+    public string? Reject(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, uint balIndex, int listed, bool describe, out string? detail)
     {
         detail = null;
         IUncoveredStorageReader uncovered = preState;
         if (balIndex == 0 || balIndex >= _indices) return "index";
-        if (NonReplayableEffect(footprint) is { } kind)
-        {
-            if (describe) detail = $"effect {kind}";
-            return "effect";
-        }
 
         foreach (ref readonly AccountPrecondition account in footprint.Accounts)
         {
@@ -84,28 +76,17 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             }
         }
 
-        return ChangesMismatch(footprint, preState, uncovered, balIndex, describe, out detail);
+        return ChangesMismatch(footprint, preState, uncovered, balIndex, listed, describe, out detail);
     }
 
     // The sender's nonce is set, not incremented: the processor writes it together with the deferred gas debit.
-    internal static EffectKind? NonReplayableEffect(TransactionFootprint footprint)
+    internal static bool IsReplayable(in StateEffect effect) => effect.Kind switch
     {
-        foreach (ref readonly StateEffect effect in footprint.Effects)
-        {
-            switch (effect.Kind)
-            {
-                case EffectKind.SetStorage or EffectKind.AddToBalance or EffectKind.AddToBalanceAndCreateIfNotExists or EffectKind.SubtractFromBalance:
-                    break;
-                // A nonce set to zero records no change, which a change counted here would miss.
-                case EffectKind.IncrementNonce or EffectKind.SetNonce when effect.Nonce != 0:
-                    break;
-                default:
-                    return effect.Kind;
-            }
-        }
-
-        return null;
-    }
+        EffectKind.SetStorage or EffectKind.AddToBalance or EffectKind.AddToBalanceAndCreateIfNotExists or EffectKind.SubtractFromBalance => true,
+        // A nonce set to zero records no change, which a change counted here would miss.
+        EffectKind.IncrementNonce or EffectKind.SetNonce => effect.Nonce != 0,
+        _ => false
+    };
 
     private static string DescribeAccountMismatch(in AccountPrecondition account, BlockAccessListBasedWorldState preState)
     {
@@ -129,15 +110,12 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
     // other than the one it started at. Each is compared with the suggested list at the index, and their number with the
     // changes the list records there, so a change only the list records is caught too.
     private string? ChangesMismatch(TransactionFootprint footprint, BlockAccessListBasedWorldState preState, IUncoveredStorageReader uncovered,
-        uint balIndex, bool describe, out string? detail)
+        uint balIndex, int listed, bool describe, out string? detail)
     {
         detail = null;
         // Reused per worker thread: the check runs for each transaction of a block on the parallel path.
         Dictionary<AddressAsKey, AccountChange> accounts = _accounts ??= [];
         accounts.Clear();
-        // A run records each write, so a slot written twice is one change.
-        HashSet<StorageCell> changedSlots = _changedSlots ??= [];
-        changedSlots.Clear();
         int changes = 0;
         foreach (ref readonly StateEffect effect in footprint.Effects)
         {
@@ -151,7 +129,8 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
                     return "change";
                 }
 
-                if (changedSlots.Add(effect.Cell)) changes++;
+                // FootprintRecorder.CompactEffects keeps only the last write to each slot.
+                changes++;
                 continue;
             }
 
@@ -174,9 +153,11 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
                 case EffectKind.SetNonce:
                     account.Nonce = effect.Nonce;
                     break;
-                default:
+                case EffectKind.IncrementNonce:
                     account.Nonce += effect.Nonce;
                     break;
+                default:
+                    return "effect";
             }
         }
 
@@ -211,7 +192,6 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             }
         }
 
-        int listed = ChangesAt(balIndex);
         if (changes == listed) return null;
         if (describe) detail = $"changes: run {changes}, list {listed}";
         return "count";
@@ -235,37 +215,6 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
         ReadOnlySpan<StorageChange> changes = slotChanges.Changes;
         int at = changes.BinarySearch(new IndexKey<StorageChange>(balIndex));
         return at >= 0 && changes[at].Value == value;
-    }
-
-    /// <summary>The balance, nonce, code and slot changes the suggested list records at <paramref name="balIndex"/>.</summary>
-    /// <remarks>Counted once per block by the first worker that asks; the others wait for that count.</remarks>
-    private int ChangesAt(uint balIndex)
-    {
-        int[] changesAt = Volatile.Read(ref _changesAt) ?? LazyInitializer.EnsureInitialized(ref _changesAt, ref _changesAtLock, CountChanges);
-        return changesAt[balIndex];
-    }
-
-    private int[] CountChanges()
-    {
-        int[] changesAt = new int[_indices];
-        foreach (ReadOnlyAccountChanges account in _blockAccessList.AccountChanges)
-        {
-            foreach (BalanceChange change in account.BalanceChanges) Count(changesAt, change.Index);
-            foreach (NonceChange change in account.NonceChanges) Count(changesAt, change.Index);
-            foreach (CodeChange change in account.CodeChanges) Count(changesAt, change.Index);
-            foreach (ReadOnlySlotChanges slot in account.StorageChanges)
-            {
-                foreach (StorageChange change in slot.Changes) Count(changesAt, change.Index);
-            }
-        }
-
-        return changesAt;
-
-        // An index past the block's cannot be any transaction's, which is all the counts are compared for.
-        static void Count(int[] changesAt, uint index)
-        {
-            if (index < (uint)changesAt.Length) changesAt[index]++;
-        }
     }
 
     private struct AccountChange

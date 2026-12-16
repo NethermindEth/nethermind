@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BeaconBlockRoot;
@@ -14,6 +13,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
@@ -43,8 +43,7 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
         }
     }
 
-    public class PrewarmerMainProcessingModule(IBlocksConfig blocksConfig, ICodeCache codeCache, Lazy<ITransactionProcessorFactory> transactionProcessorFactory)
-        : Module, IMainProcessingModule
+    public class PrewarmerMainProcessingModule(IBlocksConfig blocksConfig, ICodeCache codeCache) : Module, IMainProcessingModule
     {
         protected override void Load(ContainerBuilder builder)
         {
@@ -88,15 +87,17 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
                     return transactionProcessor => new BlockCodeCacheTxAdapter(inner(transactionProcessor), blockCodeCache);
                 });
 
-            if (blocksConfig.BalFootprintReuse)
+            if (blocksConfig.BalFootprintReuse && blocksConfig.ParallelExecution && blocksConfig.PreWarmHandoff
+                && blocksConfig.PreWarming == PreWarmMode.BlockAndMempool)
             {
-                // On the factory, as parallel execution builds its processors from it, each on its own world state. Scoped over
-                // the container's factory rather than decorating it: a decorator of a singleton resolves from the root, which has no
-                // pre-warmer. This wraps the root factory, so a factory a plugin registers in the main processing scope is replaced.
-                builder.AddScoped<ITransactionProcessorFactory>(ctx =>
-                    ctx.Resolve<IPrewarmerState>().IsPrewarmer || ctx.Resolve<IBlockCachePreWarmer>() is not BlockCachePreWarmer preWarmer
-                        ? transactionProcessorFactory.Value
-                        : new BalFootprintTransactionProcessorFactory(transactionProcessorFactory.Value, preWarmer));
+                builder.AddDecorator<ITransactionProcessorFactory>(static (ctx, inner) =>
+                {
+                    // A plugin factory or subclass can enforce extra validation that replay would skip.
+                    if (inner.GetType() != typeof(TransactionProcessorFactory<EthereumGasPolicy>)
+                        || ctx.Resolve<IPrewarmerState>().IsPrewarmer
+                        || ctx.Resolve<IBlockCachePreWarmer>() is not BlockCachePreWarmer preWarmer) return inner;
+                    return new BalFootprintTransactionProcessorFactory(inner, preWarmer);
+                });
             }
 
             if (blocksConfig.PrecompileCacheMaxKilobytes > 0)

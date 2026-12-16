@@ -1227,7 +1227,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     public Task StartSpeculativePreWarm(BlockHeader head, IReleaseSpec spec, long generation, Func<CancellationToken, (Block Block, IReleaseSpec Spec)?> nextDelta, int idlePassDelayMs, CancellationToken cancellationToken)
     {
-        if (_preBlockCaches is null || !ShouldPreWarm(spec) || _concurrencyLevel <= 1) return Task.CompletedTask;
+        if (_preBlockCaches is null || _concurrencyLevel <= 1) return Task.CompletedTask;
+        if (!ShouldPreWarm(spec) && !(_handoff && RecordsForBalReuse(spec))) return Task.CompletedTask;
         if (head.Hash is not Hash256 headHash) return Task.CompletedTask;
 
         lock (_speculativeLock)
@@ -1463,10 +1464,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     // Only a block that runs in parallel on its access list replays them, so the runs are recorded only for such a block.
     private bool RecordsForBalReuse(IReleaseSpec spec) => _balFootprintReuse && spec.BlockLevelAccessListsEnabled;
 
-    private static BalFootprints? AdaptForBalReuse(MempoolFootprints? recorded, Block block, IReleaseSpec spec)
+    private BalFootprints? AdaptForBalReuse(MempoolFootprints? recorded, Block block, IReleaseSpec spec)
     {
         if (recorded is null || block.BlockAccessList is null || !spec.BlockLevelAccessListsEnabled) return null;
-        if (recorded.AdaptTo(block, spec, out int count) is not { } adapted) return null;
+        if (recorded.AdaptTo(block, spec, _logger, out int count) is not { } adapted) return null;
         Blockchain.Metrics.BalFootprintsAvailable += count;
         return new BalFootprints(block, adapted);
     }

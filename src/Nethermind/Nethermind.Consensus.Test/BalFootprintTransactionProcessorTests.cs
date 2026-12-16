@@ -19,10 +19,12 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -32,7 +34,6 @@ using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State;
-using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test;
@@ -60,14 +61,13 @@ public class BalFootprintTransactionProcessorTests
         ExtraChangeInList,
         UndeclaredSlotRead,
         UndeclaredAccountRead,
-        // Two writes of one slot are one change, so they do not make up for a change only the list holds.
-        SlotWrittenTwiceWithExtraChangeInList,
         // The run's gas differs from the block's, so the sender ends at another balance.
         OtherBalance,
         SenderWithCode,
         SecondTransaction,
         // A failure other than an undeclared access is not a run that does not hold.
         ParentReadFails,
+        ReplayReadFails,
     }
 
     [Test]
@@ -102,7 +102,7 @@ public class BalFootprintTransactionProcessorTests
 
         ReadOnlyAccountChanges contract = new(Contract,
             [new ReadOnlySlotChanges(Slot.Index, [new StorageChange(balIndex, slotInList)])], [ReadOnlySlot.Index],
-            scenario is Case.ExtraChangeInList or Case.SlotWrittenTwiceWithExtraChangeInList ? [new BalanceChange(balIndex, 2)] : [], [], []);
+            scenario == Case.ExtraChangeInList ? [new BalanceChange(balIndex, 2)] : [], [], []);
         ReadOnlyAccountChanges sender = new(Sender, [], [], [new BalanceChange(balIndex, senderBalanceInList)], [new NonceChange(balIndex, 1)], []);
         ReadOnlyAccountChanges coinbase = new(Coinbase, [], [], [new BalanceChange(balIndex, 30)], [], []);
         ReadOnlyAccountChanges[] accounts = [sender, contract, coinbase];
@@ -121,24 +121,36 @@ public class BalFootprintTransactionProcessorTests
         BlockAccessListBasedWorldState balState = new(parent, LimboLogs.Instance);
         balState.SetBlockAccessIndex(balIndex);
         balState.Setup(block, coverage);
-        balState.SetParentReader(scenario == Case.ParentReadFails ? new FailingParentReader(parent) : parent);
+        balState.SetParentReader(scenario is Case.ParentReadFails or Case.ReplayReadFails
+            ? new FailingParentReader(parent, scenario) : parent);
         TracedAccessWorldState traced = new(balState, parallel: true) { ReadCoverage = coverage };
         BlockAccessListAtIndex slice = new() { Index = balIndex };
         traced.SetGeneratingBlockAccessList(slice);
 
         TransactionFootprint run = Run(tx, scenario);
         BalFootprints footprints = new(block, scenario == Case.SecondTransaction ? [null, run] : [run]);
-        ITransactionProcessor inner = Substitute.For<ITransactionProcessor>();
-        inner.Process(tx, Arg.Any<ITxTracer>(), ExecutionOptions.Commit).Returns(TransactionResult.Ok);
-        BalFootprintTransactionProcessor processor = new(inner, traced, () => footprints, LimboLogs.Instance);
+        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Spec)).Build();
+        using BlockAccessListValidationIndex suggested = BlockAccessListValidationIndex.Build(blockAccessList, block.Header, transactions.Length, new());
+        (ITransactionProcessor worker, _, IDisposable machine) = container.Resolve<BalTxProcessorFactory>().Create(traced, parallel: true);
+        using IDisposable virtualMachine = machine;
+        CountingProcessor inner = new(worker, intercept: true);
+        BalFootprintTransactionProcessor processor = new(inner, traced, () => footprints, LimboLogs.Instance)
+        {
+            SuggestedChangeCount = suggested.Lanes.ChangeCount((int)balIndex)
+        };
         processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
 
         BlockReceiptsTracer tracer = new();
         tracer.StartNewBlockTrace(block);
         tracer.StartNewTxTrace(tx);
-        if (scenario == Case.ParentReadFails)
+        if (scenario is Case.ParentReadFails or Case.ReplayReadFails)
         {
             Assert.That(() => processor.Process(tx, tracer, ExecutionOptions.Commit), Throws.InstanceOf<IOException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(inner.Calls, Is.Zero);
+                Assert.That(coverage.ChargeableReadCount, Is.EqualTo(scenario == Case.ReplayReadFails ? 1 : 0));
+            }
             return;
         }
 
@@ -149,7 +161,7 @@ public class BalFootprintTransactionProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That((bool)result, Is.True);
-            inner.Received(takenOver ? 0 : 1).Process(tx, Arg.Any<ITxTracer>(), ExecutionOptions.Commit);
+            Assert.That(inner.Calls, Is.EqualTo(takenOver ? 0 : 1));
             if (takenOver)
             {
                 Assert.That(slice.GetAccountChanges(Sender)?.NonceChange?.Value, Is.EqualTo(1ul), "sender nonce");
@@ -177,8 +189,7 @@ public class BalFootprintTransactionProcessorTests
     [Test]
     public void Parallel_execution_builds_its_processors_through_the_reuse_factory_when_enabled([Values] bool enabled)
     {
-        BlocksConfig blocksConfig = new() { PreWarming = PreWarmMode.Block, PreWarmHandoff = true, BalFootprintReuse = enabled };
-        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(blocksConfig)).Build();
+        using IContainer container = MempoolBuilder(enabled).Build();
         IMainProcessingModule[] mainModules = container.Resolve<IMainProcessingModule[]>();
         using ILifetimeScope processingScope = container.BeginLifetimeScope(b => b.AddModule(mainModules));
 
@@ -186,7 +197,31 @@ public class BalFootprintTransactionProcessorTests
     }
 
     [Test]
-    public void A_mempool_run_that_ran_out_of_gas_is_not_adapted([Values] bool outOfGas)
+    public void A_custom_worker_factory_keeps_its_validation([Values] bool scoped)
+    {
+        ContainerBuilder builder = MempoolBuilder(enabled: true);
+        if (!scoped) builder.AddSingleton<ITransactionProcessorFactory, CustomFactory>();
+        using IContainer container = builder.Build();
+        IMainProcessingModule[] modules = container.Resolve<IMainProcessingModule[]>();
+        using ILifetimeScope processing = container.BeginLifetimeScope(b =>
+        {
+            if (scoped) b.AddScoped<ITransactionProcessorFactory, CustomFactory>();
+            b.AddModule(modules);
+        });
+
+        Assert.That(processing.Resolve<ITransactionProcessorFactory>(), Is.TypeOf<CustomFactory>());
+    }
+
+    private static ContainerBuilder MempoolBuilder(bool enabled) => new ContainerBuilder()
+        .AddModule(new TestNethermindModule(new BlocksConfig { BalFootprintReuse = enabled }))
+        .Intercept<IBlocksConfig>(config => config.PreWarming = PreWarmMode.BlockAndMempool);
+
+    private sealed class CustomFactory : TransactionProcessorFactory<EthereumGasPolicy>;
+
+    public enum Adaptation { Valid, UnsupportedEffect, OutOfGas }
+
+    [Test]
+    public void Only_eligible_mempool_runs_are_adapted([Values] Adaptation scenario)
     {
         BlockHeader head = Build.A.BlockHeader.WithNumber(0).TestObject;
         MempoolFootprints recorded = new(head);
@@ -195,17 +230,17 @@ public class BalFootprintTransactionProcessorTests
 
         // An EIP-8037 top-level charge can run out of gas on a cold account that the block's coinbase makes warm,
         // and the VM does not mark that run.
-        recorded.Record(Run(tx, Case.Holds, recorded.Coinbase, outOfGas ? EvmExceptionType.OutOfGas : EvmExceptionType.None), block.Header, Spec);
+        recorded.Record(Run(tx, Case.Holds, recorded.Coinbase, scenario), block.Header, Spec);
 
-        TransactionFootprint? adapted = recorded.AdaptTo(block, Spec, out int count)?[0];
+        TransactionFootprint? adapted = recorded.AdaptTo(block, Spec, LimboTraceLogger.Instance, out int count)?[0];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(adapted, outOfGas ? Is.Null : Is.Not.Null);
-            Assert.That(count, Is.EqualTo(outOfGas ? 0 : 1));
+            Assert.That(adapted, scenario == Adaptation.Valid ? Is.Not.Null : Is.Null);
+            Assert.That(count, Is.EqualTo(scenario == Adaptation.Valid ? 1 : 0));
         }
     }
 
-    private static TransactionFootprint Run(Transaction tx, Case scenario, Address? feeRecipient = null, EvmExceptionType exception = EvmExceptionType.None)
+    private static TransactionFootprint Run(Transaction tx, Case scenario, Address? feeRecipient = null, Adaptation adaptation = Adaptation.Valid)
     {
         AccountPrecondition senderRead = new() { Address = Sender, Fields = AccountFields.Nonce, Nonce = 0 };
         AccountPrecondition[] accounts = scenario == Case.UndeclaredAccountRead
@@ -224,17 +259,29 @@ public class BalFootprintTransactionProcessorTests
             AccountEffect(EffectKind.AddToBalanceAndCreateIfNotExists, feeRecipient ?? Coinbase, value: 30),
             new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 },
         ];
-        if (scenario == Case.SlotWrittenTwiceWithExtraChangeInList)
-            effects = [.. effects, new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 }];
+        if (adaptation == Adaptation.UnsupportedEffect)
+            effects = [.. effects, AccountEffect(EffectKind.DeleteAccount, Contract)];
 
         FootprintReceipt receipt = new(true, Contract, in Gas, [], null);
-        TransactionResult result = exception == EvmExceptionType.None ? TransactionResult.Ok : TransactionResult.EvmException(exception);
+        TransactionResult result = adaptation == Adaptation.OutOfGas ? TransactionResult.EvmException(EvmExceptionType.OutOfGas) : TransactionResult.Ok;
         return new TransactionFootprint(tx, accounts, slots, effects, in receipt, in result, default);
     }
 
-    private sealed class FailingParentReader(IWorldState state) : WorldStateDecorator(state)
+    private sealed class FailingParentReader(IWorldState state, Case scenario) : WorldStateDecorator(state)
     {
-        public override ref readonly ValueHash256 GetCodeHash(Address address) => throw new IOException("The parent state cannot be read.");
+        private int _reads;
+
+        public override ref readonly ValueHash256 GetCodeHash(Address address)
+        {
+            if (scenario == Case.ParentReadFails) throw new IOException("The parent state cannot be read.");
+            return ref base.GetCodeHash(address);
+        }
+
+        public override void Get(in StorageCell cell, out UInt256 value)
+        {
+            if (cell.Equals(ReadOnlySlot) && ++_reads == 2) throw new IOException("The replay read failed.");
+            base.Get(in cell, out value);
+        }
     }
 
     private static StateEffect AccountEffect(EffectKind kind, Address address, UInt256 value = default, ulong nonce = 0)
@@ -245,6 +292,21 @@ public class BalFootprintTransactionProcessorTests
     }
 }
 
+file sealed class CountingProcessor(ITransactionProcessor inner, bool intercept = false) : ITransactionProcessor
+{
+    public int Calls { get; private set; }
+
+    public TransactionResult Process(Transaction tx, ITxTracer tracer, ExecutionOptions options)
+    {
+        Calls++;
+        // Synthetic footprints exercise rejection with an empty slice before execution can populate it.
+        return intercept ? TransactionResult.Ok : inner.Process(tx, tracer, options);
+    }
+
+    public void SetBlockExecutionContext(BlockHeader header) => inner.SetBlockExecutionContext(header);
+    public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
+}
+
 /// <summary>Runs recorded the way the mempool pass records them, under a spec with block access lists.</summary>
 [TestFixtureSource(nameof(Specs))]
 public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTestBase(spec)
@@ -253,6 +315,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
 
     /// <summary>Logs whether its ecRecover call of the block's coinbase signature succeeds, given gas for a warm recovery only.</summary>
     private static readonly Address CoinbaseRecoverer = new("0x00000000000000000000000000000000004e4d20");
+    private static readonly Address DoubleWriter = new("0x00000000000000000000000000000000004e4d21");
 
     /// <remarks>The ecRecover base cost, then the EIP-8151 warm access and code read of the recovered account.</remarks>
     private const long WarmRecoveryGas = 3000 + 2 * (long)GasCostOf.WarmStateRead;
@@ -271,6 +334,13 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
             .Done;
         worldState.CreateAccount(CoinbaseRecoverer, 0);
         worldState.InsertCode(CoinbaseRecoverer, Keccak.Compute(code), code, Spec);
+
+        byte[] writes = Prepare.EvmCode
+            .PushData(1).PushData(0).Op(Instruction.SSTORE)
+            .PushData(2).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done;
+        worldState.CreateAccount(DoubleWriter, 0);
+        worldState.InsertCode(DoubleWriter, Keccak.Compute(writes), writes, Spec);
     }
 
     /// <summary>
@@ -281,13 +351,56 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
     public void A_recorded_run_has_only_effects_the_check_takes([Values] bool call)
     {
         Transaction tx = Transaction(call);
-        TransactionFootprint footprint = Record(tx, BuildBlock(tx).Header);
+        StateEffect[] effects = Record(tx, BuildBlock(tx).Header).Effects.ToArray();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(footprint.Effects.ToArray(), Has.Some.Matches<StateEffect>(effect => effect.Kind == EffectKind.SetNonce && effect.Address == TestItem.AddressA));
-            Assert.That(BalFootprints.NonReplayableEffect(footprint), Is.Null);
+            Assert.That(effects, Has.Some.Matches<StateEffect>(effect => effect.Kind == EffectKind.SetNonce && effect.Address == TestItem.AddressA));
+            Assert.That(effects, Has.All.Matches<StateEffect>(effect => BalFootprints.IsReplayable(in effect)));
         }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Parallel_worker_reuses_repeated_writes_without_batch_reads()
+    {
+        TearDown();
+        Initialize(handoff: true, builder => builder.Intercept<IBlocksConfig>(config =>
+        {
+            config.PreWarming = PreWarmMode.BlockAndMempool;
+            config.ParallelExecutionBatchRead = false;
+        }));
+
+        Transaction tx = Call(TestItem.PrivateKeyA, 0, DoubleWriter, gasLimit: 1_000_000);
+        Block block = BuildBlock(tx);
+        block.BlockAccessList = ListOfExecution(block);
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, BuildBlock(tx), () => PreWarmer.SpeculativeMarkerPublished);
+        RunPreWarmCaches(PreWarmer, block);
+
+        TransactionFootprint? footprint = PreWarmer.BalFootprints?.Find(0, tx, block.Header);
+        Assert.That(footprint, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprint.StorageWrites, Is.EqualTo(1));
+            Assert.That(footprint.Effects.ToArray(), Has.Some.Matches<StateEffect>(effect =>
+                effect.Kind == EffectKind.SetStorage && effect.Address == DoubleWriter && effect.Value == 2));
+        }
+
+        using IDisposable scope = ProcessingScope.Resolve<IWorldState>().BeginScope(Parent);
+        IBlockAccessListManager manager = ProcessingScope.Resolve<IBlockAccessListManager>();
+        manager.PrepareForProcessing(block, Spec, ProcessingOptions.None);
+        manager.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
+        manager.Setup(block);
+        BlockReceiptsTracer tracer = new();
+        tracer.StartNewBlockTrace(block);
+        tracer.StartNewTxTrace(tx);
+        long before = Blockchain.Metrics.BalFootprintReuses;
+        using (TxProcessorLease lease = manager.RentTxProcessor(1))
+        {
+            Assert.That((bool)lease.Adapter.Execute(tx, tracer), Is.True);
+        }
+        tracer.EndTxTrace();
+        Assert.That(Blockchain.Metrics.BalFootprintReuses, Is.EqualTo(before + 1));
     }
 
     /// <summary>
@@ -305,7 +418,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         recorded.Record(Record(tx, predicted), predicted, Spec);
 
         block.BlockAccessList = ListOfExecution(block);
-        TransactionFootprint?[]? adapted = recorded.AdaptTo(block, Spec, out int count);
+        TransactionFootprint?[]? adapted = recorded.AdaptTo(block, Spec, LimboTraceLogger.Instance, out int count);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(count, Is.EqualTo(1), "the run holds in the block");
@@ -314,11 +427,10 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
 
         BalFootprints footprints = new(block, adapted!);
 
-        ITransactionProcessor unused = Substitute.For<ITransactionProcessor>();
-        Slice executed = ExecuteAtIndex(block, static (processor, _) => processor);
-        Slice reused = ExecuteAtIndex(block, (_, traced) => new BalFootprintTransactionProcessor(unused, traced, () => footprints, LimboLogs.Instance));
+        Slice executed = ExecuteAtIndex(block, null);
+        Slice reused = ExecuteAtIndex(block, footprints);
 
-        unused.DidNotReceiveWithAnyArgs().Process(null!, null!, default);
+        Assert.That(reused.Executions, Is.Zero);
         AssertSameReceipts([reused.Receipt], [executed.Receipt]);
         using (Assert.EnterMultipleScope())
         {
@@ -347,11 +459,11 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         recorded.Record(Record(tx, predicted), predicted, Spec);
 
         block.BlockAccessList = ListOfExecution(block);
-        TransactionFootprint?[]? adapted = recorded.AdaptTo(block, Spec, out int count);
+        TransactionFootprint?[]? adapted = recorded.AdaptTo(block, Spec, LimboTraceLogger.Instance, out int count);
         BalFootprints? footprints = adapted is null ? null : new BalFootprints(block, adapted);
 
-        Slice executed = ExecuteAtIndex(block, static (processor, _) => processor);
-        Slice reused = ExecuteAtIndex(block, (processor, traced) => new BalFootprintTransactionProcessor(processor, traced, () => footprints, LimboLogs.Instance));
+        Slice executed = ExecuteAtIndex(block, null);
+        Slice reused = ExecuteAtIndex(block, footprints);
 
         AssertSameReceipts([reused.Receipt], [executed.Receipt]);
         using (Assert.EnterMultipleScope())
@@ -373,7 +485,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         return input;
     }
 
-    private sealed record Slice(TransactionResult Result, byte[] Changes, TxReceipt Receipt, ulong SpentGas, ulong BlockGasUsed);
+    private sealed record Slice(TransactionResult Result, byte[] Changes, TxReceipt Receipt, ulong SpentGas, ulong BlockGasUsed, int Executions);
 
     private Transaction Transaction(bool call) => call
         // Enough gas for the EIP-8037 state gas of the counter's first write.
@@ -396,9 +508,6 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         return footprint!;
     }
 
-    private BalTxProcessorFactory ProcessorFactory() =>
-        new(ProcessingScope.Resolve<IBlockhashProvider>(), ProcessingScope.Resolve<ISpecProvider>(), LimboLogs.Instance);
-
     /// <summary>The access list of the block's single transaction, as ordinary execution generates it.</summary>
     private ReadOnlyBlockAccessList ListOfExecution(Block block)
     {
@@ -407,7 +516,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         TracedAccessWorldState traced = new(worldState, parallel: false);
         BlockAccessListAtIndex slice = new() { Index = 1 };
         traced.SetGeneratingBlockAccessList(slice);
-        (ITransactionProcessor processor, _, IDisposable virtualMachine) = ProcessorFactory().Create(traced, parallel: false);
+        (ITransactionProcessor processor, _, IDisposable virtualMachine) = ProcessingScope.Resolve<BalTxProcessorFactory>().Create(traced, parallel: false);
         using (virtualMachine)
         {
             processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
@@ -418,7 +527,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
     }
 
     /// <summary>Executes the block's single transaction at its index on the block's access list, as a parallel worker does.</summary>
-    private Slice ExecuteAtIndex(Block block, Func<ITransactionProcessor, TracedAccessWorldState, ITransactionProcessor> wrap)
+    private Slice ExecuteAtIndex(Block block, BalFootprints? footprints)
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
         using IDisposable scope = worldState.BeginScope(Parent);
@@ -429,10 +538,16 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         TracedAccessWorldState traced = new(balState, parallel: true);
         BlockAccessListAtIndex slice = new() { Index = 1 };
         traced.SetGeneratingBlockAccessList(slice);
-        (ITransactionProcessor inner, _, IDisposable virtualMachine) = ProcessorFactory().Create(traced, parallel: true);
+        (ITransactionProcessor inner, _, IDisposable virtualMachine) = ProcessingScope.Resolve<BalTxProcessorFactory>().Create(traced, parallel: true);
         using (virtualMachine)
         {
-            ITransactionProcessor processor = wrap(inner, traced);
+            using BlockAccessListValidationIndex index = BlockAccessListValidationIndex.Build(block.BlockAccessList!, block.Header, block.Transactions.Length, new());
+            CountingProcessor counted = new(inner);
+            ITransactionProcessor processor = footprints is null ? counted
+                : new BalFootprintTransactionProcessor(counted, traced, () => footprints, LimboLogs.Instance)
+                {
+                    SuggestedChangeCount = index.Lanes.ChangeCount(1)
+                };
             processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
             Transaction tx = block.Transactions[0];
             BlockReceiptsTracer tracer = new();
@@ -440,7 +555,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
             tracer.StartNewTxTrace(tx);
             TransactionResult result = processor.Process(tx, tracer, ExecutionOptions.Commit);
             tracer.EndTxTrace();
-            return new Slice(result, Encode(slice), tracer.TxReceipts[0], tx.SpentGas, tx.BlockGasUsed);
+            return new Slice(result, Encode(slice), tracer.TxReceipts[0], tx.SpentGas, tx.BlockGasUsed, counted.Calls);
         }
     }
 

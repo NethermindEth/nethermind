@@ -60,6 +60,8 @@ internal sealed class BalFootprintTransactionProcessor(
     private BlockHeader? _header;
     private IReleaseSpec? _spec;
 
+    internal int? SuggestedChangeCount { get; set; }
+
     public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options) =>
         options == ExecutionOptions.Commit && TryTakeOver(transaction, txTracer, out TransactionResult result)
             ? result
@@ -82,34 +84,22 @@ internal sealed class BalFootprintTransactionProcessor(
     private bool TryTakeOver(Transaction tx, ITxTracer txTracer, out TransactionResult result)
     {
         result = default;
-        if (_header is not { } header || _spec is not { } spec || footprints() is not { } blockFootprints) return false;
+        if (SuggestedChangeCount is not { } listed || _header is not { } header || _spec is not { } spec || footprints() is not { } blockFootprints) return false;
         if (worldState.GetGeneratingBlockAccessList() is not { Index: > 0 } slice) return false;
 
         uint balIndex = slice.Index;
         if (blockFootprints.Find((int)balIndex - 1, tx, header) is not { } footprint) return false;
 
-        if (Reject(blockFootprints, footprint, tx, txTracer, header, balIndex, out string? detail) is { } reason)
+        if (Reject(blockFootprints, footprint, tx, txTracer, header, balIndex, listed, out string? detail) is { } reason)
         {
             CountRejection(reason);
             if (_logger.IsDebug) _logger.Debug($"Executing transaction {tx.Hash} at index {balIndex - 1}, its mempool run does not hold: {reason}: {detail}");
             return false;
         }
 
-        try
-        {
-            // The values were just checked, so the reads match; they are made again to be recorded as execution records them.
-            if (!footprint.Matches(worldState)) throw new InvalidOperationException("The run's reads changed after they were checked.");
-            footprint.Replay(worldState, spec);
-        }
-        catch (Exception ex)
-        {
-            // Not expected: the run held. Its reads may already be marked as covered, which execution only repeats.
-            worldState.Clear();
-            CountRejection("replay");
-            if (_logger.IsWarn) _logger.Warn($"Executing transaction {tx.Hash} at index {balIndex - 1}, its mempool run failed to replay: {ex}");
-            return false;
-        }
-
+        // EIP-7928 coverage survives a slice reset. Once replay starts, an unexpected failure must abort processing.
+        if (!footprint.Matches(worldState)) throw new InvalidOperationException("The run's reads changed after they were checked.");
+        footprint.Replay(worldState, spec);
         worldState.Commit(spec, NullStateTracer.Instance, commitRoots: !spec.IsEip658Enabled);
 
         ref readonly FootprintReceipt receipt = ref footprint.Receipt;
@@ -132,7 +122,7 @@ internal sealed class BalFootprintTransactionProcessor(
         return true;
     }
 
-    private static void CountRejection(string reason)
+    internal static void CountRejection(string reason)
     {
         Interlocked.Increment(ref Blockchain.Metrics.BalFootprintRejectionsCount);
         Blockchain.Metrics.BalFootprintRejectionsByReason.Increment(new StringLabel(reason));
@@ -145,7 +135,7 @@ internal sealed class BalFootprintTransactionProcessor(
     /// sender (EIP-7702) is executed rather than reasoned about.
     /// </remarks>
     private string? Reject(BalFootprints blockFootprints, TransactionFootprint footprint, Transaction tx, ITxTracer txTracer, BlockHeader header,
-        uint balIndex, out string? detail)
+        uint balIndex, int listed, out string? detail)
     {
         detail = null;
         // Any tracer beyond the receipt would miss the execution that does not happen.
@@ -158,11 +148,11 @@ internal sealed class BalFootprintTransactionProcessor(
         try
         {
             if (preState.GetCodeHash(sender) != Keccak.OfAnEmptyString.ValueHash256) return "sender-code";
-            return blockFootprints.Reject(footprint, preState, balIndex, _logger.IsDebug, out detail);
+            return blockFootprints.Reject(footprint, preState, balIndex, listed, _logger.IsDebug, out detail);
         }
         catch (BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException ex)
         {
-            // A value the access list does not declare; execution meets it again and rejects the block with it.
+            // A stale run may access state the actual transaction never reads.
             detail = ex.Message;
             return "undeclared";
         }
