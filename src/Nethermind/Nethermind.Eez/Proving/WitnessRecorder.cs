@@ -59,20 +59,28 @@ public sealed class WitnessRecorder(IWitnessGeneratingBlockProcessingEnvFactory 
         }
 
         List<byte[]> missing;
-        IReadOnlyTrieStore trieStore = worldState.CreateReadOnlyTrieStore();
-        using (trieStore.BeginScope(parent))
+        try
         {
-            List<(IScopedTrieStore, Hash256)> tries = [(trieStore.GetTrieStore(null), parent.StateRoot!)];
-            foreach (byte[] key in witness.Keys)
+            IReadOnlyTrieStore trieStore = worldState.CreateReadOnlyTrieStore();
+            using (trieStore.BeginScope(parent))
             {
-                if (key.Length == Address.Size && worldState.GlobalStateReader.TryGetAccount(parent, new Address(key), out AccountStruct account)
-                    && account.StorageRoot != Keccak.EmptyTreeHash.ValueHash256)
+                List<(IScopedTrieStore, Hash256)> tries = [(trieStore.GetTrieStore(null), parent.StateRoot!)];
+                foreach (byte[] key in witness.Keys)
                 {
-                    tries.Add((trieStore.GetTrieStore(new Address(key)), new Hash256(account.StorageRoot)));
+                    if (key.Length == Address.Size && worldState.GlobalStateReader.TryGetAccount(parent, new Address(key), out AccountStruct account)
+                        && account.StorageRoot != Keccak.EmptyTreeHash.ValueHash256)
+                    {
+                        tries.Add((trieStore.GetTrieStore(new Address(key)), new Hash256(account.StorageRoot)));
+                    }
                 }
-            }
 
-            missing = ExtensionChildren(witness.State, tries);
+                missing = ExtensionChildren(witness.State, tries);
+            }
+        }
+        catch
+        {
+            witness.Dispose();
+            throw;
         }
 
         if (missing.Count == 0) return witness;
