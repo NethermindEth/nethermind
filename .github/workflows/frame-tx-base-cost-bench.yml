@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         vm: [1, 2, 3]
-    runs-on: [gcp-broker, "id=frame-tx-base-cost-${{ github.run_id }}-${{ matrix.vm }}", machine=c2-standard-8, lssd=1, model=SPOT_OR_STANDARD, duration=3h, zones=listed]
+    runs-on: [gcp-broker, "id=frame-tx-base-cost-${{ github.run_id }}-${{ matrix.vm }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=3h, zones=listed]
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v6
