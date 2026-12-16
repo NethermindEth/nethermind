@@ -494,6 +494,30 @@ public partial class EthRpcModuleTests
         Assert.That(JToken.Parse(response)["error"], Is.Null, response);
     }
 
+    [TestCase("eth_fillTransaction", true)]
+    [TestCase("eth_fillTransaction", false)]
+    [TestCase("eth_sendTransaction", true)]
+    [TestCase("eth_sendTransaction", false)]
+    public async Task Fill_transaction_rejects_a_list_the_head_fork_does_not_support(string method, bool authorizationList)
+    {
+        IReleaseSpec spec = authorizationList ? Cancun.Instance : Istanbul.Instance;
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        string fields = authorizationList
+            ? $"\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\",\"authorizationList\":[{{\"chainId\":\"0x1\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]"
+            : "\"gasPrice\":\"0x1\",\"accessList\":[]";
+        using JsonDocument request = JsonDocument.Parse(
+            $"{{\"from\":\"{HeldAccount}\",\"to\":\"{TestItem.AddressB}\",{fields}}}");
+
+        string response = await ctx.Test.TestEthRpc(method, request.RootElement);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+        }
+    }
+
     [Test]
     public async Task Eth_simulateV1_converts_each_call_against_its_simulated_block([Values] bool authorizationsFirst)
     {
