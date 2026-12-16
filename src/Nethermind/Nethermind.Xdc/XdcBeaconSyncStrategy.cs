@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.History;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.Synchronization;
@@ -20,6 +21,7 @@ public class XdcBeaconSyncStrategy(
     IStateReader stateReader,
     IEpochSwitchManager epochSwitchManager,
     ISpecProvider specProvider,
+    IHistoryPruner historyPruner,
     ILogManager logManager) : IBeaconSyncStrategy
 {
     private readonly ISyncConfig _syncConfig = syncConfig;
@@ -27,6 +29,7 @@ public class XdcBeaconSyncStrategy(
     private readonly IStateReader _stateReader = stateReader;
     private readonly IEpochSwitchManager _epochSwitchManager = epochSwitchManager;
     private readonly ISpecProvider _specProvider = specProvider;
+    private readonly IHistoryPruner _historyPruner = historyPruner;
     private readonly ILogger _logger = logManager.GetClassLogger<XdcBeaconSyncStrategy>();
     private readonly Lock _lock = new();
 
@@ -117,11 +120,12 @@ public class XdcBeaconSyncStrategy(
 
     /// <remarks>
     /// Old bodies sync is replaced by a no-op feed when fast headers are not downloaded, so both settings must be on.
+    /// Like the bodies feed, it stops at the history pruning cutoff when that is above the ancient bodies barrier.
     /// </remarks>
     private bool WillBodyBeDownloaded(ulong number) =>
         _syncConfig.DownloadHeadersInFastSync
         && _syncConfig.DownloadBodiesInFastSync
-        && number >= _syncConfig.AncientBodiesBarrierCalc;
+        && number >= ulong.Max(_syncConfig.AncientBodiesBarrierCalc, _historyPruner.CutoffBlockNumber ?? 0);
 
     private bool ReleaseWithoutBodies(XdcBlockHeader header, ulong pivotNumber)
     {
@@ -129,7 +133,7 @@ public class XdcBeaconSyncStrategy(
         {
             // Epoch switches are at most one epoch length apart in blocks, so two epochs below the pivot covers every needed body.
             ulong safeBarrier = pivotNumber.SaturatingSub(2 * _specProvider.GetXdcSpec(header).EpochLength);
-            _logger.Warn($"Blocks from {header.Number} down, needed for the first epoch rewards after pivot {pivotNumber}, are not downloaded with the current {nameof(ISyncConfig.DownloadHeadersInFastSync)}, {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable header and body download and set the barrier at or below {safeBarrier}.");
+            _logger.Warn($"Blocks from {header.Number} down, needed for the first epoch rewards after pivot {pivotNumber}, are not downloaded with the current {nameof(ISyncConfig.DownloadHeadersInFastSync)}, {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} and history pruning settings, so processing those rewards will fail. Enable header and body download and keep the barrier and the history pruning cutoff at or below {safeBarrier}.");
         }
 
         _nextHeaderToCheck = null;
