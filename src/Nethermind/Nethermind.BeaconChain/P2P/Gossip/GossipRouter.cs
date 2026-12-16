@@ -101,7 +101,7 @@ public enum GossipDropReason
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
     FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
     // Lazy because the P2P host is built from this router.
-    Lazy<IGossipTopicSource> topicSource) : IGossipRouter
+    Lazy<IBeaconP2P> p2p) : IGossipRouter
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
@@ -460,7 +460,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             BeaconFork fork = DigestFork(forkDigest);
             foreach (string name in fork.GossipTopicNames)
             {
-                ITopic topic = topicSource.Value.GetTopic(GossipTopics.Topic(forkDigest, name));
+                ITopic topic = p2p.Value.GetTopic(GossipTopics.Topic(forkDigest, name));
                 topic.Subscribe();
                 subscriptions.Add(topic);
             }
@@ -528,7 +528,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             bool wanted = _attestationSubnets.Contains((ulong)subnet);
             if (wanted && topics[subnet] is null)
             {
-                ITopic topic = topicSource.Value.GetTopic(GossipTopics.Topic(forkDigest, GossipTopics.BeaconAttestationTopicNames[subnet]));
+                ITopic topic = p2p.Value.GetTopic(GossipTopics.Topic(forkDigest, GossipTopics.BeaconAttestationTopicNames[subnet]));
                 topic.Subscribe();
                 topics[subnet] = topic;
             }

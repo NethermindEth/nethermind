@@ -586,7 +586,7 @@ public partial class BeaconSyncOrchestratorTests
         SignedGloasChain.EnvelopeEngine engine = new();
         StubPool pool = new(peers ?? []);
         BlockImporter importer = chain.CreateImporter(engine, store: store, gloasAnchor: gloasAnchor, clock: importOnClock ? slotClock : null);
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             spec,
             store,

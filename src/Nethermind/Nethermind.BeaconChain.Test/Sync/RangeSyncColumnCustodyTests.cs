@@ -545,7 +545,7 @@ public class RangeSyncColumnCustodyTests
         public BeaconSyncOrchestrator CreateOrchestrator(params IBeaconSyncPeer[] peers)
         {
             StubPool pool = new(peers);
-            BeaconSyncOrchestrator orchestrator = new(
+            BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
                 new BeaconChainConfig(),
                 Chain.Spec,
                 fixture.Store,
@@ -556,10 +556,10 @@ public class RangeSyncColumnCustodyTests
                 Clock,
                 BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
-                LimboLogs.Instance)
-            {
-                GossipStarted = true,
-            };
+                LimboLogs.Instance,
+                discovery: Discovery,
+                columnPool: SidecarPool);
+            orchestrator.GossipStarted = true;
             orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             return orchestrator;
         }

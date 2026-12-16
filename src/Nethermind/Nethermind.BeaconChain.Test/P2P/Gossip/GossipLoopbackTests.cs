@@ -274,7 +274,7 @@ public class GossipLoopbackTests
         ITopic topic = publisher.GetTopic(topicId);
         if (admittedInbound)
         {
-            PeerManager manager = CreatePeerManager(subscriber);
+            BeaconPeerManager manager = CreatePeerManager(subscriber);
             await publisher.DialPeerAsync(PeerSessionNodes.LoopbackAddress(subscriber), token);
             await PeerSessionNodes.WaitUntilAsync(() => manager.PeerCount == 1, "the subscriber never admitted the session", token);
         }
@@ -316,7 +316,7 @@ public class GossipLoopbackTests
         using CancellationTokenSource remoteChannel = CancellationTokenSource.CreateLinkedTokenSource(token);
         _ = session.DialAsync<GossipsubProtocolV13>(remoteChannel.Token);
         await PeerSessionNodes.WaitUntilAsync(() => node.HasGossipChannel(remote.LocalPeerId!) && remote.HasGossipChannel(node.LocalPeerId!), "the remote's channel was never answered", token);
-        PeerManager manager = CreatePeerManager(node);
+        BeaconPeerManager manager = CreatePeerManager(node);
         manager.GossipChannelCheckInterval = TimeSpan.FromSeconds(5);
         using (Assert.EnterMultipleScope())
         {
@@ -347,7 +347,7 @@ public class GossipLoopbackTests
         await dropped.DisconnectAsync();
         await accepted!.DisconnectAsync();
         Assert.That((node.SessionCountForTest, remote.SessionCountForTest), Is.EqualTo((0, 0)), "fixture: the dropped session is closed at both ends");
-        PeerManager manager = CreatePeerManager(node);
+        BeaconPeerManager manager = CreatePeerManager(node);
         manager.AddPeerForTest(dropped, PeerSessionNodes.LoopbackAddressText(remote), removeWhenSessionCloses: false);
         TaskCompletionSource admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         manager.PeerAdmitted += _ => admitted.TrySetResult();
@@ -362,7 +362,7 @@ public class GossipLoopbackTests
     [TestCase(40, 60)]
     [TestCase(60, 60)]
     public void Wait_before_reopening_a_gossip_channel_doubles_up_to_its_bound(int seconds, int expectedSeconds) =>
-        Assert.That(PeerManager.NextGossipRedialDelay(TimeSpan.FromSeconds(seconds)), Is.EqualTo(TimeSpan.FromSeconds(expectedSeconds)));
+        Assert.That(BeaconPeerManager.NextGossipRedialDelay(TimeSpan.FromSeconds(seconds)), Is.EqualTo(TimeSpan.FromSeconds(expectedSeconds)));
 
     private static async Task<bool> DeliversAsync(ITopic topic, byte id, Task received, CancellationToken token)
     {
@@ -404,14 +404,14 @@ public class GossipLoopbackTests
         Assert.That(await received.Task, Is.EqualTo(message));
     }
 
-    private static async Task<PeerManager> ConnectAsync(BeaconP2P from, BeaconP2P to, CancellationToken token)
+    private static async Task<BeaconPeerManager> ConnectAsync(BeaconP2P from, BeaconP2P to, CancellationToken token)
     {
-        PeerManager manager = CreatePeerManager(from);
+        BeaconPeerManager manager = CreatePeerManager(from);
         Assert.That(await manager.TryAddPeerAsync(PeerSessionNodes.LoopbackAddressText(to), token), Is.True, "the peer manager did not admit the peer");
         return manager;
     }
 
-    private static PeerManager CreatePeerManager(BeaconP2P node) =>
+    private static BeaconPeerManager CreatePeerManager(BeaconP2P node) =>
         new(node, new BeaconChainConfig { P2PPort = 0 }, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, LimboLogs.Instance);
 
     private static BeaconP2P CreateHost(GossipMessageValidator? validator = null)

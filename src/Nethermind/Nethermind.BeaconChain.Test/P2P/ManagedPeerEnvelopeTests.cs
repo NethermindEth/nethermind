@@ -33,7 +33,7 @@ public class ManagedPeerEnvelopeTests
         await using PeerHostScope hosts = new(client, server);
         await hosts.StartAsync(token, server, client);
 
-        PeerManager peerManager = new(client, clientConfig, clientStatus, LimboLogs.Instance);
+        BeaconPeerManager peerManager = new(client, clientConfig, clientStatus, LimboLogs.Instance);
         Assert.That(await peerManager.TryAddPeerAsync(PeerSessionNodes.LoopbackAddressText(server), token), Is.True);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(0).Single();
 

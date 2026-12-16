@@ -413,7 +413,7 @@ public class CheckpointSyncTests
         EngineDriver engine = Engine.TestEngineDriver.Create(CreateDetector(logManager), logManager: logManager);
         SlotClock slotClock = new(BeaconChainSpec.Mainnet, Timestamper.Default);
         RangeSyncTests.StubPool pool = new();
-        return new BeaconSyncOrchestrator(
+        return BeaconTestServices.CreateBeaconSyncOrchestrator(
             config,
             BeaconChainSpec.Mainnet,
             store,

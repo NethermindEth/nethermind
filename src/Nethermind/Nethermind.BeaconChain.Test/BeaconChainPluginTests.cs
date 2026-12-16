@@ -178,7 +178,7 @@ public class BeaconChainPluginTests
     {
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Discv5Port = 0 }).Build();
         BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
-        PeerManager peerManager = container.Resolve<PeerManager>();
+        BeaconPeerManager peerManager = container.Resolve<BeaconPeerManager>();
 
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 

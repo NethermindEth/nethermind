@@ -27,7 +27,7 @@ namespace Nethermind.BeaconChain.Sync;
 /// No columns are requested before <see cref="DataAvailabilityBoundary"/> (fulu/fork-choice.md is_data_available).
 /// </remarks>
 /// <param name="clock">The wall clock shared with the importer's availability gate so both use the same window.</param>
-public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec, SlotClock clock, BeaconDiscovery? discovery = null)
+public class RangeSync(IBeaconPeerManager peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec, SlotClock clock, BeaconDiscovery? discovery = null)
 {
     /// <summary>Half-epoch batches avoid response rate limits, timeouts and exhaustion of scarce peers' failure budgets.</summary>
     public const ulong DefaultBatchSize = 16;
@@ -329,7 +329,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
             // BeaconBlocksByRange: the blocks a reply delivered before it failed are a prefix of it, kept like a limited reply and checked for linkage below.
             IReadOnlyList<ForkedSignedBeaconBlock> kept = (e as PartialBlocksException)?.Received ?? [];
             Exception cause = e is PartialBlocksException { InnerException: { } inner } ? inner : e;
-            if (_logger.IsDebug) _logger.Debug($"Blocks [{startSlot}, {startSlot + count}) by range from {peer.Id} failed after {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms, keeping {kept.Count} blocks read: {PeerManager.DescribeFailure(cause)}");
+            if (_logger.IsDebug) _logger.Debug($"Blocks [{startSlot}, {startSlot + count}) by range from {peer.Id} failed after {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms, keeping {kept.Count} blocks read: {BeaconPeerManager.DescribeFailure(cause)}");
             // Includes per-request timeouts, which cancel the request without cancelling the sync.
             peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Blocks-by-range [{startSlot}, {startSlot + count}) failed: {e.Message}");
             if (kept.Count == 0)
@@ -642,7 +642,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
         {
             IReadOnlyList<DataColumnSidecar> kept = (e as PartialSidecarsException)?.Received ?? [];
             Exception cause = e is PartialSidecarsException { InnerException: { } inner } ? inner : e;
-            if (_logger.IsDebug) _logger.Debug($"Columns [{string.Join(", ", columns)}] of slots [{startSlot}, {startSlot + count}) by range from {peer.Id} failed after {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms, keeping {kept.Count} sidecars read: {PeerManager.DescribeFailure(cause)}");
+            if (_logger.IsDebug) _logger.Debug($"Columns [{string.Join(", ", columns)}] of slots [{startSlot}, {startSlot + count}) by range from {peer.Id} failed after {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms, keeping {kept.Count} sidecars read: {BeaconPeerManager.DescribeFailure(cause)}");
             peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Data-column-sidecars-by-range [{startSlot}, {startSlot + count}) failed: {e.Message}");
             return new ColumnsReply(kept, Failed: true);
         }
@@ -838,7 +838,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
         }
         catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
         {
-            peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Data-column-sidecars-by-root for {blockRoot} failed: {PeerManager.DescribeFailure(e)}");
+            peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Data-column-sidecars-by-root for {blockRoot} failed: {BeaconPeerManager.DescribeFailure(e)}");
             return null;
         }
     }
