@@ -201,13 +201,19 @@ namespace Nethermind.Network
             // which the IN path holds while it waits for this one.
             ISession? inSession = peer.InSession;
             ISession? outSession = peer.OutSession;
-            inSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-            outSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-            lock (peer.SessionLock)
+            while (inSession is not null || outSession is not null)
             {
-                // A session attached meanwhile stays on the peer; the removal event below drops the peer's active entry.
-                if (peer.InSession == inSession) peer.InSession = null;
-                if (peer.OutSession == outSession) peer.OutSession = null;
+                inSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+                outSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+                lock (peer.SessionLock)
+                {
+                    if (peer.InSession == inSession) peer.InSession = null;
+                    if (peer.OutSession == outSession) peer.OutSession = null;
+                    // A session attached during the disconnect is closed too: the peer is out of the pool and,
+                    // after the removal event below, out of the active peers, so nothing else tracks it.
+                    inSession = peer.InSession;
+                    outSession = peer.OutSession;
+                }
             }
             PeerRemoved?.Invoke(this, new PeerEventArgs(peer));
             return true;

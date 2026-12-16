@@ -1449,6 +1449,8 @@ namespace Nethermind.Network.Test
                 Assert.That(ctx.PeerManager.ActivePeers, Is.Empty);
                 Assert.That(disconnections, Is.EqualTo(1));
                 Assert.That(Interlocked.Read(ref Metrics.PeerCount), Is.EqualTo(peerCountBefore));
+                Assert.That(ctx.Sessions, Has.Count.EqualTo(reconnectDuringRemoval ? 2 : 1));
+                Assert.That(ctx.Sessions.Select(s => s.State), Has.All.GreaterThanOrEqualTo(SessionState.Disconnecting));
             }
         }
 
