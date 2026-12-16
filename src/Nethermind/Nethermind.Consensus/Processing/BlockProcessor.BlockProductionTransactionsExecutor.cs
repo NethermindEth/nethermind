@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -84,6 +85,9 @@ namespace Nethermind.Consensus.Processing
                 // Don't use blockToProduce.Transactions.Count() as that would fully enumerate which is expensive
                 int txCount = blockToProduce is not null ? defaultTxCount : block.Transactions.Length;
                 IEnumerable<MempoolTransaction> transactions = block.GetMempoolTransactions();
+                CompositeTxSource.InclusionListSelection? selection = null;
+                if (transactions is CompositeTxSource.InclusionListCandidates candidates)
+                    transactions = candidates.Enumerate(selection = new());
 
                 using ArrayPoolListRef<Transaction> includedTx = new(txCount);
                 using ArrayPoolListRef<MempoolTransaction> includedMempoolTx = new(blockToProduce is not null ? txCount : 0);
@@ -119,6 +123,7 @@ namespace Nethermind.Consensus.Processing
                     consideredTx.Add(currentTx);
                     if (action == TxAction.Add)
                     {
+                        selection?.Record(currentTx);
                         includedTx.Add(currentTx);
                         if (blockToProduce is not null)
                         {

@@ -102,6 +102,14 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return false;
     }
 
+    /// <summary>Loads the full form of the best pending blob transactions, the likeliest to be requested next.</summary>
+    /// <param name="maxBlobs">How many blobs to warm, counted in pool order.</param>
+    /// <returns>The number of transactions loaded from storage.</returns>
+    /// <remarks>Full forms are kept in memory here, so there is nothing to load.</remarks>
+    public virtual int WarmBestBlobs(int maxBlobs) => 0;
+
+    internal virtual int WarmBestBlobs(int maxBlobs, CancellationToken cancellationToken) => WarmBestBlobs(maxBlobs);
+
     public virtual int TryGetBlobsAndProofsV1(
         byte[][] requestedBlobVersionedHashes,
         Span<byte[]?> blobs,
