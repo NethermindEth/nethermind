@@ -128,11 +128,8 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("new Uint8Array(n).join()")]
     public void Javascript_collection_builtins_refuse_lengths_over_the_limit(string expression)
     {
-        // Below the default, so the guard and not the heap limit stops the call.
-        const int limit = 1 << 20;
-        using TracerRuntime runtime = new();
-        using Engine engine = new(Shanghai.Instance, runtime, maxCollectionLength: limit);
-        dynamic tracer = engine.CreateTracer("{result:function(){var n = " + (limit + 1) + "; " + expression + ";}}");
+        using Engine engine = new(Shanghai.Instance);
+        dynamic tracer = engine.CreateTracer("{result:function(){var n = " + (Engine.DefaultMaxCollectionLength + 1) + "; " + expression + ";}}");
         Assert.That(() => tracer.result(), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit"));
     }
 

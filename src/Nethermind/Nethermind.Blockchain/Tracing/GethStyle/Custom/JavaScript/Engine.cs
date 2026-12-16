@@ -21,7 +21,7 @@ public partial class Engine : IDisposable
 {
     private const bool IsDebugging = false;
 
-    internal const int DefaultMaxCollectionLength = 1 << 24;
+    internal const int DefaultMaxCollectionLength = 1 << 20;
     internal const int DefaultMaxJsonParseLength = 1 << 25;
 
     /// <summary>
