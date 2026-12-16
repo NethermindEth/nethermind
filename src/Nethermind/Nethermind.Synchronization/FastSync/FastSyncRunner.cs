@@ -10,14 +10,20 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.ParallelSync;
 
-namespace Nethermind.Synchronization.FastBlocks;
+namespace Nethermind.Synchronization.FastSync;
 
-/// <inheritdoc cref="IOldBlocksSyncRunner"/>
-/// <remarks>Receipts need the bodies, so they follow them. Block access lists only need the headers and run alongside.</remarks>
-public class OldBlocksSyncRunner(
+/// <inheritdoc cref="IFastSyncRunner"/>
+/// <remarks>
+/// The state and the headers download together, and the rest follows both. Receipts need the bodies, so they follow them.
+/// Block access lists only need the headers and run alongside.
+/// </remarks>
+public class FastSyncRunner(
     ISyncProgressResolver syncProgressResolver,
+    IStateSyncRunner stateSyncRunner,
+    [KeyFilter(nameof(HeadersSyncRunner))] IHeadersSyncRunner headersSyncRunner,
     IBarrierSyncFeed<BodiesSyncBatch> bodiesFeed,
     SimpleDispatcher<BodiesSyncBatch> bodiesDispatcher,
     IBarrierSyncFeed<ReceiptsSyncBatch> receiptsFeed,
@@ -27,15 +33,25 @@ public class OldBlocksSyncRunner(
     ISyncConfig syncConfig,
     [KeyFilter(DbNames.Blocks)] ITunableDb blocksDb,
     [KeyFilter(DbNames.Receipts)] ITunableDb receiptsDb,
-    ILogManager logManager) : IOldBlocksSyncRunner
+    ILogManager logManager) : IFastSyncRunner
 {
-    private readonly ILogger _logger = logManager.GetClassLogger<OldBlocksSyncRunner>();
+    private readonly ILogger _logger = logManager.GetClassLogger<FastSyncRunner>();
     private readonly TimeSpan _pollInterval = TimeSpan.FromMilliseconds(syncConfig.MultiSyncModeSelectorLoopTimerMs);
 
     public async Task Run(CancellationToken token)
     {
-        while (!syncProgressResolver.IsFastBlocksHeadersFinished()
-               || syncProgressResolver.FindBestFullState() < syncProgressResolver.SyncPivot.BlockNumber)
+        // A node without a pivot syncs fully from genesis, and has nothing to download here until its pivot moves.
+        while (syncProgressResolver.SyncPivot.BlockNumber == 0)
+        {
+            await Task.Delay(_pollInterval, token);
+        }
+
+        bool[] succeeded = await Task.WhenAll(
+            RunAndLog("State", stateSyncRunner.Run, token),
+            RunAndLog("Old headers", RunHeaders, token));
+        if (!Array.TrueForAll(succeeded, static success => success)) return;
+
+        while (syncProgressResolver.FindBestFullState() < syncProgressResolver.SyncPivot.BlockNumber)
         {
             await Task.Delay(_pollInterval, token);
         }
@@ -46,18 +62,29 @@ public class OldBlocksSyncRunner(
     }
 
     // Logs here because one download may wait for long after the other has failed.
-    private async Task RunAndLog(string name, Func<CancellationToken, Task> run, CancellationToken token)
+    private async Task<bool> RunAndLog(string name, Func<CancellationToken, Task> run, CancellationToken token)
     {
         try
         {
             await run(token);
+            // The state and headers runners may return normally when cancelled, which must not read as a finished download.
+            token.ThrowIfCancellationRequested();
             if (_logger.IsInfo) _logger.Info($"{name} sync task completed.");
+            return true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception e)
         {
             if (_logger.IsError) _logger.Error($"{name} sync failed", e);
         }
+
+        return false;
+    }
+
+    private async Task RunHeaders(CancellationToken token)
+    {
+        if (!syncProgressResolver.IsFastBlocksHeadersFinished())
+            await headersSyncRunner.Run(token);
     }
 
     private async Task RunBodiesThenReceipts(CancellationToken token)

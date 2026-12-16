@@ -37,9 +37,7 @@ namespace Nethermind.Synchronization
         INodeStatsManager nodeStatsManager,
         [KeyFilter(nameof(FullSyncFeed))] SyncFeedComponent<BlocksRequest> fullSyncComponent,
         [KeyFilter(nameof(FastSyncFeed))] SyncFeedComponent<BlocksRequest> fastSyncComponent,
-        IStateSyncRunner stateSyncRunner,
-        [KeyFilter(nameof(HeadersSyncRunner))] IHeadersSyncRunner fastHeadersSyncRunner,
-        IOldBlocksSyncRunner oldBlocksSyncRunner,
+        IFastSyncRunner fastSyncRunner,
 #pragma warning disable CS9113 // Parameter is unread. But it need to be instantiated to function
         MallocTrimmer mallocTrimmer,
 #pragma warning restore CS9113 // Parameter is unread.
@@ -58,7 +56,7 @@ namespace Nethermind.Synchronization
         /// </remarks>
         internal const int DefaultStateSyncTerminationTimeout = 60_000;
 
-        /// <summary>How long <see cref="DisposeAsync"/> waits for the state and old blocks sync runners before giving up on them.</summary>
+        /// <summary>How long <see cref="DisposeAsync"/> waits for the fast sync runner before giving up on it.</summary>
         /// <remarks>
         /// Settable rather than a <c>const</c> so the give-up branch can be exercised in milliseconds; nothing outside
         /// the tests sets it. See <see cref="DefaultStateSyncTerminationTimeout"/> for why this wait exists and why it
@@ -71,16 +69,14 @@ namespace Nethermind.Synchronization
         private CancellationTokenSource? _syncCancellation = new();
 
         /// <remarks>
-        /// <see cref="Start"/> publishes <see cref="_stateSyncTask"/> and <see cref="DisposeAsync"/> joins it, from
+        /// <see cref="Start"/> publishes <see cref="_fastSyncTask"/> and <see cref="DisposeAsync"/> joins it, from
         /// different threads and with no ordering between them. Guarding both with one lock also makes a dispose that
         /// wins the race safe, by refusing to start after it. It orders those two fields and the cancellation token
         /// read alongside them - not the whole of <see cref="Start"/>, whose remaining wiring runs outside it.
         /// </remarks>
         private readonly Lock _startStopLock = new();
 
-        private Task _stateSyncTask = Task.CompletedTask;
-
-        private Task _headersSyncTask = Task.CompletedTask;
+        private Task _fastSyncTask = Task.CompletedTask;
 
         /// <summary>Completes once the block tree accepts blocks and the sync pivot is resolved.</summary>
         private readonly TaskCompletionSource _startupGates = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -115,11 +111,9 @@ namespace Nethermind.Synchronization
 
                 if (syncConfig.FastSync)
                 {
-                    StartFastBlocksComponents();
-
                     StartFastSyncComponents();
 
-                    _stateSyncTask = RunStateAndOldBlocksSync(gateToken);
+                    _fastSyncTask = RunFastSync(gateToken);
                 }
             }
 
@@ -214,49 +208,17 @@ namespace Nethermind.Synchronization
                 }
             });
 
-        private async Task RunStateAndOldBlocksSync(CancellationToken cancellationToken)
+        private async Task RunFastSync(CancellationToken cancellationToken)
         {
             try
             {
-                await stateSyncRunner.Run(cancellationToken);
-                if (_logger.IsInfo) _logger.Info("State sync task completed.");
-            }
-            catch (Exception e)
-            {
-                if (_logger.IsError) _logger.Error("State sync failed", e);
-                return;
-            }
-
-            try
-            {
-                // State sync also returns normally when cancelled.
-                cancellationToken.ThrowIfCancellationRequested();
-                // State sync returns at once on a node that has the state, possibly before the gates are met.
                 await _startupGates.Task.WaitAsync(cancellationToken);
-                await oldBlocksSyncRunner.Run(cancellationToken);
+                await fastSyncRunner.Run(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception e)
             {
-                if (_logger.IsError) _logger.Error("Old blocks sync failed", e);
-            }
-        }
-
-        private void StartFastBlocksComponents()
-        {
-            if (syncConfig.DownloadHeadersInFastSync)
-            {
-                _headersSyncTask = fastHeadersSyncRunner.Run(_syncCancellation!.Token).ContinueWith(t =>
-                {
-                    if (t.IsFaulted)
-                    {
-                        if (_logger.IsError) _logger.Error("Fast blocks headers downloader failed", t.Exception);
-                    }
-                    else
-                    {
-                        if (_logger.IsInfo) _logger.Info("Fast blocks headers task completed.");
-                    }
-                });
+                if (_logger.IsError) _logger.Error("Fast sync runner failed", e);
             }
         }
 
@@ -277,8 +239,7 @@ namespace Nethermind.Synchronization
 
         public async ValueTask DisposeAsync()
         {
-            Task stateSyncTask;
-            Task headersSyncTask;
+            Task fastSyncTask;
             lock (_startStopLock)
             {
                 // Container teardown can dispose this more than once, and a repeat run would wait on
@@ -289,8 +250,7 @@ namespace Nethermind.Synchronization
                 }
 
                 _disposed = true;
-                stateSyncTask = _stateSyncTask;
-                headersSyncTask = _headersSyncTask;
+                fastSyncTask = _fastSyncTask;
             }
 
             _syncCancellation?.Cancel();
@@ -302,19 +262,18 @@ namespace Nethermind.Synchronization
 
             Task feedsTask = Task.WhenAll(
                 fullSyncComponent.Feed.FeedTask,
-                fastSyncComponent.Feed.FeedTask,
-                headersSyncTask);
+                fastSyncComponent.Feed.FeedTask);
 
             if (await Task.WhenAny(feedsTimeout, feedsTask) == feedsTimeout && _logger.IsWarn)
             {
                 _logger.Warn("Sync feeds dispose timeout");
             }
 
-            // The state and old blocks sync runners are joined separately: the databases are disposed right after this
-            // returns, so their dispatchers must have drained their in-flight workers by then.
-            if (await Task.WhenAny(stateSyncTimeout, stateSyncTask) == stateSyncTimeout && _logger.IsWarn)
+            // The fast sync runner is joined separately: the databases are disposed right after this
+            // returns, so its dispatchers must have drained their in-flight workers by then.
+            if (await Task.WhenAny(stateSyncTimeout, fastSyncTask) == stateSyncTimeout && _logger.IsWarn)
             {
-                _logger.Warn($"State or old blocks sync did not stop within {StateSyncTerminationTimeout}ms, databases are disposed under in-flight sync work");
+                _logger.Warn($"Fast sync runner did not stop within {StateSyncTerminationTimeout}ms, databases are disposed under in-flight sync work");
             }
 
             timeoutCts.Cancel();
@@ -400,7 +359,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
         ConfigureReceiptSyncComponent(builder);
         ConfigureBlockAccessListsSyncComponent(builder);
         ConfigureBodiesSyncComponent(builder);
-        builder.AddSingleton<IOldBlocksSyncRunner, OldBlocksSyncRunner>();
+        builder.AddSingleton<IFastSyncRunner, FastSyncRunner>();
 
         builder
             .RegisterNamedComponentInItsOwnLifetime<IHeadersSyncRunner>(nameof(HeadersSyncRunner), static scopeConfig => scopeConfig

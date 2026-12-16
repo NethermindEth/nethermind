@@ -8,15 +8,16 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Synchronization.FastBlocks;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
 using NUnit.Framework;
 
-namespace Nethermind.Synchronization.Test.FastBlocks;
+namespace Nethermind.Synchronization.Test.FastSync;
 
 [CancelAfter(30_000)]
-public class OldBlocksSyncRunnerTests
+public class FastSyncRunnerTests
 {
     private const ulong Pivot = 100;
     private const int PollIntervalMs = 5;
@@ -35,6 +36,8 @@ public class OldBlocksSyncRunnerTests
     private TestFeed<BlockAccessListsSyncBatch> _blockAccessLists = null!;
     private ITunableDb _blocksDb = null!;
     private ITunableDb _receiptsDb = null!;
+    private IStateSyncRunner _stateSyncRunner = null!;
+    private IHeadersSyncRunner _headersSyncRunner = null!;
 
     [SetUp]
     public void Setup()
@@ -44,6 +47,8 @@ public class OldBlocksSyncRunnerTests
         _blockAccessLists = new();
         _blocksDb = Substitute.For<ITunableDb>();
         _receiptsDb = Substitute.For<ITunableDb>();
+        _stateSyncRunner = Substitute.For<IStateSyncRunner>();
+        _headersSyncRunner = Substitute.For<IHeadersSyncRunner>();
 
         _progress = Substitute.For<ISyncProgressResolver>();
         _progress.SyncPivot.Returns((Pivot, Keccak.Zero));
@@ -78,20 +83,74 @@ public class OldBlocksSyncRunnerTests
     }
 
     [Test]
-    public async Task Waits_for_headers_and_state([Values] bool headersFinished, CancellationToken token)
+    public async Task Runs_old_blocks_after_state_and_headers_that_run_together([Values] bool headersFinishLast, CancellationToken token)
     {
-        _progress.IsFastBlocksHeadersFinished().Returns(headersFinished);
-        _progress.FindBestFullState().Returns(headersFinished ? Pivot - 1 : Pivot);
+        TaskCompletionSource state = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource headers = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _stateSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(state.Task);
+        _headersSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(headers.Task);
+        _progress.IsFastBlocksHeadersFinished().Returns(false);
+        CompleteAll();
+
+        Task run = CreateRunner().Run(token);
+        _ = _stateSyncRunner.Received(1).Run(Arg.Any<CancellationToken>());
+        _ = _headersSyncRunner.Received(1).Run(Arg.Any<CancellationToken>());
+        (headersFinishLast ? state : headers).SetResult();
+        await Task.Delay(10 * PollIntervalMs, token);
+        Assert.That(_bodies.Started.IsCompleted || _blockAccessLists.Started.IsCompleted, Is.False);
+
+        (headersFinishLast ? headers : state).SetResult();
+        await run.WaitAsync(token);
+        Assert.That(_receipts.IsFinished && _blockAccessLists.IsFinished, Is.True);
+    }
+
+    [Test]
+    public async Task Does_not_run_old_blocks_when_state_or_headers_stop_early([Values] bool headersStop, [Values] bool cancelled, CancellationToken token)
+    {
+        using CancellationTokenSource shutdown = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _progress.IsFastBlocksHeadersFinished().Returns(false);
+        // Both runners return normally when cancelled.
+        Task Stop() => cancelled ? shutdown.CancelAsync() : Task.FromException(new InvalidOperationException("download failed"));
+        if (headersStop) _headersSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(_ => Stop());
+        else _stateSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(_ => Stop());
+
+        await CreateRunner().Run(shutdown.Token).WaitAsync(token);
+
+        Assert.That(_bodies.Started.IsCompleted || _blockAccessLists.Started.IsCompleted, Is.False);
+    }
+
+    [Test]
+    public async Task Starts_once_a_node_synced_from_genesis_moves_its_pivot(CancellationToken token)
+    {
+        _progress.SyncPivot.Returns((0UL, Keccak.Zero));
+        CompleteAll();
+
+        Task run = CreateRunner().Run(token);
+        await Task.Delay(10 * PollIntervalMs, token);
+        using (Assert.EnterMultipleScope())
+        {
+            _ = _stateSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+            Assert.That(run.IsCompleted || _bodies.Started.IsCompleted, Is.False);
+        }
+
+        _progress.SyncPivot.Returns((Pivot, Keccak.Zero));
+        await run.WaitAsync(token);
+        Assert.That(_receipts.IsFinished, Is.True);
+    }
+
+    [Test]
+    public async Task Waits_for_the_state_to_reach_the_pivot(CancellationToken token)
+    {
+        _progress.FindBestFullState().Returns(Pivot - 1);
+        CompleteAll();
 
         Task run = CreateRunner().Run(token);
         await Task.Delay(10 * PollIntervalMs, token);
         Assert.That(_bodies.Started.IsCompleted || _blockAccessLists.Started.IsCompleted, Is.False);
 
-        _progress.IsFastBlocksHeadersFinished().Returns(true);
         _progress.FindBestFullState().Returns(Pivot);
-        CompleteAll();
         await run.WaitAsync(token);
-        Assert.That(_receipts.IsFinished && _blockAccessLists.IsFinished, Is.True);
+        Assert.That(_receipts.IsFinished, Is.True);
     }
 
     [Test]
@@ -119,6 +178,7 @@ public class OldBlocksSyncRunnerTests
 
         using (Assert.EnterMultipleScope())
         {
+            _ = _headersSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
             Assert.That(_bodies.Started.IsCompleted || _receipts.Started.IsCompleted, Is.False);
             _blocksDb.DidNotReceiveWithAnyArgs().Tune(default);
             _receiptsDb.DidNotReceiveWithAnyArgs().Tune(default);
@@ -152,8 +212,10 @@ public class OldBlocksSyncRunnerTests
         _blockAccessLists.Complete();
     }
 
-    private OldBlocksSyncRunner CreateRunner(IBarrierSyncFeed<BlockAccessListsSyncBatch>? blockAccessLists = null) => new(
+    private FastSyncRunner CreateRunner(IBarrierSyncFeed<BlockAccessListsSyncBatch>? blockAccessLists = null) => new(
         _progress,
+        _stateSyncRunner,
+        _headersSyncRunner,
         _bodies, CreateDispatcher(_bodies),
         _receipts, CreateDispatcher(_receipts),
         blockAccessLists ?? _blockAccessLists, CreateDispatcher(blockAccessLists ?? _blockAccessLists),

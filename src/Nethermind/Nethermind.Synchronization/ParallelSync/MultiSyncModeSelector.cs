@@ -162,7 +162,7 @@ namespace Nethermind.Synchronization.ParallelSync
                         best.IsInStateSync = ShouldBeInStateSyncMode(best);
                         best.IsInStateNodes = ShouldBeInStateNodesMode(best);
                         best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
-                        // Only reported: OldBlocksSyncRunner runs these downloads.
+                        // Only reported: FastSyncRunner runs these downloads.
                         best.IsInFastBodies = best.StateDownloaded && FastBlocksHeadersFinished && !FastBlocksBodiesFinished;
                         best.IsInFastReceipts = best.StateDownloaded && FastBlocksBodiesFinished && !FastBlocksReceiptsFinished;
                         best.IsInFastBlockAccessLists = best.StateDownloaded && FastBlocksHeadersFinished && !FastBlockAccessListsFinished;
