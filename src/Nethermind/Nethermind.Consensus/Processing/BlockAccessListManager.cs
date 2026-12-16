@@ -382,7 +382,7 @@ public partial class BlockAccessListManager(
         => _txProcessorWithWorldStateManager!.MergeAndReturnBal(
             balIndex,
             _currentGeneratedBlockAccessList,
-            RegisterGeneratedSlice);
+            OnSliceMerged);
 
     private void CheckInitialized()
     {
@@ -406,6 +406,7 @@ public partial class BlockAccessListManager(
         _validatedRowCount = 0;
         _hasGeneratedRequiredReadAccountMismatch = false;
         _currentGeneratedBlockAccessList = null;
+        _preBlockStorageWipes.Clear();
     }
 
     [DoesNotReturn]

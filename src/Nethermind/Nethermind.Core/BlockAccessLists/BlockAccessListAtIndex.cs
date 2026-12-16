@@ -36,6 +36,9 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     /// <summary>Distinct chargeable declared reads recorded by worker coverage for this slice.</summary>
     public ulong CoveredStorageReads { get; set; }
 
+    /// <summary>Whether an account entry may hold a <see cref="PreBlockStorageWipe"/>; a revert can undo the wipe but not this flag.</summary>
+    public bool MayHavePreBlockStorageWipes { get; private set; }
+
     private readonly OptimizedDictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = [with(GenericEqualityComparer.GetOptimized<AddressAsKey>())];
     private readonly List<Change> _changes = [with(initialChangeCapacity)];
     private ulong _storageJournalEpoch;
@@ -72,6 +75,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     public void Clear()
     {
         CoveredStorageReads = 0;
+        MayHavePreBlockStorageWipes = false;
         int spareCount = _accountChangesPool.Count;
         foreach (AccountChangesAtIndex value in _accountChanges.Values)
         {
@@ -110,6 +114,23 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
             HasPrevious = previous.HasValue,
         });
         accountChanges.AccountExists = exists;
+    }
+
+    /// <summary>Records that this index removed storage <paramref name="address"/> held before the block; a revert undoes it.</summary>
+    /// <remarks>A creation outranks a touch: it clears the storage whether or not the account ends the transaction empty.</remarks>
+    public void RecordPreBlockStorageWipe(Address address, PreBlockStorageWipe wipe)
+    {
+        AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
+        PreBlockStorageWipe previous = accountChanges.PreBlockStorageWipe;
+        if (previous >= wipe) return;
+
+        _changes.Add(new Change(previousValue: (ulong)previous)
+        {
+            Account = accountChanges,
+            Type = ChangeType.PreBlockStorageWipe,
+        });
+        accountChanges.PreBlockStorageWipe = wipe;
+        MayHavePreBlockStorageWipes = true;
     }
 
     public void AddBalanceChange(Address address, UInt256 before, UInt256 after)
@@ -325,6 +346,9 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
                 case ChangeType.AccountExistence:
                     accountChanges.AccountExists = change.HasPrevious ? !change.PreviousValue.IsZero : null;
                     break;
+                case ChangeType.PreBlockStorageWipe:
+                    accountChanges.PreBlockStorageWipe = (PreBlockStorageWipe)change.PreviousValue.u0;
+                    break;
                 case ChangeType.BalanceChange:
                     accountChanges.BalanceChange = change.HasPrevious
                         ? new BalanceChange(change.PreviousIndex, change.PreviousValue)
@@ -427,6 +451,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
         NonceChange = 2,
         StorageChange = 3,
         AccountExistence = 4,
+        PreBlockStorageWipe = 5,
     }
 
     private readonly struct Change(in UInt256 previousValue = default, in UInt256 slot = default)

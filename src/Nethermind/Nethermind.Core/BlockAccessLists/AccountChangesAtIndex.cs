@@ -27,6 +27,9 @@ public class AccountChangesAtIndex(Address address)
     /// <summary>Physical existence after a mutation at this index, independently of EIP-161 emptiness.</summary>
     public bool? AccountExists { get; internal set; }
 
+    /// <summary>How this index removed storage the account held before the block, which a block access list cannot express.</summary>
+    public PreBlockStorageWipe PreBlockStorageWipe { get; internal set; }
+
     public UInt256? PreTxBalance { get; internal set; }
     /// <summary>The nonce before the transaction, or <see langword="null"/> until a nonce change records it.</summary>
     public ulong? PreTxNonce { get; internal set; }
@@ -384,6 +387,7 @@ public class AccountChangesAtIndex(Address address)
         NonceChange = null;
         CodeChange = null;
         AccountExists = null;
+        PreBlockStorageWipe = PreBlockStorageWipe.None;
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;

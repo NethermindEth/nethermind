@@ -171,6 +171,11 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
                 return;
             }
 
+            if (CreatedOverPreBlockStorage(storageCell.Address, accountChanges))
+            {
+                value = default;
+                return;
+            }
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
             _parentReader!.Get(in storageCell, out value);
             return;
@@ -204,6 +209,11 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
                 return;
             }
 
+            if (CreatedOverPreBlockStorage(storageCell.Address, accountChanges))
+            {
+                value = default;
+                return;
+            }
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
             _parentReader!.GetOriginal(in storageCell, out value);
             return;
@@ -429,8 +439,42 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         // same-block deletions and wrongly refund EIP-8037 create-state gas on a later CREATE2 over the address.
         // Derived types may override the individual getters; only the exact type may take the direct-array path.
         => GetType() == typeof(BlockAccessListBasedWorldState)
-            ? HasAccountState(address)
+            ? HasAccountState(address) || IsUnchangedEmptyWithStorage(address)
             : !GetBalance(address).IsZero || GetNonce(address) != 0 || IsContract(address);
+
+    /// <summary>
+    /// Whether <paramref name="address"/> is an empty parent account that holds storage and no earlier index changed.
+    /// </summary>
+    /// <remarks>
+    /// Such an account physically exists, as it does for sequential execution, so a zero-value call reaches it and its
+    /// EIP-161 removal is recorded. A removal by an earlier transaction of the block leaves no trace in the block access
+    /// list, so a later transaction still sees the account.
+    /// </remarks>
+    private bool IsUnchangedEmptyWithStorage(Address address)
+    {
+        ReadOnlyAccountChanges changes = ResolveContext(address);
+        if (changes.TryGetLastBalanceChangeBefore(_blockAccessIndex, out _)
+            || changes.TryGetLastNonceChangeBefore(_blockAccessIndex, out _)
+            || changes.TryGetLastCodeChangeBefore(_blockAccessIndex, out _))
+        {
+            return false;
+        }
+
+        return _parentWorldState is { } parent
+            ? ReadParentAccount(parent, address) is { IsEmpty: true, HasStorage: true }
+            : _parentReader!.TryGetAccount(address, out AccountStruct account) && account is { IsEmpty: true, HasStorage: true };
+    }
+
+    /// <summary>Whether a contract creation at an earlier index replaced the storage the account held before the block.</summary>
+    /// <remarks>
+    /// Only a creation sets the nonce of a parent account with a zero nonce: no key signs for the accounts that hold
+    /// storage with a zero nonce (EIP-8253). An account with a zero nonce and no storage has no parent storage to hide.
+    /// </remarks>
+    private bool CreatedOverPreBlockStorage(Address address, ReadOnlyAccountChanges changes)
+        => changes.TryGetLastNonceChangeBefore(_blockAccessIndex, out _)
+            && (_parentWorldState is { } parent
+                ? (ReadParentAccount(parent, address)?.Nonce ?? 0) == 0
+                : _parentReader!.GetNonce(address) == 0);
 
     public override bool IsContract(Address address)
         => GetCodeHash(address) != Keccak.OfAnEmptyString;
