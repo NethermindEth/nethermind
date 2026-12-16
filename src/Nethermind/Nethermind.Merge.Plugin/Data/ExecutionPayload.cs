@@ -253,7 +253,8 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
 
         BlockHeader header = BuildHeader(totalDifficulty: null);
         if (BlockAccessList is { } encodedBlockAccessList) header.BlockAccessListHash = Keccak.Compute(encodedBlockAccessList);
-        return header.CalculateHash();
+        // EIP-1559: every engine payload has a base fee, so the hash includes it even when it is zero.
+        return header.CalculateHash(RlpBehaviors.Eip1559Header);
     }
 
     /// <summary>Builds the block header from the payload fields.</summary>

@@ -496,8 +496,8 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
         if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
-        // Undecodable entries: had they been decoded, the error would name transaction 0.
-        payload.Transactions = Enumerable.Repeat(new byte[] { 0xC0 }, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
+        byte[] transaction = TxDecoder.Instance.Encode(Build.A.Transaction.SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject, RlpBehaviors.SkipTypedWrapping);
+        payload.Transactions = Enumerable.Repeat(transaction, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
         payload.GasLimit = ulong.MaxValue;
         if (malformedAccessList) payload.BlockAccessList = [0xC1, 0x80];
         payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;

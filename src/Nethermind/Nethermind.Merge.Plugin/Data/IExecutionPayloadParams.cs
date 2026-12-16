@@ -18,7 +18,7 @@ public interface IExecutionPayloadParams
 
     /// <summary>Validates request parameters and bounds the transaction count before decoding when supported.</summary>
     /// <remarks>The default preserves validation behavior for existing plugin implementations.</remarks>
-    /// <param name="latestValidHash">The latest valid ancestor known when the guard rejects a payload with a correct block hash; otherwise <c>null</c>.</param>
+    /// <param name="latestValidHash">The latest valid ancestor known when the guard rejects a payload with a correct block hash and decodable transactions; otherwise <c>null</c>.</param>
     internal ValidationResult ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash, Action? startTransactionWork = null)
     {
         latestValidHash = null;
@@ -29,14 +29,17 @@ public interface IExecutionPayloadParams
             return result;
         }
 
-        latestValidHash = NameIfBlockHashIsCorrect(ExecutionPayload, latestValidHash);
+        latestValidHash = NameIfWellFormed(ExecutionPayload, latestValidHash);
         return ValidationResult.Invalid;
     }
 
-    /// <summary>Keeps <paramref name="latestValidHash"/> only when the payload's block hash is correct.</summary>
-    /// <remarks>execution-apis shanghai.md: a payload that fails the block hash check gets a <c>null</c> latest valid hash.</remarks>
-    internal static Hash256? NameIfBlockHashIsCorrect(ExecutionPayload payload, Hash256? latestValidHash) =>
-        latestValidHash is not null && payload.CalculateHashWithoutDecoding() == payload.BlockHash ? latestValidHash : null;
+    /// <summary>Keeps <paramref name="latestValidHash"/> only when the payload's block hash is correct and its transactions decode.</summary>
+    /// <remarks>
+    /// execution-apis paris.md and shanghai.md: a payload with invalid transaction entries or a wrong block hash gets a <c>null</c> latest valid hash.
+    /// The transactions are decoded only after the hash matches.
+    /// </remarks>
+    internal static Hash256? NameIfWellFormed(ExecutionPayload payload, Hash256? latestValidHash) =>
+        latestValidHash is not null && payload.CalculateHashWithoutDecoding() == payload.BlockHash && !payload.TryGetTransactions().IsError ? latestValidHash : null;
 }
 
 public enum ValidationResult : byte { Success, Fail, Invalid };
@@ -173,7 +176,7 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
             }
 
             executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
-            latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, latestValidHash);
+            latestValidHash = IExecutionPayloadParams.NameIfWellFormed(executionPayload, latestValidHash);
             return ValidationResult.Invalid;
         }
 
@@ -203,7 +206,7 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                     if (isOverItemLimit)
                     {
                         executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
-                        latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, transactionCountGuard?.GetLatestValidHashOfInvalidChild(executionPayload.ParentHash));
+                        latestValidHash = IExecutionPayloadParams.NameIfWellFormed(executionPayload, transactionCountGuard?.GetLatestValidHashOfInvalidChild(executionPayload.ParentHash));
                     }
 
                     return ValidationResult.Invalid;
