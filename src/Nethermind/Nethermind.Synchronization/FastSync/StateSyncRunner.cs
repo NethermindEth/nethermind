@@ -91,6 +91,9 @@ public class StateSyncRunner(
     /// </remarks>
     private static readonly TimeSpan MaxResumedAnchorAge = TimeSpan.FromDays(1);
 
+    /// <summary>How many more blocks the headers can fall behind before state sync waits for them.</summary>
+    private const ulong StickyStateNodesDelta = 32;
+
     private readonly ILogger _logger = logManager.GetClassLogger<StateSyncRunner>();
 
     public async Task Run(CancellationToken token)
@@ -396,7 +399,7 @@ public class StateSyncRunner(
         while (!token.IsCancellationRequested)
         {
             // Yield between rounds when the mode selector has moved away from StateNodes
-            // (e.g. beacon control, UpdatingPivot, fast-sync re-entry) or when we've drifted
+            // (e.g. beacon control, UpdatingPivot) or when we've drifted
             // away from head, so those phases can claim peers. Returns immediately if already
             // in StateNodes mode and close to head.
             await StateSyncPrecursorWait(token);
@@ -568,9 +571,9 @@ public class StateSyncRunner(
 
         // The header download pauses `StateMinDistanceFromHead` behind the target and resumes once the target moves
         // on, so with fast blocks the header is rarely that close; accept the union of the header-distance and sticky
-        // StateNodes windows.
+        // windows.
         ulong headerStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(syncConfig.HeaderStateDistance);
-        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(MultiSyncModeSelector.StickyStateNodesDelta);
+        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(StickyStateNodesDelta);
 
         while (!token.IsCancellationRequested)
         {

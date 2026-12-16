@@ -117,7 +117,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddSingleton<ISyncModeSelector>(_ =>
             {
                 ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.Full : SyncMode.StateNodes);
                 selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
                     .Returns(call => Interlocked.Increment(ref waitCount) == 1
                         ? Task.CompletedTask
@@ -137,7 +137,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             if (staticPivot)
             {
                 await round.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.FastSync));
+                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.Full));
             }
             else
             {
@@ -172,7 +172,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddSingleton<ISyncModeSelector>(_ =>
             {
                 ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.Full : SyncMode.StateNodes);
                 selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
                     .Returns(call => Interlocked.Increment(ref waitCount) == 1
                         ? Task.CompletedTask
@@ -194,7 +194,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (staticPivot)
             {
-                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.FastSync));
+                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.Full));
             }
         }
         finally

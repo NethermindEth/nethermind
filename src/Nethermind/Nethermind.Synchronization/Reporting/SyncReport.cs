@@ -216,11 +216,6 @@ namespace Nethermind.Synchronization.Reporting
                 WriteFullSyncReport();
             }
 
-            if ((currentSyncMode & SyncMode.FastSync) == SyncMode.FastSync)
-            {
-                WriteFullSyncReport();
-            }
-
             if ((currentSyncMode & SyncMode.BeaconHeaders) == SyncMode.BeaconHeaders)
             {
                 WriteBeaconSyncReport();
@@ -301,7 +296,7 @@ namespace Nethermind.Synchronization.Reporting
         private void WriteSyncBehindReport(DateTime now)
         {
             SyncMode currentSyncMode = _currentMode;
-            if ((currentSyncMode & (SyncMode.Full | SyncMode.FastSync | SyncMode.WaitingForBlock)) == 0) return;
+            if ((currentSyncMode & (SyncMode.Full | SyncMode.WaitingForBlock)) == 0) return;
 
             // Head stays at genesis during fast sync, so its age says nothing about sync progress.
             Block? head = _blockFinder.Head;

@@ -54,6 +54,7 @@ namespace Nethermind.Synchronization.Blocks
         private readonly IForwardHeaderProvider _forwardHeaderProvider;
         private readonly ISyncPeerPool _syncPeerPool;
         private readonly IBlockProcessingQueue _processingQueue;
+        private readonly ISyncConfig _syncConfig;
         private readonly BlockAccessListServingWindow _balServingWindow;
         private readonly ILogger _logger;
 
@@ -119,6 +120,7 @@ namespace Nethermind.Synchronization.Blocks
             _maxTxInInProcessingQueue = (int)(syncConfig.ForwardSyncBlockProcessingQueueMemoryBudget / 1000);
             _receiptsRecovery = receiptsRecovery;
             _processingQueue = processingQueue;
+            _syncConfig = syncConfig;
             _balServingWindow = balServingWindow;
             _blockTree.NewHeadBlock += BlockTreeOnNewHeadBlock;
         }
@@ -135,12 +137,12 @@ namespace Nethermind.Synchronization.Blocks
             _syncReport.FullSyncBlocksDownloaded.Update(_blockTree.BestSuggestedHeader?.Number ?? 0UL);
         }
 
-        public async Task<BlocksRequest?> PrepareRequest(DownloaderOptions options, ulong fastSyncLag, CancellationToken cancellation)
+        public async Task<BlocksRequest?> PrepareRequest(CancellationToken cancellation)
         {
             await _requestLock.WaitAsync(cancellation);
             try
             {
-                return await DoPrepareRequest(options, fastSyncLag, cancellation);
+                return await DoPrepareRequest(cancellation);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
@@ -165,10 +167,9 @@ namespace Nethermind.Synchronization.Blocks
             }
         }
 
-        private async Task<BlocksRequest?> DoPrepareRequest(DownloaderOptions options, ulong fastSyncLag, CancellationToken cancellation)
+        private async Task<BlocksRequest?> DoPrepareRequest(CancellationToken cancellation)
         {
-            bool originalDownloadReceiptOpts = (options & DownloaderOptions.WithReceipts) == DownloaderOptions.WithReceipts;
-            bool originalShouldProcess = (options & DownloaderOptions.Process) == DownloaderOptions.Process;
+            (ulong lastInsertedBlock, ulong headLag) = GetStateAvailability();
 
             int blocksSynced = 0;
             ulong? previousStartingHeaderNumber = null;
@@ -181,10 +182,8 @@ namespace Nethermind.Synchronization.Blocks
                     return null;
                 }
 
-                using IOwnedReadOnlyList<BlockHeader?>? headers = await _forwardHeaderProvider.GetBlockHeaders(fastSyncLag, (ulong)HeaderLookupSize + 1, cancellation);
+                using IOwnedReadOnlyList<BlockHeader?>? headers = await _forwardHeaderProvider.GetBlockHeaders(headLag, (ulong)HeaderLookupSize + 1, cancellation);
                 if (cancellation.IsCancellationRequested) return null; // check before every heavy operation
-                bool shouldProcess;
-                bool downloadReceipts;
                 {
                     ReadOnlySpan<BlockHeader?> headersSpan = headers is null ? [] : headers.AsSpan();
                     if (headersSpan.Length <= 1) return null;
@@ -215,11 +214,9 @@ namespace Nethermind.Synchronization.Blocks
                     }
 
                     previousStartingHeaderNumber = headersSpan[0].Number;
-
-                    (shouldProcess, downloadReceipts) = ReceiptEdgeCase(headersSpan[1].Number, originalShouldProcess, originalDownloadReceiptOpts);
                 }
 
-                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers!, shouldProcess, downloadReceipts, out BlockEntry? invalidBodyEntry);
+                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers!, lastInsertedBlock, out BlockEntry? invalidBodyEntry);
 
                 if (satisfiedEntry.Count == 0)
                 {
@@ -256,7 +253,8 @@ namespace Nethermind.Synchronization.Blocks
 
                     GC.KeepAlive(entry.ParentHeader); // ParentHeader is used with `Header.MaybeParent` to ensure reference is kept.
 
-                    if (SuggestBlock(entry.PeerInfo, entry.Block, blockIndex == 0, shouldProcess, ShouldDownloadReceipts(entry.Header, shouldProcess, downloadReceipts), entry.Receipts))
+                    bool shouldProcess = entry.Header.Number > lastInsertedBlock;
+                    if (SuggestBlock(entry.PeerInfo, entry.Block, blockIndex == 0, shouldProcess, ShouldDownloadReceipts(entry.Header, shouldProcess), entry.Receipts))
                     {
                         blocksSynced++;
                     }
@@ -280,7 +278,7 @@ namespace Nethermind.Synchronization.Blocks
 
                 if (satisfiedEntry.Count == 0) // Nothing left to process
                 {
-                    return await AssembleRequest(headers!, shouldProcess, downloadReceipts, cancellation);
+                    return await AssembleRequest(headers!, lastInsertedBlock, cancellation);
                 }
             }
         }
@@ -361,7 +359,7 @@ namespace Nethermind.Synchronization.Blocks
             entry.NoAccessListPeer = peerHead is not { } head || entry.Header.Number > head;
         }
 
-        private async Task<BlocksRequest?> AssembleRequest(IOwnedReadOnlyList<BlockHeader> headers, bool shouldProcess, bool shouldDownloadReceipt, CancellationToken cancellation)
+        private async Task<BlocksRequest?> AssembleRequest(IOwnedReadOnlyList<BlockHeader> headers, ulong lastInsertedBlock, CancellationToken cancellation)
         {
             ArrayPoolList<BlockHeader> receiptsToDownload = [with(headers.Count)];
             ArrayPoolList<int> expectedReceiptCounts = [with(headers.Count)];
@@ -369,7 +367,7 @@ namespace Nethermind.Synchronization.Blocks
             ArrayPoolList<BlockHeader> blockAccessListsToDownload = [with(headers.Count)];
             try
             {
-                return await FillRequest(headers, shouldProcess, shouldDownloadReceipt, receiptsToDownload, expectedReceiptCounts, bodiesToDownload, blockAccessListsToDownload, cancellation);
+                return await FillRequest(headers, lastInsertedBlock, receiptsToDownload, expectedReceiptCounts, bodiesToDownload, blockAccessListsToDownload, cancellation);
             }
             catch
             {
@@ -384,8 +382,7 @@ namespace Nethermind.Synchronization.Blocks
 
         private async Task<BlocksRequest?> FillRequest(
             IOwnedReadOnlyList<BlockHeader> headers,
-            bool shouldProcess,
-            bool shouldDownloadReceipt,
+            ulong lastInsertedBlock,
             ArrayPoolList<BlockHeader> receiptsToDownload,
             ArrayPoolList<int> expectedReceiptCounts,
             ArrayPoolList<BlockHeader> bodiesToDownload,
@@ -434,6 +431,7 @@ namespace Nethermind.Synchronization.Blocks
                 // Neither a block whose body is invalid nor its descendants are downloaded.
                 if (entry.HasInvalidBody) break;
 
+                bool shouldProcess = blockHeader.Number > lastInsertedBlock;
                 entry.CanExecuteMissingData = shouldProcess && ShouldDownloadAccessList(blockHeader, true);
                 parentHeader = blockHeader;
 
@@ -465,7 +463,7 @@ namespace Nethermind.Synchronization.Blocks
                 }
 
                 if (
-                    ShouldDownloadReceipts(blockHeader, shouldProcess, shouldDownloadReceipt) &&
+                    ShouldDownloadReceipts(blockHeader, shouldProcess) &&
                     (requestContentType is null or BlocksRequestContentType.Receipts) &&
                     entry.NeedReceiptDownload)
                 {
@@ -517,7 +515,7 @@ namespace Nethermind.Synchronization.Blocks
         }
 
         /// <param name="invalidBodyEntry">The entry after the satisfied ones when its body is rejected as invalid in its block.</param>
-        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, bool shouldProcess, bool shouldDownloadReceipt, out BlockEntry? invalidBodyEntry)
+        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, ulong lastInsertedBlock, out BlockEntry? invalidBodyEntry)
         {
             ArrayPoolList<BlockEntry>? satisfiedEntry = null;
             invalidBodyEntry = null;
@@ -538,6 +536,7 @@ namespace Nethermind.Synchronization.Blocks
                         { AccessListStored = IsAccessListStored(blockHeader) });
                     }
 
+                    bool shouldProcess = blockHeader.Number > lastInsertedBlock;
                     blockEntry.CanExecuteMissingData = shouldProcess && ShouldDownloadAccessList(blockHeader, true);
                     if (blockEntry.Block is null)
                     {
@@ -547,7 +546,7 @@ namespace Nethermind.Synchronization.Blocks
                     // A peer that answered without the list sleeps for lists, so the block need not wait for the next request.
                     UpdateNoAccessListPeer(blockEntry, ref blockAccessListsPeerHead, ref blockAccessListsPeerHeadKnown);
                     if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList) break;
-                    if (ShouldDownloadReceipts(blockHeader, shouldProcess, shouldDownloadReceipt) && !blockEntry.HasReceipt) break;
+                    if (ShouldDownloadReceipts(blockHeader, shouldProcess) && !blockEntry.HasReceipt) break;
 
                     if (_admissionDelay.ShouldDefer(blockEntry.Block.Header)) break;
 
@@ -1110,7 +1109,7 @@ namespace Nethermind.Synchronization.Blocks
         protected virtual bool IsAccessListStored(BlockHeader header) => false;
 
         /// <summary>Whether this header requires receipts before suggestion.</summary>
-        protected virtual bool ShouldDownloadReceipts(BlockHeader header, bool shouldProcess, bool requested) => requested;
+        protected virtual bool ShouldDownloadReceipts(BlockHeader header, bool shouldProcess) => !shouldProcess;
 
         /// <summary>
         /// Returns a block already stored locally for <paramref name="header"/>, so that its body is not downloaded again.
@@ -1230,31 +1229,23 @@ namespace Nethermind.Synchronization.Blocks
             return handled;
         }
 
-        private (bool shouldProcess, bool shouldDownloadReceipt) ReceiptEdgeCase(
-            ulong firstBlockNumber,
-            bool shouldProcess,
-            bool shouldDownloadReceipt)
+        /// <summary>Finds which blocks have to be inserted because they cannot or need not be processed.</summary>
+        /// <returns>
+        /// The last block to insert with its receipts, and how far behind the head the download stops. Later blocks are processed.
+        /// </returns>
+        private (ulong LastInsertedBlock, ulong HeadLag) GetStateAvailability()
         {
-            if (shouldProcess && !shouldDownloadReceipt)
-            {
-                // Persisted state can sit ahead of the head after a fast-sync transition or a crash. Blocks at
-                // or below it already have their post-state; processing them finds no parent state, throws, and
-                // deletes the branch. Download receipts instead.
-                ulong headNumber = _blockTree.Head?.Number ?? 0;
-                ulong bestFullState = _fullStateFinder.FindBestFullState();
-                bool persistedStateAheadOfHead = bestFullState > headNumber;
-                if (persistedStateAheadOfHead)
-                {
-                    shouldProcess = firstBlockNumber > bestFullState;
-                    if (!shouldProcess)
-                    {
-                        if (_logger.IsInfo) _logger.Info($"Turning on receipt download in full sync, currentBlock: {firstBlockNumber}, bestFullState: {bestFullState}, trying to load receipts");
-                        shouldDownloadReceipt = true;
-                    }
-                }
-            }
+            ulong bestFullState = _fullStateFinder.FindBestFullState();
 
-            return (shouldProcess, shouldDownloadReceipt);
+            // Any state below the pivot, e.g. the genesis state, does not connect to the downloaded blocks.
+            if (_syncConfig.FastSync && bestFullState < _blockTree.SyncPivot.BlockNumber)
+                return (ulong.MaxValue, _syncConfig.StateMinDistanceFromHead);
+
+            // Persisted state can sit ahead of the head after state sync or a crash. Blocks at
+            // or below it already have their post-state; processing them finds no parent state, throws, and
+            // deletes the branch.
+            ulong headNumber = _blockTree.Head?.Number ?? 0;
+            return (bestFullState > headNumber ? bestFullState : 0, 0);
         }
 
         private bool HandleAddResult(PeerInfo peerInfo, BlockHeader block, bool isFirstInBatch, AddBlockResult addResult)
