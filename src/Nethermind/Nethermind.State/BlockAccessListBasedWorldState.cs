@@ -31,6 +31,8 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private IWorldState? _parentReader;
     private static readonly ReadOnlyAccountChanges EmptyChanges = new(Address.Zero);
     internal bool AllowUndeclaredFrameReads { private get; set; }
+    /// <summary>Set for a block in which a creation wipes pre-block storage; <see langword="null"/> otherwise.</summary>
+    internal IPreBlockStorageWriteBacks? PreBlockStorageWriteBacks { private get; set; }
     private WorldState? _parentWorldState;
     private FrozenDictionary<ValueHash256, (uint Index, byte[] Code)>? _codeChangesByHash;
     private uint _blockAccessIndex = 0;
@@ -89,6 +91,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     {
         _readCoverage = null;
         AllowUndeclaredFrameReads = false;
+        PreBlockStorageWriteBacks = null;
         _parentReader = null;
         _parentWorldState = null;
         _suggestedBlockAccessList = null;
@@ -174,6 +177,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             if (CreatedOverPreBlockStorage(storageCell.Address, accountChanges))
             {
                 value = default;
+                PreBlockStorageWriteBacks?.Resolve(in storageCell, _blockAccessIndex, ref value);
                 return;
             }
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
@@ -212,6 +216,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             if (CreatedOverPreBlockStorage(storageCell.Address, accountChanges))
             {
                 value = default;
+                PreBlockStorageWriteBacks?.Resolve(in storageCell, _blockAccessIndex, ref value);
                 return;
             }
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;

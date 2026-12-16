@@ -24,6 +24,13 @@ public partial class BlockAccessListManager
     private readonly List<(Address Address, uint Index, PreBlockStorageWipe Wipe)> _preBlockStorageWipes = [];
     private readonly List<(Address Address, uint Index, UInt256 Key, UInt256 Value)> _preBlockStorageWriteBacks = [];
 
+    /// <summary>Hands the block's write-backs to the transaction slices rented from now on.</summary>
+    internal void SetPreBlockStorageWriteBacks(PreBlockStorageWriteBacks? writeBacks)
+    {
+        if (_txProcessorWithWorldStateManager is ParallelTxProcessorWithWorldStateManager parallel)
+            parallel.PreBlockStorageWriteBacks = writeBacks;
+    }
+
     private void OnSliceMerged(BlockAccessListAtIndex slice)
     {
         CollectPreBlockStorageWipes(slice);

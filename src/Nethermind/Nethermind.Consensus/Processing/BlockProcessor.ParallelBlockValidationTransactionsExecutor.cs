@@ -157,6 +157,16 @@ public partial class BlockProcessor
             ExecutedGasTally executedGas = _executedGasTally ??= new();
             executedGas.Reset(rejection);
             BuildTxExecutionOrder(block.Transactions, _txExecutionOrder, _txExecutionSortKeys, GetCanonicalExecutionLead(len));
+            BlockAccessListManager? concreteBalManager = balManager as BlockAccessListManager;
+            PreBlockStorageWriteBacks? writeBacks = concreteBalManager is null
+                ? null
+                : PreBlockStorageWriteBacks.TryCreate(block, stateProvider, gasResults, executedGas,
+                    static tally => ((ExecutedGasTally)tally).Failure?.Error, token, rejection.Token);
+            if (writeBacks is not null)
+            {
+                writeBacks.MoveCreationsToFront(_txExecutionOrder, len);
+                concreteBalManager!.SetPreBlockStorageWriteBacks(writeBacks);
+            }
 
             try
             {
@@ -183,7 +193,8 @@ public partial class BlockProcessor
                             ? new ParallelOptions { MaxDegreeOfParallelism = ParallelUnbalancedWork.DefaultOptions.MaxDegreeOfParallelism, CancellationToken = token }
                             : ParallelUnbalancedWork.DefaultOptions,
                         new ParallelTxLoopState(block, processingOptions, stateProvider, balManager, receiptsTracers, gasResults,
-                            specProvider, _txExecutionOrder, isBlockProcessingThread, txTimings, incrementalValidation, executedGas, rejection.Token),
+                            specProvider, _txExecutionOrder, isBlockProcessingThread, txTimings, incrementalValidation, executedGas, rejection.Token,
+                            writeBacks),
                         static (i, state) =>
                         {
                             // Block already rejected — executing the rest cannot change the outcome.
@@ -275,6 +286,7 @@ public partial class BlockProcessor
                                     // if an unexpected exception escapes the worker (e.g. NRE, OCE).
                                     // TrySetCanceled unblocks the validator's slot wait.
                                     state.GasResults[txIndex].TrySetCanceled();
+                                    state.PreBlockStorageWriteBacks?.Abort();
                                     throw;
                                 }
 
@@ -320,6 +332,11 @@ public partial class BlockProcessor
                 // BlockTraceDumper's invalid-block dump on failure, and the success path returns
                 // the harvested outer receipts.
                 HarvestPerTxReceiptsIntoOuter(receiptsTracers, len, outerReceiptsTracer);
+                if (writeBacks is not null)
+                {
+                    concreteBalManager!.SetPreBlockStorageWriteBacks(null);
+                    writeBacks.Dispose();
+                }
             }
 
             return [.. outerReceiptsTracer.TxReceipts];
@@ -551,7 +568,8 @@ public partial class BlockProcessor
             ArrayPoolList<long>? txTimings,
             IncrementalValidationWorkItem incrementalValidation,
             ExecutedGasTally executedGas,
-            CancellationToken rejection)
+            CancellationToken rejection,
+            PreBlockStorageWriteBacks? preBlockStorageWriteBacks)
         {
             public readonly Block Block = block;
             public readonly ProcessingOptions ProcessingOptions = processingOptions;
@@ -567,6 +585,7 @@ public partial class BlockProcessor
             public readonly IncrementalValidationWorkItem IncrementalValidation = incrementalValidation;
             public readonly ExecutedGasTally ExecutedGas = executedGas;
             public readonly CancellationToken Rejection = rejection;
+            public readonly PreBlockStorageWriteBacks? PreBlockStorageWriteBacks = preBlockStorageWriteBacks;
 
             /// <summary>Whether the block is already known to be invalid, so nothing still to run can save it.</summary>
             public bool IsBlockRejected => Rejection.IsCancellationRequested;

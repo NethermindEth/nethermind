@@ -24,7 +24,8 @@ namespace Ethereum.Blockchain.Block.Test.StorageOnlyAccounts;
 /// account with init code that touches no slot, overwrites a stored slot, or reads one,
 /// <c>create_onto_storage_only_account_writes_slot_twice</c> writes a stored slot twice, ending at zero or at its
 /// pre-block value, so the second write prices against an original value of zero and the list nets it against the
-/// value before the creation, and
+/// value before the creation, <c>create_onto_storage_only_account_then_read_written_back_slot</c> reads the slot written
+/// back to its pre-block value and a wiped slot in a later transaction of the block, and
 /// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next block, so the
 /// post state expects an account with 1 wei and no storage. The parallel layouts must keep every block parallel, with no
 /// sequential retry.
