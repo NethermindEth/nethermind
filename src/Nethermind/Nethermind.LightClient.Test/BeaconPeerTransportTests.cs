@@ -147,7 +147,7 @@ public class BeaconPeerTransportTests
             else Assert.That(await stream.ReadAsync(new byte[1], token), Is.Zero);
             if (failure != LightClientWireFailure.Empty)
             {
-                byte[] context = ForkDigest.Compute(ConsensusTests.Spec, 0);
+                byte[] context = ForkDigest.Compute(ConsensusTests.Spec, 0).ToArray();
                 if (failure == LightClientWireFailure.WrongContext) context[0] ^= 1;
                 await ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, context, payload, token);
                 if (failure == LightClientWireFailure.ExtraChunk)
@@ -730,7 +730,7 @@ public class BeaconPeerTransportTests
         await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, quicPort: 0);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         BeaconP2P host = (BeaconP2P)typeof(BeaconPeerTransport).GetField("_p2p", flags)!.GetValue(transport)!;
-        PeerManager manager = (PeerManager)typeof(BeaconPeerTransport).GetField("_peers", flags)!.GetValue(transport)!;
+        BeaconPeerManager manager = (BeaconPeerManager)typeof(BeaconPeerTransport).GetField("_peers", flags)!.GetValue(transport)!;
         IServiceProvider services = (IServiceProvider)typeof(BeaconP2P).GetField("_serviceProvider", flags)!.GetValue(host)!;
         BeaconBlocksByRootProtocolV2 blocks = services.GetRequiredService<BeaconBlocksByRootProtocolV2>();
         Func<PeerId, bool> admitted = (Func<PeerId, bool>)typeof(ReqRespProtocolBase).GetProperty("IsAdmitted", flags)!.GetValue(blocks)!;
@@ -738,7 +738,7 @@ public class BeaconPeerTransportTests
         string address = $"/ip4/127.0.0.1/tcp/9000/p2p/{remote}";
 
         Assert.That(admitted(remote), Is.False, "an unknown peer must not get access to data requests");
-        typeof(PeerManager).GetMethod("ReserveDialingForTest", flags)!.Invoke(manager, [address, null]);
+        typeof(BeaconPeerManager).GetMethod("ReserveDialingForTest", flags)!.Invoke(manager, [address, null]);
         Assert.That(admitted(remote), Is.False, "a pending admission still needs a valid status exchange");
 
         StatusProtocolV2 status = services.GetRequiredService<StatusProtocolV2>();
@@ -748,7 +748,7 @@ public class BeaconPeerTransportTests
         served(remote, statusSource.CurrentStatus);
         Assert.That(admitted(remote), Is.True, "the status listener must notify this transport's peer manager");
 
-        typeof(PeerManager).GetMethod("ReleaseReservationForTest", flags)!.Invoke(manager, [address]);
+        typeof(BeaconPeerManager).GetMethod("ReleaseReservationForTest", flags)!.Invoke(manager, [address]);
         Assert.That(admitted(remote), Is.False, "ending an unsuccessful admission must revoke data access");
     }
 
@@ -1857,7 +1857,7 @@ public class BeaconPeerTransportTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, quicPort: 0);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        PeerManager manager = (PeerManager)typeof(BeaconPeerTransport).GetField("_peers", flags)!.GetValue(transport)!;
+        BeaconPeerManager manager = (BeaconPeerManager)typeof(BeaconPeerTransport).GetField("_peers", flags)!.GetValue(transport)!;
         string id = new Identity().PeerId.ToString();
         string address = $"/ip4/127.0.0.1/tcp/9000/p2p/{id}";
         ISession oldSession = Substitute.For<ISession>();
@@ -1877,14 +1877,14 @@ public class BeaconPeerTransportTests
         else
         {
             await oldSession.Received(1).DisconnectAsync();
-            PeerManager.PeerDiagnostics diagnostics = manager.GetPeerDiagnostics().Single();
+            BeaconPeerManager.PeerDiagnostics diagnostics = manager.GetPeerDiagnostics().Single();
             using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(diagnostics.LastDisconnectReason, Is.EqualTo("TooManyPeers"));
             Assert.That(diagnostics.FailuresReported, Is.Zero);
             Assert.That(diagnostics.Banned, Is.False);
         }
 
-        IBeaconSyncPeer Add(ISession session) => (IBeaconSyncPeer)typeof(PeerManager).GetMethod("AddPeerForTest", flags)!
+        IBeaconSyncPeer Add(ISession session) => (IBeaconSyncPeer)typeof(BeaconPeerManager).GetMethod("AddPeerForTest", flags)!
             .Invoke(manager, [session, address, null, true])!;
     }
 
@@ -2335,7 +2335,7 @@ public class BeaconPeerTransportTests
             await capacity;
             await unavailable.Session.Received(1).DisconnectAsync();
             await available.Session.DidNotReceive().DisconnectAsync();
-            PeerManager.PeerDiagnostics diagnostics = fixture.Manager.GetPeerDiagnostics().Single();
+            BeaconPeerManager.PeerDiagnostics diagnostics = fixture.Manager.GetPeerDiagnostics().Single();
             using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(diagnostics.LastDisconnectReason, Is.EqualTo("TooManyPeers"));
             Assert.That(diagnostics.FailuresReported, Is.Zero);
@@ -2597,7 +2597,7 @@ public class BeaconPeerTransportTests
             try { await request; }
             catch (OperationCanceledException) when (requestStop.IsCancellationRequested) { }
         }
-        PeerManager.PeerDiagnostics diagnostic = fixture.Manager.GetPeerDiagnostics().Single();
+        BeaconPeerManager.PeerDiagnostics diagnostic = fixture.Manager.GetPeerDiagnostics().Single();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(requested, Is.EqualTo(new[] { unavailable.Peer }));
@@ -2628,7 +2628,7 @@ public class BeaconPeerTransportTests
         private readonly MemColumnsDb<BeaconChainDbColumns> _db = new();
         private readonly BeaconPeerTransport _transport;
         internal ManualDeadlineClock Clock { get; } = new();
-        internal PeerManager Manager { get; }
+        internal BeaconPeerManager Manager { get; }
         internal BeaconPeerTransport.PeerProviders Providers { get; }
         internal LightClientBootstrap Bootstrap { get; } = ConsensusTests.Bootstrap(1, 1);
 
@@ -2636,7 +2636,7 @@ public class BeaconPeerTransportTests
         {
             Clock.SetSlot(14);
             _transport = new(ConsensusTests.Spec, LimboLogs.Instance, _db, time: Clock, quicPort: 0);
-            Manager = (PeerManager)typeof(BeaconPeerTransport).GetField("_peers", Flags)!.GetValue(_transport)!;
+            Manager = (BeaconPeerManager)typeof(BeaconPeerTransport).GetField("_peers", Flags)!.GetValue(_transport)!;
             Providers = (BeaconPeerTransport.PeerProviders)typeof(BeaconPeerTransport).GetField("_providers", Flags)!.GetValue(_transport)!;
         }
 
@@ -2645,7 +2645,7 @@ public class BeaconPeerTransportTests
             PeerId remote = replacing?.Remote ?? new Identity().PeerId;
             string address = replacing?.Peer.Id ?? $"/ip4/127.0.0.1/tcp/9000/p2p/{remote}";
             ISession session = Substitute.For<ISession>();
-            IBeaconSyncPeer peer = (IBeaconSyncPeer)typeof(PeerManager).GetMethod("AddPeerForTest", Flags)!
+            IBeaconSyncPeer peer = (IBeaconSyncPeer)typeof(BeaconPeerManager).GetMethod("AddPeerForTest", Flags)!
                 .Invoke(Manager, [session, address, new StatusMessageV2 { HeadSlot = 14 }, true])!;
             Providers.Admit(peer, PeerDirection.Outbound);
             return new(peer, session, remote);
@@ -2655,7 +2655,7 @@ public class BeaconPeerTransportTests
             (BeaconPeerTransport.PeerRequests)typeof(BeaconPeerTransport).GetField(field, Flags)!.GetValue(_transport)!;
 
         internal void NotifyPeerAdmitted(IBeaconSyncPeer peer) =>
-            ((Action<IBeaconSyncPeer>)typeof(PeerManager).GetField(nameof(PeerManager.PeerAdmitted), Flags)!.GetValue(Manager)!).Invoke(peer);
+            ((Action<IBeaconSyncPeer>)typeof(BeaconPeerManager).GetField(nameof(BeaconPeerManager.PeerAdmitted), Flags)!.GetValue(Manager)!).Invoke(peer);
 
         internal Task<LightClientBootstrap> BootstrapAsync(CancellationToken token) =>
             _transport.BootstrapAsync(SszRoots.HashTreeRoot(Bootstrap.Header!.Beacon!), (value, _) =>
@@ -2690,7 +2690,7 @@ public class BeaconPeerTransportTests
             else Providers.RecordValidated(source.Peer, update);
         }
 
-        internal static long Failures(IBeaconSyncPeer peer) => (long)typeof(PeerManager)
+        internal static long Failures(IBeaconSyncPeer peer) => (long)typeof(BeaconPeerManager)
             .GetMethod("FailuresReportedForTest", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [peer])!;
 
         internal static bool ViolatedProtocol(IBeaconSyncPeer peer) => (bool)peer.GetType()
@@ -2698,7 +2698,7 @@ public class BeaconPeerTransportTests
 
         internal bool CanDial(string address)
         {
-            object history = typeof(PeerManager).GetField("_dialHistory", Flags)!.GetValue(Manager)!;
+            object history = typeof(BeaconPeerManager).GetField("_dialHistory", Flags)!.GetValue(Manager)!;
             return (bool)history.GetType().GetMethod("CanDial", Flags, [typeof(string)])!.Invoke(history, [address])!;
         }
 

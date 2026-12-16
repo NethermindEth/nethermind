@@ -27,12 +27,12 @@ internal static class PeerSessionNodes
 
     public sealed record Node(BeaconP2P P2P, BeaconChainStatusHolder StatusHolder, BeaconChainConfig Config)
     {
-        public PeerManager CreatePeerManager() => new(P2P, Config, StatusHolder, LimboLogs.Instance);
+        public BeaconPeerManager CreatePeerManager() => new(P2P, Config, StatusHolder, LimboLogs.Instance);
     }
 
     public static StatusMessageV2 Status => new()
     {
-        ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)),
+        ForkDigest = ForkDigest.Compute(Spec, Spec.GetEpoch(AnchorSlot)).ToArray(),
         FinalizedRoot = Hash256.Zero,
         FinalizedEpoch = Spec.GetEpoch(AnchorSlot),
         HeadRoot = Hash256.Zero,
@@ -40,7 +40,7 @@ internal static class PeerSessionNodes
         EarliestAvailableSlot = AnchorSlot,
     };
 
-    public static Node Create(IBeaconChainStatusSource? served = null, byte[]? privateKey = null, Lazy<IBeaconSyncPeerPool>? peerPool = null,
+    public static Node Create(IBeaconChainStatusSource? served = null, byte[]? privateKey = null, Lazy<IBeaconPeerManager>? peerPool = null,
         int? quicPort = null, TimeProvider? identifyTime = null)
     {
         BeaconChainConfig config = new() { P2PPort = 0, QuicPort = quicPort.GetValueOrDefault() };

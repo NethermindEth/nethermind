@@ -38,7 +38,7 @@ internal static class BeaconApiEndpoints
     public static void AddServices(IServiceCollection services,
         BeaconChainSpec spec, IBeaconChainStatusSource statusSource, SlotClock slotClock,
         BeaconChainStore store, LocalMetadataSource metadataSource, IEngineDriver engine,
-        ILogManager logManager, IAttesterApi attesterApi, IAggregatorApi aggregatorApi, IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, PeerManager? peerManager = null,
+        ILogManager logManager, IAttesterApi attesterApi, IAggregatorApi aggregatorApi, IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null,
         BeaconDiscovery? discovery = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
         HeadSnapshotHolder? headSnapshots = null, DataColumnSidecarPool? columnPool = null)
     {
