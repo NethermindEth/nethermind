@@ -124,10 +124,11 @@ public class RetryCacheTests
 
     private delegate void BatchCallback(ReadOnlySpan<ResourceId> resources);
 
-    private class BatchTestHandler : TestHandler, IBatchMessageHandler<ResourceRequestMessage, ResourceId>
+    private class BatchTestHandler : TestHandler, IGenerationAwareBatchMessageHandler<ResourceRequestMessage, ResourceId>
     {
         private readonly Lock _lock = new();
         private readonly List<int> _batchResourceValues = [];
+        private readonly List<long> _batchRequestGenerations = [];
         private int _handleMessagesCallCount;
         public BatchCallback OnBatch { get; set; }
 
@@ -144,6 +145,17 @@ public class RetryCacheTests
             }
         }
 
+        public long[] BatchRequestGenerations
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _batchRequestGenerations];
+                }
+            }
+        }
+
         public void HandleMessages(ReadOnlySpan<ResourceId> resourceIds)
         {
             Interlocked.Increment(ref _handleMessagesCallCount);
@@ -155,6 +167,16 @@ public class RetryCacheTests
                 }
             }
             OnBatch?.Invoke(resourceIds);
+        }
+
+        public void HandleMessages(ReadOnlySpan<ResourceId> resourceIds, ReadOnlySpan<long> requestGenerations)
+        {
+            lock (_lock)
+            {
+                _batchRequestGenerations.AddRange(requestGenerations.ToArray());
+            }
+
+            HandleMessages(resourceIds);
         }
     }
 
@@ -697,6 +719,290 @@ public class RetryCacheTests
 
         _timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
         Assert.That(() => normalRequest.WasCalled, Is.True.After(AssertTimeoutMs, 100));
+    }
+
+    [Test]
+    public void Undelivered_RequestsTheNextAnnouncerWithoutWaitingForTheTimeout()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        TestHandler request3 = new();
+
+        _cache.Announced(1, source, out long sourceGeneration);
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+
+        _cache.Undelivered(1, source, sourceGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request2.HandleMessageCallCount + request3.HandleMessageCallCount, Is.EqualTo(1));
+            Assert.That(source.WasCalled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Undelivered_RestartsTheTimeoutInsteadOfAddingOne()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        TestHandler request3 = new();
+        TestHandler request4 = new();
+
+        _cache.Announced(1, source, out long sourceGeneration);
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+        _cache.Announced(1, request4);
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2));
+        _cache.Undelivered(1, source, sourceGeneration);
+        Assert.That(
+            request2.HandleMessageCallCount + request3.HandleMessageCallCount + request4.HandleMessageCallCount,
+            Is.EqualTo(1));
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2 + 1));
+        _cache.ProcessRetryTick();
+        Assert.That(
+            request2.HandleMessageCallCount + request3.HandleMessageCallCount + request4.HandleMessageCallCount,
+            Is.EqualTo(1),
+            "the retired timeout must not make a second retry at its original deadline");
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2));
+        _cache.ProcessRetryTick();
+        Assert.That(
+            request2.HandleMessageCallCount + request3.HandleMessageCallCount + request4.HandleMessageCallCount,
+            Is.EqualTo(2),
+            "one timeout must make one retry, not one for the retired timer as well");
+    }
+
+    [Test]
+    public void Undelivered_WithoutAnotherAnnouncer_PreservesTrackingForLateAnnouncement()
+    {
+        TestHandler source = new();
+        TestHandler lateAlternate = new();
+        _cache.Announced(1, source, out long sourceGeneration);
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2));
+        _cache.Undelivered(1, source, sourceGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+            Assert.That(_cache.PendingHandlersInUse, Is.EqualTo(1));
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(1));
+        }
+
+        Assert.That(_cache.Announced(1, lateAlternate), Is.EqualTo(AnnounceResult.Delayed));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+            Assert.That(_cache.PendingHandlersInUse, Is.EqualTo(2));
+            Assert.That(lateAlternate.WasCalled, Is.False);
+        }
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2 + 1));
+        _cache.ProcessRetryTick();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(source.WasCalled, Is.False);
+            Assert.That(lateAlternate.HandleMessageCallCount, Is.EqualTo(1));
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(1));
+            Assert.That(_cache.PendingHandlersInUse, Is.EqualTo(1));
+        }
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+        _cache.ProcessRetryTick();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lateAlternate.HandleMessageCallCount, Is.EqualTo(1));
+            Assert.That(_cache.TrackedRequestsInUse, Is.Zero);
+            Assert.That(_cache.ResourcesInRetryQueue, Is.Zero);
+            Assert.That(_cache.PendingHandlersInUse, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Undelivered_ForAResourceNotAwaited_DoesNothing()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        _cache.Announced(1, source, out long sourceGeneration);
+        _cache.Announced(1, request2);
+        _cache.Received(1);
+
+        _cache.Undelivered(1, source, sourceGeneration);
+        _cache.Undelivered(2, source, sourceGeneration);
+
+        Assert.That(request2.WasCalled, Is.False);
+    }
+
+    [Test]
+    public void Undelivered_FromAForeignHandler_DoesNotAdvanceTheRetry()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        TestHandler foreign = new();
+        _cache.Announced(1, source, out long sourceGeneration);
+        _cache.Announced(1, request2);
+
+        _cache.Undelivered(1, foreign, sourceGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request2.WasCalled, Is.False);
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Undelivered_StaleRequestGenerationDoesNotAdvanceAReusedPeerLifecycle()
+    {
+        TestHandler peer = new();
+        TestHandler firstAlternate = new();
+        TestHandler secondAlternate = new();
+
+        AnnounceResult firstAdmission = _cache.Announced(1, peer, out long firstGeneration);
+        AnnounceResult firstAlternateAdmission = _cache.Announced(1, firstAlternate);
+        _cache.Received(1);
+
+        AnnounceResult secondAdmission = _cache.Announced(1, peer, out long secondGeneration);
+        bool generationsDiffer = secondGeneration != firstGeneration;
+        AnnounceResult secondAlternateAdmission = _cache.Announced(1, secondAlternate);
+        int retryQueueBeforeStaleResponse = _cache.ResourcesInRetryQueue;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstAdmission, Is.EqualTo(AnnounceResult.RequestRequired));
+            Assert.That(firstAlternateAdmission, Is.EqualTo(AnnounceResult.Delayed));
+            Assert.That(secondAdmission, Is.EqualTo(AnnounceResult.RequestRequired));
+            Assert.That(generationsDiffer, Is.True);
+            Assert.That(secondAlternateAdmission, Is.EqualTo(AnnounceResult.Delayed));
+        }
+
+        _cache.Undelivered(1, peer, firstGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(secondAlternate.WasCalled, Is.False);
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(retryQueueBeforeStaleResponse));
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+        }
+
+        _cache.Undelivered(1, peer, secondGeneration);
+        Assert.That(secondAlternate.HandleMessageCallCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Undelivered_FromTheCurrentHandler_AdvancesToTheNextRetry()
+    {
+        TestHandler source = new();
+        BatchTestHandler request2 = new();
+        BatchTestHandler request3 = new();
+        _cache.Announced(1, source, out long sourceGeneration);
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+
+        _cache.Undelivered(1, source, sourceGeneration);
+        BatchTestHandler current = request2.HandleMessagesCallCount is 1 ? request2 : request3;
+        BatchTestHandler next = ReferenceEquals(current, request2) ? request3 : request2;
+
+        _cache.Undelivered(1, source, sourceGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(current.HandleMessagesCallCount, Is.EqualTo(1));
+            Assert.That(next.HandleMessagesCallCount, Is.Zero);
+            Assert.That(source.WasCalled, Is.False);
+        }
+
+        _cache.Undelivered(1, current, current.BatchRequestGenerations[0]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(current.HandleMessagesCallCount, Is.EqualTo(1));
+            Assert.That(next.HandleMessagesCallCount, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Undelivered_BatchesRequestsForSameHandler()
+    {
+        TestHandler source = new();
+        BatchTestHandler retry = new();
+        BatchTestHandler finalRetry = new();
+        ResourceId[] resources = [1, 2, 3];
+        long[] sourceGenerations = new long[resources.Length];
+
+        for (int i = 0; i < resources.Length; i++)
+        {
+            _cache.Announced(resources[i], source, out sourceGenerations[i]);
+            _cache.Announced(resources[i], retry);
+        }
+
+        _cache.Undelivered(resources, sourceGenerations, source);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retry.HandleMessagesCallCount, Is.EqualTo(1));
+            Assert.That(retry.BatchResourceValues, Is.EqualTo(new[] { 1, 2, 3 }));
+            Assert.That(retry.BatchRequestGenerations, Has.Length.EqualTo(resources.Length));
+            Assert.That(retry.BatchRequestGenerations, Has.All.GreaterThan(0));
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(resources.Length));
+        }
+
+        foreach (ResourceId resource in resources) _cache.Announced(resource, finalRetry);
+
+        long[] retryGenerations = retry.BatchRequestGenerations;
+        _cache.Undelivered(resources, retryGenerations, retry);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retryGenerations, Has.Length.EqualTo(resources.Length));
+            Assert.That(retryGenerations, Has.All.GreaterThan(0));
+            Assert.That(finalRetry.BatchResourceValues, Is.EqualTo(new[] { 1, 2, 3 }));
+            Assert.That(finalRetry.BatchRequestGenerations, Has.Length.EqualTo(resources.Length));
+            Assert.That(finalRetry.BatchRequestGenerations, Has.All.GreaterThan(0));
+        }
+
+        foreach (ResourceId resource in resources) _cache.Received(resource);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.TrackedRequestsInUse, Is.Zero);
+            Assert.That(_cache.PendingHandlersInUse, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Undelivered_AfterTimeout_UsesThePeerThatReceivedTheRequest()
+    {
+        TestHandler source = new();
+        BatchTestHandler request2 = new();
+        BatchTestHandler request3 = new();
+        _cache.Announced(1, source, out long sourceGeneration);
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+        _cache.ProcessRetryTick();
+
+        BatchTestHandler current = request2.HandleMessagesCallCount is 1 ? request2 : request3;
+        BatchTestHandler next = ReferenceEquals(current, request2) ? request3 : request2;
+        _cache.Undelivered(1, source, sourceGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request2.HandleMessagesCallCount + request3.HandleMessagesCallCount, Is.EqualTo(1));
+            Assert.That(next.HandleMessagesCallCount, Is.Zero);
+            Assert.That(source.WasCalled, Is.False);
+        }
+
+        _cache.Undelivered(1, current, current.BatchRequestGenerations[0]);
+
+        Assert.That(next.HandleMessagesCallCount, Is.EqualTo(1));
     }
 
     [Test]
