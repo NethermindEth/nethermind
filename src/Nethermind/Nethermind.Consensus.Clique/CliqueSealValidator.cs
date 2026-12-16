@@ -11,15 +11,29 @@ namespace Nethermind.Consensus.Clique
     internal class CliqueSealValidator(
         ICliqueConfig cliqueConfig,
         ISnapshotManager snapshotManager,
+        ITimestamper timestamper,
         ILogManager logManager)
-        : ISealValidator
+        : ITimeDependentSealValidator
     {
+        private const ulong AllowedFutureBlockTimeSeconds = 15;
         private readonly ICliqueConfig _cliqueConfig = cliqueConfig ?? throw new ArgumentNullException(nameof(cliqueConfig));
         private readonly ISnapshotManager _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
         private readonly ILogger _logger = logManager?.GetClassLogger<CliqueSealValidator>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) =>
+            ValidateParams(parent, header, isUncle, out _);
+
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
         {
+            retryable = false;
+            ulong now = timestamper.UnixTime.Seconds;
+            if (header.Timestamp > now && header.Timestamp - now > AllowedFutureBlockTimeSeconds)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Block {header.ToString(BlockHeader.Format.FullHashAndNumber)} timestamp {header.Timestamp} is {header.Timestamp - now} seconds ahead of the local clock.");
+                retryable = true;
+                return false;
+            }
+
             ulong number = header.Number;
             // Retrieve the snapshot needed to validate this header and cache it
             Snapshot snapshot = _snapshotManager.GetOrCreateSnapshot(number - 1, header.ParentHash!);
@@ -133,7 +147,7 @@ namespace Nethermind.Consensus.Clique
         private bool ValidateCascadingFields(BlockHeader parent, BlockHeader header)
         {
             ulong number = header.Number;
-            if (parent.Timestamp + _cliqueConfig.BlockPeriod > header.Timestamp)
+            if (header.Timestamp < parent.Timestamp || header.Timestamp - parent.Timestamp < _cliqueConfig.BlockPeriod)
             {
                 if (_logger.IsWarn) _logger.Warn($"Incorrect block timestamp ({header.Timestamp}) - should have big enough difference with parent");
                 return false;

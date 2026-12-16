@@ -38,7 +38,7 @@ internal sealed class RecordingProtocolHandler(ISession session)
     public override string ProtocolCode => "test";
     public override int MessageIdSpaceSize => 0;
     public override void Init() { }
-    public override void HandleMessage(Packet message) { }
+    public override void HandleMessage(ZeroPacket message) { }
     public override void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
     public override void Dispose() { }
 }

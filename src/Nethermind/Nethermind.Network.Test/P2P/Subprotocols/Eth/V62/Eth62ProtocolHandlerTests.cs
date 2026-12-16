@@ -306,6 +306,17 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         [Test]
+        public void Disconnects_peer_sending_start_block_selector_above_32_bytes()
+        {
+            HandleIncomingStatusMessage();
+            byte[] bytes = Bytes.FromHexString("e5a10102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021010201");
+            using DisposableByteBuffer packet = Unpooled.WrappedBuffer(bytes).AsDisposable();
+
+            Assert.Throws<RlpLimitException>(() => HandleZeroMessage(packet, Eth62MessageCode.GetBlockHeaders));
+            _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
+        }
+
+        [Test]
         public void Get_headers_sends_the_encoded_headers_as_found()
         {
             BlockHeader[] headers = [Build.A.BlockHeader.WithNumber(100).TestObject, Build.A.BlockHeader.WithNumber(98).TestObject];
@@ -956,7 +967,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             {
                 tx.Type = TxType.FrameTx;
                 tx.Frames = [];
-                tx.Transaction.FrameSignatures = [];
                 tx.Hash = tx.Transaction.CalculateHash();
             }
 

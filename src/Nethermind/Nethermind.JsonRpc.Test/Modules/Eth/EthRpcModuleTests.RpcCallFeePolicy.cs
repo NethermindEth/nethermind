@@ -6,17 +6,24 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Container;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Facade;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using NUnit.Framework.Constraints;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -30,13 +37,17 @@ public partial class EthRpcModuleTests
     private const string FeePolicyLegacy = "\"gasPrice\":\"0x14\"";
     private const string FeePolicy1559 = "\"maxFeePerGas\":\"0x14\",\"maxPriorityFeePerGas\":\"0x3\"";
 
-    /// <summary>A context whose <c>eth_call</c> follows <paramref name="chargeFees"/> and <paramref name="validateLegacy"/>,
-    /// composed around the chain's processor as a plugin would; no call decorator when <paramref name="chargeFees"/> is null.</summary>
+    private const RpcCallKind EveryCallKind = RpcCallKind.Call | RpcCallKind.CreateAccessList | RpcCallKind.EstimateGas | RpcCallKind.TraceCall;
+
+    /// <summary>A context whose calls of <paramref name="appliesTo"/> follow <paramref name="chargeFees"/> and <paramref name="validateLegacy"/>,
+    /// composed around the chain's processor as a plugin would; only the default decorator when <paramref name="chargeFees"/> is null.</summary>
     private static Task<Context> FeePolicyContext(bool? chargeFees = false, bool validateLegacy = false,
-        FeePolicyExecutions? executions = null) => Context.Create(new TestSpecProvider(London.Instance), configurer: builder =>
+        FeePolicyExecutions? executions = null, RpcCallKind appliesTo = RpcCallKind.Call, IBlockPreprocessorStep? preprocessorStep = null) =>
+        Context.Create(new TestSpecProvider(London.Instance), configurer: builder =>
     {
+        if (preprocessorStep is not null) builder.AddLast<IBlockPreprocessorStep>(_ => preprocessorStep);
         if (!chargeFees.HasValue) return;
-        RpcCallFeeDecorator decorator = new(chargeFees.Value, validateLegacy);
+        RpcCallFeeDecorator decorator = new(chargeFees.Value, validateLegacy, appliesTo);
         builder.AddScoped<ITransactionProcessor, RpcCallFeeTransactionProcessor>();
         builder.AddSingleton<ICallTransactionProcessorDecorator>(executions is null ? decorator : new FeePolicyRecordingDecorator(decorator, executions));
     });
@@ -240,21 +251,140 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task RpcCallFeePolicy_debug_retains_upfront_payment([Values] bool registerPolicy)
+    public async Task RpcCallFeePolicy_debug_retains_upfront_payment_unless_opted_in(
+        [Values(null, RpcCallKind.Call, RpcCallKind.Call | RpcCallKind.TraceCall)] RpcCallKind? appliesTo)
     {
-        using Context ctx = await FeePolicyContext(registerPolicy ? false : null);
+        using Context ctx = await FeePolicyContext(appliesTo is null ? null : false, appliesTo: appliesTo ?? RpcCallKind.None);
         JsonElement request = FeePolicyRequest();
         Dictionary<string, object> state = FeePolicyState("0x989680");
-        if (registerPolicy)
+        if (appliesTo is not null)
             AssertFeePolicyOutput(await FeePolicyCall(ctx, request, state), FeePolicyWords(20, 1, 10_000_000, 10_000_000, 7, 0));
         string response = await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, "debug_traceCall", request, "latest",
             new { tracer = "callTracer", stateOverrides = state, blockOverrides = new { baseFeePerGas = "0x1" } });
         JToken json = JToken.Parse(response);
+        ulong remaining = appliesTo?.HasFlag(RpcCallKind.TraceCall) == true ? 10_000_000UL : 8_000_000UL;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(json["error"], Is.Null, response);
-            Assert.That((string?)json["result"]?["output"], Is.EqualTo(FeePolicyWords(20, 1, 8_000_000, 8_000_000, 7, 0)), response);
+            Assert.That((string?)json["result"]?["output"], Is.EqualTo(FeePolicyWords(20, 1, remaining, remaining, 7, 0)), response);
         }
+    }
+
+    [Test]
+    public async Task RpcCallFeePolicy_default_decorator_wraps_no_call()
+    {
+        using Context ctx = await FeePolicyContext(chargeFees: null);
+        Assert.That(ctx.Test.Container.Resolve<ICallTransactionProcessorDecorator>(), Is.SameAs(NullCallTransactionProcessorDecorator.Instance));
+    }
+
+    [Test]
+    public async Task RpcCallFeePolicy_wraps_a_call_only_when_its_kind_is_opted_in(
+        [Values("eth_call", "eth_createAccessList", "eth_estimateGas", "eth_fillTransaction", "debug_traceCall", "debug_traceCallMany", "trace_call", "trace_callMany")] string method,
+        [Values] bool optedIn)
+    {
+        RpcCallKind kind = method switch
+        {
+            "eth_call" => RpcCallKind.Call,
+            "eth_createAccessList" => RpcCallKind.CreateAccessList,
+            "eth_estimateGas" or "eth_fillTransaction" => RpcCallKind.EstimateGas,
+            _ => RpcCallKind.TraceCall,
+        };
+        IResolveConstraint wrappedRuns = method switch
+        {
+            // A search runs the call as many times as it needs.
+            "eth_createAccessList" or "eth_estimateGas" or "eth_fillTransaction" => Is.Not.Empty,
+            "debug_traceCallMany" or "trace_callMany" => Has.Count.EqualTo(2),
+            _ => Has.Count.EqualTo(1),
+        };
+        FeePolicyExecutions executions = new();
+        using Context ctx = await FeePolicyContext(chargeFees: true, executions: executions, appliesTo: optedIn ? kind : EveryCallKind & ~kind);
+        JToken response = JToken.Parse(await CallFamilyRequest(ctx.Test, method));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response["error"], Is.Null, response.ToString());
+            Assert.That(executions.Options, optedIn ? wrappedRuns : Is.Empty, "runs through the decorator");
+            Assert.That(executions.RunsWithoutBlockContext, Is.Zero, "decorated runs started without a block execution context");
+        }
+    }
+
+    [Test]
+    public async Task RpcCallFeePolicy_debug_traceCall_sees_what_preprocessing_fills_in([Values] bool optedIn, [Values] bool prevRandaoOverride)
+    {
+        AuthorRecovery authorRecovery = new();
+        using Context ctx = await FeePolicyContext(chargeFees: optedIn ? false : null, appliesTo: RpcCallKind.TraceCall, preprocessorStep: authorRecovery);
+        TestRpcBlockchain chain = ctx.Test;
+        // Set once the chain is built, so only the traced call's block gets the author.
+        authorRecovery.Author = TestItem.AddressF;
+        // COINBASE, returned as a word.
+        Dictionary<string, object> state = new() { [FeePolicyTarget] = new { code = "0x4160005260206000f3" } };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", FeePolicyRequest(""), "latest",
+            new { tracer = "callTracer", stateOverrides = state, blockOverrides = prevRandaoOverride ? new { prevRandao = TestItem.KeccakA } : null });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That((string?)json["result"]?["output"], Is.EqualTo(TestItem.AddressF.Bytes.PadLeft(32).ToHexString(true)), response);
+        }
+    }
+
+    [TestCase("eth_simulateV1", 0)]
+    [TestCase("debug_traceCallMany", 0)] // A bundle with its own override runs the bundles as a simulation.
+    [TestCase("trace_rawTransaction", 0)]
+    [TestCase("debug_traceTransaction", 0)]
+    [TestCase("trace_replayTransaction", 0)]
+    [TestCase("debug_traceCall", 1)] // At a txIndex: only the call, not the mined transaction replayed ahead of it.
+    public async Task RpcCallFeePolicy_never_wraps_simulations_signed_transactions_or_replays(string method, int wrappedRuns)
+    {
+        FeePolicyExecutions executions = new();
+        using Context ctx = await FeePolicyContext(chargeFees: true, executions: executions, appliesTo: EveryCallKind);
+        TestRpcBlockchain chain = ctx.Test;
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressB);
+        Block block = await chain.AddBlock(SignedTransfer(nonce), SignedTransfer(nonce + 1));
+        Assert.That(block.Transactions, Has.Length.EqualTo(2), "precondition: both transactions are included");
+        executions.Options.Clear();
+
+        JsonElement call = FeePolicyRequest("");
+        string[] types = ["trace"];
+        string response = method switch
+        {
+            "eth_simulateV1" => await chain.TestEthRpc(method, new { blockStateCalls = new[] { new { calls = new[] { call } } } }, "latest"),
+            "debug_traceCallMany" => await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method,
+                new[] { new { transactions = new[] { call }, blockOverride = new { baseFeePerGas = "0x1" } } }, "latest"),
+            "trace_rawTransaction" => await RpcTest.TestSerializedRequest(chain.TraceRpcModule, method,
+                TxDecoder.Instance.Encode(SignedTransfer(nonce + 2), RlpBehaviors.SkipTypedWrapping), types),
+            "debug_traceTransaction" => await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, block.Transactions[1].Hash!),
+            "trace_replayTransaction" => await RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, block.Transactions[1].Hash!, types),
+            "debug_traceCall" => await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, call, "latest", new { txIndex = "0x1" }),
+            _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
+        };
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+            Assert.That(executions.Options, Has.Count.EqualTo(wrappedRuns), "runs through the decorator");
+        }
+    }
+
+    private static Transaction SignedTransfer(ulong nonce) => Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(nonce)
+        .WithGasPrice(2.GWei).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+
+    /// <summary>
+    /// Runs <paramref name="method"/> with a zero-priced call, made twice by the <c>*_callMany</c> methods. As
+    /// <c>eth_fillTransaction</c> prices what it fills, it fills a transfer from a funded account instead.
+    /// </summary>
+    private static Task<string> CallFamilyRequest(TestRpcBlockchain chain, string method)
+    {
+        JsonElement call = FeePolicyRequest("");
+        string[] types = ["trace"];
+        return method switch
+        {
+            "eth_fillTransaction" => chain.TestEthRpc(method, new { from = TestItem.AddressB, to = TestItem.AddressC }),
+            "debug_traceCall" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, call, "latest"),
+            "debug_traceCallMany" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, new[] { new { transactions = new[] { call, call } } }, "latest"),
+            "trace_call" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, call, types, "latest"),
+            "trace_callMany" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, new[] { new object[] { call, types }, new object[] { call, types } }, "latest"),
+            _ => chain.TestEthRpc(method, call, "latest"),
+        };
     }
 
     [Test]
@@ -295,26 +425,52 @@ public partial class EthRpcModuleTests
         }
     }
 
+    /// <summary>Sets the author of the blocks it preprocesses once <see cref="Author"/> is set, as Clique's author recovery does.</summary>
+    private sealed class AuthorRecovery : IBlockPreprocessorStep
+    {
+        public Address? Author { get; set; }
+
+        public void RecoverData(Block block)
+        {
+            if (Author is not null) block.Header.Author = Author;
+        }
+    }
+
     private sealed class FeePolicyExecutions
     {
         public List<ExecutionOptions> Options { get; } = [];
+        public int RunsWithoutBlockContext { get; set; }
     }
 
     private sealed class FeePolicyRecordingDecorator(ICallTransactionProcessorDecorator inner, FeePolicyExecutions executions)
         : ICallTransactionProcessorDecorator
     {
+        public RpcCallKind AppliesTo => inner.AppliesTo;
+
         public ITransactionProcessor Decorate(ITransactionProcessor processor) => new Recording(inner.Decorate(processor), executions);
 
         private sealed class Recording(ITransactionProcessor inner, FeePolicyExecutions executions) : ITransactionProcessor
         {
+            private bool _hasBlockContext;
+
             public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options)
             {
                 executions.Options.Add(options);
+                if (!_hasBlockContext) executions.RunsWithoutBlockContext++;
                 return inner.Process(transaction, txTracer, options);
             }
 
-            public void SetBlockExecutionContext(BlockHeader blockHeader) => inner.SetBlockExecutionContext(blockHeader);
-            public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext) => inner.SetBlockExecutionContext(in blockExecutionContext);
+            public void SetBlockExecutionContext(BlockHeader blockHeader)
+            {
+                _hasBlockContext = true;
+                inner.SetBlockExecutionContext(blockHeader);
+            }
+
+            public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext)
+            {
+                _hasBlockContext = true;
+                inner.SetBlockExecutionContext(in blockExecutionContext);
+            }
         }
     }
 }
