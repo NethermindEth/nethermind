@@ -11,23 +11,22 @@ namespace Nethermind.Core;
 /// to dequeue validator registrations and consolidations and builder registrations.
 /// </summary>
 /// <remarks>
-/// The EIP leaves both addresses TBD. These are the execution-specs#4183 ones: the EIP-7997 factory deployments of the
-/// sys-asm bc5fa02 init code with the provisional salts <c>0x37b93</c> (validator) and <c>0xa6af</c> (builder), chosen
-/// for <c>0x0000</c>-prefixed addresses, so they change whenever that code does. The code calls the leanXMSS verifier
-/// at <c>0x55A0529f56631235589839885Be55f8a40f704f8</c> (salt 42), so a new verifier moves both. A chainspec or a
-/// geth-style genesis can override them with <c>eip8483ValidatorContractAddress</c> and
-/// <c>eip8483BuilderContractAddress</c>.
+/// The EIP leaves both addresses TBD. These are the hegota-devnet-1 ones, where ethereum-genesis-generator#359 places
+/// the sys-asm bc5fa02 code in genesis. They are the EIP-7997 factory addresses of the earlier sys-asm 2b0cdb69 code,
+/// not of this code, so they may be re-mined before launch. The code calls the leanXMSS verifier at
+/// <c>0x55A0529f56631235589839885Be55f8a40f704f8</c>. A chainspec or a geth-style genesis can override them with
+/// <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
 /// </remarks>
 public static class Eip8483Constants
 {
     public const string PqValidatorRegistrationContractAddressKey = "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS";
     public const string PqBuilderRegistrationContractAddressKey = "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS";
 
-    // 0x000014Ed7CE674078324D6D3Ee18E90B21B0352A
-    public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0x14, 0xed, 0x7c, 0xe6, 0x74, 0x07, 0x83, 0x24, 0xd6, 0xd3, 0xee, 0x18, 0xe9, 0x0b, 0x21, 0xb0, 0x35, 0x2a]);
+    // 0x00009057c3716D5DE8F80c9222b4a07950008483
+    public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0x90, 0x57, 0xc3, 0x71, 0x6d, 0x5d, 0xe8, 0xf8, 0x0c, 0x92, 0x22, 0xb4, 0xa0, 0x79, 0x50, 0x00, 0x84, 0x83]);
 
-    // 0x00008B81f8fF6AC0b35b7a431dAF335d9748A88F
-    public static readonly Address PqBuilderRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0x8b, 0x81, 0xf8, 0xff, 0x6a, 0xc0, 0xb3, 0x5b, 0x7a, 0x43, 0x1d, 0xaf, 0x33, 0x5d, 0x97, 0x48, 0xa8, 0x8f]);
+    // 0x0000dC6522e0ee0a3De46BCc39423FD2eB0B8483
+    public static readonly Address PqBuilderRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0xdc, 0x65, 0x22, 0xe0, 0xee, 0x0a, 0x3d, 0xe4, 0x6b, 0xcc, 0x39, 0x42, 0x3f, 0xd2, 0xeb, 0x0b, 0x84, 0x83]);
 
     /// <summary> Keccak-256 of the validator registration request predeploy bytecode (sys-asm bc5fa02). </summary>
     // 0xcfccc3b453e8d438c30b6c0b9e209fe213a5fe7bbaa637c99a2c025d9278d8ea
