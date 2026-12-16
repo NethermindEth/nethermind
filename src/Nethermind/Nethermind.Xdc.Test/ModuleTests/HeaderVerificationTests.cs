@@ -121,6 +121,15 @@ internal class HeaderVerificationTests
     }
 
     [Test]
+    public void PenaltiesAddress_Keeps_Whole_Addresses_Before_Trailing_Partial([Values(1, 19)] int trailingBytes)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        header.Penalties = [.. TestItem.AddressA.Bytes, .. TestItem.AddressB.Bytes, .. new byte[trailingBytes]];
+
+        Assert.That(header.PenaltiesAddress, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+    }
+
+    [Test]
     public void EpochSwitchBlock_With_NotLegit_ValidatorsSet_Fails()
     {
         XdcBlockHeader validatorsNotLegit = GetLastHeader(true);
