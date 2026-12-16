@@ -295,6 +295,20 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             ? new Hash256(commitment.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
     }
 
+    /// <summary>Returns an error when a withdrawal entry or its address is missing, otherwise <c>null</c>.</summary>
+    /// <remarks>The withdrawals root encodes each address, so a missing one cannot reach the block hash check.</remarks>
+    internal string? GetWithdrawalEntryError()
+    {
+        if (Withdrawals is not { } withdrawals) return null;
+
+        foreach (Withdrawal? withdrawal in withdrawals)
+        {
+            if (withdrawal?.Address is null) return "Withdrawal entries must have an address";
+        }
+
+        return null;
+    }
+
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
@@ -341,7 +355,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             1 when spec.WithdrawalsEnabled => "ExecutionPayloadV2 expected",
             > 1 when !spec.WithdrawalsEnabled => "ExecutionPayloadV1 expected",
             _ => actualVersion > version ? $"ExecutionPayloadV{version} expected" : null
-        };
+        } ?? GetWithdrawalEntryError();
 
         return error is null ? ValidationResult.Success : ValidationResult.Fail;
     }

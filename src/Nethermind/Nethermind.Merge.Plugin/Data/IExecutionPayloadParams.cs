@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Merge.Plugin.Data;
 
@@ -36,10 +37,10 @@ public interface IExecutionPayloadParams
     /// <summary>Keeps <paramref name="latestValidHash"/> only when the payload's block hash is correct and its transactions decode.</summary>
     /// <remarks>
     /// execution-apis paris.md and shanghai.md: a payload with invalid transaction entries or a wrong block hash gets a <c>null</c> latest valid hash.
-    /// The transactions are decoded only after the hash matches.
+    /// The transactions are checked only after the hash matches, and the payload keeps no decoded transactions.
     /// </remarks>
     internal static Hash256? NameIfWellFormed(ExecutionPayload payload, Hash256? latestValidHash) =>
-        latestValidHash is not null && payload.CalculateHashWithoutDecoding() == payload.BlockHash && !payload.TryGetTransactions().IsError ? latestValidHash : null;
+        latestValidHash is not null && payload.CalculateHashWithoutDecoding() == payload.BlockHash && TxsDecoder.AreDecodable(payload.Transactions) ? latestValidHash : null;
 }
 
 public enum ValidationResult : byte { Success, Fail, Invalid };
@@ -254,6 +255,12 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
         if (spec.WithdrawalsEnabled && executionPayload.Withdrawals is null)
         {
             error = "Withdrawals must be set";
+            return ValidationResult.Fail;
+        }
+
+        if (executionPayload.GetWithdrawalEntryError() is { } withdrawalEntryError)
+        {
+            error = withdrawalEntryError;
             return ValidationResult.Fail;
         }
 

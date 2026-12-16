@@ -766,11 +766,22 @@ public class ExecutionPayloadTests
     public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction)
     {
         byte[] transaction = malformedTransaction ? [0xC0] : TxDecoder.Instance.Encode(Build.A.Transaction.SignedAndResolved().TestObject, RlpBehaviors.SkipTypedWrapping);
-        ExecutionPayload payload = ExecutionPayload.Create(Build.A.Block.WithNumber(1).TestObject);
+        DecodeProbePayload payload = DecodeProbePayload.From(Build.A.Block.WithNumber(1).TestObject);
         payload.Transactions = [transaction];
         payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
 
-        Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.EqualTo(malformedTransaction ? null : TestItem.KeccakA));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.EqualTo(malformedTransaction ? null : TestItem.KeccakA));
+            Assert.That(payload.KeepsDecodedTransactions, Is.False, "A rejected payload must not keep its decoded transactions.");
+        }
+    }
+
+    private sealed class DecodeProbePayload : ExecutionPayload
+    {
+        public static DecodeProbePayload From(Block block) => Create<DecodeProbePayload>(block);
+
+        public bool KeepsDecodedTransactions => _transactions is not null;
     }
 
     private static readonly IReleaseSpec[] MinTransactionGasForks = [Frontier.Instance, London.Instance, Amsterdam.Instance, Eip8141Prototype.Instance];
