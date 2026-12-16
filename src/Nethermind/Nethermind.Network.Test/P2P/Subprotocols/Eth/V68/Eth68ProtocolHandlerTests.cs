@@ -80,6 +80,14 @@ public class Eth68ProtocolHandlerTests
         _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
         _syncManager = Substitute.For<ISyncServer>();
         _transactionPool = Substitute.For<ITxPool>();
+        _transactionPool.NotifyAboutTx(
+            Arg.Any<ValueHash256>(),
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>()).Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.RequestRequired;
+            });
         _specProvider = Substitute.For<ISpecProvider>();
         _gossipPolicy = Substitute.For<IGossipPolicy>();
         _genesisBlock = Build.A.Block.Genesis.TestObject;
@@ -793,7 +801,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(numberOfTransactions).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
     }
 
     [Test]
@@ -814,14 +823,16 @@ public class Eth68ProtocolHandlerTests
             txHashes[i] = hash;
         }
 
-        _transactionPool.NotifyAboutTx(Arg.Any<ValueHash256>(), Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
-            .Returns(
-                AnnounceResult.Delayed,
-                AnnounceResult.Delayed,
-                AnnounceResult.Delayed,
-                AnnounceResult.RequestRequired,
-                AnnounceResult.RequestRequired,
-                AnnounceResult.RequestRequired);
+        int announcementCallCount = 0;
+        _transactionPool.NotifyAboutTx(
+                Arg.Any<ValueHash256>(),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>())
+            .Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return announcementCallCount++ < 3 ? AnnounceResult.Delayed : AnnounceResult.RequestRequired;
+            });
 
         using NewPooledTransactionHashesMessage68 hashesMsg = new(types, sizes, hashes);
         HandleIncomingStatusMessage();
@@ -834,7 +845,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(numberOfTransactions).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
     }
 
     [Test]
@@ -853,7 +865,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == numberOfTransactions));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
     }
 
     [Test]
@@ -1142,7 +1155,7 @@ public class Eth68ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(hashesMsg, Eth68MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
     }
 
     [Test]
@@ -1160,7 +1173,7 @@ public class Eth68ProtocolHandlerTests
 
         _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m =>
             m.EthMessage.Hashes.Count == 1 && m.EthMessage.Hashes[0] == TestItem.KeccakB));
-        _transactionPool.DidNotReceive().NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(TestItem.KeccakA, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
     }
 
     [TestCase(0, (byte)TxType.Legacy)]
@@ -1179,7 +1192,8 @@ public class Eth68ProtocolHandlerTests
         _session.DidNotReceive().DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
 
         _session.ClearReceivedCalls();
         _handler.HandleMessages([TestItem.KeccakA]);
@@ -1205,16 +1219,21 @@ public class Eth68ProtocolHandlerTests
     {
         _transactionPool.NotifyAboutTx(
                 Arg.Any<ValueHash256>(),
-                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
-            .Returns(AnnounceResult.Delayed);
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>())
+            .Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.Delayed;
+            });
 
         HandleIncomingStatusMessage();
         Announce(TestItem.KeccakA, largeSize);
         Announce(TestItem.KeccakA, 1);
         Announce(TestItem.KeccakB, largeSize);
         _session.DidNotReceive().DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
-        _transactionPool.Received(2).NotifyAboutTx(TestItem.KeccakA.ValueHash256, _handler);
-        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakB.ValueHash256, _handler);
+        _transactionPool.Received(2).NotifyAboutTx(TestItem.KeccakA.ValueHash256, _handler, out Arg.Any<long>());
+        _transactionPool.Received(1).NotifyAboutTx(TestItem.KeccakB.ValueHash256, _handler, out Arg.Any<long>());
         _session.ClearReceivedCalls();
         _transactionPool.ClearReceivedCalls();
 
@@ -1223,7 +1242,8 @@ public class Eth68ProtocolHandlerTests
         _session.Received(2).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.EthMessage.Hashes.Count == 1));
         _transactionPool.DidNotReceive().NotifyAboutTx(
             Arg.Any<ValueHash256>(),
-            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>());
 
         void Announce(Hash256 hash, int size)
         {
