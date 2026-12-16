@@ -58,7 +58,7 @@ public partial class GethStyleTracer
             if (Preparation.Prepared)
             {
                 // The executor loads the nonce before applying a single call's overrides.
-                if (tx.SenderAddress is { } sender && sender != Address.SystemUser && _originalNonces?.TryGetValue(sender, out ulong nonce) == true)
+                if (tx.SenderAddress is { } sender && (tx.SupportsFrames || sender != Address.SystemUser) && _originalNonces?.TryGetValue(sender, out ulong nonce) == true)
                     tx.Nonce = nonce;
                 return;
             }
