@@ -680,7 +680,14 @@ public class KademliaAdapter(
                     return;
                 }
 
-                if (!HandleViaMessageHandlers(node, msg)) return;
+                if (msgType is MsgType.EnrResponse && msg is EnrResponseMsg enrResponse)
+                {
+                    if (!HandleEnrResponse(node, enrResponse)) return;
+                }
+                else if (!HandleViaMessageHandlers(node, msg))
+                {
+                    return;
+                }
 
                 NodeSession responseSession = GetSession(node);
                 responseSession.RecordStatsForIncomingMsg(msg);
@@ -799,6 +806,31 @@ public class KademliaAdapter(
 
             return;
         }
+    }
+
+    /// <summary>Completes every pending ENR request that the response answers.</summary>
+    /// <remarks>
+    /// Identical concurrent requests share one handler list keyed by identity and message type. Completing
+    /// only the first waiter would leave the duplicate to time out and charge a spurious request failure
+    /// against the same endpoint. A single reply therefore satisfies all waiters whose request hash it
+    /// echoes; liveness is still recorded once for the reply itself.
+    /// </remarks>
+    /// <returns>Whether any pending request was satisfied.</returns>
+    private bool HandleEnrResponse(Node node, EnrResponseMsg response)
+    {
+        (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, response.MsgType);
+        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers) || handlers is null) return false;
+
+        bool any = false;
+        foreach (IMessageHandler messageHandler in handlers)
+        {
+            if (messageHandler is EnrResponseHandler enrHandler && enrHandler.Handle(response))
+            {
+                any = true;
+            }
+        }
+
+        return any;
     }
 
     public ValueTask DisposeAsync()

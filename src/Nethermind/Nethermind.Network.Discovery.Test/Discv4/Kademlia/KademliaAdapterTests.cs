@@ -1135,6 +1135,40 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task SendEnrRequest_identical_concurrent_requests_share_single_response(CancellationToken token)
+        {
+            ConfigureBondCallback();
+
+            ValueHash256 requestHash = TestItem.KeccakA.ValueHash256;
+            int sends = 0;
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<EnrRequestMsg>()))
+                .Do(ci =>
+                {
+                    EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
+                    sent.Hash = requestHash;
+                    if (Interlocked.Increment(ref sends) == 2)
+                    {
+                        EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(_receiver.Address, _selfNodeRecord, new Hash256(requestHash)));
+                        Task.Run(() => _adapter.OnIncomingMsg(response));
+                    }
+                });
+
+            Task<EnrResponseMsg?> first = _adapter.SendEnrRequest(_receiver, token);
+            Task<EnrResponseMsg?> second = _adapter.SendEnrRequest(_receiver, token);
+            EnrResponseMsg?[] results = await Task.WhenAll(first, second);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sends, Is.EqualTo(2));
+                Assert.That(results[0], Is.Not.Null);
+                Assert.That(results[1], Is.Not.Null);
+                _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task SendEnrRequest_should_reject_unsolicited_response_with_wrong_keccak(CancellationToken token)
         {
             await UseExpiringRequestTimeouts();
