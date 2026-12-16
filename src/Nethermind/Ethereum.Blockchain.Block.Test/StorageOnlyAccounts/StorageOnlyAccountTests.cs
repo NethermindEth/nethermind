@@ -25,10 +25,14 @@ namespace Ethereum.Blockchain.Block.Test.StorageOnlyAccounts;
 /// <c>create_onto_storage_only_account_writes_slot_twice</c> writes a stored slot twice, ending at zero or at its
 /// pre-block value, so the second write prices against an original value of zero and the list nets it against the
 /// value before the creation, <c>create_onto_storage_only_account_then_read_written_back_slot</c> reads the slot written
-/// back to its pre-block value and a wiped slot in a later transaction of the block, and
-/// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next block, so the
-/// post state expects an account with 1 wei and no storage. The parallel layouts must keep every block parallel, with no
-/// sequential retry.
+/// back to its pre-block value and a wiped slot in a later transaction of the block,
+/// <c>create2_onto_storage_only_account_reverted_write</c> runs init code that DELEGATECALLs a write and a revert, so the slot
+/// stays wiped, <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next
+/// block, so the post state expects an account with 1 wei and no storage, and <c>zero_fee_to_storage_only_fee_recipient</c>
+/// credits it with a zero fee, which removes it. Two fixtures change the nonce of an account that holds storage with a
+/// zero nonce without a creation, so its storage stays: <c>zero_nonce_contract_creates_then_later_tx_updates_its_storage</c>
+/// (a contract with code) and <c>storage_account_with_key_sends_then_delegated_tx_updates_storage</c> (an account with a
+/// key). The parallel layouts must keep every block parallel, with no sequential retry.
 /// </remarks>
 [TestFixture(false, null)]
 [TestFixture(false, PreWarmMode.Block)]

@@ -898,6 +898,29 @@ public class BlockAccessListBasedWorldStateTests
     }
 
     [Test]
+    public void AccountExists_UnchangedEmptyParentAccount_ReturnsWhetherItHoldsStorage([Values] bool holdsStorage)
+    {
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges
+                .WithAddress(TestItem.AddressA)
+                .TestObject)
+            .TestObject;
+
+        (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(
+            blockAccessIndex: 1,
+            suggestedBal: bal,
+            genesisSetup: ws =>
+            {
+                ws.CreateAccount(TestItem.AddressA, 0);
+                if (holdsStorage) ws.Set(new StorageCell(TestItem.AddressA, 1), (UInt256)0x0B);
+            });
+        using (scope)
+        {
+            Assert.That(bws.AccountExists(TestItem.AddressA), Is.EqualTo(holdsStorage));
+        }
+    }
+
+    [Test]
     public void AccountExists_PreFundedAccountWithBalance_ReturnsTrue()
     {
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList

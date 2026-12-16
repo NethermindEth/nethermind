@@ -15,14 +15,16 @@ using Nethermind.State;
 namespace Nethermind.Consensus.Processing;
 
 /// <summary>
-/// The slots that creations in a block wrote back to their pre-block value, for the later transactions of the block
-/// that read them on the parallel path.
+/// The storage wipes of creations in a block and the slots they wrote back to their pre-block value, for the later
+/// transactions of the block that read them on the parallel path.
 /// </summary>
 /// <remarks>
-/// A creation over an account that holds storage with a zero nonce wipes that storage. A slot the creating transaction
-/// writes back to its pre-block value has no change in the block access list, so a later reader cannot tell it from a
-/// wiped slot. Such a reader waits until the creating transaction completes, then reads the value it published. The
-/// creating transactions run first, so the transaction a reader waits for is always running or done.
+/// A creation over an account that holds storage with a zero nonce wipes that storage. The block access list shows
+/// only a nonce change, which a transaction signed by the account or a CREATE of a contract with a zero nonce also
+/// makes. A slot the creating transaction writes back to its pre-block value has no change in the list, so a later
+/// reader cannot tell it from a wiped slot. Such a reader waits until the candidate transaction completes, then reads
+/// what it published. The candidate transactions run first, so the transaction a reader waits for is always running
+/// or done.
 /// </remarks>
 internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, IDisposable
 {
@@ -54,15 +56,21 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         _abortToken = _abort.Token;
     }
 
-    /// <summary>Finds the creations of <paramref name="block"/> that wipe pre-block storage.</summary>
+    /// <summary>
+    /// Finds the transactions of <paramref name="block"/> that can wipe pre-block storage by a creation, and moves them,
+    /// in index order, ahead of the rest of <paramref name="txExecutionOrder"/>.
+    /// </summary>
     /// <returns><see langword="null"/>, without allocating, when there is none.</returns>
     /// <remarks>
     /// Most nonce changes belong to senders, which hold no storage, and factories, whose parent nonce is not zero. The
-    /// block access list filters out the senders, so only an account with a nonce change and storage access reads the parent.
+    /// block access list filters out the senders, so only an account with a nonce change and storage access reads the
+    /// parent. A creation on an account with code fails, so such an account is never a candidate. Workers claim the
+    /// order front to back, so a reader never waits for a transaction no worker has claimed.
     /// </remarks>
     public static PreBlockStorageWriteBacks? TryCreate(
         Block block,
         IWorldState parentState,
+        int[] txExecutionOrder,
         GasValidationResultSlot[] gasResults,
         object failureSource,
         Func<object, InvalidBlockException?> getFailure,
@@ -77,17 +85,19 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
 
             uint index = account.NonceChanges[0].Index;
             if (index == 0 || index > lastTxIndex) continue;
-            if (!parentState.TryGetAccount(account.Address, out AccountStruct parent) || parent.Nonce != 0 || !parent.HasStorage) continue;
+            if (!parentState.TryGetAccount(account.Address, out AccountStruct parent) || parent.Nonce != 0 || !parent.HasStorage || parent.HasCode) continue;
 
             (creations ??= []).Add(account.Address, new Creation(index));
         }
 
-        return creations is null ? null : new(creations, block, gasResults, failureSource, getFailure, cancellation, rejection);
+        if (creations is null) return null;
+
+        PreBlockStorageWriteBacks writeBacks = new(creations, block, gasResults, failureSource, getFailure, cancellation, rejection);
+        writeBacks.MoveCreationsToFront(txExecutionOrder, block.Transactions.Length);
+        return writeBacks;
     }
 
-    /// <summary>Moves the creating transactions, in index order, ahead of the rest of the execution order.</summary>
-    /// <remarks>Workers claim the order front to back, so a reader never waits for a transaction no worker has claimed.</remarks>
-    public void MoveCreationsToFront(int[] txExecutionOrder, int length)
+    private void MoveCreationsToFront(int[] txExecutionOrder, int length)
     {
         int front = 0;
         for (int txIndex = 0; txIndex < length && front < _creations.Count; txIndex++)
@@ -110,7 +120,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         return false;
     }
 
-    /// <summary>Records the write-backs of the transaction at <paramref name="index"/> from its slice.</summary>
+    /// <summary>Records the wipe and the write-backs of the transaction at <paramref name="index"/> from its slice.</summary>
     /// <remarks>Runs on the transaction's worker before it completes its gas result, which publishes the values to the readers.</remarks>
     public void Publish(uint index, BlockAccessListAtIndex slice)
     {
@@ -122,6 +132,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
                 continue;
             }
 
+            creation.Wiped = true;
             foreach (UInt256 key in changes.StorageReads)
             {
                 if (changes.TryGetPreTxStorage(in key, out UInt256 value) && !value.IsZero)
@@ -131,12 +142,16 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     }
 
     /// <inheritdoc/>
-    public void Resolve(in StorageCell cell, uint readerIndex, ref UInt256 value)
+    public bool TryResolve(in StorageCell cell, uint readerIndex, out UInt256 value)
     {
-        if (!_creations.TryGetValue(cell.Address, out Creation? creation) || creation.Index >= readerIndex) return;
+        value = default;
+        if (!_creations.TryGetValue(cell.Address, out Creation? creation) || creation.Index >= readerIndex) return false;
 
         WaitFor((int)creation.Index - 1);
-        if (creation.WriteBacks is { } writeBacks && writeBacks.TryGetValue(cell.Index, out UInt256 writeBack)) value = writeBack;
+        if (!creation.Wiped) return false;
+
+        creation.WriteBacks?.TryGetValue(cell.Index, out value);
+        return true;
     }
 
     /// <summary>Stops the readers still waiting, for a worker that fails outside the block's own rejection.</summary>
@@ -146,29 +161,33 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
 
     /// <remarks>
     /// A failed creating transaction fails the reader with the same error. A rejected block can leave the creating
-    /// transaction unrun, so the rejection also ends the wait.
+    /// transaction unrun, so the rejection also ends the wait. A creating worker that crashes cancels its result; the
+    /// reader then fails the block, so the crash, not a cancellation of the reader, is what the loop reports.
     /// </remarks>
     private void WaitFor(int txIndex)
     {
         GasValidationResultSlot slot = _gasResults[txIndex];
+        InvalidBlockException? error;
         try
         {
             slot.WaitForCompletion(_abortToken);
+            error = slot.GetResult().Exception;
         }
         catch (OperationCanceledException)
         {
             _cancellation.ThrowIfCancellationRequested();
             if (_getFailure(_failureSource) is { } failure) ExceptionDispatchInfo.Throw(failure);
-            throw new InvalidBlockException(_block, $"Block rejected while waiting for transaction {txIndex}, which wiped pre-block storage.");
+            throw new InvalidBlockException(_block, $"Transaction {txIndex}, which can wipe pre-block storage, did not complete.");
         }
 
-        if (slot.GetResult().Exception is { } error)
-            throw new InvalidBlockException(_block, $"Transaction {txIndex}, which wiped pre-block storage, failed: {error.Message}", error);
+        if (error is not null)
+            throw new InvalidBlockException(_block, $"Transaction {txIndex}, which can wipe pre-block storage, failed: {error.Message}", error);
     }
 
     private sealed class Creation(uint index)
     {
         public readonly uint Index = index;
+        public bool Wiped;
         public Dictionary<UInt256, UInt256>? WriteBacks;
     }
 }

@@ -174,12 +174,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
                 return;
             }
 
-            if (CreatedOverPreBlockStorage(storageCell.Address, accountChanges))
-            {
-                value = default;
-                PreBlockStorageWriteBacks?.Resolve(in storageCell, _blockAccessIndex, ref value);
-                return;
-            }
+            if (PreBlockStorageWriteBacks?.TryResolve(in storageCell, _blockAccessIndex, out value) is true) return;
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
             _parentReader!.Get(in storageCell, out value);
             return;
@@ -213,12 +208,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
                 return;
             }
 
-            if (CreatedOverPreBlockStorage(storageCell.Address, accountChanges))
-            {
-                value = default;
-                PreBlockStorageWriteBacks?.Resolve(in storageCell, _blockAccessIndex, ref value);
-                return;
-            }
+            if (PreBlockStorageWriteBacks?.TryResolve(in storageCell, _blockAccessIndex, out value) is true) return;
             if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
             _parentReader!.GetOriginal(in storageCell, out value);
             return;
@@ -469,17 +459,6 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             ? ReadParentAccount(parent, address) is { IsEmpty: true, HasStorage: true }
             : _parentReader!.TryGetAccount(address, out AccountStruct account) && account is { IsEmpty: true, HasStorage: true };
     }
-
-    /// <summary>Whether a contract creation at an earlier index replaced the storage the account held before the block.</summary>
-    /// <remarks>
-    /// Only a creation sets the nonce of a parent account with a zero nonce: no key signs for the accounts that hold
-    /// storage with a zero nonce (EIP-8253). An account with a zero nonce and no storage has no parent storage to hide.
-    /// </remarks>
-    private bool CreatedOverPreBlockStorage(Address address, ReadOnlyAccountChanges changes)
-        => changes.TryGetLastNonceChangeBefore(_blockAccessIndex, out _)
-            && (_parentWorldState is { } parent
-                ? (ReadParentAccount(parent, address)?.Nonce ?? 0) == 0
-                : _parentReader!.GetNonce(address) == 0);
 
     public override bool IsContract(Address address)
         => GetCodeHash(address) != Keccak.OfAnEmptyString;

@@ -27,69 +27,80 @@ public class PreBlockStorageWriteBacksTests
     private static readonly UInt256 PreBlockValue = 0x16;
 
     [Test]
-    public void Finds_no_creation_when_no_account_with_storage_starts_at_a_zero_nonce()
+    public void Finds_no_creation_without_an_account_that_holds_storage_with_a_zero_nonce_and_no_code([Values] bool createdHasCode)
     {
-        Block block = BuildBlock(withCreation: false);
+        Block block = BuildBlock(withCreation: createdHasCode);
 
-        Assert.That(Create(block, new GasValidationResultSlot[3], CancellationToken.None), Is.Null);
+        Assert.That(Create(block, new GasValidationResultSlot[3], createdHasCode: createdHasCode), Is.Null);
     }
 
     [Test]
     public void Moves_the_creation_ahead_and_keeps_the_rest_of_the_order()
     {
         Block block = BuildBlock(withCreation: true);
-        using PreBlockStorageWriteBacks writeBacks = Create(block, new GasValidationResultSlot[3], CancellationToken.None);
         int[] order = [2, 0, 1];
 
-        writeBacks.MoveCreationsToFront(order, order.Length);
+        using PreBlockStorageWriteBacks writeBacks = Create(block, new GasValidationResultSlot[3], order: order);
 
         Assert.That(order, Is.EqualTo(new[] { 1, 2, 0 }));
     }
 
     [Test]
-    public void A_later_reader_waits_for_the_creation_and_reads_its_write_back()
+    public void A_later_reader_waits_for_the_candidate_and_reads_what_it_published([Values] bool wiped)
     {
         Block block = BuildBlock(withCreation: true);
         GasValidationResultSlot[] gasResults = NewSlots();
-        using PreBlockStorageWriteBacks writeBacks = Create(block, gasResults, CancellationToken.None);
+        using PreBlockStorageWriteBacks writeBacks = Create(block, gasResults);
 
-        Task<UInt256> writtenBack = Task.Run(() => Resolve(writeBacks, WrittenBack));
-        Task<UInt256> wiped = Task.Run(() => Resolve(writeBacks, Wiped));
-        Assert.That(writtenBack.Wait(TimeSpan.FromMilliseconds(100)), Is.False, "The reader must wait for the creation.");
+        Task<(bool, UInt256)> writtenBack = Task.Run(() => Resolve(writeBacks, WrittenBack));
+        Task<(bool, UInt256)> wipedSlot = Task.Run(() => Resolve(writeBacks, Wiped));
+        Assert.That(writtenBack.Wait(TimeSpan.FromMilliseconds(100)), Is.False, "The reader must wait for the candidate.");
 
-        writeBacks.Publish(CreationIndex, CreationSlice());
+        writeBacks.Publish(CreationIndex, CreationSlice(wiped));
         gasResults[CreationIndex - 1].TrySetResult(new GasValidationResult(0, 0, null));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(writtenBack.Wait(TimeSpan.FromSeconds(10)) ? writtenBack.Result : default, Is.EqualTo(PreBlockValue));
-            Assert.That(wiped.Wait(TimeSpan.FromSeconds(10)) ? wiped.Result : PreBlockValue, Is.EqualTo(UInt256.Zero));
+            Assert.That(writtenBack.Wait(TimeSpan.FromSeconds(10)) ? writtenBack.Result : default, Is.EqualTo((wiped, wiped ? PreBlockValue : UInt256.Zero)));
+            Assert.That(wipedSlot.Wait(TimeSpan.FromSeconds(10)) ? wipedSlot.Result : (!wiped, PreBlockValue), Is.EqualTo((wiped, UInt256.Zero)));
         }
     }
 
+    public enum CreationOutcome { Fails, Crashes, BlockRejected, ProcessingCancelled }
+
     [Test]
-    public void A_later_reader_fails_without_hanging_when_the_creation_fails_or_the_block_is_rejected([Values] bool creationFails)
+    public void A_later_reader_fails_without_hanging_when_the_creation_does_not_complete([Values] CreationOutcome outcome)
     {
         Block block = BuildBlock(withCreation: true);
         GasValidationResultSlot[] gasResults = NewSlots();
         using CancellationTokenSource rejection = new();
-        using PreBlockStorageWriteBacks writeBacks = Create(block, gasResults, rejection.Token);
+        using CancellationTokenSource cancellation = new();
+        using PreBlockStorageWriteBacks writeBacks = Create(block, gasResults, rejection: rejection.Token, cancellation: cancellation.Token);
 
-        Task<UInt256> reader = Task.Run(() => Resolve(writeBacks, WrittenBack));
-        if (creationFails) gasResults[CreationIndex - 1].TrySetResult(new GasValidationResult(0, 0, new InvalidBlockException(block, "creation failed")));
-        else rejection.CancelAfter(TimeSpan.FromMilliseconds(50));
+        Task<(bool, UInt256)> reader = Task.Run(() => Resolve(writeBacks, WrittenBack));
+        GasValidationResultSlot creation = gasResults[CreationIndex - 1];
+        Action complete = outcome switch
+        {
+            CreationOutcome.Fails => () => creation.TrySetResult(new GasValidationResult(0, 0, new InvalidBlockException(block, "creation failed"))),
+            CreationOutcome.Crashes => () => creation.TrySetCanceled(),
+            CreationOutcome.BlockRejected => () => rejection.CancelAfter(TimeSpan.FromMilliseconds(50)),
+            _ => () => cancellation.CancelAfter(TimeSpan.FromMilliseconds(50)),
+        };
+        complete();
 
         using CancellationTokenSource timeout = new();
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        Assert.That(() => reader.Wait(timeout.Token), Throws.InstanceOf<AggregateException>().With.InnerException.InstanceOf<InvalidBlockException>());
+        Type expected = outcome == CreationOutcome.ProcessingCancelled ? typeof(OperationCanceledException) : typeof(InvalidBlockException);
+        Assert.That(() => reader.Wait(timeout.Token), Throws.InstanceOf<AggregateException>().With.InnerException.TypeOf(expected));
     }
 
-    private static PreBlockStorageWriteBacks Create(Block block, GasValidationResultSlot[] gasResults, CancellationToken rejection)
+    private static PreBlockStorageWriteBacks Create(Block block, GasValidationResultSlot[] gasResults, int[] order = null,
+        bool createdHasCode = false, CancellationToken rejection = default, CancellationToken cancellation = default)
     {
         IWorldState parent = Substitute.For<IWorldState>();
         parent.TryGetAccount(Created, out Arg.Any<AccountStruct>()).Returns(call =>
         {
-            call[1] = new AccountStruct(0, 0, Keccak.Zero.ValueHash256, Keccak.OfAnEmptyString.ValueHash256);
+            call[1] = new AccountStruct(0, 0, Keccak.Zero.ValueHash256, createdHasCode ? Keccak.Zero.ValueHash256 : Keccak.OfAnEmptyString.ValueHash256);
             return true;
         });
         parent.TryGetAccount(Factory, out Arg.Any<AccountStruct>()).Returns(call =>
@@ -98,7 +109,7 @@ public class PreBlockStorageWriteBacksTests
             return true;
         });
 
-        return PreBlockStorageWriteBacks.TryCreate(block, parent, gasResults, new object(), static _ => null, CancellationToken.None, rejection);
+        return PreBlockStorageWriteBacks.TryCreate(block, parent, order ?? [0, 1, 2], gasResults, new object(), static _ => null, cancellation, rejection);
     }
 
     private static Block BuildBlock(bool withCreation)
@@ -112,21 +123,20 @@ public class PreBlockStorageWriteBacksTests
 
     private static GasValidationResultSlot[] NewSlots() => [new(), new(), new()];
 
-    /// <summary>A creation slice that writes one slot back to its pre-block value.</summary>
-    private static BlockAccessListAtIndex CreationSlice()
+    /// <summary>A candidate slice that writes one slot back to its pre-block value, after a creation wipe if <paramref name="wiped"/>.</summary>
+    private static BlockAccessListAtIndex CreationSlice(bool wiped)
     {
         BlockAccessListAtIndex slice = new() { Index = CreationIndex };
-        slice.RecordPreBlockStorageWipe(Created, PreBlockStorageWipe.Created);
+        if (wiped) slice.RecordPreBlockStorageWipe(Created, PreBlockStorageWipe.Created);
         slice.RecordReadAndGet(Created).SeedPreTxStorage(in WrittenBack, in PreBlockValue);
         slice.AddStorageChange(Created, in WrittenBack, UInt256.Zero, 7);
         slice.AddStorageChange(Created, in WrittenBack, 7, PreBlockValue);
         return slice;
     }
 
-    private static UInt256 Resolve(PreBlockStorageWriteBacks writeBacks, UInt256 slot)
+    private static (bool Wiped, UInt256 Value) Resolve(PreBlockStorageWriteBacks writeBacks, UInt256 slot)
     {
-        UInt256 value = default;
-        writeBacks.Resolve(new StorageCell(Created, slot), CreationIndex + 1, ref value);
-        return value;
+        bool wiped = writeBacks.TryResolve(new StorageCell(Created, slot), CreationIndex + 1, out UInt256 value);
+        return (wiped, value);
     }
 }

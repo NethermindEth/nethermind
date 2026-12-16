@@ -160,13 +160,9 @@ public partial class BlockProcessor
             BlockAccessListManager? concreteBalManager = balManager as BlockAccessListManager;
             PreBlockStorageWriteBacks? writeBacks = concreteBalManager is null
                 ? null
-                : PreBlockStorageWriteBacks.TryCreate(block, stateProvider, gasResults, executedGas,
+                : PreBlockStorageWriteBacks.TryCreate(block, stateProvider, _txExecutionOrder, gasResults, executedGas,
                     static tally => ((ExecutedGasTally)tally).Failure?.Error, token, rejection.Token);
-            if (writeBacks is not null)
-            {
-                writeBacks.MoveCreationsToFront(_txExecutionOrder, len);
-                concreteBalManager!.SetPreBlockStorageWriteBacks(writeBacks);
-            }
+            if (writeBacks is not null) concreteBalManager!.SetPreBlockStorageWriteBacks(writeBacks);
 
             try
             {
@@ -286,11 +282,16 @@ public partial class BlockProcessor
                                     // if an unexpected exception escapes the worker (e.g. NRE, OCE).
                                     // TrySetCanceled unblocks the validator's slot wait.
                                     state.GasResults[txIndex].TrySetCanceled();
-                                    state.PreBlockStorageWriteBacks?.Abort();
                                     throw;
                                 }
 
                                 return state;
+                            }
+                            catch
+                            {
+                                // A reader may wait on a creation that this worker claimed but never ran.
+                                state.PreBlockStorageWriteBacks?.Abort();
+                                throw;
                             }
                             finally
                             {
