@@ -275,24 +275,27 @@ public partial class GasEstimator
         /// the fit does not need are undone. A lowering that the probe rejects is taken back.</remarks>
         public bool TryFitEncodingBoundaries()
         {
-            TxFrame[] filled = (TxFrame[])_frames.Clone();
+            TxFrame[]? filled = null;
             for (int i = 0; i < _frames.Length; i++)
             {
                 TxFrame frame = _frames[i];
                 ulong execution = _fillExecution[i] ? LowerToEncodingBoundary(frame.ExecutionGasLimit, _reservations[i].ExecutionLowerBound) : frame.ExecutionGasLimit;
                 ulong state = _fillState[i] ? LowerToEncodingBoundary(frame.StateGasLimit, _reservations[i].StateLowerBound) : frame.StateGasLimit;
+                if (execution == frame.ExecutionGasLimit && state == frame.StateGasLimit) continue;
+                filled ??= (TxFrame[])_frames.Clone();
                 _frames[i] = WithGas(frame, execution, state);
                 if (!FitsRooms()) continue;
                 for (int j = 0; j < i; j++)
                 {
                     TxFrame lowered = _frames[j];
+                    if (ReferenceEquals(lowered, filled[j])) continue;
                     _frames[j] = filled[j];
                     if (!FitsRooms()) _frames[j] = lowered;
                 }
                 if (_probes >= MaxFrameProbes - 1 || Probe()) return true;
                 _frames[i] = frame;
             }
-            filled.CopyTo(_frames, 0);
+            filled?.CopyTo(_frames, 0);
             return false;
         }
 
