@@ -733,9 +733,15 @@ public class PersistenceManager(
 
     public void Dispose()
     {
-        _droppingBlobRanges.Wait();
-        _cts.Dispose();
-        _persistenceLock.Dispose();
+        try
+        {
+            _droppingBlobRanges.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _cts.Dispose();
+            _persistenceLock.Dispose();
+        }
     }
 
     internal void PersistSnapshot(Snapshot snapshot)
@@ -823,67 +829,82 @@ public class PersistenceManager(
     {
         long sw = Stopwatch.GetTimestamp();
 
-        // A linked CompactSized's NodeRefs scatter across the base snapshots' blob arenas, so
-        // the table scan below reads blobs out of order. Prefetch every base's contiguous RLP
-        // region up front so the kernel can stream them in as bulk read-ahead; once the
-        // CompactSized is written the same regions are dropped from the page cache (below) —
-        // they won't be read again. The leases are held for the whole method.
-        using PersistedSnapshotList bases = snapshotRepository.LeaseBaseSnapshotsInRange(snapshot.From, snapshot.To);
-        foreach (PersistedSnapshot baseSnapshot in bases)
-            baseSnapshot.AdviseWillNeedBlobRange();
-
-        using WholeReadSession session = snapshot.BeginWholeReadSession();
-        WholeReadScanner scanner = PersistedSnapshotScanner.ForWholeRead(session, snapshot);
-        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(snapshot.From, snapshot.To))
-        {
-            try
-            {
-                // Single walk over column 0x01: SD, account, and slot sub-tags all sit in the
-                // same per-address inner table, so one outer pass + TryResolveAll resolves all
-                // three for each address. Per-address ordering (SD before SetAccount/SetStorage)
-                // is preserved within the row; cross-address ordering is irrelevant to the
-                // write batch.
-                foreach (WholeReadScanner.PerAddressEntry entry in scanner.PerAddresses)
-                {
-                    Address address = entry.Address.ToAddress();
-                    if (entry.SelfDestructFlag is false)
-                        batch.SelfDestruct(address);
-
-                    if (entry.HasAccount)
-                        entry.WriteAccount(batch, address);
-
-                    foreach (WholeReadScanner.SlotEntry slot in entry.Slots)
-                        batch.SetStorage(address, slot.Slot, slot.Value);
-                }
-
-                foreach (WholeReadScanner.StateNodeEntry entry in scanner.StateNodes)
-                    entry.Write(batch);
-
-                foreach (WholeReadScanner.StorageNodeEntry entry in scanner.StorageNodes)
-                    entry.Write(batch);
-            }
-            catch
-            {
-                // Disposal alone would commit the part written so far and record snapshot.To as persisted.
-                batch.Abort();
-                throw;
-            }
-        }
-
-        // The CompactSized is now in RocksDB — drop the prefetched base blob ranges from the
-        // page cache rather than leaving them hot until the base snapshots are pruned. A pool thread
-        // drops them under leases of its own: the cost follows the pages dropped, which the next
-        // persist need not wait for.
-        PersistedSnapshotList dropped = new(bases.Count);
-        foreach (PersistedSnapshot baseSnapshot in bases)
-        {
-            if (baseSnapshot.TryAcquire()) dropped.Add(baseSnapshot);
-        }
-
-        _droppingBlobRanges.Wait();
-        _droppingBlobRanges = Task.Run(() => DropBlobRanges(dropped));
+        if (OperatingSystem.IsLinux())
+            _droppingBlobRanges = WriteWithBlobReadAhead(snapshot, _droppingBlobRanges);
+        else
+            WritePersistedSnapshot(snapshot);
 
         Metrics.FlatPersistenceTime.Observe(Stopwatch.GetTimestamp() - sw);
+    }
+
+    /// <summary>Persists the snapshot synchronously and returns the pending page-cache eviction.</summary>
+    internal Task WriteWithBlobReadAhead(PersistedSnapshot snapshot, Task previousDrop)
+    {
+        PersistedSnapshotList bases = snapshotRepository.LeaseBaseSnapshotsInRange(snapshot.From, snapshot.To);
+        bool handedOff = false;
+        try
+        {
+            // A linked CompactSized reads blobs out of order. Prefetch each base's contiguous range.
+            bool hasRanges = false;
+            foreach (PersistedSnapshot baseSnapshot in bases)
+            {
+                if (baseSnapshot.BlobRange.IsEmpty) continue;
+                hasRanges = true;
+                baseSnapshot.AdviseWillNeedBlobRange();
+            }
+
+            WritePersistedSnapshot(snapshot);
+            previousDrop.GetAwaiter().GetResult();
+            if (!hasRanges) return Task.CompletedTask;
+
+            // Transfer the original leases only once the worker has been scheduled.
+            Task drop = Task.Run(() => DropBlobRanges(bases));
+            handedOff = true;
+            return drop;
+        }
+        finally
+        {
+            if (!handedOff) bases.Dispose();
+        }
+    }
+
+    private void WritePersistedSnapshot(PersistedSnapshot snapshot)
+    {
+        using WholeReadSession session = snapshot.BeginWholeReadSession();
+        WholeReadScanner scanner = PersistedSnapshotScanner.ForWholeRead(session, snapshot);
+        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(snapshot.From, snapshot.To);
+        try
+        {
+            // Single walk over column 0x01: SD, account, and slot sub-tags all sit in the
+            // same per-address inner table, so one outer pass + TryResolveAll resolves all
+            // three for each address. Per-address ordering (SD before SetAccount/SetStorage)
+            // is preserved within the row; cross-address ordering is irrelevant to the
+            // write batch.
+            foreach (WholeReadScanner.PerAddressEntry entry in scanner.PerAddresses)
+            {
+                Address address = entry.Address.ToAddress();
+                if (entry.SelfDestructFlag is false)
+                    batch.SelfDestruct(address);
+
+                if (entry.HasAccount)
+                    entry.WriteAccount(batch, address);
+
+                foreach (WholeReadScanner.SlotEntry slot in entry.Slots)
+                    batch.SetStorage(address, slot.Slot, slot.Value);
+            }
+
+            foreach (WholeReadScanner.StateNodeEntry entry in scanner.StateNodes)
+                entry.Write(batch);
+
+            foreach (WholeReadScanner.StorageNodeEntry entry in scanner.StorageNodes)
+                entry.Write(batch);
+        }
+        catch
+        {
+            // Disposal alone would commit the part written so far and record snapshot.To as persisted.
+            batch.Abort();
+            throw;
+        }
     }
 
     private void DropBlobRanges(PersistedSnapshotList bases)

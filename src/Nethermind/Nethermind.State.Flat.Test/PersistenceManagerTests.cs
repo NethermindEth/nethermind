@@ -2059,6 +2059,33 @@ public class PersistenceManagerTests
         }
     }
 
+    [Test]
+    public async Task Blob_read_ahead_releases_the_base_leases_even_if_the_previous_drop_failed([Values] bool failed)
+    {
+        StateId to = CreateStateId(1);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        using Snapshot snapshot = CreateSnapshotToPersist(buffer, Block0, to);
+        PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        using (persisted)
+        {
+            _persistence.CreateWriteBatch(Block0, to).Returns(new FakeWriteBatch());
+            if (failed)
+            {
+                InvalidOperationException error = new("previous drop failed");
+                InvalidOperationException? thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+                    () => _persistenceManager.WriteWithBlobReadAhead(persisted, Task.FromException(error)));
+                Assert.That(thrown, Is.SameAs(error));
+            }
+            else
+            {
+                await _persistenceManager.WriteWithBlobReadAhead(persisted, Task.CompletedTask);
+            }
+        }
+
+        _snapshotRepository.RemovePersistedStatesUntil(to.BlockNumber + 1);
+        Assert.That(persisted.TryAcquire(), Is.False);
+    }
+
     // The first write, a middle one and one in the last loop; both persist paths call all three.
     private static readonly string[] FailingWrites =
     [
