@@ -173,7 +173,7 @@ public interface IJsonRpcConfig : IConfig
     public bool EnableInlineJsTracers { get; set; }
 
     [ConfigItem(
-        Description = "The max number of elements a JavaScript tracer can pass to one call of a collection built-in, such as `Array.prototype.fill`, `Array.from` or `Object.keys`. Larger calls fail the trace. The default stops a call before it reaches the V8 heap limit; raise it for tracers that build larger collections.",
+        Description = "The max number of elements a JavaScript tracer can pass to one call of a collection built-in, such as `Array.prototype.fill`, `Array.from` or `Object.keys`. Larger calls fail the trace. `Array.prototype.sort` and `Array.prototype.toSorted` use the lower of this limit and 65536 elements. The default keeps calls below the V8 heap limit. Raise it for tracers that build larger collections.",
         DefaultValue = "1048576")]
     public int JsTracerMaxCollectionLength { get; set; }
 

@@ -6,8 +6,8 @@
 // These wrappers refuse such calls before they reach V8, so only the trace fails.
 // A built-in reads the length of its receiver once, so a guard can trust a length only where script cannot change
 // what the built-in reads: strings, arrays that are not proxies, the internal length of typed arrays and a length
-// that is a number in a data property. Other receivers are copied in script, and built-ins that read more than one
-// input run in script.
+// that is a number in a data property. For other receivers a proxy checks the length when the built-in reads it,
+// forwarding element accesses in their original order.
 // Syntax such as spread ([...a], f(...a)) and for-in builds its list in V8 without a call that script can replace,
 // so these wrappers do not cover it.
 // The script evaluates to a function that installs the wrappers with the limits the node configures.
@@ -27,10 +27,11 @@
     const floor = Math.floor;
     const toString = String;
     const ObjectConstructor = Object;
-    const ArrayConstructor = Array;
     const RangeErrorConstructor = RangeError;
     const TypeErrorConstructor = TypeError;
     const iteratorSymbol = Symbol.iterator;
+    const matchSymbol = Symbol.match;
+    const toPrimitiveSymbol = Symbol.toPrimitive;
     const spreadableSymbol = Symbol.isConcatSpreadable;
     const typedArrayPrototype = getPrototypeOf(Uint8Array.prototype);
     const typedArrayLength = getOwnPropertyDescriptor(typedArrayPrototype, 'length').get;
@@ -104,6 +105,8 @@
         while (isProxy(value)) value = proxyTarget(value);
         if (isArray(value)) return value.length;
         if (isView(value)) return typedLength(value);
+        // Boxed strings always have an own length. Avoid throwing from String.valueOf for ordinary trace records.
+        if (!hasOwn(value, 'length')) return 0;
         const length = stringObjectLength(value);
         return length > 0 ? length : 0;
     }
@@ -112,16 +115,24 @@
         defineProperty(target, index, { value: value, writable: true, enumerable: true, configurable: true });
     }
 
-    // Reads the length once, so the copy holds what the guard checked; holes stay holes.
-    function copyOf(source, max) {
-        const length = toLength(source.length);
-        check(length, max);
-        const copy = [];
-        copy.length = length;
-        for (let i = 0; i < length; i++) {
-            if (i in source) define(copy, i, source[i]);
-        }
-        return copy;
+    // Each built-in reads length once. Check that very read, without touching elements it may skip or
+    // delaying writes that later getters can observe. A fresh target avoids proxy invariants on a non-configurable source length.
+    function checkedArrayLike(source, max, hideIterator = false) {
+        return new ProxyConstructor({}, {
+            __proto__: null,
+            get(_, key) {
+                if (key === 'length') {
+                    const length = toLength(source.length);
+                    check(length, max);
+                    return length;
+                }
+                if (hideIterator && key === iteratorSymbol) return undefined;
+                return source[key];
+            },
+            has(_, key) { return key in source; },
+            set(_, key, value) { source[key] = value; return true; },
+            deleteProperty(_, key) { return delete source[key]; }
+        });
     }
 
     // The length a built-in reads from an object, or -1 when reading it can run script: a getter, a proxy or a
@@ -136,16 +147,6 @@
             return typeof value === 'number' || value === undefined ? toLength(value) : -1;
         }
         return 0;
-    }
-
-    function writeBack(target, copy, oldLength) {
-        const length = copy.length;
-        for (let i = 0; i < length; i++) {
-            if (i in copy) target[i] = copy[i];
-            else delete target[i];
-        }
-        for (let i = length; i < oldLength; i++) delete target[i];
-        if (length !== oldLength) target.length = length;
     }
 
     function replace(owner, key, implementation) {
@@ -166,7 +167,7 @@
         replace(owner, key, { [key](...args) { return call(original, this, args); } }[key]);
     }
 
-    function arrayMethod(max, mutates) {
+    function arrayMethod(max, passesReceiver) {
         return function (original, self, args) {
             if (self === null || self === undefined) return apply(original, self, args);
             if (typeof self === 'string' || isPlainArray(self)) {
@@ -180,29 +181,35 @@
                 check(length, max);
                 return apply(original, self, args);
             }
-            const copy = copyOf(target, max);
-            const oldLength = copy.length;
-            const result = apply(original, copy, args);
-            if (mutates) writeBack(target, copy, oldLength);
-            return result === copy ? target : result;
+            const view = checkedArrayLike(target, max);
+            const callback = args[0];
+            if (passesReceiver && typeof callback === 'function') {
+                args[0] = function (...values) {
+                    values[values.length - 1] = target;
+                    return apply(callback, this, values);
+                };
+            }
+            const result = apply(original, view, args);
+            return result === view ? target : result;
         };
     }
 
-    const readArray = arrayMethod(maxLength, false);
-    const writeArray = arrayMethod(maxLength, true);
-    const mutating = ['copyWithin', 'fill', 'reverse', 'shift', 'splice', 'unshift'];
+    const regularArray = arrayMethod(maxLength, false);
+    const callbackArray = arrayMethod(maxLength, true);
+    const callbacks = new Set(['every', 'filter', 'find', 'findIndex', 'findLast', 'findLastIndex',
+        'forEach', 'map', 'reduce', 'reduceRight', 'some']);
     // Iterators are created in constant time and advance one step per call, between which the timeout applies.
-    // push, pop and at touch a number of elements that does not depend on the length. The methods after them get
-    // their own guards below.
-    const unguarded = ['constructor', 'keys', 'values', 'entries', 'push', 'pop', 'at', iteratorSymbol,
-        'sort', 'toSorted', 'concat', 'flat', 'flatMap'];
+    // push, pop and at do constant work per argument. toString delegates to join with the original receiver.
+    const unguarded = new Set(['constructor', 'toString', 'keys', 'values', 'entries', 'push', 'pop', 'at', iteratorSymbol,
+        'sort', 'toSorted', 'concat', 'flat', 'flatMap']);
     const arrayKeys = ownKeys(Array.prototype);
     for (let i = 0; i < arrayKeys.length; i++) {
         const key = arrayKeys[i];
-        if (unguarded.indexOf(key) < 0) wrap(Array.prototype, key, mutating.indexOf(key) < 0 ? readArray : writeArray);
+        if (!unguarded.has(key)) wrap(Array.prototype, key, callbacks.has(key) ? callbackArray : regularArray);
     }
-    wrap(Array.prototype, 'sort', arrayMethod(maxSortLength, true));
-    wrap(Array.prototype, 'toSorted', arrayMethod(maxSortLength, false));
+    const sortArray = arrayMethod(maxSortLength, false);
+    wrap(Array.prototype, 'sort', sortArray);
+    wrap(Array.prototype, 'toSorted', sortArray);
 
     function toObject(self) {
         if (self === null || self === undefined) throw new TypeErrorConstructor('Array.prototype method called on null or undefined');
@@ -243,9 +250,13 @@
         return spreadable !== undefined ? !!spreadable : isArray(value);
     }
 
-    function flatten(target, count, source, depth) {
+    function checkedLength(source) {
         const length = toLength(source.length);
         check(length, maxLength);
+        return length;
+    }
+
+    function flatten(target, count, source, depth, length = checkedLength(source)) {
         for (let i = 0; i < length; i++) {
             if (!(i in source)) continue;
             const element = source[i];
@@ -257,9 +268,10 @@
     replace(Array.prototype, 'flat', {
         flat(depth) {
             const source = toObject(this);
+            const length = checkedLength(source);
             const levels = depth === undefined ? 1 : floor(+depth);
             const result = [];
-            result.length = flatten(result, 0, source, levels > 0 ? levels : 0);
+            result.length = flatten(result, 0, source, levels > 0 ? levels : 0, length);
             return result;
         }
     }.flat);
@@ -267,9 +279,8 @@
     replace(Array.prototype, 'flatMap', {
         flatMap(callback, thisArg) {
             const source = toObject(this);
+            const length = checkedLength(source);
             if (typeof callback !== 'function') throw new TypeErrorConstructor('flatMap callback is not a function');
-            const length = toLength(source.length);
-            check(length, maxLength);
             const result = [];
             let count = 0;
             for (let i = 0; i < length; i++) {
@@ -282,48 +293,36 @@
         }
     }.flatMap);
 
-    // Collects the items in script, as Array.from on a growing array or an iterator would grow its result in V8.
-    wrap(Array, 'from', function (original, self, args) {
-        const items = args[0];
-        if (items === null || items === undefined) return apply(original, self, args);
-        const mapFn = args[1];
-        if (mapFn !== undefined && typeof mapFn !== 'function') throw new TypeErrorConstructor('Array.from mapFn is not a function');
-        const toArray = self === ArrayConstructor;
-        const list = collect(items, mapFn, args[2], !toArray);
-        return toArray ? list : apply(original, self, [list]);
-    });
-
-    // Hides the iterator of a list, so a built-in reads the list as an array-like.
-    function nonIterable(list) {
-        defineProperty(list, iteratorSymbol, { value: undefined });
-        return list;
-    }
-
-    // Reads the items as Array.from does. When hideArrayLike is set, the list of array-like items is not iterable, so
-    // a constructor that gets it receives the length, as it would from the items.
-    function collect(items, mapFn, thisArg, hideArrayLike) {
-        const list = [];
-        // Maps each value when it is read, as the built-in does.
-        const add = function (value) {
-            const index = list.length;
-            check(index + 1, maxLength);
-            define(list, index, mapFn === undefined ? value : apply(mapFn, thisArg, [value, index]));
-        };
-        const iterate = items[iteratorSymbol];
-        if (iterate === undefined || iterate === null) {
-            const source = ObjectConstructor(items);
-            const length = toLength(source.length);
-            check(length, maxLength);
-            for (let i = 0; i < length; i++) add(source[i]);
-            if (hideArrayLike) nonIterable(list);
-        } else {
-            if (typeof iterate !== 'function') throw new TypeErrorConstructor('Array.from items are not iterable');
-            const iterator = apply(iterate, items, []);
-            // for...of closes the iterator when add or the mapper throws, as the built-in does.
-            for (const value of { [iteratorSymbol]: () => iterator }) add(value);
+    // Array.from constructs the result before advancing the iterator. Typed arrays drain the iterator
+    // before converting its values. Let the built-in choose the order and bound each read in script.
+    function* boundedValues(source, iterate) {
+        let count = 0;
+        for (const value of { [iteratorSymbol]: () => apply(iterate, source, []) }) {
+            check(++count, maxLength);
+            yield value;
         }
-        return list;
     }
+
+    // Keep this private iterator independent of changes to Generator.prototype.
+    const generator = getPrototypeOf(boundedValues.prototype);
+    boundedValues.prototype = { __proto__: null, next: generator.next, return: generator.return };
+
+    function checkedSource(source) {
+        const iterate = source[iteratorSymbol];
+        if (iterate === undefined || iterate === null) return checkedArrayLike(ObjectConstructor(source), maxLength, true);
+        if (typeof iterate !== 'function') throw new TypeErrorConstructor('Source is not iterable');
+        return { [iteratorSymbol]: () => boundedValues(source, iterate) };
+    }
+
+    function from(original, self, args) {
+        const source = args[0];
+        if (source !== null && source !== undefined && (args[1] === undefined || typeof args[1] === 'function')) {
+            args[0] = checkedSource(source);
+        }
+        return apply(original, self, args);
+    }
+
+    wrap(Array, 'from', from);
 
     function firstArgumentCount(original, self, args) {
         check(elementCount(args[0]), maxLength);
@@ -338,13 +337,41 @@
         return apply(original, self, args);
     });
 
-    // Converts the receiver once, so a toString that returns a longer string on a later call cannot pass the check.
-    function stringReceiver(original, self, args) {
-        // The built-in throws its own TypeError for null and undefined.
-        if (self === null || self === undefined) return apply(original, self, args);
-        const text = toString(self);
-        check(text.length, maxLength);
-        return apply(original, text, args);
+    function stringReceiver(symbol) {
+        return function (original, self, args) {
+            if (typeof self === 'string') {
+                check(self.length, maxLength);
+            } else if (self !== null && self !== undefined) {
+                // Symbol methods receive the original receiver before any string conversion. Let V8
+                // perform the global-regexp checks and look up the method once, in its usual order.
+                const receiver = self;
+                const pattern = args[0];
+                if (pattern !== null && pattern !== undefined) {
+                    args[0] = {
+                        __proto__: null,
+                        get [matchSymbol]() { return pattern[matchSymbol]; },
+                        get flags() { return pattern.flags; },
+                        [toPrimitiveSymbol]() { return `${pattern}`; },
+                        get [symbol]() {
+                            const method = pattern[symbol];
+                            if (typeof method !== 'function') return method;
+                            return function (...values) {
+                                values[0] = receiver;
+                                return apply(method, pattern, values);
+                            };
+                        }
+                    };
+                }
+                self = {
+                    [toPrimitiveSymbol]() {
+                        const text = `${receiver}`;
+                        check(text.length, maxLength);
+                        return text;
+                    }
+                };
+            }
+            return apply(original, self, args);
+        };
     }
 
     function stringArgument(original, self, args) {
@@ -356,7 +383,10 @@
     }
 
     const stringKeys = ['split', 'match', 'matchAll', 'replace', 'replaceAll'];
-    for (let i = 0; i < stringKeys.length; i++) wrap(String.prototype, stringKeys[i], stringReceiver);
+    for (let i = 0; i < stringKeys.length; i++) {
+        const key = stringKeys[i];
+        wrap(String.prototype, key, stringReceiver(key === 'replaceAll' ? Symbol.replace : Symbol[key]));
+    }
     const regExpKeys = [Symbol.split, Symbol.match, Symbol.matchAll, Symbol.replace];
     for (let i = 0; i < regExpKeys.length; i++) wrap(RegExp.prototype, regExpKeys[i], stringArgument);
 
@@ -399,34 +429,29 @@
     // True when a typed array built-in reads the object as a list of elements.
     function isElementObject(value) {
         return value !== null && (typeof value === 'object' || typeof value === 'function') &&
-            apply(typedArrayTag, value, []) === undefined && !isBuffer(value);
+            (isArray(value) || (apply(typedArrayTag, value, []) === undefined && !isBuffer(value)));
     }
 
-    // CreateListFromArrayLike and TypedArray.prototype.set read an array-like in one call, so one that is not a plain
-    // array is copied in script first.
     function arrayLike(list) {
-        if (isPlainArray(list)) {
-            check(list.length, maxLength);
-            return list;
-        }
-        const source = ObjectConstructor(list);
-        const length = toLength(source.length);
-        check(length, maxLength);
-        const copy = [];
-        for (let i = 0; i < length; i++) define(copy, i, source[i]);
-        return copy;
+        if (!isPlainArray(list)) return checkedArrayLike(ObjectConstructor(list), maxLength);
+        check(list.length, maxLength);
+        return list;
     }
 
     const typedArrayConstructor = getPrototypeOf(Uint8Array);
     wrap(typedArrayConstructor, 'from', function (original, self, args) {
         const source = args[0];
-        if (typeof source !== 'string' && !isElementObject(source)) return apply(original, self, args);
-        const mapFn = args[1];
-        if (mapFn !== undefined && typeof mapFn !== 'function') throw new TypeErrorConstructor('TypedArray.from mapFn is not a function');
-        return apply(original, self, [nonIterable(collect(source, mapFn, args[2], false))]);
+        return typeof source === 'string' || isElementObject(source)
+            ? from(original, self, args)
+            : apply(original, self, args);
     });
     wrap(typedArrayPrototype, 'set', function (original, self, args) {
-        if (typeof args[0] === 'string' || isElementObject(args[0])) args[0] = arrayLike(args[0]);
+        if (typeof args[0] === 'string' || isElementObject(args[0])) {
+            // An offset conversion can change the source before set reads its length.
+            args[0] = args[1] === undefined || typeof args[1] === 'number'
+                ? arrayLike(args[0])
+                : checkedArrayLike(ObjectConstructor(args[0]), maxLength);
+        }
         return apply(original, self, args);
     });
 
@@ -440,7 +465,7 @@
         const typed = {
             [name]: function (...args) {
                 if (new.target === undefined) throw new TypeErrorConstructor('Constructor ' + name + " requires 'new'");
-                if (isElementObject(args[0])) args[0] = nonIterable(collect(args[0], undefined, undefined, false));
+                if (isElementObject(args[0])) args[0] = checkedSource(args[0]);
                 return construct(original, args, new.target);
             }
         }[name];
