@@ -157,7 +157,11 @@ internal class XdcTxValidatorTests
         chain.BranchProcessor.BlockProcessing += SubmitGapFiller;
 
         Block forkBlock = await chain.AddBlock();
-        Assert.That(gapFillerResult, Is.EqualTo(AcceptTxResult.Accepted));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gapFillerResult, Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(specProvider.GetSpec(forkBlock.Header), Is.Not.SameAs(specProvider.GetSpec(head)));
+        }
 
         Assert.That(() => chain.TxPool.GetPendingForProduction(forkBlock.Header, false, UInt256.Zero).IsRevalidated, Is.True.After(5000, 50));
         using (Assert.EnterMultipleScope())
