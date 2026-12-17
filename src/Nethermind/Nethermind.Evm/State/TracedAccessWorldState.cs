@@ -55,6 +55,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         if (!ShouldSuppressSystemUserZeroBalanceChange(address, in balanceChange))
         {
             _generatingBlockAccessList.AddBalanceChange(address, oldBalance, newBalance);
+            if (balanceChange.IsZero) RecordEmptyTouch(_generatingBlockAccessList, address);
         }
     }
 
@@ -78,6 +79,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
             if (accountChanges?.AccountExists is not true) _generatingBlockAccessList.RecordAccountExistence(address, true);
             // A zero credit records only the account's entry, which the line above or an earlier access already made.
             if (!balanceChange.IsZero) _generatingBlockAccessList.AddBalanceChange(address, oldBalance, newBalance);
+            else RecordEmptyTouch(_generatingBlockAccessList, address);
         }
 
         return wasCreated;
@@ -138,6 +140,12 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
             }
 
             if (!covered) accountChanges.AddStorageRead(in storageCell.Index);
+            if (accountChanges.PreBlockStorageWipe == PreBlockStorageWipe.Created)
+            {
+                // A write that netted back to the pre-block value leaves no change, only that value as the prestate.
+                accountChanges.TryGetPreTxStorage(in storageCell.Index, out value);
+                return;
+            }
         }
         // The decorated state already holds this transaction's writes, so the value needs no change lookup.
         else if (!covered) accountChanges.AddStorageReadUnchecked(in storageCell.Index);
@@ -238,8 +246,9 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         ref int slotHint)
     {
         AssertCurrentStorageValue(in storageCell, in currentValue);
-        if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear))
-            generatingBlockAccessList.RecordReadAndGet(storageCell.Address).SeedPreTxStorage(in storageCell.Index, in beforeClear);
+        if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear)
+            || (currentValue != newValue && TryGetStorageBeforeWipe(in storageCell, out beforeClear)))
+            generatingBlockAccessList.SeedPreTxStorage(storageCell.Address, in storageCell.Index, in beforeClear);
         generatingBlockAccessList.AddStorageChange(storageCell.Address, in storageCell.Index, in currentValue, in newValue, ref slotHint);
     }
 
@@ -454,7 +463,68 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     public override void ClearStorage(Address address)
     {
         AddAccountRead(address);
+        if (parallel && _generatingBlockAccessList is { } bal && HoldsPreBlockStorage(address))
+            bal.RecordPreBlockStorageWipe(address, PreBlockStorageWipe.Created);
         base.ClearStorage(address);
+    }
+
+    public override void GetOriginal(in StorageCell storageCell, out UInt256 value)
+    {
+        if (parallel && WipedInTransaction(in storageCell))
+        {
+            value = default;
+            return;
+        }
+
+        base.GetOriginal(in storageCell, out value);
+    }
+
+    /// <summary>
+    /// Records a zero credit to an empty account that holds storage from before the block: EIP-161 removes it, with its
+    /// storage, if the transaction leaves it empty.
+    /// </summary>
+    /// <remarks>
+    /// Only the parallel executor needs the record: its state comes from the block access list, which cannot express the
+    /// removal. Sequential execution removes the storage itself.
+    /// </remarks>
+    private void RecordEmptyTouch(BlockAccessListAtIndex bal, Address address)
+    {
+        if (parallel
+            && GetBalanceInternal(address).IsZero
+            && GetNonceInternal(address) == 0
+            && GetCodeHashInternal(address) == Keccak.OfAnEmptyString.ValueHash256
+            && HoldsPreBlockStorage(address))
+        {
+            bal.RecordPreBlockStorageWipe(address, PreBlockStorageWipe.Touched);
+        }
+    }
+
+    /// <summary>Whether <paramref name="address"/> holds storage in the state the decorated world state reads from.</summary>
+    /// <remarks>On the parallel path that is the parent state: slices never write storage roots.</remarks>
+    private bool HoldsPreBlockStorage(Address address)
+        => base.TryGetAccount(address, out AccountStruct account) && account.HasStorage;
+
+    /// <summary>Whether a creation in this transaction cleared the cell's pre-block storage.</summary>
+    /// <remarks>The original value stays zero after later writes to the cell: only the current value follows them.</remarks>
+    private bool WipedInTransaction(in StorageCell storageCell)
+        => _generatingBlockAccessList is { MayHavePreBlockStorageWipes: true } bal
+            && bal.GetAccountChanges(storageCell.Address)?.PreBlockStorageWipe == PreBlockStorageWipe.Created;
+
+    /// <summary>Reads the value a slot held before a creation in this transaction wiped its pre-block storage.</summary>
+    /// <remarks>
+    /// The block access list nets a write against that value, not against the wiped zero. The decorated state on the
+    /// parallel path ignores the wipe, so it still holds the value.
+    /// </remarks>
+    private bool TryGetStorageBeforeWipe(in StorageCell storageCell, out UInt256 value)
+    {
+        if (parallel && WipedInTransaction(in storageCell))
+        {
+            base.Get(in storageCell, out value);
+            return true;
+        }
+
+        value = default;
+        return false;
     }
 
     public override void DecrementNonce(Address address, ulong delta)
@@ -521,6 +591,12 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
             if (accountChanges.StorageChanges.TryGetValue(in storageCell.Index, out StorageChange change))
             {
                 value = change.Value;
+                return;
+            }
+
+            if (accountChanges.PreBlockStorageWipe == PreBlockStorageWipe.Created)
+            {
+                accountChanges.TryGetPreTxStorage(in storageCell.Index, out value);
                 return;
             }
         }
