@@ -402,9 +402,10 @@ those blocks. XDC therefore rebuilds them as part of state sync:
 - [`XdcStateSyncPivot`](XdcStateSyncPivot.cs) walks those gap blocks as intermediate sync targets, storing each
   snapshot as its state becomes available, before finalising on the real pivot.
 - On a subnet, [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) instead builds each gap snapshot
-  from the header after the gap block, which carries the snapshot's candidates and penalties. The pivot then has no
-  gap targets, and no gap state is downloaded. This is why a subnet's pivot must not be a gap block (see
-  [Setting up a subnet](#setting-up-a-subnet)).
+  from the header after the gap block, which carries the snapshot's candidates and penalties. Their order, which
+  the header doesn't commit to, decides the masternodes only when more candidates remain after penalties than
+  `MaxMasternodes`. Only such gap blocks stay sync targets, and their candidates are read in stake order from their
+  state. This is why a subnet's pivot must not be a gap block (see [Setting up a subnet](#setting-up-a-subnet)).
 - [`XdcBeaconSyncStrategy`](XdcBeaconSyncStrategy.cs) neutralises the merge/beacon code paths and reports the
   configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
   sync has stored the bodies below the pivot that the first epoch rewards read.
@@ -424,7 +425,7 @@ too short. Larger windows cannot recover pruned states. Set matching `Sync.Pivot
 `Sync.PivotTotalDifficulty` for a recent canonical pivot.
 
 Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
-slow for large states. Subnets download no gap states, so there only the pivot's state has to be retained. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+slow for large states. Subnets download a gap state only when its candidates exceed `MaxMasternodes`, so usually only the pivot's state has to be retained. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
 XDC profiles keep it disabled.
 
 ---
@@ -636,7 +637,7 @@ Example — mainnet's current entry:
 | Block production | [`XdcSubnetBlockProducer`](XdcSubnetBlockProducer.cs) | Subnet header fields |
 | Epoch switching | [`SubnetEpochSwitchManager`](SubnetEpochSwitchManager.cs) | Epoch numbering without the V1 era |
 | Snapshots | [`SubnetSnapshotManager`](SubnetSnapshotManager.cs) / [`SubnetSnapshot`](Types/SubnetSnapshot.cs) | Snapshots also carry `NextEpochPenalties` |
-| State-sync snapshots | [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) | Gap snapshots come from the header after the gap block, so state sync downloads no gap state |
+| State-sync snapshots | [`SubnetStateSyncSnapshotManager`](SubnetStateSyncSnapshotManager.cs) | Gap snapshots come from the header after the gap block; gap state is downloaded only when `MaxMasternodes` cuts the candidates |
 | Masternodes | [`SubnetMasternodesCalculator`](SubnetMasternodesCalculator.cs) | Penalties come from the snapshot, not recomputed |
 | Penalties | [`SubnetPenaltyHandler`](SubnetPenaltyHandler.cs) | Penalties are supplied by the snapshot |
 | Seal validation | [`XdcSubnetSealValidator`](XdcSubnetSealValidator.cs) | Subnet header/seal shape |
