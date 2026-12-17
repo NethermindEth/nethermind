@@ -15,11 +15,11 @@ namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 <c>P256_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a canonical P-256 signature
 /// of <c>msg</c> by the public key whose address is <c>key</c>.</summary>
-/// <remarks>Input <c>key || msg || r || s || qx || qy</c>, 32 bytes each, <c>s</c> low, <c>key</c> the left-padded
+/// <remarks>Input <c>0x20 || 0x20 || key || msg || r || s || qx || qy</c>, 32 bytes each but the two length bytes, <c>s</c> low, <c>key</c> the left-padded
 /// <c>keccak256(qx || qy)[12:]</c>; any other input fails. <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 public sealed class P256ProtocolVerifier : IPrecompile<P256ProtocolVerifier>, IProtocolVerifier
 {
-    private const int InputLength = 2 * 32 + Eip8141Constants.P256ProofLength;
+    private const int InputLength = TxFrame.MinClaimLength + Eip8141Constants.P256ProofLength;
     private const int AddressOffset = 32 - Address.Size;
 
     private P256ProtocolVerifier() { }

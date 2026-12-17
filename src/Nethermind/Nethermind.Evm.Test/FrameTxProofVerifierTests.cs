@@ -310,39 +310,44 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 
     private static IEnumerable<TestCaseData> InvalidInputs()
     {
+        const int h = TxFrame.ClaimHeaderLength;
         Address secp = Eip8141Constants.Secp256k1VerifierAddress;
         byte[] valid = Secp256k1Input();
         yield return Invalid(secp, "short", valid[..^1]);
         yield return Invalid(secp, "long", [.. valid, 0]);
         yield return Invalid(secp, "high s", Mutate(valid, input =>
         {
-            input[64] ^= 1;
-            (SecP256k1Curve.N - new UInt256(input.AsSpan(97, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(97, 32));
+            input[h + 64] ^= 1;
+            (SecP256k1Curve.N - new UInt256(input.AsSpan(h + 97, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(h + 97, 32));
         }));
-        yield return Invalid(secp, "r zero", Mutate(valid, input => input.AsSpan(65, 32).Clear()));
-        yield return Invalid(secp, "v 2", Mutate(valid, input => input[64] = 2));
-        yield return Invalid(secp, "v 27", Mutate(valid, input => input[64] += 27));
-        yield return Invalid(secp, "wrong key", Mutate(valid, input => TestItem.AddressC.Bytes.CopyTo(input.AsSpan(12, Address.Size))));
-        yield return Invalid(secp, "wrong msg", Mutate(valid, input => input[63] ^= 1));
+        yield return Invalid(secp, "r zero", Mutate(valid, input => input.AsSpan(h + 65, 32).Clear()));
+        yield return Invalid(secp, "v 2", Mutate(valid, input => input[h + 64] = 2));
+        yield return Invalid(secp, "v 27", Mutate(valid, input => input[h + 64] += 27));
+        yield return Invalid(secp, "wrong key", Mutate(valid, input => TestItem.AddressC.Bytes.CopyTo(input.AsSpan(h + 12, Address.Size))));
+        yield return Invalid(secp, "wrong msg", Mutate(valid, input => input[h + 63] ^= 1));
+        yield return Invalid(secp, "key length 33", FrameTxTestFrames.ProofData([0, .. new byte[12], .. TestItem.AddressB.Bytes], Message.Bytes, valid[TxFrame.MinClaimLength..]));
+        yield return Invalid(secp, "msg length 40", FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, [.. Message.Bytes, .. new byte[8]], valid[TxFrame.MinClaimLength..]));
 
         Address p256 = Eip8141Constants.P256VerifierAddress;
         byte[] validP256 = P256Proof(Message).Data.ToArray();
         yield return Invalid(p256, "short", validP256[..^1]);
         yield return Invalid(p256, "long", [.. validP256, 0]);
         yield return Invalid(p256, "high s", Mutate(validP256, input =>
-            (SecP256r1Curve.N - new UInt256(input.AsSpan(96, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(96, 32))));
-        yield return Invalid(p256, "r zero", Mutate(validP256, input => input.AsSpan(64, 32).Clear()));
-        yield return Invalid(p256, "wrong msg", Mutate(validP256, input => input[63] ^= 1));
-        yield return Invalid(p256, "key not keccak(qx || qy)", Mutate(validP256, input => input[31] ^= 1));
-        yield return Invalid(p256, "key with non-zero padding", Mutate(validP256, input => input[0] = 1));
+            (SecP256r1Curve.N - new UInt256(input.AsSpan(h + 96, 32), isBigEndian: true)).ToBigEndian(input.AsSpan(h + 96, 32))));
+        yield return Invalid(p256, "r zero", Mutate(validP256, input => input.AsSpan(h + 64, 32).Clear()));
+        yield return Invalid(p256, "wrong msg", Mutate(validP256, input => input[h + 63] ^= 1));
+        yield return Invalid(p256, "key not keccak(qx || qy)", Mutate(validP256, input => input[h + 31] ^= 1));
+        yield return Invalid(p256, "key with non-zero padding", Mutate(validP256, input => input[h] = 1));
 
         Address lean = Eip8141Constants.LeanSphincsVerifierAddress;
         byte[] validLean = LeanInput();
+        const int leanMsg = h + Eip8141Constants.LeanSphincsPublicKeySize;
         yield return Invalid(lean, "short", validLean[..^1]);
         yield return Invalid(lean, "long", [.. validLean, 0]);
-        yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[63] ^= 1));
-        yield return Invalid(lean, "key not keccak(pk)", Mutate(validLean, input => input[31] ^= 1));
-        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[64] ^= 1));
+        yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[leanMsg + 31] ^= 1));
+        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[h] ^= 1));
+        yield return Invalid(lean, "key length 32", FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, LeanSignature));
+        yield return Invalid(lean, "wrong signature", Mutate(validLean, input => input[leanMsg + Hash256.Size] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
@@ -370,7 +375,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(TestItem.PrivateKeyB, in Message)));
 
     private static byte[] LeanInput() =>
-        FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, [.. LeanPublicKey, .. LeanSignature]);
+        FrameTxTestFrames.ProofData(LeanPublicKey, Message.Bytes, LeanSignature);
 
     private static byte[] Patterned(int length, byte first)
     {

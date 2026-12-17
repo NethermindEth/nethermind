@@ -411,7 +411,7 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>A contract verifier's claim holds if and only if the call succeeds; it is called by <c>ENTRY_POINT</c>
-    /// with <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    /// with <c>k || m || key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
     [Test]
     public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata([Values] bool succeeds)
     {
@@ -421,9 +421,10 @@ public partial class FrameTxProcessorTests
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, proofBytes, 50_000), SelfVerifyFrame());
         UInt256 sigHash = new(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true);
         byte[] calldataMatches = Prepare.EvmCode
-            .PushData(0).Op(Instruction.CALLDATALOAD).PushData(AddressAsWord(Sender)).Op(Instruction.EQ)
-            .PushData(32).Op(Instruction.CALLDATALOAD).PushData(sigHash).Op(Instruction.EQ).Op(Instruction.AND)
-            .Op(Instruction.CALLDATASIZE).PushData(TxFrame.ClaimLength + proofBytes.Length).Op(Instruction.EQ).Op(Instruction.AND)
+            .PushData(TxFrame.ClaimHeaderLength).Op(Instruction.CALLDATALOAD).PushData(AddressAsWord(Sender)).Op(Instruction.EQ)
+            .PushData(TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength).Op(Instruction.CALLDATALOAD).PushData(sigHash).Op(Instruction.EQ).Op(Instruction.AND)
+            .PushData(0).Op(Instruction.CALLDATALOAD).PushData(240).Op(Instruction.SHR).PushData(0x2020).Op(Instruction.EQ).Op(Instruction.AND)
+            .Op(Instruction.CALLDATASIZE).PushData(TxFrame.MinClaimLength + proofBytes.Length).Op(Instruction.EQ).Op(Instruction.AND)
             .Op(Instruction.CALLVALUE).Op(Instruction.ISZERO).Op(Instruction.AND).Done;
         DeployContract(verifier, BranchOnStackTop(calldataMatches,
             succeeds ? Prepare.EvmCode.Op(Instruction.STOP).Done : RevertWithWord(1),
@@ -1528,20 +1529,28 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, AddressAsWord(Sender));
     }
 
-    /// <summary>EIP-8141 § TXPARAM: 0x08 is undefined, so code tests for a signature hash claim with a zero <c>msg</c>.</summary>
     [Test]
-    public void Execute_TxParamSigHash_ExceptionallyHalts()
+    public void Execute_TxParamSigHash_ExposesCanonicalHash()
     {
         Transaction tx = TxParamObserverTx(0x08);
-        FrameReceiptTracer tracer = new();
 
-        TransactionResult result = Process(tx, tracer: tracer);
+        TransactionResult result = Process(tx);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-        }
+        Assert.That(result.TransactionExecuted, Is.True);
+        AssertStorage(Observer, 0, new UInt256(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true));
+    }
+
+    [Test]
+    public void Execute_TxParamWideSigHash_ExposesTheLast32Bytes()
+    {
+        Transaction tx = TxParamObserverTx(0x10);
+        byte[] wide = new byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Compute(tx, wide);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True);
+        AssertStorage(Observer, 0, new UInt256(wide.AsSpan(8), isBigEndian: true));
     }
 
     [Test]
@@ -1728,12 +1737,11 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, new UInt256(expected, isBigEndian: true));
     }
 
-    /// <summary>EIP-8141 § HASCLAIM: 1 only for a claim some proof frame proves, compared as whole words, with the message
-    /// the verifier checked.</summary>
+    /// <summary>EIP-8141 § HASCLAIM: 1 only for a claim some proof frame proves, the claim in memory compared byte for byte
+    /// with the resolved claim the verifier checked.</summary>
     [TestCase(0, 7, false, 1, TestName = "Execute_HasClaim_ProvenClaim_PushesOne")]
     [TestCase(1, 7, false, 0, TestName = "Execute_HasClaim_OtherKey_PushesZero")]
     [TestCase(0, 8, false, 0, TestName = "Execute_HasClaim_OtherMsg_PushesZero")]
-    [TestCase(0, 0, false, 0, TestName = "Execute_HasClaim_ZeroMsgWithoutASigHashClaim_PushesZero")]
     [TestCase(0, 7, true, 0, TestName = "Execute_HasClaim_VerifierWithUpperBytesSet_PushesZero")]
     [TestCase(2, 7, false, 0, TestName = "Execute_HasClaim_OtherVerifier_PushesZero")]
     public void Execute_HasClaim_TestsTheClaimSet(int claim, byte msg, bool dirtyVerifier, int expected)
@@ -1741,10 +1749,8 @@ public partial class FrameTxProcessorTests
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         UInt256 verifier = AddressAsWord(claim == 2 ? Eip8141Constants.P256VerifierAddress : Eip8141Constants.Secp256k1VerifierAddress);
         if (dirtyVerifier) verifier |= UInt256.One << 200;
-        // Spec stack order: verifier on top, then key, then msg.
-        DeployContract(Observer, Prepare.EvmCode
-            .PushData(msg).PushData(AddressAsWord(claim == 1 ? TestItem.AddressD : TestItem.AddressB)).PushData(verifier)
-            .Op(Instruction.HASCLAIM).PushData(0).Op(Instruction.SSTORE)
+        DeployContract(Observer, TestClaimInMemory(Prepare.EvmCode.PushData(msg), AddressAsWord(claim == 1 ? TestItem.AddressD : TestItem.AddressB), verifier)
+            .PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
         Transaction tx = FrameTx(nonce: 0,
             FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, fill: 1),
@@ -1758,23 +1764,23 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, (UInt256)expected);
     }
 
-    /// <summary>A claim over the canonical signature hash matches a zero <c>msg</c>, which stands for it, and the hash itself.</summary>
+    /// <summary>A claim over the canonical signature hash matches <c>TXPARAM(0x08)</c>; a zero <c>msg</c> operand is the digest
+    /// zero, not a sentinel for it.</summary>
     [Test]
-    public void Execute_HasClaim_SigHashClaim_MatchesAZeroMsgAndTheSigHash([Values] bool zeroMsg)
+    public void Execute_HasClaim_SigHashClaim_MatchesTheSigHashNotZero([Values] bool zeroMsg)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
-        UInt256 msg = zeroMsg ? UInt256.Zero : new UInt256(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true);
-        DeployContract(Observer, Prepare.EvmCode.PushData(msg)
-            .PushData(AddressAsWord(TestItem.AddressB)).PushData(AddressAsWord(Eip8141Constants.Secp256k1VerifierAddress))
-            .Op(Instruction.HASCLAIM).PushData(0).Op(Instruction.SSTORE)
+        Prepare msg = zeroMsg ? Prepare.EvmCode.PushData(0) : Prepare.EvmCode.PushData(0x08).Op(Instruction.TXPARAM);
+        DeployContract(Observer, TestClaimInMemory(msg, AddressAsWord(TestItem.AddressB), AddressAsWord(Eip8141Constants.Secp256k1VerifierAddress))
+            .PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
 
         TransactionResult result = Process(tx);
 
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AssertStorage(Observer, 0, UInt256.One);
+        AssertStorage(Observer, 0, zeroMsg ? UInt256.Zero : UInt256.One);
     }
 
     [Test]
@@ -4400,7 +4406,7 @@ public partial class FrameTxProcessorTests
 
     [TestCase(0x0E, true, ExpectedResult = 1UL, TestName = "Execute_TxParam_NonceKeysHashIndex_ReadsWithRecentRootsActive")]
     [TestCase(0x0E, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeysHashIndex_HaltsWithOnlyRecentRootsActive")]
-    [TestCase(0x10, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheKeyedNonceIndices_Halts")]
+    [TestCase(0x11, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheWideSigHash_Halts")]
     public ulong Execute_TxParam_IndicesEndAtTheFirstNonceKey(int param, bool eip8250)
     {
         _spec.IsEip8250Enabled = eip8250;
@@ -4416,6 +4422,15 @@ public partial class FrameTxProcessorTests
     }
 
     private static UInt256 AddressAsWord(Address address) => new(address.Bytes, isBigEndian: true);
+
+    /// <summary>Writes the claim <c>0x2020 || key || msg</c> to memory at zero, <c>msg</c> taken from the stack top, and
+    /// runs <c>HASCLAIM(verifier, 0, 66)</c>.</summary>
+    private static Prepare TestClaimInMemory(Prepare pushMsg, UInt256 key, UInt256 verifier) => pushMsg
+        .PushData(TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength).Op(Instruction.MSTORE)
+        .PushData(key).PushData(TxFrame.ClaimHeaderLength).Op(Instruction.MSTORE)
+        .PushData(TxFrame.MinClaimFieldLength).PushData(0).Op(Instruction.MSTORE8)
+        .PushData(TxFrame.MinClaimFieldLength).PushData(1).Op(Instruction.MSTORE8)
+        .PushData(TxFrame.MinClaimLength).PushData(0).PushData(verifier).Op(Instruction.HASCLAIM);
 
     private static byte[] ApproveCode(FrameFlags scope) =>
         // APPROVE stack order (top to bottom): offset, length, scope.
