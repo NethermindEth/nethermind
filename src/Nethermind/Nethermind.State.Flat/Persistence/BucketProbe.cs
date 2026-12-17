@@ -42,6 +42,19 @@ public static class BucketProbe
         else Interlocked.Increment(ref _writeKnown);
     }
 
+    // 0 no entry, 1 not-bucket bound too low, 2 bucket of another state, 3 bucket over the limit; then the seek: 4 empty, 5 bucket, 6 not.
+    private static readonly long[] Misses = new long[10];
+    private static readonly long[] LastMisses = new long[10];
+
+    public static void WriteMiss(int reason) => Interlocked.Increment(ref Misses[reason]);
+
+    private static string MissString()
+    {
+        Span<long> d = stackalloc long[10];
+        for (int i = 0; i < 10; i++) { long now = Volatile.Read(ref Misses[i]); d[i] = now - LastMisses[i]; LastMisses[i] = now; }
+        return $"miss none={d[0]} low={d[1]} stale={d[2]} over={d[3]} seek0={d[4]} seekB={d[5]} seekN={d[6]} invalidate={d[7]} disabled={d[8]} aborted={d[9]}";
+    }
+
     private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
     public static string Snapshot()
@@ -61,7 +74,7 @@ public static class BucketProbe
         Last[MaxLoadTicks] = 0;
         Last[Fields + MaxLoadTicks] = 0;
         return $"{Kind("warm", d, 0, now[MaxLoadTicks])} {Kind("main", d, Fields, now[Fields + MaxLoadTicks])} " +
-            $"write nodes={d[2 * Fields]} seeks={d[2 * Fields + 1]} seekMs={Ms(d[2 * Fields + 2]):F2} known={d[2 * Fields + 3]}";
+            $"write nodes={d[2 * Fields]} seeks={d[2 * Fields + 1]} seekMs={Ms(d[2 * Fields + 2]):F2} known={d[2 * Fields + 3]} {MissString()}";
     }
 
     private static string Kind(string name, ReadOnlySpan<long> d, int b, long max) =>

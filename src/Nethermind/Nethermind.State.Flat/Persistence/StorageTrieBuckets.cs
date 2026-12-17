@@ -115,7 +115,7 @@ public sealed class StorageTrieBuckets
     }
 
     /// <summary>Stops every recorded bucket count from being used, after a write that changes slots without recording them.</summary>
-    internal void InvalidateBucketBounds() => Interlocked.Increment(ref _stampEpoch);
+    internal void InvalidateBucketBounds() { Interlocked.Increment(ref _stampEpoch); BucketProbe.WriteMiss(7); }
 
     /// <summary>The stamp of the counts of the persisted state at <paramref name="blockNumber"/>.</summary>
     private long Stamp(ulong blockNumber) => (long)((blockNumber + (ulong)Volatile.Read(ref _stampEpoch)) & ((1UL << BatchBits) - 1));
@@ -499,6 +499,7 @@ public sealed class StorageTrieBuckets
             {
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
                 count = CountPostState(address, path);
+                BucketProbe.WriteMiss(count == 0 ? 4 : count <= buckets.MaxSlots ? 5 : 6);
                 BucketProbe.Write(true, System.Diagnostics.Stopwatch.GetTimestamp() - start);
             }
             else BucketProbe.Write(false, 0);
@@ -523,10 +524,13 @@ public sealed class StorageTrieBuckets
         /// </remarks>
         private int KnownCount(in ValueHash256 address, in TreePath path)
         {
-            if (!buckets.TryGetCount(address, path, out bool bucket, out int bound, out long recorded)) return -1;
-            if (!bucket) return bound - EmptiedWithin(address, path) is var lower && lower > buckets.MaxSlots ? lower : -1;
-            if (recorded != _preStamp) return -1;
-            return bound + WrittenWithin(address, path) is var upper && upper <= buckets.MaxSlots ? upper : -1;
+            if (!buckets.TryGetCount(address, path, out bool bucket, out int bound, out long recorded)) { BucketProbe.WriteMiss(0); return -1; }
+            if (!bucket) { int l = bound - EmptiedWithin(address, path); if (l > buckets.MaxSlots) return l; BucketProbe.WriteMiss(1); return -1; }
+            if (recorded != _preStamp) { BucketProbe.WriteMiss(2); return -1; }
+            int u = bound + WrittenWithin(address, path);
+            if (u <= buckets.MaxSlots) return u;
+            BucketProbe.WriteMiss(3);
+            return -1;
         }
 
         private int WrittenWithin(in ValueHash256 address, in TreePath path) =>
@@ -613,6 +617,8 @@ public sealed class StorageTrieBuckets
         public void Dispose()
         {
             // The bucket bounds this batch recorded hold only if it commits the slots it counted.
+            if (_disabled) BucketProbe.WriteMiss(8);
+            if (_aborted) BucketProbe.WriteMiss(9);
             if (_disabled || _aborted) buckets.InvalidateBucketBounds();
             inner.Dispose();
         }
