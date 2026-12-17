@@ -127,6 +127,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>Whether the frame is a <see cref="FrameMode.Proof"/> frame.</summary>
     public bool IsProof => Mode == FrameMode.Proof;
 
+    /// <summary>Whether the frame runs in a read-only context.</summary>
+    public bool IsStatic => Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
+
     /// <summary>A proof frame's <c>key</c>, the first 32 bytes of <see cref="Data"/>, or fewer in a malformed frame.</summary>
     public ReadOnlySpan<byte> GetProofKey() => Data.Span[..Math.Min(Data.Length, 32)];
 

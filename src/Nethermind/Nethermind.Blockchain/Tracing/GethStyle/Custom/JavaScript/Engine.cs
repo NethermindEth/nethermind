@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Numerics;
 using System.Text.RegularExpressions;
@@ -107,6 +108,7 @@ public partial class Engine : IDisposable
     /// <summary>
     /// Registers the host functions and evaluates the built-in scripts into the script engine.
     /// </summary>
+    [MemberNotNull(nameof(_bigInteger), nameof(_createUint8Array), nameof(_toUint8Array))]
     private void Initialize(int maxCollectionLength, int maxJsonParseLength)
     {
         Func<object, ITypedArray<byte>> toWord = ToWord;

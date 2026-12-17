@@ -79,7 +79,7 @@ public record GethTraceOptions
         ? ParsedTimeout.Value
         : throw new TraceDurationFormatException(ParsedTimeout.Error);
 
-    public string Tracer { get; init; }
+    public string? Tracer { get; init; }
 
     public Hash256? TxHash { get; init; }
 
