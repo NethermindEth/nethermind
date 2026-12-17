@@ -41,8 +41,11 @@ internal class FrameTxProofFilterTests
         yield return Case("ASecp256k1ProofOverAnExplicitDigestIsAdmissible",
             static () => FrameTx(TestItem.AddressA, DigestProof(TestItem.PrivateKeyB, 1), SelfVerify(PrefixFrameGas)), null);
 
+        yield return Case("ALeanSphincsProofIsAdmissible",
+            static () => FrameTx(TestItem.AddressA, LeanSphincsDigestProof(1), SelfVerify(PrefixFrameGas)), null);
+
         yield return Case("ASenderProofAmongOtherPrecompileProofsIsAdmissible",
-            static () => Signed(TestItem.PrivateKeyA, DigestProof(TestItem.PrivateKeyB, 1), DigestProof(TestItem.PrivateKeyC, 2)), null);
+            static () => Signed(TestItem.PrivateKeyA, DigestProof(TestItem.PrivateKeyB, 1), LeanSphincsDigestProof(2)), null);
 
         yield return Case("ASecp256k1ProofByAnotherKeyIsRejected",
             static () => Signed(TestItem.PrivateKeyB), FrameTxValidation.ProofClaimDoesNotHold);
@@ -61,6 +64,10 @@ internal class FrameTxProofFilterTests
             static () => WithProofByte(Signed(TestItem.PrivateKeyA), Eip8141Constants.Secp256k1ProofLength - 1, static b => (byte)(b ^ 1)),
             FrameTxValidation.ProofClaimDoesNotHold);
 
+        yield return Case("ATamperedLeanSphincsProofIsRejected",
+            static () => FrameTx(TestItem.AddressA, LeanSphincsDigestProof(1, valid: false), SelfVerify(PrefixFrameGas)),
+            FrameTxValidation.ProofClaimDoesNotHold);
+
         // The signature hash covers the frame list, so the pool must refuse a payload edited after signing.
         yield return Case("AFrameEditedAfterSigningIsRejected", static () =>
         {
@@ -75,6 +82,10 @@ internal class FrameTxProofFilterTests
 
         yield return Case("ASecp256k1ProofFrameOneGasBelowItsVerificationGasIsRejected",
             static () => SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA, Secp256k1ProofGas - 1)),
+            FrameTxValidation.ProofClaimDoesNotHold);
+
+        yield return Case("ALeanSphincsProofFrameOneGasBelowItsVerificationGasIsRejected",
+            static () => FrameTx(TestItem.AddressA, LeanSphincsDigestProof(1, gasLimit: LeanSphincsProofGas - 1), SelfVerify(PrefixFrameGas)),
             FrameTxValidation.ProofClaimDoesNotHold);
 
         // A contract verifier's claim depends on its code, so the filter leaves it to the validation-prefix simulation.

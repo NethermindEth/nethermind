@@ -355,7 +355,7 @@ public partial class FrameTxProcessorTests
         paddedKey[0] = 1;
 
         yield return new TestCaseData(matching, Array.Empty<byte>(), true).SetName("DefaultCodeVerify_MatchingProof_Approves");
-        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize], VerifierProofGas),
+        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize], FrameTxTestFrames.LeanSphincsProofGas),
             Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongVerifier_Reverts");
         yield return new TestCaseData(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongKey_Reverts");
         yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, paddedKey, default, secp256k1Proof, FrameTxTestFrames.Secp256k1ProofGas),

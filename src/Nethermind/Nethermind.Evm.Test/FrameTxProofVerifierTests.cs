@@ -133,6 +133,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
+            FrameTxTestFrames.LeanSphincsDigestProof(fill: 1),
             FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 1),
             FrameTxTestFrames.SelfVerify());
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);

@@ -300,6 +300,8 @@ public class FrameTxPayerResolverTests
         yield return ("ClaimOfAnotherKey", [Secp256k1Proof(Sponsor), SelfVerify(PrefixFrameGas)]);
         yield return ("ClaimOfAnExplicitMsg", [Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, ExplicitMsg,
             new byte[Eip8141Constants.Secp256k1ProofLength], Secp256k1ProofGas), SelfVerify(PrefixFrameGas)]);
+        yield return ("ClaimOfALeanSphincsVerifier", [Proof(Eip8141Constants.LeanSphincsVerifierAddress, Sender.Bytes, default,
+            new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize], PrefixFrameGas), SelfVerify(PrefixFrameGas)]);
         yield return ("ClaimOfAContractVerifier", [ContractProof(Sponsor), SelfVerify(PrefixFrameGas)]);
     }
 
