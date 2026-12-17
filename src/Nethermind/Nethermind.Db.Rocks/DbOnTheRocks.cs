@@ -126,6 +126,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
                 if (_isDisposed) return;
                 string props = (GatherProperty("rocksdb.aggregated-table-properties") ?? "").Replace('\n', ' ');
                 Console.WriteLine($"DbSizeProbe {LogName}: sst={FetchTotalPropertyValue("rocksdb.total-sst-files-size")} keys={FetchTotalPropertyValue("rocksdb.estimate-num-keys")} readersMem={FetchTotalPropertyValue("rocksdb.estimate-table-readers-mem")} props={props}");
+                if (Name is "StorageNodes" or "StateNodes" or "StateTopNodes" or "FallbackNodes" or "Storage" or "Account") SampleComposition();
             }
             catch (Exception e)
             {
@@ -1496,6 +1497,82 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     {
         Interlocked.Exchange(ref _compactionsInterrupted, 1);
         _db.DisableManualCompaction();
+    }
+
+    // Probe (not for merge): random-seek sample of entries, classified by trie node type for node columns.
+    private void SampleComposition()
+    {
+        Random random = new(12345);
+        long[] count = new long[4], keyBytes = new long[4], valueBytes = new long[4];
+        string[] names = ["branch", "ext", "leaf", "other"];
+        int[] keyLengths = new int[80];
+        using ReadOptions readOptions = CreateReadOptions();
+        readOptions.SetTotalOrderSeek(true);
+        using Iterator iterator = CreateIterator(readOptions, _columnFamily);
+        byte[] seekKey = new byte[8];
+        for (int s = 0; s < 400; s++)
+        {
+            random.NextBytes(seekKey);
+            iterator.Seek(seekKey);
+            for (int i = 0; i < 250 && iterator.Valid(); i++, iterator.Next())
+            {
+                ReadOnlySpan<byte> key = iterator.GetKeySpan();
+                ReadOnlySpan<byte> value = iterator.GetValueSpan();
+                int kind = Name == "Storage" || Name == "Account" ? 3 : ClassifyNode(value);
+                count[kind]++;
+                keyBytes[kind] += key.Length;
+                valueBytes[kind] += value.Length;
+                keyLengths[Math.Min(key.Length, 79)]++;
+            }
+        }
+        System.Text.StringBuilder sb = new();
+        for (int k = 0; k < 4; k++)
+        {
+            if (count[k] == 0) continue;
+            sb.Append($"{names[k]} n={count[k]} avgKey={(double)keyBytes[k] / count[k]:F1} avgVal={(double)valueBytes[k] / count[k]:F1}; ");
+        }
+        sb.Append("keyLens=");
+        for (int l = 0; l < keyLengths.Length; l++) if (keyLengths[l] > 0) sb.Append($"{l}:{keyLengths[l]},");
+        Console.WriteLine($"DbSampleProbe {LogName}: {sb}");
+    }
+
+    private static int ClassifyNode(ReadOnlySpan<byte> rlp)
+    {
+        if (rlp.Length == 0) return 3;
+        int pos = 0;
+        if (!ReadHeader(rlp, ref pos, out bool isList, out int length) || !isList) return 3;
+        int end = Math.Min(rlp.Length, pos + length);
+        int items = 0;
+        int firstContentStart = -1, firstContentLength = 0;
+        while (pos < end)
+        {
+            int start = pos;
+            if (!ReadHeader(rlp, ref pos, out _, out int itemLength)) return 3;
+            if (items == 0)
+            {
+                if (pos == start) { firstContentStart = start; firstContentLength = 1; }
+                else { firstContentStart = pos; firstContentLength = itemLength; }
+            }
+            pos += pos == start ? 1 : itemLength;
+            items++;
+        }
+        if (items == 17) return 0;
+        if (items == 2 && firstContentLength > 0) return (rlp[firstContentStart] >> 4) >= 2 ? 2 : 1;
+        return 3;
+    }
+
+    private static bool ReadHeader(ReadOnlySpan<byte> rlp, ref int pos, out bool isList, out int length)
+    {
+        isList = false; length = 0;
+        if (pos >= rlp.Length) return false;
+        byte b = rlp[pos];
+        if (b < 0x80) { length = 1; return true; } // single byte item, pos unchanged
+        if (b <= 0xb7) { length = b - 0x80; pos += 1; return true; }
+        if (b <= 0xbf) { int ll = b - 0xb7; pos += 1; for (int i = 0; i < ll; i++) length = (length << 8) | rlp[pos++]; return true; }
+        isList = true;
+        if (b <= 0xf7) { length = b - 0xc0; pos += 1; return true; }
+        int lll = b - 0xf7; pos += 1; for (int i = 0; i < lll; i++) length = (length << 8) | rlp[pos++];
+        return true;
     }
 
     internal string? GatherProperty(string name) => _columnFamily is null ? _db.GetProperty(name) : _db.GetProperty(name, _columnFamily);
