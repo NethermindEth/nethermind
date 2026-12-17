@@ -140,10 +140,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
             feeIndex = i;
         }
 
-        if (feeIndex < 0) return null;
-        StateEffect[] effects = footprint.Effects.ToArray();
-        effects[feeIndex].Cell = new StorageCell(coinbase, effects[feeIndex].Cell.Index);
-        return footprint.For(tx, effects);
+        return feeIndex < 0 ? null : footprint.For(tx, feeIndex, coinbase);
     }
 
     /// <summary>Whether the run ran on <paramref name="spec"/> and every block context field it depends on is the same in <paramref name="header"/>.</summary>

@@ -56,6 +56,7 @@ public class BalFootprintTransactionProcessorTests
     {
         Holds,
         MissingRun,
+        UnreadNoOpWrite,
         StaleRead,
         StaleNonce,
         OtherWrite,
@@ -74,6 +75,7 @@ public class BalFootprintTransactionProcessorTests
     [Test]
     public void Takes_over_only_a_run_that_holds_at_its_index([Values] Case scenario)
     {
+        bool unreadNoOp = scenario == Case.UnreadNoOpWrite;
         UInt256 slotInParent = scenario == Case.StaleRead ? 6u : 5u;
         ulong nonceInParent = scenario == Case.StaleNonce ? 1ul : 0ul;
         UInt256 slotInList = scenario == Case.OtherWrite ? 8u : 7u;
@@ -102,7 +104,8 @@ public class BalFootprintTransactionProcessorTests
             : [tx];
 
         ReadOnlyAccountChanges contract = new(Contract,
-            [new ReadOnlySlotChanges(Slot.Index, [new StorageChange(balIndex, slotInList)])], [ReadOnlySlot.Index],
+            unreadNoOp ? [] : [new ReadOnlySlotChanges(Slot.Index, [new StorageChange(balIndex, slotInList)])],
+            unreadNoOp ? [Slot.Index, ReadOnlySlot.Index] : [ReadOnlySlot.Index],
             scenario == Case.ExtraChangeInList ? [new BalanceChange(balIndex, 2)] : [], [], []);
         ReadOnlyAccountChanges sender = new(Sender, [], [], [new BalanceChange(balIndex, senderBalanceInList)], [new NonceChange(balIndex, 1)], []);
         ReadOnlyAccountChanges coinbase = new(Coinbase, [], [], [new BalanceChange(balIndex, 30)], [], []);
@@ -122,8 +125,8 @@ public class BalFootprintTransactionProcessorTests
         BlockAccessListBasedWorldState balState = new(parent, LimboLogs.Instance);
         balState.SetBlockAccessIndex(balIndex);
         balState.Setup(block, coverage);
-        balState.SetParentReader(scenario is Case.ParentReadFails or Case.ReplayReadFails
-            ? new FailingParentReader(parent, scenario) : parent);
+        TestParentReader reader = new(parent, scenario);
+        balState.SetParentReader(reader);
         TracedAccessWorldState traced = new(balState, parallel: true) { ReadCoverage = coverage };
         BlockAccessListAtIndex slice = new() { Index = balIndex };
         traced.SetGeneratingBlockAccessList(slice);
@@ -158,7 +161,7 @@ public class BalFootprintTransactionProcessorTests
         TransactionResult result = processor.Process(tx, tracer, ExecutionOptions.Commit);
         tracer.EndTxTrace();
 
-        bool takenOver = scenario is Case.Holds or Case.SecondTransaction;
+        bool takenOver = scenario is Case.Holds or Case.SecondTransaction or Case.UnreadNoOpWrite;
         using (Assert.EnterMultipleScope())
         {
             Assert.That((bool)result, Is.True);
@@ -168,7 +171,10 @@ public class BalFootprintTransactionProcessorTests
                 Assert.That(slice.GetAccountChanges(Sender)?.NonceChange?.Value, Is.EqualTo(1ul), "sender nonce");
                 Assert.That(slice.GetAccountChanges(Sender)?.BalanceChange?.Value, Is.EqualTo((UInt256)900), "sender balance");
                 Assert.That(slice.GetAccountChanges(Coinbase)?.BalanceChange?.Value, Is.EqualTo((UInt256)30), "coinbase balance");
-                Assert.That(slice.GetAccountChanges(Contract)?.StorageChanges[Slot.Index].Value, Is.EqualTo((UInt256)7), "slot");
+                if (unreadNoOp)
+                    Assert.That(slice.GetAccountChanges(Contract)?.StorageChanges.Count, Is.Zero);
+                else
+                    Assert.That(slice.GetAccountChanges(Contract)?.StorageChanges[Slot.Index].Value, Is.EqualTo((UInt256)7), "slot");
                 Assert.That(tracer.TxReceipts[0].GasUsed, Is.EqualTo(Gas.SpentGas), "receipt gas");
                 Assert.That(tracer.TxReceipts[0].BlockGasUsed, Is.EqualTo(Gas.BlockGas), "receipt block gas");
                 Assert.That(tracer.TxReceipts[0].StorageGasUsed, Is.EqualTo(Gas.BlockStateGas), "receipt state gas");
@@ -181,6 +187,7 @@ public class BalFootprintTransactionProcessorTests
             {
                 // A check that does not hold records nothing, so execution starts from an empty slice.
                 Assert.That(slice.AccountCount, Is.Zero, "slice");
+                if (scenario == Case.OtherWrite) Assert.That(reader.SlotReads, Is.EqualTo(1), "the precondition already read the changed slot");
                 // The run is checked before its reads are replayed, so a read only the run made marks nothing.
                 Assert.That(coverage.ChargeableReadCount, Is.Zero, "coverage");
             }
@@ -252,28 +259,38 @@ public class BalFootprintTransactionProcessorTests
             : [senderRead];
         // The declared read-only slot is read first, so a replay of a run that does not hold would mark it.
         SlotPrecondition readOnly = new() { Cell = ReadOnlySlot, Value = 9, Read = true };
-        SlotPrecondition[] slots = scenario == Case.UndeclaredSlotRead
-            ? [readOnly, new SlotPrecondition { Cell = Slot, Value = 5, Read = true }, new SlotPrecondition { Cell = UndeclaredSlot, Value = 0, Read = true }]
-            : [readOnly, new SlotPrecondition { Cell = Slot, Value = 5, Read = true }];
+        SlotPrecondition written = new() { Cell = Slot, Value = 5, Read = true };
+        SlotPrecondition[] slots = scenario switch
+        {
+            Case.UnreadNoOpWrite => [readOnly],
+            Case.UndeclaredSlotRead => [readOnly, written, new SlotPrecondition { Cell = UndeclaredSlot, Value = 0, Read = true }],
+            _ => [readOnly, written]
+        };
         StateEffect[] effects =
         [
             // As the processor records it: the nonce is set, with the deferred gas debit.
             AccountEffect(EffectKind.SetNonce, Sender, nonce: 1),
             AccountEffect(EffectKind.SubtractFromBalance, Sender, value: 100),
             AccountEffect(EffectKind.AddToBalanceAndCreateIfNotExists, feeRecipient ?? Coinbase, value: 30),
-            new StateEffect { Kind = EffectKind.SetStorage, Cell = Slot, Value = 7 },
+            new StateEffect
+            {
+                Kind = EffectKind.SetStorage, Cell = Slot,
+                Value = scenario == Case.UnreadNoOpWrite ? 5u : 7u,
+                ChangesReadSlot = scenario != Case.UnreadNoOpWrite
+            },
         ];
         if (adaptation == Adaptation.UnsupportedEffect)
             effects = [.. effects, AccountEffect(EffectKind.DeleteAccount, Contract)];
 
         FootprintReceipt receipt = new(true, Contract, in Gas, [], null);
         TransactionResult result = adaptation == Adaptation.OutOfGas ? TransactionResult.EvmException(EvmExceptionType.OutOfGas) : TransactionResult.Ok;
-        return new TransactionFootprint(tx, accounts, slots, effects, in receipt, in result, default);
+        return new TransactionFootprint(tx, accounts, slots, effects, 1, in receipt, in result, default);
     }
 
-    private sealed class FailingParentReader(IWorldState state, Case scenario) : WorldStateDecorator(state)
+    private sealed class TestParentReader(IWorldState state, Case scenario) : WorldStateDecorator(state)
     {
-        private int _reads;
+        private int _readOnlySlotReads;
+        public int SlotReads { get; private set; }
 
         public override ref readonly ValueHash256 GetCodeHash(Address address)
         {
@@ -283,7 +300,8 @@ public class BalFootprintTransactionProcessorTests
 
         public override void Get(in StorageCell cell, out UInt256 value)
         {
-            if (cell.Equals(ReadOnlySlot) && ++_reads == 2) throw new IOException("The replay read failed.");
+            if (cell.Equals(Slot)) SlotReads++;
+            if (scenario == Case.ReplayReadFails && cell.Equals(ReadOnlySlot) && ++_readOnlySlotReads == 2) throw new IOException("The replay read failed.");
             base.Get(in cell, out value);
         }
     }
@@ -387,7 +405,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         {
             Assert.That(footprint.StorageWrites, Is.EqualTo(1));
             Assert.That(footprint.Effects.ToArray(), Has.Some.Matches<StateEffect>(effect =>
-                effect.Kind == EffectKind.SetStorage && effect.Address == DoubleWriter && effect.Value == 2));
+                effect.Kind == EffectKind.SetStorage && effect.Address == DoubleWriter && effect.Value == 2 && effect.ChangesReadSlot));
         }
 
         using IDisposable scope = ProcessingScope.Resolve<IWorldState>().BeginScope(Parent);
@@ -407,14 +425,18 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         Assert.That(Blockchain.Metrics.BalFootprintReuses, Is.EqualTo(before + 1));
     }
 
+    public enum RunKind { Transfer, ContractCall, Revert }
+
     /// <summary>
     /// A run recorded on a predicted header, adapted to a block whose access list ordinary execution built, and taken
     /// over at its index, leaves the slice, receipt and gas that executing the transaction there leaves.
     /// </summary>
     [Test]
-    public void A_recorded_run_taken_over_matches_execution_at_its_index([Values] bool call)
+    public void A_recorded_run_taken_over_matches_execution_at_its_index([Values] RunKind kind)
     {
-        Transaction tx = Transaction(call);
+        Transaction tx = kind == RunKind.Revert
+            ? Call(TestItem.PrivateKeyA, 0, Reverter, gasLimit: 1_000_000)
+            : Transaction(kind == RunKind.ContractCall);
         Block block = BuildBlock(tx);
         MempoolFootprints recorded = new(Parent);
         BlockHeader predicted = block.Header.Clone();
@@ -426,7 +448,7 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         using (Assert.EnterMultipleScope())
         {
             Assert.That(count, Is.EqualTo(1), "the run holds in the block");
-            Assert.That(adapted?[0]?.Result.EvmExceptionType, Is.EqualTo(EvmExceptionType.None), "the run succeeded");
+            Assert.That(adapted?[0]?.Result.EvmExceptionType, Is.EqualTo(kind == RunKind.Revert ? EvmExceptionType.Revert : EvmExceptionType.None));
         }
 
         BalFootprints footprints = new(block, adapted!);
@@ -438,7 +460,11 @@ public class BalFootprintRecordingTests(IReleaseSpec spec) : PrewarmerHandoffTes
         AssertSameReceipts([reused.Receipt], [executed.Receipt]);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reused.Result, Is.EqualTo(executed.Result), "result");
+            Assert.That(reused.Result.Error, Is.EqualTo(executed.Result.Error));
+            Assert.That(reused.Result.EvmExceptionType, Is.EqualTo(executed.Result.EvmExceptionType));
+            Assert.That(reused.Result.ErrorDescription, Is.EqualTo(executed.Result.ErrorDescription));
+            Assert.That(reused.Receipt.StatusCode, Is.EqualTo(kind == RunKind.Revert ? StatusCode.Failure : StatusCode.Success));
+            Assert.That(reused.Receipt.Error, Is.EqualTo(executed.Receipt.Error));
             Assert.That(reused.Changes, Is.EqualTo(executed.Changes), "slice");
             Assert.That(reused.Receipt.BlockGasUsed, Is.EqualTo(executed.Receipt.BlockGasUsed), "receipt block gas");
             Assert.That(reused.Receipt.StorageGasUsed, Is.EqualTo(executed.Receipt.StorageGasUsed), "receipt state gas");

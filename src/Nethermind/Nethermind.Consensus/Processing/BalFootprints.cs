@@ -121,11 +121,15 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
         {
             if (effect.Kind == EffectKind.SetStorage)
             {
-                uncovered.GetUncovered(in effect.Cell, out UInt256 before);
-                if (effect.Value == before) continue;
+                // The slot precondition already verified the starting value of a recorded read.
+                if (!effect.ChangesReadSlot)
+                {
+                    uncovered.GetUncovered(in effect.Cell, out UInt256 before);
+                    if (effect.Value == before) continue;
+                }
                 if (!StorageChangedTo(effect.Address, in effect.Cell.Index, balIndex, in effect.Value))
                 {
-                    if (describe) detail = $"storage {effect.Cell}: run {before} -> {effect.Value}, not in the list at {balIndex}";
+                    if (describe) detail = $"storage {effect.Cell}: run wrote {effect.Value}, not in the list at {balIndex}";
                     return "change";
                 }
 
