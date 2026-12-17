@@ -23,8 +23,8 @@ internal static class BufferWarmUp
     private const int RecordsLength = 64 * 1024;
     // The RLP of a 32-byte slot value.
     internal const int MaxLeafValueLength = 33;
-    // A leaf of a full 64-nibble remainder and the longest value.
-    private const int MaxLeafLength = 2 + 33 + 1 + MaxLeafValueLength;
+    // A leaf of a full 64-nibble remainder and the longest value: list header, hex prefix and value, each with its string header.
+    private const int MaxLeafLength = 2 + (1 + 33) + (1 + MaxLeafValueLength);
 
     private static readonly ReadOnlySpanAction<byte, ArrayPoolList<byte>> CopyRlp = static (rlp, scratch) => scratch.AddRange(rlp);
 
