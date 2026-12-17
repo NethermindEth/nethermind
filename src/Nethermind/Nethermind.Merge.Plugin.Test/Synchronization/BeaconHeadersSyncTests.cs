@@ -668,7 +668,7 @@ public class BeaconHeadersSyncTests
     }
 
     [Test]
-    public async Task Restarts_from_the_pivot_when_a_new_sync_is_forced_for_the_same_pivot()
+    public async Task Restarts_from_the_pivot_when_a_new_sync_is_forced_for_the_same_pivot([Values] bool interveningPayload)
     {
         Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
         PeerInfo peer = new(Substitute.For<ISyncPeer>());
@@ -692,6 +692,14 @@ public class BeaconHeadersSyncTests
         ctx.BeaconPivot.ShouldForceStartNewSync = true;
         ctx.BeaconPivot.EnsurePivot(pivot);
         Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(pivot.Hash));
+
+        if (interveningPayload)
+        {
+            // A newPayload for a known header with a missing body moves the lowest inserted header below the pivot again.
+            Block knownHeaderBlock = ctx.RemoteBlockTree.FindBlock(pivot.Number - 1, BlockTreeLookupOptions.None)!;
+            ctx.BlockTree.Insert(knownHeaderBlock, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+            Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(knownHeaderBlock.Hash));
+        }
 
         for (int i = 0; i < 16 && !ctx.Feed.IsFinished; i++)
         {
