@@ -64,13 +64,17 @@ public sealed class WitnessRecorder(IWitnessGeneratingBlockProcessingEnvFactory 
             IReadOnlyTrieStore trieStore = worldState.CreateReadOnlyTrieStore();
             using (trieStore.BeginScope(parent))
             {
-                List<(IScopedTrieStore, Hash256)> tries = [(trieStore.GetTrieStore(null), parent.StateRoot!)];
-                foreach (byte[] key in witness.Keys)
+                List<(IScopedTrieStore, ValueHash256)> tries = [(trieStore.GetTrieStore(null), parent.StateRoot!)];
+                IReadOnlyList<byte[]> keys = witness.Keys;
+                for (int i = 0; i + 1 < keys.Count; i++)
                 {
-                    if (key.Length == Address.Size && worldState.GlobalStateReader.TryGetAccount(parent, new Address(key), out AccountStruct account)
+                    // Each address is followed by its slots, and one without slots reached no storage node.
+                    if (keys[i].Length != Address.Size || keys[i + 1].Length == Address.Size) continue;
+                    Address address = new(keys[i]);
+                    if (worldState.GlobalStateReader.TryGetAccount(parent, address, out AccountStruct account)
                         && account.StorageRoot != Keccak.EmptyTreeHash.ValueHash256)
                     {
-                        tries.Add((trieStore.GetTrieStore(new Address(key)), new Hash256(account.StorageRoot)));
+                        tries.Add((trieStore.GetTrieStore(address), account.StorageRoot));
                     }
                 }
 
@@ -94,41 +98,43 @@ public sealed class WitnessRecorder(IWitnessGeneratingBlockProcessingEnvFactory 
 
     /// <returns>The branches below the extensions in <paramref name="state"/> that it lacks, read from the tries.</returns>
     /// <param name="tries">Each trie the witness reaches, with its pre-state root.</param>
-    internal static List<byte[]> ExtensionChildren(IReadOnlyList<byte[]> state, IEnumerable<(IScopedTrieStore Trie, Hash256 Root)> tries)
+    internal static List<byte[]> ExtensionChildren(IReadOnlyList<byte[]> state, IEnumerable<(IScopedTrieStore Trie, ValueHash256 Root)> tries)
     {
         Dictionary<ValueHash256, byte[]> nodes = [with(state.Count)];
         foreach (byte[] node in state) nodes.TryAdd(ValueKeccak.Compute(node), node);
 
         List<byte[]> missing = [];
-        Stack<(Hash256 Hash, TreePath Path)> pending = new();
-        foreach ((IScopedTrieStore trie, Hash256 root) in tries)
+        HashSet<ValueHash256> visited = [];
+        Stack<(ValueHash256 Hash, TreePath Path)> pending = new();
+        foreach ((IScopedTrieStore trie, ValueHash256 root) in tries)
         {
             pending.Push((root, TreePath.Empty));
-            while (pending.TryPop(out (Hash256 Hash, TreePath Path) next))
+            while (pending.TryPop(out (ValueHash256 Hash, TreePath Path) next))
             {
-                if (!nodes.TryGetValue(next.Hash.ValueHash256, out byte[]? rlp)) continue;
+                // Tries sharing a subtree, such as accounts with the same storage root, walk it once.
+                if (!nodes.TryGetValue(next.Hash, out byte[]? rlp) || !visited.Add(next.Hash)) continue;
                 TrieNode node = new(NodeType.Unknown, rlp);
                 node.ResolveNode(NullTrieNodeResolver.Instance, next.Path);
                 if (node.IsBranch)
                 {
                     for (int i = 0; i < BranchChildren; i++)
                     {
-                        if (node.GetChildHash(i) is { } child) pending.Push((child, next.Path.Append(i)));
+                        if (node.GetChildHashAsValueKeccak(i, out ValueHash256 child)) pending.Push((child, next.Path.Append(i)));
                     }
                 }
-                else if (node.IsExtension && node.GetChildHash(0) is { } child)
+                else if (node.IsExtension && node.GetChildHashAsValueKeccak(0, out ValueHash256 child))
                 {
                     TreePath childPath = next.Path.Append(node.Key);
-                    if (nodes.ContainsKey(child.ValueHash256))
+                    if (nodes.ContainsKey(child))
                     {
                         pending.Push((child, childPath));
                         continue;
                     }
 
-                    TrieNode branch = trie.FindCachedOrUnknown(childPath, child);
+                    TrieNode branch = trie.FindCachedOrUnknown(childPath, new Hash256(child));
                     branch.ResolveNode(trie, childPath);
                     byte[] branchRlp = branch.FullRlp.ToArray()!;
-                    nodes.Add(child.ValueHash256, branchRlp);
+                    nodes.Add(child, branchRlp);
                     missing.Add(branchRlp);
                 }
             }
