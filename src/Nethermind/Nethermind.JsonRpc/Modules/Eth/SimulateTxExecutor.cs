@@ -250,6 +250,12 @@ public class SimulateTxExecutor<TTrace>(
                             call.Error.Data = null;
                         }
                     }
+
+                    if (call?.FrameResults is null) continue;
+                    foreach (FrameResult frame in call.FrameResults)
+                    {
+                        if (frame.Error is not null) frame.Error.Code = MapEvmExceptionType(frame.Error.EvmException);
+                    }
                 }
             }
         }
