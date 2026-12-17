@@ -17,7 +17,9 @@ internal static class TransactionProcessorAdapterExtensions
         ProcessingOptions processingOptions,
         IWorldState stateProvider)
     {
-        if (processingOptions.ContainsFlag(ProcessingOptions.LoadNonceFromState) && currentTx.SenderAddress != Address.SystemUser)
+        if (processingOptions.ContainsFlag(ProcessingOptions.LoadNonceFromState)
+            && currentTx.SenderAddress != Address.SystemUser
+            && !KeyedNonceManager.UsesKeyedNonce(currentTx))
         {
             currentTx.Nonce = stateProvider.GetNonce(currentTx.SenderAddress!);
             currentTx.FrameSigHash = null;

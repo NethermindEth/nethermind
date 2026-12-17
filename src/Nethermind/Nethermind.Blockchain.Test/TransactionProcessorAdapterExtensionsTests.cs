@@ -26,4 +26,23 @@ public class TransactionProcessorAdapterExtensionsTests
 
         Assert.That(tx.FrameSigHash, Is.Null);
     }
+
+    [Test]
+    public void ProcessTransaction_KeyedNonce_KeepsNonceAndFrameSigHash()
+    {
+        Transaction tx = Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(TestItem.AddressA).WithNonce(0).WithNonceKeys(1).TestObject;
+        tx.FrameSigHash = TestItem.KeccakA;
+        BlockReceiptsTracer tracer = new();
+        tracer.StartNewBlockTrace(Build.A.Block.TestObject);
+        IWorldState state = Substitute.For<IWorldState>();
+        state.GetNonce(TestItem.AddressA).Returns(5UL);
+
+        Substitute.For<ITransactionProcessorAdapter>().ProcessTransaction(tx, tracer, ProcessingOptions.LoadNonceFromState, state);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.Nonce, Is.Zero);
+            Assert.That(tx.FrameSigHash, Is.EqualTo(TestItem.KeccakA));
+        }
+    }
 }
