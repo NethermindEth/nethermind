@@ -348,12 +348,14 @@ public class FrameTxValidationTests
     private static TxFrame Frame(FrameMode mode = FrameMode.Default, FrameFlags flags = FrameFlags.None, Address? target = null, ulong gasLimit = 50_000, UInt256 value = default, byte[]? data = null) =>
         new(mode, flags, target, gasLimit, value, data ?? Array.Empty<byte>());
 
-    /// <summary>A proof frame's data with a one-byte key and msg, each in the low byte of its word.</summary>
+    /// <summary>A proof frame's data with a 32-byte key and msg, each holding its one-byte value in its low byte.</summary>
     private static byte[] ProofData(byte key, byte msg, int proofLength = 65)
     {
-        byte[] data = new byte[TxFrame.ClaimLength + proofLength];
-        data[31] = key;
-        data[63] = msg;
+        byte[] data = new byte[TxFrame.MinClaimLength + proofLength];
+        data[0] = TxFrame.MinClaimFieldLength;
+        data[1] = TxFrame.MinClaimFieldLength;
+        data[TxFrame.ClaimHeaderLength + 31] = key;
+        data[TxFrame.ClaimHeaderLength + 63] = msg;
         return data;
     }
 
@@ -699,7 +701,7 @@ public class FrameTxValidationTests
         spec.IsEip7976Enabled.Returns(true);
         byte[] zeros = ProofData(0x01, 0x00);
         byte[] ones = ProofData(0x01, 0x00);
-        Array.Fill(ones, (byte)0xff, TxFrame.ClaimLength, ones.Length - TxFrame.ClaimLength);
+        Array.Fill(ones, (byte)0xff, TxFrame.MinClaimLength, ones.Length - TxFrame.MinClaimLength);
         Transaction zeroProof = CreateValidFrameTx(t => t.Frames = [Frame(mode, target: Eip8141Constants.Secp256k1VerifierAddress, data: zeros), SelfVerifyFrame()]);
         Transaction oneProof = CreateValidFrameTx(t => t.Frames = [Frame(mode, target: Eip8141Constants.Secp256k1VerifierAddress, data: ones), SelfVerifyFrame()]);
 
@@ -715,7 +717,7 @@ public class FrameTxValidationTests
         }
     }
 
-    /// <summary>A proof frame's claim is priced byte by byte: <c>tokens_in(data[0:64]) + floor_tokens_in(data[64:])</c>.</summary>
+    /// <summary>A proof frame's claim is priced byte by byte: <c>tokens_in(claim) + floor_tokens_in(proof)</c>.</summary>
     [Test]
     public void TryCalculateGasBudget_ProofFrameData_MatchesTheSpecFormula()
     {
@@ -723,9 +725,9 @@ public class FrameTxValidationTests
         Transaction tx = CreateValidFrameTx(t => t.Frames = [ProofFrame(), SelfVerifyFrame()]);
 
         Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong intrinsic, out _, out _), Is.True);
-        // The claim holds one non-zero byte and 63 zero bytes; the 65-byte proof, all zeros, is priced as non-zero bytes.
+        // The claim holds three non-zero bytes and 63 zero bytes; the 65-byte proof, all zeros, is priced as non-zero bytes.
         ulong nonZero = spec.GasCosts.TxDataNonZeroMultiplier;
-        ulong tokens = 63 + nonZero + 65 * nonZero;
+        ulong tokens = 63 + 3 * nonZero + 65 * nonZero;
         Assert.That(intrinsic, Is.EqualTo((ulong)Eip8141Constants.IntrinsicGasCost + 2 * (ulong)Eip8141Constants.PerFrameGasCost + GasCostOf.TxDataZero * tokens));
     }
 

@@ -72,8 +72,10 @@ public class EvmExecutorTests
         if (scenario == "proof")
         {
             // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
-            byte[] proof = new byte[TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength];
-            Contract.Bytes.CopyTo(proof.AsSpan(Hash256.Size - Address.Size));
+            byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+            proof[0] = TxFrame.MinClaimFieldLength;
+            proof[1] = TxFrame.MinClaimFieldLength;
+            Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
             transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
                 Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
             transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);

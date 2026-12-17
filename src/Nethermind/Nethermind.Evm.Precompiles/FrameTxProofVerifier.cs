@@ -54,7 +54,7 @@ public static class FrameTxProofVerifier
         preempted = false;
         error = null;
         TxFrame[] frames = tx.Frames ?? [];
-        ValueHash256 sigHash = default;
+        Span<byte> sigHash40 = stackalloc byte[FrameTxSigHash.WideLength];
         bool sigHashComputed = false;
         int evaluated = 0;
         for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
@@ -66,12 +66,13 @@ public static class FrameTxProofVerifier
             bool provesSigHash = frame.ProvesSigHash;
             if (provesSigHash && !sigHashComputed)
             {
-                sigHash = FrameTxSigHash.ComputeValue(tx);
+                FrameTxSigHash.Compute(tx, sigHash40);
                 sigHashComputed = true;
             }
 
             ReadOnlySpan<byte> key = frame.GetProofKey();
-            ReadOnlySpan<byte> msg = provesSigHash ? sigHash.Bytes : frame.GetProofMsg();
+            scoped ReadOnlySpan<byte> msg = frame.GetProofMsg();
+            if (provesSigHash) msg = sigHash40[..msg.Length];
             ref readonly ValueHash256 proofDigest = ref frame.ProofDigest.ValueHash256;
             bool coversGas = CoversGas(frame, protocolVerifier, spec);
             ValueHash256 claimKey = default;
@@ -96,15 +97,17 @@ public static class FrameTxProofVerifier
     }
 
     /// <summary>The key a verdict on the claim <c>(key, msg)</c>, proved by the proof whose hash is
-    /// <paramref name="proofDigest"/>, is cached under: <c>keccak256(verifier || key || msg || proofDigest)</c>.</summary>
+    /// <paramref name="proofDigest"/>, is cached under: <c>keccak256(verifier || k || m || key || msg || proofDigest)</c>.</summary>
     /// <remarks>Hashes the proof's digest rather than the proof, so a large proof is not hashed again per lookup. A cache
     /// private to one verifier passes an empty <paramref name="verifier"/>.</remarks>
     [SkipLocalsInit]
     internal static ValueHash256 ClaimKey(ReadOnlySpan<byte> verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, in ValueHash256 proofDigest)
     {
-        Span<byte> preimage = stackalloc byte[Address.Size + TxFrame.ClaimLength + Hash256.Size];
+        Span<byte> preimage = stackalloc byte[Address.Size + TxFrame.MaxClaimLength + Hash256.Size];
         verifier.CopyTo(preimage);
         int length = verifier.Length;
+        preimage[length++] = (byte)key.Length;
+        preimage[length++] = (byte)msg.Length;
         key.CopyTo(preimage[length..]);
         length += key.Length;
         msg.CopyTo(preimage[length..]);
@@ -113,15 +116,15 @@ public static class FrameTxProofVerifier
         return ValueKeccak.Compute(preimage[..(length + Hash256.Size)]);
     }
 
-    /// <summary>Runs <paramref name="verifier"/> on <c>key || msg || proof</c> as one input, the form
+    /// <summary>Runs <paramref name="verifier"/> on <c>k || m || key || msg || proof</c> as one input, the form
     /// <see cref="IPrecompile.Run"/> takes.</summary>
     internal static Result<byte[]> Run(IProtocolVerifier verifier, ReadOnlySpan<byte> input, IReleaseSpec spec)
     {
-        int keyEnd = Math.Min(input.Length, Hash256.Size);
-        int claimEnd = Math.Min(input.Length, TxFrame.ClaimLength);
+        if (!TxFrame.TryGetClaimLength(input, out int claimEnd)) return Errors.Failed;
+        int keyEnd = TxFrame.ClaimHeaderLength + input[0];
         ReadOnlySpan<byte> proof = input[claimEnd..];
         ValueHash256 proofDigest = ValueKeccak.Compute(proof);
-        return verifier.Verify(input[..keyEnd], input[keyEnd..claimEnd], proof, in proofDigest, spec) ? Array.Empty<byte>() : Errors.Failed;
+        return verifier.Verify(input[TxFrame.ClaimHeaderLength..keyEnd], input[keyEnd..claimEnd], proof, in proofDigest, spec) ? Array.Empty<byte>() : Errors.Failed;
     }
 
     private static bool CoversGas(TxFrame frame, IPrecompile protocolVerifier, IReleaseSpec spec)
