@@ -201,8 +201,8 @@ public class FrameTxDecoderTests
     public void FrameSigHash_HashReset_Dropped([Values] bool viaCopy)
     {
         Transaction decoded = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
-        Transaction tx = decoded;
-        if (viaCopy) decoded.CopyTo(tx = new Transaction());
+        Transaction tx = viaCopy ? new Transaction() : decoded;
+        if (viaCopy) decoded.CopyTo(tx);
         else tx.Hash = null;
 
         using (Assert.EnterMultipleScope())
