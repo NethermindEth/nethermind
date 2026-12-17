@@ -752,7 +752,8 @@ public static partial class EvmInstructions
     /// </summary>
     /// <remarks>
     /// Halts exceptionally in a static context, on a zero delegate, or when the executing account's raw code is not a
-    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator. Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on
+    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, outside the initcode frame of the executing
+    /// account. There it ends the frame, and the creation holds the indicator, paid as a 23-byte code deposit. Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on
     /// every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the indicator differs from the pending one, or from
     /// the code if none is pending. The pending indicator reverts with its frame and is written when the top-level
     /// frame ends successfully, so every observer sees the old indicator until then. It replaces one indicator with
@@ -774,9 +775,22 @@ public static partial class EvmInstructions
         // Raw code, not the delegate the frame runs: through the repository so a state override counts.
         Address authority = vmState.Env.ExecutingAccount;
         ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
-        bool isUnderConstruction = code.IsEmpty && vmState.AccessTracker.CreateList.Contains(authority);
-        if (!(isUnderConstruction || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
+        bool isInitcodeFrame = code.IsEmpty && vmState.ExecutionType is ExecutionType.CREATE or ExecutionType.CREATE2;
+        if (!(isInitcodeFrame || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
             goto BadInstruction;
+
+        if (isInitcodeFrame)
+        {
+            // The initcode frame ends here and its creation deposits the indicator, as RETURN deposits code.
+            byte[] indicator = Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress);
+            if (!CodeDepositHandler.CalculateCost(vm.Spec, indicator.Length, in gas, out ulong executionDepositCost, out long stateDepositCost)
+                || !TGasPolicy.TryConsumeStateAndExecutionGas(ref gas, stateDepositCost, executionDepositCost)
+                || (vm.Spec.IsEip8279Enabled && !vm.TryMeterBalData((ulong)indicator.Length)))
+                goto OutOfGas;
+
+            vm.CodeInfoRepository.InsertCode(vm.WorldState, indicator, authority, vm.Spec);
+            return EvmExceptionType.Stop;
+        }
 
         ReadOnlySpan<byte> current = vmState.AccessTracker.PendingDelegations?.TryGetLatest(authority, out PendingDelegation? pending) == true
             ? pending.Code
@@ -787,7 +801,7 @@ public static partial class EvmInstructions
             // EIP-8279: the block access list holds one code change per account, so, as for SSTORE, the indicator is
             // metered only when the pending code leaves the code the account held; the static per-auth term covers
             // only authorization-list delegations.
-            if (vm.Spec.IsEip8279Enabled && !isUnderConstruction && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
+            if (vm.Spec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
                 goto OutOfGas;
 
             vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));

@@ -222,8 +222,9 @@ public sealed class FrameTxValidationTracer(
             //     Violate($"banned opcode {opcode} in validation prefix");
             //     break;
             case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
-                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is, except for tx.sender in the deploy frame.
-                if (!_inDeployFrame || env.ExecutingAccount != sender) Violate($"banned opcode {opcode} in validation prefix");
+                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is, except in the initcode frame of tx.sender in the
+                // deploy frame. Only an initcode frame runs code that no account holds.
+                if (!_inDeployFrame || env.ExecutingAccount != sender || env.CodeSource is not null) Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CREATE:
                 // Its address is f(factory, factory.nonce), which any third party can move by making the

@@ -155,7 +155,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
     public enum Creation { Create, Create2, Transaction }
 
     [Test]
-    public void SetSelfDelegate_InInitcode_InstallsTheIndicatorWhenTheCreationCompletes([Values] Creation creation)
+    public void SetSelfDelegate_InInitcode_DepositsTheIndicatorAsTheCreatedCode([Values] Creation creation)
     {
         byte[] initCode = Prepare.EvmCode.PushData(0xaa).PushData(0).Op(Instruction.SSTORE).SETSELFDELEGATE(NewDelegate).Done;
         byte[] indicator = Delegation(EcdsaDisabled, NewDelegate);
@@ -195,20 +195,38 @@ public class Eip7851Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void SetSelfDelegate_FromALibraryInInitcode_FailsTheCreationThatReturnsCode([Values] bool returnsCode)
+    public void SetSelfDelegate_FromALibraryInInitcode_HaltsAndLeavesTheCreationToTheInitcode([Values] bool returnsCode)
     {
         Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
-        Prepare initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).Op(Instruction.POP);
-        initCode = returnsCode ? initCode.Return(1, 0) : initCode.STOP();
+        Prepare initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0);
+        initCode = returnsCode ? initCode.Return(1, 31) : initCode.STOP();
 
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
             .Create(initCode.Done, UInt256.Zero).MSTORE(0).Return(32, 0).Done);
+        Address created = new(result.ReturnValue.AsSpan(12, Address.Size));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(Word(result, 0).IsZero, Is.EqualTo(returnsCode), "created address");
-            if (!returnsCode) AssertCode(new Address(result.ReturnValue.AsSpan(12, Address.Size)), Delegation(EcdsaDisabled, NewDelegate));
+            Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
+            AssertCode(created, returnsCode ? [0x00] : []);
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InInitcode_ChargesTheDepositInPlaceOfTheWrite()
+    {
+        TestAllTracerWithOutput baseline = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create(Prepare.EvmCode.PushData(NewDelegate).STOP().Done, UInt256.Zero).Done);
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create(Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done, UInt256.Zero).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseline.StatusCode, Is.EqualTo(StatusCode.Success), baseline.Error);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(result.GasSpent - baseline.GasSpent,
+                Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + CodeDepositHandler.CalculateCost(Spec, Delegation(EcdsaDisabled, NewDelegate).Length)));
         }
     }
 
