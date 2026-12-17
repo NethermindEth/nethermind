@@ -108,6 +108,9 @@ namespace Nethermind.Core
             else
             {
                 BlockInfo existingBlockInfo = blockInfos[foundIndex.Value];
+                // The hash fixes the total difficulty, so one an earlier version stored outlives a reinsert that has none.
+                if (blockInfo.TotalDifficulty.IsZero) blockInfo.TotalDifficulty = existingBlockInfo.TotalDifficulty;
+
                 if (keepExistingMetadata)
                     blockInfo.Metadata |= existingBlockInfo.Metadata;
                 else if (blockInfo.IsBeaconInfo)

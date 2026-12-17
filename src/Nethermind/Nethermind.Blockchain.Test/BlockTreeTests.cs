@@ -3703,6 +3703,24 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Reinserting_a_header_keeps_the_total_difficulty_and_processed_flag_an_earlier_version_stored()
+    {
+        BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree().OfChainLength(5);
+        BlockTree blockTree = blockTreeBuilder.TestObject;
+        BlockHeader header = blockTree.FindHeader(3, BlockTreeLookupOptions.None)!;
+        blockTreeBuilder.ChainLevelInfoRepository.PersistLevel(3, new ChainLevelInfo(true, new BlockInfo(header.Hash!, 4_000_000) { WasProcessed = true }));
+
+        blockTree.Insert(header);
+
+        BlockInfo blockInfo = blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(3)!.BlockInfos[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockInfo.TotalDifficulty, Is.EqualTo((UInt256)4_000_000));
+            Assert.That(blockInfo.WasProcessed, Is.True);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task Visitor_can_block_adding_blocks()
     {
         BlockTree blockTree = Build.A.BlockTree().OfChainLength(3).TestObject;
