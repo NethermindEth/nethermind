@@ -3674,7 +3674,6 @@ public class BlockTreeTests
     }
 
     [MaxTime(Timeout.MaxTestTime)]
-    [Ignore("A chain level is recreated only when its parent's level is known, so levels lost below the head stay lost.")]
     [TestCase(10ul, false, 10000000ul)]
     [TestCase(4ul, false, 4000000ul)]
     [TestCase(10ul, true, 10000000ul)]
@@ -3692,6 +3691,15 @@ public class BlockTreeTests
         // The recreated level of the head is not on the main chain, so the canonical lookup itself finds nothing.
         blockTree.FindBlock(blockTree.Head!.Hash, BlockTreeLookupOptions.RequireCanonical);
         Assert.That(blockTree.GetTotalDifficulty(blockTree.Head!.Header), Is.EqualTo((UInt256?)new UInt256(expectedTotalDifficulty)));
+
+        for (ulong i = chainLength; i > 0;)
+        {
+            i--;
+            ChainLevelInfo? level = blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(i);
+
+            Assert.That(level, Is.Not.Null);
+            Assert.That(level!.BlockInfos.Length, Is.EqualTo(1));
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

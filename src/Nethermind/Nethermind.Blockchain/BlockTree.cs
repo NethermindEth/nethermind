@@ -799,7 +799,7 @@ namespace Nethermind.Blockchain
                     else
                     {
                         if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindHeader)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {header.ToString(BlockHeader.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                        ThrowIfOrphaned(header);
+                        RestoreAncestorLevels(header);
                         blockInfo = new BlockInfo(header.Hash, UInt256.Zero);
                         level = UpdateOrCreateLevel(header.Number, blockInfo, keepExistingMetadata: true);
                     }
@@ -1956,7 +1956,7 @@ namespace Nethermind.Blockchain
                     else
                     {
                         if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindBlock)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {block.ToString(Block.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                        ThrowIfOrphaned(block.Header);
+                        RestoreAncestorLevels(block.Header);
                         blockInfo = new BlockInfo(blockHash, UInt256.Zero);
                         level = UpdateOrCreateLevel(block.Number, blockInfo, keepExistingMetadata: true);
                     }
@@ -2001,12 +2001,23 @@ namespace Nethermind.Blockchain
         /// <inheritdoc/>
         public UInt256? GetTotalDifficulty(BlockHeader header) => _blockInfoSkipList.GetTotalDifficulty(header);
 
-        /// <summary>Refuses to create a chain level for a header whose parent is not known.</summary>
-        private void ThrowIfOrphaned(BlockHeader header)
+        /// <summary>Recreates, from the stored headers, the chain levels missing below <paramref name="header"/>.</summary>
+        /// <remarks>Storing block data is not transactional, so an interrupted write can leave headers without their levels.</remarks>
+        /// <exception cref="InvalidOperationException">An ancestor without a level has no stored parent header.</exception>
+        private void RestoreAncestorLevels(BlockHeader header)
         {
-            if (!header.IsGenesis && (header.ParentHash is null || (!IsKnownBlock(header.Number - 1, header.ParentHash) && !IsKnownBeaconBlock(header.Number - 1, header.ParentHash))))
+            Stack<BlockHeader> ancestorsWithoutLevel = new();
+            BlockHeader current = header;
+            while (!current.IsGenesis && (current.ParentHash is null || LoadInfo(current.Number - 1, current.ParentHash, true).Info is null))
             {
-                throw new InvalidOperationException($"An orphaned block on the chain {header}");
+                current = this.FindParentHeader(current, BlockTreeLookupOptions.TotalDifficultyNotNeeded)
+                    ?? throw new InvalidOperationException($"An orphaned block on the chain {current}");
+                ancestorsWithoutLevel.Push(current);
+            }
+
+            while (ancestorsWithoutLevel.TryPop(out BlockHeader? ancestor))
+            {
+                UpdateOrCreateLevel(ancestor.Number, new BlockInfo(RequireHash(ancestor), UInt256.Zero) { WasProcessed = ancestor.IsGenesis }, keepExistingMetadata: true);
             }
         }
 
