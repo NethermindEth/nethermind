@@ -311,7 +311,7 @@ public partial class GethStyleTracer(
         IBlockTracer<GethLikeTxTrace> blockTracer = CreateOptionsTracer(block.Header, options with { TxHash = tx.Hash, IsTraceCall = true }, scope.Component.WorldState, specProvider, null, cancellationToken);
         try
         {
-            scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay, blockTracer.WithCancellation(cancellationToken), cancellationToken);
+            scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase, blockTracer.WithCancellation(cancellationToken), cancellationToken);
             return blockTracer.BuildResult().SingleOrDefault();
         }
         finally
@@ -544,7 +544,7 @@ public partial class GethStyleTracer(
             IBlockTracer executionTracer = TransactionTraceBoundary.WrapAt(
                 traced, txHash, txIndex, !useBlockAsBase && unaltered && !tracePreceding ? prefixSeeds : null);
             if (executionTracer is TransactionTraceBoundary boundary) boundary.CallBatch = batch?.Preparation;
-            components.BlockchainProcessor.Process(block, processingOptions, executionTracer, cancellationToken);
+            components.BlockchainProcessor.Process(block, useBlockAsBase ? processingOptions | ProcessingOptions.UseBlockAsBase : processingOptions, executionTracer, cancellationToken);
             if (options.StateOverrides is not null && overridesTracer is { IsPrepared: false }) throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
             if (callTracer is { IsPrepared: false }) throw new InvalidOperationException($"The call in block {block.Number} was not prepared for tracing.");
             return (tracePreceding ? KeepTrace(tracer.BuildResult(), txHash) : tracer.BuildResult()).SingleOrDefault();

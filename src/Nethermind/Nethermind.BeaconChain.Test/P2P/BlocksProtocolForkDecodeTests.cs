@@ -47,7 +47,7 @@ public class BlocksProtocolForkDecodeTests
         ulong otherForkEpoch = gloasBlock ? Sepolia.GloasForkEpoch - 1 : Sepolia.GloasForkEpoch;
         using MemoryStream stream = new();
         await ReqRespFraming.WriteResponseChunkAsync(
-            stream, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Sepolia, otherForkEpoch), SignedBeaconBlockCodec.Encode(block, Sepolia), default);
+            stream, ReqRespFraming.ResponseCode.Success, ForkDigest.Compute(Sepolia, otherForkEpoch).ToArray(), SignedBeaconBlockCodec.Encode(block, Sepolia), default);
         stream.Position = 0;
 
         Eth2ReqRespException thrown = (await Assert.ThrowsAsync<Eth2ReqRespException>(() => new TestBlocksProtocol(Sepolia).ReadBlocksAsync(stream, maxBlocks: 1)))!;

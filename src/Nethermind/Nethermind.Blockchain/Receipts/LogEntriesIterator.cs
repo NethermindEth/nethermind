@@ -18,7 +18,7 @@ namespace Nethermind.Blockchain.Receipts
         private readonly IReceiptRefDecoder? _receiptRefDecoder;
         public long Index { get; private set; }
 
-        public LogEntriesIterator(ReadOnlySpan<byte> data, IReceiptRefDecoder? receiptRefDecoder)
+        public LogEntriesIterator(ReadOnlySpan<byte> data, IReceiptRefDecoder receiptRefDecoder)
         {
             _reader = new RlpReader(data).EnterSequence<OffFlag>(out _);
             _start = _reader;

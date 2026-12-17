@@ -94,14 +94,35 @@ internal class HeaderVerificationTests
         Assert.That(result, Is.False);
     }
 
-    [Test]
-    public void EpochSwitchBlock_With_NotLegit_PenaltiesSet_Fails()
+    [TestCase(1, null)]
+    [TestCase(19, null)]
+    [TestCase(Address.Size, "Penalties does not match.")]
+    public void EpochSwitchBlock_With_Appended_Penalty_Bytes(int appendedBytes, string? expectedError)
     {
-        XdcBlockHeader penaltiesNotLegit = GetLastHeader(true);
-        BlockHeader? penaltiesNotLegitParent = xdcTestBlockchain.BlockTree.FindHeader(penaltiesNotLegit.ParentHash!);
-        penaltiesNotLegit.Penalties = [.. penaltiesNotLegit.Penalties!, .. TestItem.AddressA.Bytes];
-        bool result = xdcHeaderValidator.Validate(penaltiesNotLegit, penaltiesNotLegitParent!);
-        Assert.That(result, Is.False);
+        XdcBlockHeader header = GetLastHeader(true);
+        BlockHeader parent = xdcTestBlockchain.BlockTree.FindHeader(header.ParentHash!)!;
+        PrivateKey leaderKey = xdcTestBlockchain.MasterNodeCandidates.First(k => k.Address == header.Beneficiary);
+        header.Penalties = [.. header.Penalties ?? [], .. new byte[appendedBytes]];
+        header.PenaltiesAddress = null;
+        header.Validator = new EthereumEcdsa(0).Sign(leaderKey, new XdcHeaderDecoder().ComputeValueHash(header, RlpBehaviors.ForSealing)).BytesWithRecovery;
+        header.Hash = header.CalculateHash().ToHash256();
+
+        bool result = xdcHeaderValidator.Validate(header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedError is null), error);
+            Assert.That(error, Is.EqualTo(expectedError));
+        }
+    }
+
+    [Test]
+    public void PenaltiesAddress_Keeps_Whole_Addresses_Before_Trailing_Partial([Values(1, 19)] int trailingBytes)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        header.Penalties = [.. TestItem.AddressA.Bytes, .. TestItem.AddressB.Bytes, .. new byte[trailingBytes]];
+
+        Assert.That(header.PenaltiesAddress, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressB }));
     }
 
     [Test]
