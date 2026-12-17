@@ -309,7 +309,7 @@ public sealed class SnapshotBundle : IDisposable
     /// <param name="slotAddress">The account of the storage slot <paramref name="key"/> hashes, when known, so the leaf of an existing
     /// slot can be rebuilt from its pre-block value instead of read.</param>
     internal void WarmUp(Hash256? address, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete,
-        Address? slotAddress = null, in UInt256 slotIndex = default)
+        Address? slotAddress = null, in UInt256 slotIndex = default, Address? account = null)
     {
         TransientResource? transientResource = TryLeaseTransientResource();
         if (transientResource is null) return;
@@ -317,7 +317,8 @@ public sealed class SnapshotBundle : IDisposable
         try
         {
             Span<byte> leafValue = stackalloc byte[BufferWarmUp.MaxLeafValueLength];
-            int leafValueLength = slotAddress is null ? 0 : PreBlockLeafValue(slotAddress, slotIndex, leafValue);
+            int leafValueLength = account is not null ? PreBlockAccountLeafValue(account, leafValue)
+                : slotAddress is null ? 0 : PreBlockLeafValue(slotAddress, slotIndex, leafValue);
             BufferWarmUp.WarmUp(_nodeRecordBuffer!, transientResource.WarmedNodeBuffer, _readOnlySnapshotBundle, address, root, key, forDelete,
                 leafValue[..leafValueLength]);
         }
@@ -325,6 +326,17 @@ public sealed class SnapshotBundle : IDisposable
         {
             transientResource.ReleaseLease();
         }
+    }
+
+    /// <summary>Writes the leaf value, the account's RLP, that <paramref name="address"/> held before this block.</summary>
+    /// <returns>Its length, or 0 when the account did not exist.</returns>
+    private int PreBlockAccountLeafValue(Address address, Span<byte> destination)
+    {
+        if (_readOnlySnapshotBundle.GetAccount(address) is not { } account) return 0;
+        byte[] rlp = Serialization.Rlp.AccountDecoder.Instance.Encode(account);
+        if (rlp.Length > destination.Length) return 0;
+        rlp.CopyTo(destination);
+        return rlp.Length;
     }
 
     /// <summary>Writes the leaf value, the RLP of the slot's minimal big-endian bytes, the slot held before this block.</summary>

@@ -20,10 +20,10 @@ internal static class BufferWarmUp
     private const int BranchChildCount = BulkSetWorkingState.BranchChildCount;
     // Fits a full-depth path of branches with sixteen hashed children, about 46 KiB.
     private const int RecordsLength = 64 * 1024;
-    // The RLP of a 32-byte slot value.
-    internal const int MaxLeafValueLength = 33;
+    // The RLP of an account, the longest leaf value: nonce, balance and two hashes.
+    internal const int MaxLeafValueLength = 128;
     // A leaf of a full 64-nibble remainder and the longest value: list header, hex prefix and value, each with its string header.
-    private const int MaxLeafLength = 2 + (1 + 33) + (1 + MaxLeafValueLength);
+    private const int MaxLeafLength = 2 + (1 + 33) + (2 + MaxLeafValueLength);
 
     private static readonly ReadOnlySpanAction<byte, ArrayPoolList<byte>> CopyRlp = static (rlp, scratch) => scratch.AddRange(rlp);
 

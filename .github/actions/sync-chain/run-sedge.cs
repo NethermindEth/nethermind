@@ -26,6 +26,8 @@ try
     var flag = op ? "--el-op-extra-flag" : taiko ? "--el-l2-extra-flag" : "--el-extra-flag";
     var data = op ? "execution-data-op" : taiko ? "execution-data-taiko" : "execution-data";
     var arguments = new List<string> { "generate", "--logging", "none", "-p", Path.Combine(Env("GITHUB_WORKSPACE"), "sedge") };
+    // The embedded beacon chain driver follows the chain itself, so no consensus client is started.
+    var embeddedCl = Env("NETHERMIND_ARGS").Contains("BeaconChain.Enabled=true", StringComparison.OrdinalIgnoreCase);
     if (op || taiko)
     {
         var l1 = op ? network.Contains("mainnet", StringComparison.Ordinal) ? "mainnet" : network.Contains("sepolia", StringComparison.Ordinal) ? "sepolia" : ""
@@ -36,6 +38,7 @@ try
         arguments.AddRange(["--map-all", "--network", op ? Sync.L1(network) : l1, "--consensus-url", Env($"{l1.ToUpperInvariant()}_CONSENSUS_URL"), "--execution-api-url", Env($"{l1.ToUpperInvariant()}_EXECUTION_URL")]);
         if (op) Console.WriteLine($"network={network} resolved to L1 network={Sync.L1(network)}");
     }
+    else if (embeddedCl) arguments.AddRange(["execution", $"nethermind:{Env("DOCKER_IMAGE")}", "--map-all", "--network", network]);
     else arguments.AddRange(["full-node", "-c", $"{Env("CL_CLIENT")}:{Env("CL_IMAGE")}", "-e", $"nethermind:{Env("DOCKER_IMAGE")}", "--map-all", "--no-mev-boost", "--no-validator", "--network", network]);
     var configs = Path.Combine(data, "logs", "configs");
     Directory.CreateDirectory(configs);
@@ -53,7 +56,8 @@ try
     foreach (var value in new[] { $"Metrics.NodeName={Env("NODE_NAME")}", "Metrics.Enabled=true", "Init.LogRules=Synchronization.Peers.SyncPeersReport:Debug" }) Extra(value);
     if (network.StartsWith("world-", StringComparison.Ordinal)) arguments.AddRange(["--chain", "worldchain"]);
     foreach (var value in Env("NETHERMIND_ARGS").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) Extra(value);
-    if (!op && !taiko)
+    if (embeddedCl) Extra($"BeaconChain.CheckpointSyncUrl={Env("CHECKPOINT_URL")}");
+    else if (!op && !taiko)
     {
         foreach (var value in Env("CL_ARGS").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) arguments.AddRange(["--cl-extra-flag", value]);
         arguments.Add($"--checkpoint-sync-url={Env("CHECKPOINT_URL")}");
