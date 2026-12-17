@@ -71,8 +71,8 @@ internal sealed class SubnetStateSyncSnapshotManager(
     /// Reads the candidates in stake order from the gap block's state, and takes the penalties from the gap+1 header.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The gap+1 header is not in the block tree, does not follow the gap block, holds candidates or penalties that
-    /// are not a list of addresses, or holds other candidates than the gap block's state.
+    /// The gap+1 header is not in the block tree, does not follow the gap block, holds candidates that are not a list
+    /// of addresses, or holds other candidates than the gap block's state.
     /// </exception>
     public void StoreSnapshot(XdcBlockHeader gapBlockHeader)
     {

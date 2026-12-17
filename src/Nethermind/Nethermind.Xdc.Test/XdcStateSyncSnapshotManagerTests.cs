@@ -269,7 +269,7 @@ internal class XdcStateSyncSnapshotManagerTests
         }
     }
 
-    public enum MalformedGapPlusOneHeader { Missing, WrongParent, TruncatedNextValidators, TruncatedPenalties, CandidatesNotInState }
+    public enum MalformedGapPlusOneHeader { Missing, WrongParent, TruncatedNextValidators, CandidatesNotInState }
 
     [Test]
     public void StoreSnapshot_OnSubnet_WhenTheGapPlusOneHeaderIsMissingOrMalformed_Throws([Values] MalformedGapPlusOneHeader malformation)
@@ -290,9 +290,6 @@ internal class XdcStateSyncSnapshotManagerTests
                 break;
             case MalformedGapPlusOneHeader.TruncatedNextValidators:
                 gapPlusOneHeader.NextValidators = new byte[Address.Size - 1];
-                break;
-            case MalformedGapPlusOneHeader.TruncatedPenalties:
-                gapPlusOneHeader.Penalties = new byte[Address.Size - 1];
                 break;
         }
         (IXdcStateSyncSnapshotManager manager, _) = CreateSubnetStateSyncSnapshotManager(blockTree, votingContract, gapHeader, null);
