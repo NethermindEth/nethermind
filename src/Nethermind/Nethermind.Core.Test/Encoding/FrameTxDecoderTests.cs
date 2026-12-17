@@ -193,8 +193,16 @@ public class FrameTxDecoderTests
             Assert.That(tx.FrameSigHash, Is.EqualTo(new Hash256(sigHash)));
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(txHash)));
             Assert.That(tx.CalculateHash(), Is.EqualTo(new Hash256(txHash)));
-            Assert.That(FrameTxHash.ComputeValue(Bytes.FromHexString(raw)), Is.EqualTo(new ValueHash256(txHash)));
+            Assert.That(FrameTxHash.ComputeValue(Bytes.FromHexString(raw).AsSpan()), Is.EqualTo(new ValueHash256(txHash)));
         }
+    }
+
+    [TestCase("0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014")]
+    public void ComputeValue_MemoryOverload_EqualsSpanOverload(string raw)
+    {
+        byte[] encoding = Bytes.FromHexString(raw);
+
+        Assert.That(FrameTxHash.ComputeValue(encoding.AsMemory()), Is.EqualTo(FrameTxHash.ComputeValue((ReadOnlySpan<byte>)encoding)));
     }
 
     [Test]

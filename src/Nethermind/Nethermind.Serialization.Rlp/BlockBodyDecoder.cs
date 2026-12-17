@@ -464,9 +464,10 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
                         throw new RlpReaderException($"Transaction {i} is not an EIP-2718 typed transaction");
 
                     transaction.Type = (TxType)envelope[0];
-                    transaction.SetPreHashMemoryNoLock(itemsSource.Slice(items.BytesRead - envelope.Length, envelope.Length));
+                    Memory<byte> envelopeMemory = itemsSource.Slice(items.BytesRead - envelope.Length, envelope.Length);
+                    transaction.SetPreHashMemoryNoLock(envelopeMemory);
                     // A frame transaction's hash is not that of its encoding, which the transaction root still reads.
-                    if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxHash.ComputeValue(envelope)));
+                    if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxHash.ComputeValue(envelopeMemory)));
                 }
             }
 

@@ -89,4 +89,15 @@ public static class FrameTxHash
         TxDecoder.TxObjectPool.Return(transaction!);
         return hash;
     }
+
+    /// <summary>The identifying hash of the frame transaction whose typed encoding is <paramref name="typedEncoding"/>, decoded without copying the frame data.</summary>
+    public static ValueHash256 ComputeValue(Memory<byte> typedEncoding)
+    {
+        Transaction? transaction = null;
+        RlpReader reader = new(typedEncoding.Span);
+        TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes, typedEncoding);
+        ValueHash256 hash = ComputeValue(transaction!, FrameTxSigHash.ComputeValue(transaction!), memoizeDigests: false);
+        TxDecoder.TxObjectPool.Return(transaction!);
+        return hash;
+    }
 }
