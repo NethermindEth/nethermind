@@ -346,6 +346,7 @@ public partial class BlockAccessListManager
                 p.Dispose();
                 return;
             }
+            if (p.TxProcessor is BalFootprintTransactionProcessor reuse) reuse.SuggestedValidationIndex = null;
             _processors.Enqueue(p);
         }
 

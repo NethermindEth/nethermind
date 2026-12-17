@@ -24,7 +24,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.State;
 
-public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logManager) : WorldStateDecorator(state)
+public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logManager) : WorldStateDecorator(state), IUncoveredStorageReader
 {
     private ReadOnlyBlockAccessList? _suggestedBlockAccessList;
     private BlockHeader? _suggestedBlockHeader;
@@ -182,6 +182,22 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             return;
         }
         throw MissingStorage(storageCell);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Not thread-safe: it swaps the coverage field, which is safe because each parallel worker owns its own instance.</remarks>
+    void IUncoveredStorageReader.GetUncovered(in StorageCell storageCell, out UInt256 value)
+    {
+        BalReadCoverage? readCoverage = _readCoverage;
+        _readCoverage = null;
+        try
+        {
+            Get(in storageCell, out value);
+        }
+        finally
+        {
+            _readCoverage = readCoverage;
+        }
     }
 
     public override void GetOriginal(in StorageCell storageCell, out UInt256 value)
