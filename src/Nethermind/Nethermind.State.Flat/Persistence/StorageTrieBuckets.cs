@@ -38,7 +38,9 @@ public static class StorageTrieBuckets
     internal const int MaxNodeLength = 1024;
 
     private const int KeyNibbles = 64;
-    private const long LogEvery = 5_000;
+    private static readonly long LogIntervalTicks = Stopwatch.Frequency * 60;
+    private static long _lastLog = Stopwatch.GetTimestamp();
+    private static long _lastWriteLog = Stopwatch.GetTimestamp();
 
     /// <summary>Whether a hashed read of a stored non-leaf node also checks if the node would be elided, as on a bucketed database.</summary>
     /// <remarks>Flip to true only to measure bucket reads on a database that still stores every node; a real bucketed database runs with false.</remarks>
@@ -351,13 +353,22 @@ public static class StorageTrieBuckets
 
     private static void MaybeLog()
     {
-        if (Interlocked.Increment(ref _events) % LogEvery != 0) return;
+        Interlocked.Increment(ref _events);
+        if (!IsLogDue(ref _lastLog)) return;
         Console.WriteLine(
             $"TrieBuckets read rebuiltMissing={Volatile.Read(ref _rebuiltMissing)} rebuiltLeaf={Volatile.Read(ref _rebuiltLeaf)} rebuiltStored={Volatile.Read(ref _rebuiltStored)} " +
             $"cacheHits={Volatile.Read(ref _cacheHits)} cacheMisses={Volatile.Read(ref _cacheMisses)} hashMismatch={Volatile.Read(ref _hashMismatch)} " +
             $"notBucket={Volatile.Read(ref _notBucket)} notBucketStored={Volatile.Read(ref _notBucketStored)} empty={Volatile.Read(ref _empty)} " +
             $"bucketRoots={Volatile.Read(ref _bucketRoots)} bucketSlots={Volatile.Read(ref _bucketSlots)} seeks={Volatile.Read(ref _seeks)} " +
             $"seekMs={Ms(Volatile.Read(ref _seekTicks)):F0} notBucketSeekMs={Ms(Volatile.Read(ref _notBucketSeekTicks)):F0} wastedGetMs={Ms(Volatile.Read(ref _wastedGetTicks)):F0} knownNotBucketReads={Volatile.Read(ref _knownNotBucketReads)}");
+    }
+
+    /// <summary>Whether a minute has passed since <paramref name="lastLog"/>, claiming the log for this caller when it has.</summary>
+    private static bool IsLogDue(ref long lastLog)
+    {
+        long now = Stopwatch.GetTimestamp();
+        long last = Volatile.Read(ref lastLog);
+        return now - last >= LogIntervalTicks && Interlocked.CompareExchange(ref lastLog, now, last) == last;
     }
 
     private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
@@ -632,7 +643,7 @@ public static class StorageTrieBuckets
             Interlocked.Add(ref _writeSeekTicks, _seekTicks);
             Interlocked.Add(ref _knownNotBucketWrites, _known);
             Interlocked.Increment(ref _batches);
-            if (_roots + _inherited + _kept > 0)
+            if (_roots + _inherited + _kept > 0 && IsLogDue(ref _lastWriteLog))
             {
                 Console.WriteLine(
                     $"TrieBuckets write batch roots={_roots} inherited={_inherited} kept={_kept} elidedBytes={_elidedBytes} keptBytes={_keptBytes} deleted={_deleted} " +
