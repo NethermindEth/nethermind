@@ -66,6 +66,8 @@ public class PersistenceManager(
     // SemaphoreSlim rather than a Lock: the AddToPersistence drain awaits the compactor's async
     // Enqueue while holding the mutex, which a Lock.Scope (a ref struct) cannot span.
     private readonly SemaphoreSlim _persistenceLock = new(1, 1);
+    // The last persist's page-cache drop of its base blob ranges; joined by the next one and on dispose.
+    private Task _droppingBlobRanges = Task.CompletedTask;
     private StateId? _lastWarnedStall;
     private bool _warnedHeldPastBackstop;
     private const int InitialShutdownTailCapacity = 256;
@@ -731,6 +733,7 @@ public class PersistenceManager(
 
     public void Dispose()
     {
+        _droppingBlobRanges.Wait();
         _cts.Dispose();
         _persistenceLock.Dispose();
     }
@@ -868,11 +871,35 @@ public class PersistenceManager(
         }
 
         // The CompactSized is now in RocksDB — drop the prefetched base blob ranges from the
-        // page cache rather than leaving them hot until the base snapshots are pruned.
+        // page cache rather than leaving them hot until the base snapshots are pruned. A pool thread
+        // drops them under leases of its own: the cost follows the pages dropped, which the next
+        // persist need not wait for.
+        PersistedSnapshotList dropped = new(bases.Count);
         foreach (PersistedSnapshot baseSnapshot in bases)
-            baseSnapshot.AdviseDontNeedBlobRange();
+        {
+            if (baseSnapshot.TryAcquire()) dropped.Add(baseSnapshot);
+        }
+
+        _droppingBlobRanges.Wait();
+        _droppingBlobRanges = Task.Run(() => DropBlobRanges(dropped));
 
         Metrics.FlatPersistenceTime.Observe(Stopwatch.GetTimestamp() - sw);
+    }
+
+    private void DropBlobRanges(PersistedSnapshotList bases)
+    {
+        using (bases)
+        {
+            try
+            {
+                foreach (PersistedSnapshot baseSnapshot in bases)
+                    baseSnapshot.AdviseDontNeedBlobRange();
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Could not drop base blob ranges from the page cache: {e.Message}");
+            }
+        }
     }
 
 }
