@@ -42,12 +42,25 @@ public class StatePersistenceBarrierTests
     }
 
     [Test]
-    public void FlushDeferred_throws_what_a_failed_flush_threw()
+    public void FlushDeferred_throws_what_a_failed_flush_threw([Values] bool parallel)
     {
         StatePersistenceBarrier barrier = new();
-        barrier.RegisterFlush(static () => { });
+        if (parallel) barrier.RegisterFlush(static () => { });
         barrier.RegisterFlush(static () => throw new InvalidOperationException("fsync failed"));
 
         Assert.That(() => barrier.FlushDeferred(), Throws.InvalidOperationException.With.Message.EqualTo("fsync failed"));
+    }
+
+    [Test]
+    public void FlushDeferred_drains_before_any_flush([Range(0, 1)] int flushCount)
+    {
+        StatePersistenceBarrier barrier = new();
+        int calls = 0;
+        barrier.RegisterDrain(() => calls = 1);
+        if (flushCount == 1) barrier.RegisterFlush(() => calls++);
+
+        barrier.FlushDeferred();
+
+        Assert.That(calls, Is.EqualTo(1 + flushCount));
     }
 }

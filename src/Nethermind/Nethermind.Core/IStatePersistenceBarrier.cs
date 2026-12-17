@@ -66,10 +66,17 @@ public sealed class StatePersistenceBarrier(ILogManager? logManager = null) : IS
         Action[] drains = _drains;
         for (int i = 0; i < drains.Length; i++) drains[i]();
 
+        Action[] flushes = _flushes;
+        if (flushes.Length <= 1)
+        {
+            if (flushes.Length == 1) Flush(flushes[0]);
+            return;
+        }
+
         // Each flush fsyncs another database, so they overlap; only that all are done before the state persist matters.
         try
         {
-            Parallel.ForEach(_flushes, Flush);
+            Parallel.ForEach(flushes, Flush);
         }
         catch (AggregateException e)
         {
