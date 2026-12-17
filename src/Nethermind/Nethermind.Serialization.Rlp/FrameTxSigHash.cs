@@ -44,6 +44,10 @@ public static class FrameTxSigHash
         return EncodeAndHash(transaction, pooled);
     }
 
+    /// <summary>The signature hash of <paramref name="transaction"/>, memoized on decoding or else computed.</summary>
+    public static ValueHash256 GetValue(Transaction transaction) =>
+        transaction.FrameSigHash is { } sigHash ? sigHash.ValueHash256 : ComputeValue(transaction);
+
     private static ValueHash256 EncodeAndHash(Transaction transaction, Span<byte> buffer)
     {
         RlpWriter writer = RlpWriter.ContentWriter(buffer);

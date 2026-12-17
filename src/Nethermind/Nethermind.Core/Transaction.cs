@@ -189,6 +189,7 @@ namespace Nethermind.Core
                 {
                     ClearPreHash();
                     IntrinsicGasMemo = null;
+                    FrameSigHash = null;
                     _hash = value;
                 }
             }
@@ -214,6 +215,7 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
 
             int size = transactionSequence.Length;
             _preHashMemoryOwner = MemoryPool<byte>.Shared.Rent(size);
@@ -226,6 +228,7 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
             _preHash = transactionSequence;
             _preHashMemoryOwner = preHashMemoryOwner;
         }
@@ -288,6 +291,7 @@ namespace Nethermind.Core
         {
             public TxFrame[]? Frames;
             public UInt256[]? NonceKeys;
+            public Hash256? SigHash;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
@@ -305,6 +309,18 @@ namespace Nethermind.Core
             set
             {
                 if (value is not null || _frameData is not null) (_frameData ??= new()).Frames = value;
+            }
+        }
+
+        /// <summary>The EIP-8141 signature hash memoized when <see cref="Hash"/> was computed on decoding.</summary>
+        /// <remarks>Valid for as long as the hash is, so whatever resets the hash drops it. Held by reference, so a
+        /// concurrent reader never sees a torn value.</remarks>
+        public Hash256? FrameSigHash
+        {
+            get => _frameData?.SigHash;
+            internal set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).SigHash = value;
             }
         }
 
@@ -493,6 +509,7 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx._frameData = _frameData?.Copy();
+            if (!copyHash) tx.FrameSigHash = null;
         }
 
         /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>

@@ -190,9 +190,26 @@ public class FrameTxDecoderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(new Hash256(sigHash)));
+            Assert.That(tx.FrameSigHash, Is.EqualTo(new Hash256(sigHash)));
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(txHash)));
             Assert.That(tx.CalculateHash(), Is.EqualTo(new Hash256(txHash)));
             Assert.That(FrameTxHash.ComputeValue(Bytes.FromHexString(raw)), Is.EqualTo(new ValueHash256(txHash)));
+        }
+    }
+
+    [Test]
+    public void FrameSigHash_HashReset_Dropped([Values] bool viaCopy)
+    {
+        Transaction decoded = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        Transaction tx = decoded;
+        if (viaCopy) decoded.CopyTo(tx = new Transaction());
+        else tx.Hash = null;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.FrameSigHash, viaCopy ? Is.Not.Null : Is.Null);
+            Assert.That(tx.FrameSigHash, Is.Null);
+            Assert.That(FrameTxSigHash.GetValue(tx), Is.EqualTo(FrameTxSigHash.ComputeValue(decoded)));
         }
     }
 
