@@ -207,7 +207,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Written by the import worker once an aggregate verifies, its aggregator included; read on the network thread.
     private readonly LruKeyCache<(ulong TargetEpoch, ulong AggregatorIndex)> _seenAggregators = new(SeenAggregatorCacheSize, "beacon gossip aggregators");
     private readonly Lock _seenAggregateBitsLock = new();
-    private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), List<BitArray>> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
+    private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), SeenParticipants> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
 
     // Written once an attester slashing verifies; read on the network thread. An evicted index only makes a later slashing consumed again.
     private readonly LruKeyCache<ulong> _seenSlashedIndices = new(SeenSlashedIndexCacheSize, "beacon gossip slashed indices");
@@ -269,7 +269,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
         lock (_seenAggregateBitsLock)
         {
-            return _seenAggregateBits.TryGet(key, out List<BitArray>? seen) && IsCovered(seen, aggregationBits);
+            return _seenAggregateBits.TryGet(key, out SeenParticipants? seen) && seen.Covers(aggregationBits);
         }
     }
 
@@ -280,60 +280,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
         lock (_seenAggregateBitsLock)
         {
-            if (!_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
+            if (!_seenAggregateBits.TryGet(key, out SeenParticipants? seen))
             {
-                seen = [];
+                seen = new SeenParticipants(SeenAggregateBitsPerData);
                 _seenAggregateBits.Set(key, seen);
             }
 
-            AddSeenBits(seen, aggregationBits, SeenAggregateBitsPerData);
+            seen.Add(aggregationBits);
         }
-    }
-
-    /// <summary>Whether a bitfield of <paramref name="seen"/> is a non-strict superset of <paramref name="bits"/> (p2p-interface.md <c>is_non_strict_superset</c>).</summary>
-    internal static bool IsCovered(List<BitArray> seen, BitArray bits)
-    {
-        foreach (BitArray prior in seen)
-        {
-            if (IsNonStrictSuperset(prior, bits))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>Adds <paramref name="bits"/> to <paramref name="seen"/>, keeping at most <paramref name="capacity"/> bitfields.</summary>
-    internal static void AddSeenBits(List<BitArray> seen, BitArray bits, int capacity)
-    {
-        // p2p-interface.md is_non_strict_superset: a set the new one covers answers no additional lookup.
-        seen.RemoveAll(prior => IsNonStrictSuperset(bits, prior));
-        if (seen.Count == capacity)
-        {
-            seen.RemoveAt(0);
-        }
-
-        seen.Add(new BitArray(bits));
-    }
-
-    // is_non_strict_superset (p2p-interface.md) compares bits of one committee; bits of another length cover nothing.
-    private static bool IsNonStrictSuperset(BitArray prior, BitArray bits)
-    {
-        if (prior.Length != bits.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < bits.Length; i++)
-        {
-            if (bits[i] && !prior[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     // p2p-interface.md beacon_aggregate_and_proof: aggregate_cache_key is (hash_tree_root(aggregate.data), committee index).

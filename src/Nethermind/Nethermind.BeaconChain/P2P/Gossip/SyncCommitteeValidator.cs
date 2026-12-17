@@ -51,7 +51,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
     private readonly LruKeyCache<(ulong Slot, ulong ValidatorIndex, ulong Subnet)> _seenMessages = new(SeenMessageCapacity, "beacon gossip seen sync committee messages");
     private readonly LruKeyCache<(ulong Slot, ulong AggregatorIndex, ulong SubcommitteeIndex)> _seenAggregators = new(SeenAggregatorCapacity, "beacon gossip seen sync committee aggregators");
     private readonly Lock _seenContributionBitsLock = new();
-    private readonly LruCache<(ulong Slot, Hash256 BlockRoot, ulong SubcommitteeIndex), List<BitArray>> _seenContributionBits =
+    private readonly LruCache<(ulong Slot, Hash256 BlockRoot, ulong SubcommitteeIndex), SeenParticipants> _seenContributionBits =
         new(SyncCommitteePool.MaxContributions, "beacon gossip seen sync committee contribution bits");
     private readonly ConditionalWeakTable<SyncCommittee, CommitteeKeys> _committees = [];
 
@@ -111,7 +111,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
         (ulong, Hash256, ulong) dataKey = (slot, blockRoot, subcommitteeIndex);
         lock (_seenContributionBitsLock)
         {
-            if (_seenContributionBits.TryGet(dataKey, out List<BitArray>? seen) && GossipRouter.IsCovered(seen, bits))
+            if (_seenContributionBits.TryGet(dataKey, out SeenParticipants? seen) && seen.Covers(bits))
                 return SyncCommitteeCheck.Ignore(GossipDropReason.Duplicate, $"A contribution of subcommittee {subcommitteeIndex} for slot {slot} covering these participants was already seen.");
         }
 
@@ -151,13 +151,13 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
             return SyncCommitteeCheck.Ignore(GossipDropReason.Duplicate, $"A contribution of aggregator {message.AggregatorIndex} for subcommittee {subcommitteeIndex} at slot {slot} was already seen.");
         lock (_seenContributionBitsLock)
         {
-            if (!_seenContributionBits.TryGet(dataKey, out List<BitArray>? seen))
+            if (!_seenContributionBits.TryGet(dataKey, out SeenParticipants? seen))
             {
-                seen = [];
+                seen = new SeenParticipants(SeenBitsPerContributionData);
                 _seenContributionBits.Set(dataKey, seen);
             }
 
-            GossipRouter.AddSeenBits(seen, bits, SeenBitsPerContributionData);
+            seen.Add(bits);
         }
 
         pool.AddContribution(contribution);
