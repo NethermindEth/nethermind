@@ -1,0 +1,24 @@
+{
+ "files": [
+  {
+   "name": "blocks.json",
+   "url": "https://gist.githubusercontent.com/AnkushinDaniil/f921b50e8c19023d57a721dea9c2a8dc/raw/4cfcdb3ca8d015c3e90d794ee406909aabe3ccd7/blocks.json",
+   "sha256": "4c05d2b66d933c9dba6baf1aca37bb8b9d25d62d7a500c696ed5bdd3cd533e80"
+  },
+  {
+   "name": "genesis.json.gz",
+   "url": "https://gist.githubusercontent.com/AnkushinDaniil/f921b50e8c19023d57a721dea9c2a8dc/raw/4cfcdb3ca8d015c3e90d794ee406909aabe3ccd7/genesis.json.gz",
+   "sha256": "21c66c190d8f2f866bdae277569be4eff43dc55d153f279e00e6fa546b500276"
+  },
+  {
+   "name": "payloads.tar.gz",
+   "url": "https://gist.githubusercontent.com/AnkushinDaniil/f921b50e8c19023d57a721dea9c2a8dc/raw/4cfcdb3ca8d015c3e90d794ee406909aabe3ccd7/payloads.tar.gz",
+   "sha256": "84cfe7a81ae1717c01bb9f58671952b6a094090d68b20d42e3153e6b617b71b2"
+  },
+  {
+   "name": "txs.tar.gz",
+   "url": "https://gist.githubusercontent.com/AnkushinDaniil/f921b50e8c19023d57a721dea9c2a8dc/raw/4cfcdb3ca8d015c3e90d794ee406909aabe3ccd7/txs.tar.gz",
+   "sha256": "137c1a5dca061663fbb625f5c969239c52e0bc07481e52b62e166cea261f20d4"
+  }
+ ]
+}
