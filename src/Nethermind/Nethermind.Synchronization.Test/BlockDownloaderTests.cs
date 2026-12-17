@@ -153,8 +153,18 @@ public partial class BlockDownloaderTests
         ctx.ConfigureBestPeer(peerInfo);
 
         await ctx.FastSyncUntilNoRequest(peerInfo);
+
+        // The state arrives while bodies downloaded for insertion are still buffered without their receipts.
+        syncPeer.ExtendTree(16);
+        await ctx.HandleFastSyncOneRequest(peerInfo);
+        int insertedReceipts = ctx.ReceiptStorage.Count;
         await ctx.FullSyncUntilNoRequest(peerInfo);
 
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
+            Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(insertedReceipts), "the buffered blocks must be processed, not inserted");
+        }
         Assert.That(suggestedStateRoots.SuggestedOptions.Any(options => options == BlockTreeSuggestOptions.None), Is.True,
             "fast-sync suggestions must not opt into asynchronous processing");
         BlockTreeSuggestOptions[] processingOptions = suggestedStateRoots.SuggestedOptions

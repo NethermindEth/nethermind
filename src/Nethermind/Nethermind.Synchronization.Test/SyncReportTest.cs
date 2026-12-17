@@ -196,6 +196,17 @@ namespace Nethermind.Synchronization.Test
             return harness.Reported(BehindMessage);
         }
 
+        [TestCase(SyncMode.StateNodes, ExpectedResult = true)]
+        [TestCase(SyncMode.Full | SyncMode.StateNodes, ExpectedResult = false)]
+        public bool State_sync_is_reported_only_once_blocks_caught_up(SyncMode syncMode)
+        {
+            using SyncBehindHarness harness = new(syncMode);
+
+            harness.Tick();
+
+            return harness.Reported("Syncing state nodes");
+        }
+
         [Test]
         public void Sync_behind_is_reported_once_per_interval_regardless_of_tick_length([Values] bool isDebug)
         {

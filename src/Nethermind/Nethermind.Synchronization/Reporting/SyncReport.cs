@@ -198,7 +198,8 @@ namespace Nethermind.Synchronization.Reporting
                 WriteDbSyncReport();
             }
 
-            if ((currentSyncMode & SyncMode.StateNodes) == SyncMode.StateNodes)
+            // With Full, blocks are still catching up to the head and state sync may not have started.
+            if ((currentSyncMode & (SyncMode.StateNodes | SyncMode.Full)) == SyncMode.StateNodes)
             {
                 if (_reportId % NoProgressStateSyncReportFrequency == 0)
                 {
