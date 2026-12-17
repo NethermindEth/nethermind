@@ -27,6 +27,7 @@ public static class HotStorageRangeWarmer
     private const int Queued = int.MinValue;
 
     private static ISortedKeyValueStore? _storage;
+    private static readonly List<ISortedKeyValueStore> _attached = [];
     private static readonly ConcurrentDictionary<uint, int> _missesByPrefix = new();
     private static readonly Channel<(Address Address, uint Prefix)> _queue = Channel.CreateUnbounded<(Address, uint)>(new UnboundedChannelOptions { SingleReader = true });
     private static long _totalKeys;
@@ -34,11 +35,20 @@ public static class HotStorageRangeWarmer
     private static long _totalTicks;
     private static int _ranges;
 
-    /// <remarks>The last store attached wins: the startup pipeline warmer opens a throwaway node before the real one.</remarks>
+    /// <remarks>
+    /// The startup pipeline warmer opens a throwaway node next to the real one, so the latest store is used until it is
+    /// found disposed, and then the one attached before it.
+    /// </remarks>
     public static bool Attach(ISortedKeyValueStore storage)
     {
-        _missesByPrefix.Clear();
-        if (Interlocked.Exchange(ref _storage, storage) is not null) return true;
+        bool first;
+        lock (_attached)
+        {
+            first = _attached.Count == 0;
+            _attached.Add(storage);
+            _storage = storage;
+        }
+        if (!first) return true;
         Thread thread = new(Run) { IsBackground = true, Name = "HotRangeWarmer", Priority = ThreadPriority.BelowNormal };
         thread.Start();
         return true;
@@ -68,11 +78,26 @@ public static class HotStorageRangeWarmer
                 {
                     Warm(item.Address, item.Prefix);
                 }
+                catch (ObjectDisposedException) when (DropDisposedStore())
+                {
+                    Warm(item.Address, item.Prefix);
+                }
                 catch (Exception e)
                 {
                     Console.WriteLine($"HotRangeWarm {item.Address} failed: {e.Message}");
                 }
             }
+        }
+    }
+
+    private static bool DropDisposedStore()
+    {
+        lock (_attached)
+        {
+            if (_storage is not null) _attached.Remove(_storage);
+            _storage = _attached.Count == 0 ? null : _attached[^1];
+            Console.WriteLine($"HotRangeWarm dropped a disposed store, {_attached.Count} left");
+            return _storage is not null;
         }
     }
 
