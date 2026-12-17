@@ -57,6 +57,7 @@ public class BalFootprintTransactionProcessorTests
         Holds,
         MissingRun,
         UnreadNoOpWrite,
+        BalanceThenNonce,
         StaleRead,
         StaleNonce,
         OtherWrite,
@@ -87,7 +88,7 @@ public class BalFootprintTransactionProcessorTests
         using (parent.BeginScope(IWorldState.PreGenesis))
         {
             parent.CreateAccount(Sender, 1000, nonceInParent);
-            parent.CreateAccount(Contract, 1);
+            parent.CreateAccount(Contract, 1, scenario == Case.BalanceThenNonce ? 3ul : 0ul);
             parent.Set(Slot, slotInParent);
             parent.Set(ReadOnlySlot, 9);
             if (scenario == Case.SenderWithCode) parent.InsertCode(Sender, Keccak.Compute([0x00]), new byte[] { 0x00 }, Spec, isGenesis: true);
@@ -106,7 +107,8 @@ public class BalFootprintTransactionProcessorTests
         ReadOnlyAccountChanges contract = new(Contract,
             unreadNoOp ? [] : [new ReadOnlySlotChanges(Slot.Index, [new StorageChange(balIndex, slotInList)])],
             unreadNoOp ? [Slot.Index, ReadOnlySlot.Index] : [ReadOnlySlot.Index],
-            scenario == Case.ExtraChangeInList ? [new BalanceChange(balIndex, 2)] : [], [], []);
+            scenario is Case.ExtraChangeInList or Case.BalanceThenNonce ? [new BalanceChange(balIndex, 2)] : [],
+            scenario == Case.BalanceThenNonce ? [new NonceChange(balIndex, 5)] : [], []);
         ReadOnlyAccountChanges sender = new(Sender, [], [], [new BalanceChange(balIndex, senderBalanceInList)], [new NonceChange(balIndex, 1)], []);
         ReadOnlyAccountChanges coinbase = new(Coinbase, [], [], [new BalanceChange(balIndex, 30)], [], []);
         ReadOnlyAccountChanges[] accounts = [sender, contract, coinbase];
@@ -161,7 +163,7 @@ public class BalFootprintTransactionProcessorTests
         TransactionResult result = processor.Process(tx, tracer, ExecutionOptions.Commit);
         tracer.EndTxTrace();
 
-        bool takenOver = scenario is Case.Holds or Case.SecondTransaction or Case.UnreadNoOpWrite;
+        bool takenOver = scenario is Case.Holds or Case.SecondTransaction or Case.UnreadNoOpWrite or Case.BalanceThenNonce;
         using (Assert.EnterMultipleScope())
         {
             Assert.That((bool)result, Is.True);
@@ -171,6 +173,8 @@ public class BalFootprintTransactionProcessorTests
                 Assert.That(slice.GetAccountChanges(Sender)?.NonceChange?.Value, Is.EqualTo(1ul), "sender nonce");
                 Assert.That(slice.GetAccountChanges(Sender)?.BalanceChange?.Value, Is.EqualTo((UInt256)900), "sender balance");
                 Assert.That(slice.GetAccountChanges(Coinbase)?.BalanceChange?.Value, Is.EqualTo((UInt256)30), "coinbase balance");
+                if (scenario == Case.BalanceThenNonce)
+                    Assert.That(slice.GetAccountChanges(Contract)?.NonceChange?.Value, Is.EqualTo(5ul), "contract nonce");
                 if (unreadNoOp)
                     Assert.That(slice.GetAccountChanges(Contract)?.StorageChanges.Count, Is.Zero);
                 else
@@ -187,7 +191,11 @@ public class BalFootprintTransactionProcessorTests
             {
                 // A check that does not hold records nothing, so execution starts from an empty slice.
                 Assert.That(slice.AccountCount, Is.Zero, "slice");
-                if (scenario == Case.OtherWrite) Assert.That(reader.SlotReads, Is.EqualTo(1), "the precondition already read the changed slot");
+                if (scenario == Case.OtherWrite)
+                {
+                    Assert.That(reader.SlotReads, Is.EqualTo(1), "the precondition already read the changed slot");
+                    Assert.That(reader.CoinbaseNonceReads, Is.Zero, "the fee changes only the coinbase balance");
+                }
                 // The run is checked before its reads are replayed, so a read only the run made marks nothing.
                 Assert.That(coverage.ChargeableReadCount, Is.Zero, "coverage");
             }
@@ -279,6 +287,11 @@ public class BalFootprintTransactionProcessorTests
                 ChangesReadSlot = scenario != Case.UnreadNoOpWrite
             },
         ];
+        if (scenario == Case.BalanceThenNonce)
+        {
+            effects = [.. effects, AccountEffect(EffectKind.AddToBalance, Contract, value: 1),
+                AccountEffect(EffectKind.IncrementNonce, Contract, nonce: 1), AccountEffect(EffectKind.IncrementNonce, Contract, nonce: 1)];
+        }
         if (adaptation == Adaptation.UnsupportedEffect)
             effects = [.. effects, AccountEffect(EffectKind.DeleteAccount, Contract)];
 
@@ -291,6 +304,13 @@ public class BalFootprintTransactionProcessorTests
     {
         private int _readOnlySlotReads;
         public int SlotReads { get; private set; }
+        public int CoinbaseNonceReads { get; private set; }
+
+        public override ulong GetNonce(Address address)
+        {
+            if (address == Coinbase) CoinbaseNonceReads++;
+            return base.GetNonce(address);
+        }
 
         public override ref readonly ValueHash256 GetCodeHash(Address address)
         {

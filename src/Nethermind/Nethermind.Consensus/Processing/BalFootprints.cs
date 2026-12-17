@@ -139,11 +139,7 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
             }
 
             ref AccountChange account = ref CollectionsMarshal.GetValueRefOrAddDefault(accounts, effect.Address, out bool exists);
-            if (!exists)
-            {
-                account.BalanceBefore = account.Balance = preState.GetBalance(effect.Address);
-                account.NonceBefore = account.Nonce = preState.GetNonce(effect.Address);
-            }
+            if (!exists) account.BalanceBefore = account.Balance = preState.GetBalance(effect.Address);
 
             switch (effect.Kind)
             {
@@ -154,11 +150,11 @@ internal sealed class BalFootprints(Block block, TransactionFootprint?[] footpri
                     if (account.Balance < effect.Value) return Overflow(effect, describe, out detail);
                     account.Balance -= effect.Value;
                     break;
-                case EffectKind.SetNonce:
-                    account.Nonce = effect.Nonce;
-                    break;
-                case EffectKind.IncrementNonce:
-                    account.Nonce += effect.Nonce;
+                case EffectKind.SetNonce or EffectKind.IncrementNonce:
+                    // Both fields start at zero. With no net change, the pre-state nonce is still current.
+                    if (account.Nonce == account.NonceBefore)
+                        account.NonceBefore = account.Nonce = preState.GetNonce(effect.Address);
+                    account.Nonce = effect.Kind == EffectKind.SetNonce ? effect.Nonce : account.Nonce + effect.Nonce;
                     break;
                 default:
                     return "effect";
