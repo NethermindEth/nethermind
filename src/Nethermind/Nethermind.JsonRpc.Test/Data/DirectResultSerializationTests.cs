@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Buffers;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Eip2930;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Evm;
+using Nethermind.Facade.Eth;
+using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Int256;
+using Nethermind.JsonRpc.Data;
+using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.Serialization.Json;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using NUnit.Framework;
+
+namespace Nethermind.JsonRpc.Test.Data;
+
+/// <summary>Results written straight from blocks, transactions and receipts must match their RPC models byte for byte.</summary>
+[Parallelizable(ParallelScope.All)]
+public class DirectResultSerializationTests
+{
+    private const ulong ChainId = BlockchainIds.Mainnet;
+
+    private sealed class FixedTimestampMsProvider : IBlockTimestampMsProvider
+    {
+        public ulong? GetTimestampMs(BlockHeader header) => header.Timestamp * 1000 + 123;
+    }
+
+    public static IEnumerable<TestCaseData> SpecProviders()
+    {
+        yield return new TestCaseData(new TestSpecProvider(Osaka.Instance) { ChainId = ChainId }).SetArgDisplayNames("osaka, never merges");
+        yield return new TestCaseData(new TestSpecProvider(Prague.Instance) { ChainId = ChainId, TerminalTotalDifficulty = 0 }).SetArgDisplayNames("prague, merged");
+        yield return new TestCaseData(new TestSpecProvider(London.Instance) { ChainId = 5 }).SetArgDisplayNames("london");
+        yield return new TestCaseData(new TestSpecProvider(Frontier.Instance) { ChainId = ChainId }).SetArgDisplayNames("frontier");
+    }
+
+    /// <summary>Every transaction type written by hand, in the shapes that change what its model holds.</summary>
+    public static IEnumerable<TestCaseData> Transactions()
+    {
+        foreach (Transaction transaction in AllTransactions())
+        {
+            yield return new TestCaseData(transaction).SetArgDisplayNames($"{transaction.Type}, nonce {transaction.Nonce}");
+        }
+    }
+
+    [Test]
+    public void Direct_path_is_taken_with_the_response_options() =>
+        Assert.That(DirectJson.CanWrite(EthereumJsonSerializer.JsonOptions), Is.True);
+
+    [TestCaseSource(nameof(SpecProviders))]
+    public void Block_matches_its_model(ISpecProvider specProvider)
+    {
+        foreach (Block block in Blocks())
+        {
+            foreach (IBlockTimestampMsProvider timestamps in new IBlockTimestampMsProvider[] { NullBlockTimestampMsProvider.Instance, new FixedTimestampMsProvider() })
+            {
+                BlockForRpcFactory factory = new(timestamps);
+                AssertSameAsModel(DirectBlockResult.Create(block, fullTransactions: true, specProvider, factory), $"block {block.Number}, full");
+                AssertSameAsModel(DirectBlockResult.Create(block, fullTransactions: false, specProvider, factory), $"block {block.Number}, hashes");
+
+                ValueHash256[] hashes = block.Transactions.Select(static t => t.Hash?.ValueHash256 ?? default).ToArray();
+                Block withoutTransactions = new(block.Header, block.Body.WithChangedTransactions([])) { EncodedSize = block.EncodedSize ?? 1234 };
+                AssertSameAsModel(new DirectBlockResult(withoutTransactions, fullTransactions: false, specProvider, factory, hashes), $"block {block.Number}, stored hashes");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(Transactions))]
+    public void Transaction_matches_its_model(Transaction transaction)
+    {
+        Block block = Build.A.Block.WithNumber(7).WithTimestamp(1_700_000_000).WithBaseFeePerGas(11).WithTransactions(transaction).TestObject;
+        TransactionForRpcContext[] contexts =
+        [
+            new(ChainId, block.Hash!, block.Number, 0, block.Timestamp, block.BaseFeePerGas, Osaka.Instance, excessBlobGas: 0, blockTimestampMs: 1_700_000_000_500),
+            new(ChainId, block.Hash!, block.Number, 3, block.Timestamp, block.BaseFeePerGas, London.Instance),
+            new(5),
+            default,
+        ];
+
+        foreach (TransactionForRpcContext context in contexts)
+        {
+            AssertSameAsModel(new DirectTransactionResult(transaction, context), $"context {context}");
+        }
+    }
+
+    [TestCaseSource(nameof(Transactions))]
+    public void Receipt_matches_its_model(Transaction transaction)
+    {
+        foreach (TxReceipt receipt in Receipts(transaction))
+        {
+            foreach (TxGasInfo gasInfo in new TxGasInfo[] { new(7), new(null), new(9, 3, 131072) })
+            {
+                AssertSameAsModel(new DirectReceiptResult(transaction.Hash!, receipt, 1_700_000_000, gasInfo, 5, null), "no ms timestamp");
+                AssertSameAsModel(new DirectReceiptResult(transaction.Hash!, receipt, 1_700_000_000, gasInfo, 0, 1_700_000_000_250), "ms timestamp");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(SpecProviders))]
+    public void Block_receipts_match_their_model(ISpecProvider specProvider)
+    {
+        Transaction[] transactions = AllTransactions();
+        Block block = Build.A.Block.WithNumber(9).WithTimestamp(1_700_000_000).WithBaseFeePerGas(11).WithExcessBlobGas(0).WithTransactions(transactions).TestObject;
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+
+        TxReceipt[] positional = transactions.Select((t, i) => Receipts(t, i, block).First()).ToArray();
+        TxReceipt[] shuffled = transactions.Select((t, i) => Receipts(t, transactions.Length - 1 - i, block).Last()).ToArray();
+        foreach (TxReceipt[] receipts in new[] { positional, shuffled, positional[..2] })
+        {
+            foreach (bool perReceipt in new[] { false, true })
+            {
+                AssertSameAsModel(new DirectBlockReceiptsResult(block, receipts, spec, perReceipt, null), $"{receipts.Length} receipts, per receipt {perReceipt}");
+                AssertSameAsModel(new DirectBlockReceiptsResult(block, receipts, spec, perReceipt, 1_700_000_000_250), $"{receipts.Length} receipts, per receipt {perReceipt}, ms");
+            }
+        }
+    }
+
+    [Test]
+    public void Model_is_built_when_read_and_written_with_other_options()
+    {
+        Transaction transaction = AllTransactions()[0];
+        DirectTransactionResult result = new(transaction, new TransactionForRpcContext(ChainId));
+
+        ArrayBufferWriter<byte> indented = new();
+        JsonRpcResponseWriter.Write(indented, result, EthereumJsonSerializer.JsonOptionsIndented);
+        ArrayBufferWriter<byte> expected = new();
+        JsonRpcResponseWriter.Write(expected, ResultWrapper<TransactionForRpc?>.Success(result.Data), EthereumJsonSerializer.JsonOptionsIndented);
+
+        TransactionForRpc? first = result.Data;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first!.Hash, Is.EqualTo(transaction.Hash));
+            Assert.That(result.Data, Is.SameAs(first));
+            Assert.That(Encoding.UTF8.GetString(indented.WrittenSpan), Is.EqualTo(Encoding.UTF8.GetString(expected.WrittenSpan)));
+        }
+    }
+
+    private static void AssertSameAsModel<T>(DirectResultWrapper<T> direct, string description) where T : class?
+    {
+        // Written before the model is first read, so the direct path is what produces it.
+        string actual = Write(direct);
+        string expected = Write(ResultWrapper<T>.Success(direct.Data));
+        Assert.That(actual, Is.EqualTo(expected), description);
+    }
+
+    private static string Write(JsonRpcResponse response)
+    {
+        ArrayBufferWriter<byte> buffer = new();
+        JsonRpcResponseWriter.Write(buffer, response, EthereumJsonSerializer.JsonOptions);
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static Transaction[] AllTransactions()
+    {
+        AccessList accessList = new AccessList.Builder()
+            .AddAddress(TestItem.AddressC).AddStorage(UInt256.One).AddStorage(UInt256.MaxValue)
+            .AddAddress(TestItem.AddressD)
+            .Build();
+        AuthorizationTuple authorization = new EthereumEcdsa(ChainId).Sign(TestItem.PrivateKeyB, ChainId, TestItem.AddressE, 3);
+
+        return
+        [
+            .. BlockForRpcWireFormatTests.AllTypes(),
+            Build.A.Transaction.WithType(TxType.Legacy).WithNonce(11).WithGasPrice(7).WithTo(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyC, isEip155Enabled: false).TestObject,
+            Build.A.Transaction.WithType(TxType.Legacy).WithNonce(12).WithChainId(ChainId).WithTo(TestItem.AddressB).WithSenderAddress(null).TestObject,
+            Build.A.Transaction.WithType(TxType.Legacy).WithNonce(13).WithChainId(null).WithTo(TestItem.AddressB).WithSenderAddress(TestItem.AddressA).TestObject,
+            Build.A.Transaction.WithType(TxType.AccessList).WithNonce(14).WithChainId(null).WithGasPrice(3).WithAccessList(accessList).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithType(TxType.AccessList).WithNonce(15).WithChainId(ChainId).WithAccessList(null).TestObject,
+            Build.A.Transaction.WithType(TxType.EIP1559).WithNonce(16).WithChainId(ChainId).WithTo(null).WithCode([0x60, 0x01]).WithMaxFeePerGas(5).WithMaxPriorityFeePerGas(5).WithAccessList(accessList).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithType(TxType.EIP1559).WithNonce(17).WithChainId(ChainId).WithMaxFeePerGas(UInt256.MaxValue).WithMaxPriorityFeePerGas(1).WithValue(UInt256.MaxValue).WithData(new byte[300]).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithType(TxType.Blob).WithNonce(19).WithChainId(ChainId).WithShardBlobTxTypeAndFields(3, isMempoolTx: false).WithMaxFeePerBlobGas(1_000_000).WithAccessList(accessList).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithType(TxType.SetCode).WithNonce(20).WithChainId(ChainId).WithAuthorizationCode([authorization, authorization]).WithMaxFeePerGas(30).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithType(TxType.SetCode).WithNonce(21).WithChainId(ChainId).WithAuthorizationCode([]).WithMaxFeePerGas(30).SignedAndResolved().TestObject,
+        ];
+    }
+
+    private static IEnumerable<Block> Blocks()
+    {
+        Transaction[] transactions = AllTransactions();
+        yield return Build.A.Block.WithNumber(25_000_000).WithTimestamp(1_700_000_000).WithBaseFeePerGas(7).WithTransactions(transactions)
+            .WithWithdrawals(Build.A.Withdrawal.WithIndex(1).WithValidatorIndex(2).WithRecipient(TestItem.AddressB).WithAmount(3).TestObject, Build.A.Withdrawal.TestObject)
+            .WithBlobGasUsed(131072).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakE).WithRequestsHash(TestItem.KeccakF).TestObject;
+        yield return Build.A.Block.WithNumber(1).WithDifficulty(17).WithTotalDifficulty(17L).WithNonce(ulong.MaxValue).WithExtraData([1, 2, 3])
+            .WithUncles(Build.A.BlockHeader.TestObject, Build.A.BlockHeader.WithNumber(3).TestObject).WithTransactions(transactions[..3]).TestObject;
+        yield return Build.A.Block.WithNumber(2).WithTransactions([]).WithWithdrawals([]).TestObject;
+        yield return Build.A.Block.WithNumber(3).WithTransactions(transactions[5..]).WithBeneficiary(null!).WithMixHash(null!).TestObject;
+    }
+
+    private static IEnumerable<TxReceipt> Receipts(Transaction transaction, int index = 0, Block? block = null)
+    {
+        LogEntry[] logs =
+        [
+            Build.A.LogEntry.WithAddress(TestItem.AddressA).WithData([1, 2]).WithTopics(TestItem.KeccakA, TestItem.KeccakB).TestObject,
+            Build.A.LogEntry.WithAddress(TestItem.AddressB).WithData([]).WithTopics().TestObject,
+        ];
+
+        TxReceipt Create(bool withState, LogEntry[]? receiptLogs, Address? contract) => new()
+        {
+            TxType = transaction.Type,
+            Index = index,
+            TxHash = transaction.Hash,
+            BlockHash = block?.Hash ?? TestItem.KeccakC,
+            BlockNumber = block?.Number ?? 7,
+            GasUsed = 21_000,
+            GasUsedTotal = 42_000,
+            EffectiveGasPrice = 13,
+            Sender = transaction.SenderAddress,
+            Recipient = transaction.To,
+            ContractAddress = contract,
+            StatusCode = 1,
+            PostTransactionState = withState ? TestItem.KeccakD : null,
+            Logs = receiptLogs,
+            Bloom = receiptLogs is null ? Bloom.Empty : new Bloom(receiptLogs),
+        };
+
+        yield return Create(withState: false, logs, contract: null);
+        yield return Create(withState: true, [], TestItem.AddressF);
+        yield return Create(withState: false, null, null);
+    }
+}

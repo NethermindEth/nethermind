@@ -27,4 +27,10 @@ public class BlockForRpcFactory(IBlockTimestampMsProvider blockTimestampMsProvid
         new(header, specProvider) { TimestampMs = GetTimestampMs(header) };
 
     protected ulong? GetTimestampMs(BlockHeader header) => blockTimestampMsProvider.GetTimestampMs(header);
+
+    /// <summary>Whether the factory builds exactly the default models, so they can be written without being built.</summary>
+    internal bool BuildsDefaultModels => GetType() == typeof(BlockForRpcFactory);
+
+    /// <summary>The <see cref="BlockForRpc.TimestampMs"/> the factory sets for <paramref name="header"/>.</summary>
+    internal ulong? GetModelTimestampMs(BlockHeader header) => GetTimestampMs(header);
 }
