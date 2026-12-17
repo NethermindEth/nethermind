@@ -231,6 +231,7 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
     public async Task Improvement_window_follows_SingleBlockImprovementOfSlot()
     {
         PayloadAttributes payloadAttributes = new() { Timestamp = 100, PrevRandao = TestItem.KeccakA, SuggestedFeeRecipient = Address.Zero };
+        TaskCompletionSource buildCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         MergeAuRaTestBlockchain blockchain = new()
         {
             ParallelExecutionOverride = Parallel,
@@ -238,21 +239,29 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
         };
         using MergeTestBlockchain chain = await blockchain.BuildMergeTestBlockchain(configurer: builder => builder
             .AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(London.Instance))
-            .AddDecorator<IBlockProducer>((_, inner) => new BuildUntilCancelledBlockProducer(inner, payloadAttributes)));
+            .AddDecorator<IBlockProducer>((_, inner) => new BuildUntilCancelledBlockProducer(inner, payloadAttributes, buildCancelled)));
 
         Block head = chain.BlockTree.Head!;
         using CancellationTokenSource cts = new();
         using IBlockImprovementContext context = chain.BlockImprovementContextFactory.StartBlockImprovementContext(
             head, head.Header, payloadAttributes, DateTimeOffset.UtcNow, UInt256.Zero, new SharedCancellationTokenSource(cts));
 
-        // The build runs until it is cancelled, so it ends with the window: at once here, after 12 s with a fixed window.
-        Assert.That(() => context.ImprovementTask.IsCompleted, Is.True.After(10_000, 10),
-            "the improvement must end when its SingleBlockImprovementOfSlot window does");
-        Assert.That(await context.ImprovementTask, Is.SameAs(head));
+        // The build runs until it is cancelled, so it ends with the window: at once here, after 12 s with a fixed window,
+        // which makes WaitAsync throw a TimeoutException.
+        Block? best = await context.ImprovementTask.WaitAsync(TimeSpan.FromSeconds(10));
+        // A build that did not wait would also end with head (an empty block does not improve on it), so check that it waited.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(buildCancelled.Task.IsCompleted, Is.True, "the build for the test's payload attributes must wait until cancelled");
+            Assert.That(best, Is.SameAs(head));
+        }
     }
 
-    // Builds like the producer it decorates, except for the given payload attributes, whose build waits until cancelled.
-    private sealed class BuildUntilCancelledBlockProducer(IBlockProducer inner, PayloadAttributes waitFor) : IBlockProducer
+    /// <summary>
+    /// Builds like the producer it decorates, except for builds with the payload attributes <c>waitFor</c>:
+    /// those wait until cancelled, then complete <c>cancelled</c>.
+    /// </summary>
+    private sealed class BuildUntilCancelledBlockProducer(IBlockProducer inner, PayloadAttributes waitFor, TaskCompletionSource cancelled) : IBlockProducer
     {
         public Task<Block?> BuildBlock(BlockHeader? parentHeader = null, IBlockTracer? blockTracer = null, PayloadAttributes? payloadAttributes = null,
             IBlockProducer.Flags flags = IBlockProducer.Flags.None, CancellationToken cancellationToken = default) =>
@@ -266,9 +275,18 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
                 ? WaitUntilCancelled(cancellationToken)
                 : inner.BuildBlock(parentHeader, blockTracer, payloadAttributes, flags, cancellationToken, abandonToken);
 
-        private static async Task<Block?> WaitUntilCancelled(CancellationToken cancellationToken)
+        private async Task<Block?> WaitUntilCancelled(CancellationToken cancellationToken)
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled.TrySetResult();
+                throw;
+            }
+
             return null;
         }
     }
