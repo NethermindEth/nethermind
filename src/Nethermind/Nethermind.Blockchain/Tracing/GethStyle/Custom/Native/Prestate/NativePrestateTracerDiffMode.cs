@@ -7,6 +7,6 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 
 public class NativePrestateTracerDiffMode
 {
-    public required Dictionary<AddressAsKey, NativePrestateTracerAccount> pre { get; init; }
-    public required Dictionary<AddressAsKey, NativePrestateTracerAccount> post { get; init; }
+    public Dictionary<AddressAsKey, NativePrestateTracerAccount>? pre { get; init; }
+    public Dictionary<AddressAsKey, NativePrestateTracerAccount>? post { get; init; }
 }

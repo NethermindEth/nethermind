@@ -257,10 +257,13 @@ namespace Nethermind.Blockchain.Receipts
             _selectiveLogRecoveryContext?.Dispose();
         }
 
-        public readonly LogEntriesIterator IterateLogs(TxReceiptStructRef receipt) =>
-            receipt.Logs is null
-                ? new LogEntriesIterator(receipt.LogsRlp, _receiptRefDecoder)
-                : new LogEntriesIterator(receipt.Logs);
+        public readonly LogEntriesIterator IterateLogs(TxReceiptStructRef receipt)
+        {
+            if (receipt.Logs is not null) return new LogEntriesIterator(receipt.Logs);
+
+            Debug.Assert(_receiptRefDecoder is not null);
+            return new LogEntriesIterator(receipt.LogsRlp, _receiptRefDecoder);
+        }
 
         public readonly Hash256[] DecodeTopics(RlpReader reader)
         {
