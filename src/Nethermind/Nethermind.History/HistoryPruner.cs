@@ -1355,7 +1355,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             ? _blocksDeletePointer
             : ulong.Max(DecodePointer(balsVal), _blocksDeletePointer);
         // ulong.MaxValue is used as sentinel: guarantees SaveDeletePointers saves on the very first call.
-        _lastSavedBalsDeletePointer = balsVal is null ? ulong.MaxValue : _balsDeletePointer;
+        _lastSavedBalsDeletePointer = balsVal is null && persistedPointer is not null ? ulong.MaxValue : _balsDeletePointer;
         Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
 
         byte[]? cleanupVal = _metadataDb.Get(MetadataDbKeys.HistoryPruningSliceCleanupCursor);
