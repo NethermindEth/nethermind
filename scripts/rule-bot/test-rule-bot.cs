@@ -271,6 +271,26 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal(1, (await Throws(() => Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)))).Code);
         Equal(3, asked);
     }),
+    ("test_collect_keeps_looking_for_a_writer_when_failed_lookups_are_interleaved_with_successes", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        var asked = new List<string>();
+        Api = (args, _) =>
+        {
+            if (args[0].EndsWith("/permission", StringComparison.Ordinal))
+            {
+                var login = args[0].Split('/')[^2];
+                asked.Add(login);
+                return login is "a3" ? Task.FromResult("read") : login is "a6" ? Task.FromResult("write") : throw new BotExit(1, "forbidden");
+            }
+            if (args[0] == "graphql") return Task.FromResult("""{"data":{"repository":{"p7":{"author":{"login":"a3"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+            return Task.FromResult(Dumps(new List<ApiComment> { ApiRow(1, 7, author: "a1"), ApiRow(2, 7, author: "a2"), ApiRow(3, 7, author: "a4"), ApiRow(4, 7, author: "a5"), ApiRow(5, 7, author: "a6") }));
+        };
+        await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default));
+        Equal("a1,a2,a3,a4,a5,a6", string.Join(',', asked));
+        Equal("a6", string.Join(',', Load<List<string>>(Path.Combine(directory.Path, "trusted.json"))));
+    }),
 
     ("test_general_section_counts_as_enforced", Sync(() => True(EnforcedOnMaster("CA1510", EditorConfigRules(EditorConfigSample), new Dictionary<string, string>())))),
     ("test_scoped_section_does_not", Sync(() => True(!EnforcedOnMaster("IDE0051", EditorConfigRules(EditorConfigSample), new Dictionary<string, string>())))),

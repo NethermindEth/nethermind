@@ -393,6 +393,7 @@ static partial class RuleBot
             try
             {
                 if ((await Api([$"repos/{Repo}/collaborators/{login}/permission", "--jq", ".permission"], token)).Trim() is "admin" or "write") trusted.Add(login);
+                failed = 0;
             }
             catch (BotExit)
             {
