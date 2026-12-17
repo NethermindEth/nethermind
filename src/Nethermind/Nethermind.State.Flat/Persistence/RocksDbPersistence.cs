@@ -14,6 +14,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
     private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
     private readonly PrefetchSampling _prefetchSampling = new();
+    private readonly bool _warmerAttached = HotStorageRangeWarmer.Attach((ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage));
 
     public void Flush()
     {

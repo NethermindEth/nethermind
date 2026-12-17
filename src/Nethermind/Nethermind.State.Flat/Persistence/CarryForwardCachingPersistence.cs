@@ -304,6 +304,7 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
             if (current && _recordDetailedMetrics) Metrics.IncrementCarryForwardSlotMisses();
             long probeStart = ColdReadProbe.Start();
             bool found = inner.TryGetSlot(address, slot, ref outValue);
+            HotStorageRangeWarmer.OnSlotMiss(address);
             ColdReadProbe.Record(address, ColdReadProbe.KindSlot, hash, probeStart, found, Nethermind.Core.Threading.ProcessingThread.IsBlockProcessingThread);
             if (current) parent.TryCacheSlot(hash, address, slot, found, outValue, generation);
             return found;
