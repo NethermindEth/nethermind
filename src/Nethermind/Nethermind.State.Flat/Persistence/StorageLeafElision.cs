@@ -23,7 +23,8 @@ public static class StorageLeafElision
 {
     private const int MaxKeyNibbles = 64;
     private const int MaxLeafLength = 2 + (1 + 33) + (1 + 33);
-    private const long LogEvery = 5_000;
+    private static readonly long LogIntervalTicks = Stopwatch.Frequency * 60;
+    private static long _lastLog = Stopwatch.GetTimestamp();
 
     private static long _storedLeaves, _missing, _rebuilt, _hashMismatch, _notSingle, _nonLeaves, _seekTicks, _events;
 
@@ -130,7 +131,10 @@ public static class StorageLeafElision
 
     private static void MaybeLog()
     {
-        if (Interlocked.Increment(ref _events) % LogEvery != 0) return;
+        Interlocked.Increment(ref _events);
+        long now = Stopwatch.GetTimestamp();
+        long last = Volatile.Read(ref _lastLog);
+        if (now - last < LogIntervalTicks || Interlocked.CompareExchange(ref _lastLog, now, last) != last) return;
         Console.WriteLine(
             $"LeafElision storedLeaves={Volatile.Read(ref _storedLeaves)} missing={Volatile.Read(ref _missing)} rebuilt={Volatile.Read(ref _rebuilt)} " +
             $"hashMismatch={Volatile.Read(ref _hashMismatch)} notSingle={Volatile.Read(ref _notSingle)} nonLeaves={Volatile.Read(ref _nonLeaves)} " +
@@ -151,7 +155,8 @@ public static class StateLeafElision
     private const int SuffixLength = 32 - FlatKeyLength;
     public const int StubLength = 1 + SuffixLength;
     private const int MaxLeafLength = 256;
-    private const long LogEvery = 5_000;
+    private static readonly long LogIntervalTicks = Stopwatch.Frequency * 60;
+    private static long _lastLog = Stopwatch.GetTimestamp();
 
     private static long _storedLeaves, _stubs, _rebuilt, _hashMismatch, _notSingle, _nonLeaves, _seekTicks, _events;
 
@@ -251,7 +256,10 @@ public static class StateLeafElision
 
     private static void MaybeLog()
     {
-        if (Interlocked.Increment(ref _events) % LogEvery != 0) return;
+        Interlocked.Increment(ref _events);
+        long now = Stopwatch.GetTimestamp();
+        long last = Volatile.Read(ref _lastLog);
+        if (now - last < LogIntervalTicks || Interlocked.CompareExchange(ref _lastLog, now, last) != last) return;
         Console.WriteLine(
             $"StateLeafElision storedLeaves={Volatile.Read(ref _storedLeaves)} stubs={Volatile.Read(ref _stubs)} rebuilt={Volatile.Read(ref _rebuilt)} " +
             $"hashMismatch={Volatile.Read(ref _hashMismatch)} notSingle={Volatile.Read(ref _notSingle)} nonLeaves={Volatile.Read(ref _nonLeaves)} " +
