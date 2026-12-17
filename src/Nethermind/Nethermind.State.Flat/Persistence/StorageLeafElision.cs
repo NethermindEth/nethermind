@@ -23,7 +23,7 @@ public static class StorageLeafElision
 {
     private const int MaxKeyNibbles = 64;
     private const int MaxLeafLength = 2 + (1 + 33) + (1 + 33);
-    private const long LogEvery = 200_000;
+    private const long LogEvery = 5_000;
 
     private static long _storedLeaves, _missing, _rebuilt, _hashMismatch, _notSingle, _nonLeaves, _seekTicks, _events;
 
@@ -64,7 +64,7 @@ public static class StorageLeafElision
         return start + 1 + lengthOfLength + length;
     }
 
-    internal static void RecordNonLeaf() => Interlocked.Increment(ref _nonLeaves);
+    internal static void RecordNonLeaf() { Interlocked.Increment(ref _nonLeaves); MaybeLog(); }
 
     /// <summary>Rebuilds the leaf at <paramref name="path"/> from flat storage and passes it to <paramref name="action"/>.</summary>
     /// <param name="hash">The node's expected hash, or <c>null</c> when the caller does not know it.</param>
@@ -151,7 +151,7 @@ public static class StateLeafElision
     private const int SuffixLength = 32 - FlatKeyLength;
     public const int StubLength = 1 + SuffixLength;
     private const int MaxLeafLength = 256;
-    private const long LogEvery = 100_000;
+    private const long LogEvery = 5_000;
 
     private static long _storedLeaves, _stubs, _rebuilt, _hashMismatch, _notSingle, _nonLeaves, _seekTicks, _events;
 
@@ -192,7 +192,7 @@ public static class StateLeafElision
         b = (nibble & 1) == 0 ? (byte)((b & 0x0F) | (value << 4)) : (byte)((b & 0xF0) | value);
     }
 
-    internal static void RecordNonLeaf() => Interlocked.Increment(ref _nonLeaves);
+    internal static void RecordNonLeaf() { Interlocked.Increment(ref _nonLeaves); MaybeLog(); }
     internal static void RecordHashMismatchFallback() => Interlocked.Increment(ref _hashMismatch);
 
     /// <summary>Rebuilds the leaf at <paramref name="path"/> from the flat account under it and the 12 key bytes it lacks.</summary>
