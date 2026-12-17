@@ -287,13 +287,6 @@ internal sealed class ProducerRig : IDisposable
         Block block = _blocks[_blockCursor];
         _blockCursor = _blockCursor + 1 == _blocks.Length ? 0 : _blockCursor + 1;
 
-        // The victim is a fixed workload, so every pass re-verifies its signatures. A pending transaction keeps its
-        // recovered signers across builds, which would shrink each pass to the cached path after the first.
-        foreach (Transaction tx in block.Transactions)
-        {
-            foreach (TxFrameSignature signature in tx.FrameSignatures ?? []) signature.Recovered = null;
-        }
-
         long start = Stopwatch.GetTimestamp();
         _receiptsTracer.StartNewBlockTrace(block);
         _executor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, _spec));
@@ -317,7 +310,7 @@ internal sealed class ProducerRig : IDisposable
 /// <summary>The synthetic EIP-8141 validation-prefix workloads the measurement harnesses share.</summary>
 internal static class FrameTxPrefixShapes
 {
-    /// <summary>Frame execution budget for a shape whose cost lives in the signature list, not the prefix.</summary>
+    /// <summary>Frame execution budget for a shape whose cost lives in its proof frames, not the prefix.</summary>
     public const ulong MinimalFrameGas = 400;
 
     /// <summary>The campaign's ceiling matrix, shared by every harness in this assembly that sweeps it.</summary>
@@ -330,7 +323,7 @@ internal static class FrameTxPrefixShapes
         [100_000ul, 235_800ul, 250_000ul, 300_000ul, 400_000ul, 500_000ul];
 
     public static int StuffedSignatureCount(ulong ceiling) =>
-        (int)((ceiling - MinimalFrameGas) / Eip8141Constants.Secp256k1VerificationGasCost);
+        (int)((ceiling - MinimalFrameGas) / FrameTxTestFrames.Secp256k1ProofGas);
 
     public static byte[] Code(string shape) => shape switch
     {

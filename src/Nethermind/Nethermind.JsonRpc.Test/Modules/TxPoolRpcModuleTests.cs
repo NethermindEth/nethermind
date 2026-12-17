@@ -234,7 +234,7 @@ public class TxPoolRpcModuleTests
     [TestCase("txpool_contentFrom")]
     public async Task TxPool_WhenFrameTxIsPendingBeforeEip8141_ReportsTheGasItHasOnceIncluded(string method)
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         Dictionary<TxPoolTxKey, Transaction> senderTxs = new() { { new TxPoolTxKey(0), tx } };
@@ -272,7 +272,7 @@ public class TxPoolRpcModuleTests
     [Test]
     public async Task TxPool_Inspect_WhenFrameTxIsPendingBeforeEip8141_ReportsTheGasItHasOnceIncluded()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         Dictionary<TxPoolTxKey, Transaction> senderTxs = new() { { new TxPoolTxKey(0), tx } };

@@ -37,7 +37,7 @@ public partial class GossipRouterTests
         first.AttestingIndices = indices1;
         second.AttestingIndices = indices2;
 
-        MessageValidity validity = router.HandleAttesterSlashing(Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
+        MessageValidity validity = router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false, Snappy.CompressToArray(AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = first, Attestation2 = second })));
 
         AssertVerdict(router, validity, received, reason, rejected);
     }
@@ -75,7 +75,7 @@ public partial class GossipRouterTests
         };
         SlotClock clock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6)));
         ColumnGossipRouter headers = new(Sepolia, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, store, headers: headers);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, headers: headers);
         int received = 0;
         router.GloasAggregateAndProofReceived += (_, _) => received++;
 
@@ -105,6 +105,6 @@ public partial class GossipRouterTests
     private static (GossipRouter Router, BeaconChainStore Store) CreateSepoliaRouterWithStore()
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
-        return (new GossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6))), LimboLogs.Instance, store), store);
+        return (BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6))), store), store);
     }
 }
