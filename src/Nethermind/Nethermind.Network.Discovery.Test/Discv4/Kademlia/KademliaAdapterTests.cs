@@ -1293,6 +1293,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             Node peerNode = await ReadPeerCandidate(token);
             Assert.That(peerNode.Enr?.GetHex(), Is.EqualTo(remoteRecord.GetHex()));
         }
+
         public enum CancellationStage { WaitingForPong, BondDelay }
 
         [Test]
