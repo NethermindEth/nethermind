@@ -60,7 +60,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
     /// The subnet a gossip message arrived on, or <c>null</c> for one submitted locally. A local one skips the already-seen IGNORE, so a
     /// validator's own message is accepted however the node saw it before, and is checked for every subnet of its validator instead of one.
     /// </param>
-    internal SyncCommitteeCheck CheckMessage(SyncCommitteeMessage message, ulong? subnet)
+    public SyncCommitteeCheck CheckMessage(SyncCommitteeMessage message, ulong? subnet)
     {
         if (message.BeaconBlockRoot is not { } blockRoot)
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidField, "The message has no block root.");
@@ -101,7 +101,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
 
     /// <summary>Checks <paramref name="signed"/> and, when it passes, marks it seen and offers its contribution to the pool.</summary>
     /// <remarks>A contribution submitted locally is held to the already-seen IGNOREs too: one the network already has is not published again.</remarks>
-    internal SyncCommitteeCheck CheckContribution(SignedContributionAndProof signed)
+    public SyncCommitteeCheck CheckContribution(SignedContributionAndProof signed)
     {
         if (signed.Message is not { Contribution: { BeaconBlockRoot: { } blockRoot, AggregationBits: { Length: SyncCommitteeContribution.SubcommitteeSize } bits } contribution } message)
             return SyncCommitteeCheck.Reject(GossipDropReason.InvalidField, "The contribution has no block root or aggregation bits.");
@@ -277,7 +277,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
 /// <param name="Reason">Why a message or contribution that is not accepted was dropped.</param>
 /// <param name="Refusal">What refused a message or contribution that is not accepted, for the one who submitted it.</param>
 /// <param name="Subnets">For an accepted sync committee message, one bit for each subnet it is published on, subnet 0 lowest.</param>
-internal readonly record struct SyncCommitteeCheck(MessageValidity Validity, GossipDropReason Reason, string? Refusal, ulong Subnets)
+public readonly record struct SyncCommitteeCheck(MessageValidity Validity, GossipDropReason Reason, string? Refusal, ulong Subnets)
 {
     public static SyncCommitteeCheck Accept(ulong subnets) => new(MessageValidity.Accepted, default, null, subnets);
     public static SyncCommitteeCheck Reject(GossipDropReason reason, string refusal) => new(MessageValidity.Rejected, reason, refusal, 0);

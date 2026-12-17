@@ -81,7 +81,7 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
 
     /// <summary>Converts each item of a JSON array.</summary>
     /// <returns>The error response naming the first item <paramref name="fromDto"/> refuses.</returns>
-    internal static IResult? ConvertItems<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto, out TItem[] items) where TItem : class
+    public static IResult? ConvertItems<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto, out TItem[] items) where TItem : class
     {
         items = new TItem[dtos.Length];
         for (int i = 0; i < items.Length; i++)

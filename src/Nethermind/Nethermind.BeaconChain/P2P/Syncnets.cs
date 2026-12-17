@@ -8,7 +8,7 @@ namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>The altair <c>syncnets</c> bitvector: a set of the <see cref="SyncCommitteeContribution.SubnetCount"/> sync committee subnets.</summary>
 /// <remarks>Immutable, as <see cref="Attnets"/>.</remarks>
-internal sealed record Syncnets
+public sealed record Syncnets
 {
     public static readonly Syncnets None = new(0);
 

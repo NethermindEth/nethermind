@@ -32,7 +32,7 @@ public static partial class BeaconStateAccessors
         IsSelected(Math.Max(1, (ulong)committeeSize / Presets.TargetAggregatorsPerCommittee), selectionProof);
 
     /// <summary>altair/validator.md <c>is_sync_committee_aggregator</c>.</summary>
-    internal static bool IsSyncCommitteeAggregator(BlsSignature selectionProof) =>
+    public static bool IsSyncCommitteeAggregator(BlsSignature selectionProof) =>
         IsSelected(Math.Max(1, (ulong)SyncCommitteeContribution.SubcommitteeSize / Presets.TargetAggregatorsPerSyncSubcommittee), selectionProof);
 
     private static bool IsSelected(ulong modulo, BlsSignature selectionProof)

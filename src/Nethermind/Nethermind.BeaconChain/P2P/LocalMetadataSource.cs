@@ -58,7 +58,7 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
 
     /// <summary>Advertises <paramref name="syncnets"/> under the next sequence number.</summary>
     /// <remarks>As <see cref="SetAttnets"/>.</remarks>
-    internal void SetSyncnets(Syncnets syncnets)
+    public void SetSyncnets(Syncnets syncnets)
     {
         lock (_updateLock) Advertise(Current.Attnets, syncnets.ToBitArray());
     }

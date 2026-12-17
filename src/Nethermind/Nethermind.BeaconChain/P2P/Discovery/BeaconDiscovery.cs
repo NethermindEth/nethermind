@@ -335,7 +335,7 @@ public sealed class BeaconDiscovery(
     /// altair/p2p-interface.md: the entry mirrors <c>MetaData.syncnets</c>. Before <see cref="Start"/> there is no record to update; the record
     /// carries the latest <paramref name="syncnets"/> once it is built.
     /// </remarks>
-    internal void UpdateLocalSyncnets(Syncnets syncnets)
+    public void UpdateLocalSyncnets(Syncnets syncnets)
     {
         lock (_enrLock)
         {

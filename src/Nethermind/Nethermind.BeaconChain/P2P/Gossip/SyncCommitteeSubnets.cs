@@ -34,13 +34,13 @@ public sealed class SyncCommitteeSubnets(IGossipRouter gossip, LocalMetadataSour
 
     /// <summary>Records that a local validator needs <paramref name="subnet"/> until <paramref name="untilEpoch"/>, exclusive.</summary>
     /// <remarks>At most one entry is held for each subnet, the latest end asked for.</remarks>
-    internal void Add(ulong subnet, ulong untilEpoch)
+    public void Add(ulong subnet, ulong untilEpoch)
     {
         lock (_lock) _untilEpochs[subnet] = Math.Max(_untilEpochs[subnet], untilEpoch);
     }
 
     /// <summary>Joins the subnets a subscription still needs at <paramref name="currentEpoch"/>, leaves the others, and advertises the change.</summary>
-    internal void Update(ulong currentEpoch)
+    public void Update(ulong currentEpoch)
     {
         lock (_lock)
         {

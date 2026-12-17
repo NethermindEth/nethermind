@@ -1234,7 +1234,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY: <see cref="GossipDropReason.FutureSlot"/> or <see cref="GossipDropReason.StaleSlot"/>;
     /// <c>null</c> when it is current.
     /// </summary>
-    internal static GossipDropReason? CurrentSlotRefusal(SlotClock slotClock, ulong slot)
+    public static GossipDropReason? CurrentSlotRefusal(SlotClock slotClock, ulong slot)
     {
         long now = slotClock.UnixMilliseconds;
         // Checked before any slot-start time, which a wire slot near ulong.MaxValue would overflow.

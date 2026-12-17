@@ -101,7 +101,7 @@ public sealed class BeaconNodeRecordProvider : INodeRecordProvider
     /// <summary>Publishes <paramref name="syncnets"/> under the <c>syncnets</c> entry, and bumps the ENR sequence when it changed.</summary>
     /// <remarks>The entry is left out while no subnet is set.</remarks>
     /// <returns><see langword="true"/> when a new record was published; <see langword="false"/> when unchanged.</returns>
-    internal bool UpdateSyncnets(Syncnets syncnets)
+    public bool UpdateSyncnets(Syncnets syncnets)
     {
         lock (_updateLock)
         {

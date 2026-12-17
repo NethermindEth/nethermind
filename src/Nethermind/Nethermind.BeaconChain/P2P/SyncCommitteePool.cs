@@ -43,7 +43,7 @@ public sealed class SyncCommitteePool(SlotClock slotClock)
 
     /// <summary>Adds the verified message of a member holding <paramref name="positions"/> in subcommittee <paramref name="subcommitteeIndex"/>.</summary>
     /// <param name="positions">The member's positions within the subcommittee, each below <see cref="SyncCommitteeContribution.SubcommitteeSize"/>.</param>
-    internal void AddMessage(SyncCommitteeMessage message, ulong subcommitteeIndex, IReadOnlyList<int> positions)
+    public void AddMessage(SyncCommitteeMessage message, ulong subcommitteeIndex, IReadOnlyList<int> positions)
     {
         ulong currentSlot = slotClock.CurrentSlot;
         if (message.Slot + 1 < currentSlot) return;
@@ -67,7 +67,7 @@ public sealed class SyncCommitteePool(SlotClock slotClock)
     }
 
     /// <summary>The contribution aggregated from every message held for the vote, or <c>null</c> when none is held.</summary>
-    internal SyncCommitteeContribution? GetContribution(ulong slot, Hash256 blockRoot, ulong subcommitteeIndex)
+    public SyncCommitteeContribution? GetContribution(ulong slot, Hash256 blockRoot, ulong subcommitteeIndex)
     {
         BitArray bits;
         BlsSignature[] signatures;
@@ -104,7 +104,7 @@ public sealed class SyncCommitteePool(SlotClock slotClock)
     }
 
     /// <summary>Keeps the verified <paramref name="contribution"/> when it has more participants than the best held for its vote.</summary>
-    internal void AddContribution(SyncCommitteeContribution contribution)
+    public void AddContribution(SyncCommitteeContribution contribution)
     {
         ulong currentSlot = slotClock.CurrentSlot;
         if (contribution.Slot + 1 < currentSlot) return;
@@ -126,7 +126,7 @@ public sealed class SyncCommitteePool(SlotClock slotClock)
     /// What a proposer combines into its block's <c>SyncAggregate</c>: one for each subcommittee, for the slot before the block's and its
     /// parent root (altair/validator.md "Sync committee").
     /// </remarks>
-    internal SyncCommitteeContribution? GetBestContribution(ulong slot, Hash256 blockRoot, ulong subcommitteeIndex)
+    public SyncCommitteeContribution? GetBestContribution(ulong slot, Hash256 blockRoot, ulong subcommitteeIndex)
     {
         lock (_lock)
         {
