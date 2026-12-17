@@ -441,21 +441,31 @@ internal class XdcTransactionProcessorTests
     }
 
     [Test]
-    public void Execute_SignTransaction_ReportsACallFrameWithItsLogThatSpendsNoGas()
+    public void Execute_SignTransaction_ReportsItsLogInACallFrameThatSpendsNoGas([Values] bool tracingActions)
     {
         UseRealSpec(new XdcReleaseSpec { BlockSignerContract = TestItem.AddressF });
         ITxTracer tracer = Substitute.For<ITxTracer>();
-        tracer.IsTracingActions.Returns(true);
+        tracer.IsTracingActions.Returns(tracingActions);
         tracer.IsTracingLogs.Returns(true);
 
         Assert.That(ExecuteSignTransaction(nonce: 0, tracer, ExecutionOptions.Commit), Is.EqualTo(TransactionResult.Ok));
 
-        Received.InOrder(() =>
+        if (tracingActions)
         {
-            tracer.ReportAction(200_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressF, Arg.Any<ReadOnlyMemory<byte>>(), ExecutionType.TRANSACTION);
-            tracer.ReportLog(Arg.Is<LogEntry>(log => log.Address == TestItem.AddressF));
-            tracer.ReportActionEnd(200_000, Arg.Any<ReadOnlyMemory<byte>>());
-        });
+            Received.InOrder(() =>
+            {
+                tracer.ReportAction(200_000, UInt256.Zero, TestItem.AddressA, TestItem.AddressF, Arg.Any<ReadOnlyMemory<byte>>(), ExecutionType.TRANSACTION);
+                tracer.ReportLog(Arg.Is<LogEntry>(log => log.Address == TestItem.AddressF));
+                tracer.ReportActionEnd(200_000, Arg.Any<ReadOnlyMemory<byte>>());
+            });
+        }
+        else
+        {
+            tracer.Received(1).ReportLog(Arg.Is<LogEntry>(log => log.Address == TestItem.AddressF));
+            tracer.DidNotReceive().ReportAction(
+                Arg.Any<ulong>(), Arg.Any<UInt256>(), Arg.Any<Address>(), Arg.Any<Address>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<ExecutionType>(), Arg.Any<bool>());
+            tracer.DidNotReceive().ReportActionEnd(Arg.Any<ulong>(), Arg.Any<ReadOnlyMemory<byte>>());
+        }
     }
 
     private XdcReleaseSpec UseRealSpec(XdcReleaseSpec spec)
