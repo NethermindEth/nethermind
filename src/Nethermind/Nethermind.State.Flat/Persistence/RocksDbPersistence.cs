@@ -179,27 +179,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             })
         );
 
-        if (_storageBuckets is not { HasBuckets: true }) return writeBatch;
-
-        // Sync and import batches write flat ranges and nodes out of order, a migration leaves flat incomplete, and the
-        // trie node log holds nodes the snapshot does not show, so none of them can tell a bucket on write; they store
-        // bucket nodes, which reads use as they are.
-        if (bypass || trieNodeLog is not NullTrieNodeLog || BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is not null)
-        {
-            _storageBuckets.InvalidateBucketBounds();
-            return writeBatch;
-        }
-
-        return new StorageTrieBuckets.WriteBatch(
-            _storageBuckets,
-            writeBatch,
-            new BaseFlatPersistence.Reader(
-                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),
-                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Storage),
-                rlpWrapSlots: _rlpWrapSlots),
-            trieWriteBatch,
-            from.BlockNumber,
-            to.BlockNumber);
+        return writeBatch;
     }
 
 }
