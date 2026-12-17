@@ -58,36 +58,47 @@ public static class StorageTrieBuckets
 
     [ThreadStatic] private static Bucket? _lastBucket;
 
-    // A lossy cache of storage nodes seen with more than MaxSlots slots: 2^23 32-bit tags, 32 MiB. A colliding insert
-    // evicts, which only costs a seek, and a hit needs a full tag match, so a wrong hit is about one in 2^32. A hit only
-    // keeps a stored node in use or on disk, which is always correct; it never makes a node be rebuilt or deleted.
-    private const int NotBucketTableLog2 = 23;
-    private static readonly uint[] _notBucketTags = new uint[1 << NotBucketTableLog2];
+    // A lossy cache of storage nodes seen with more than MaxSlots slots, each with a lower bound of its slot count:
+    // 2^22 entries of a 32-bit tag and the bound, 32 MiB. A colliding insert evicts, which only costs a seek, and a hit
+    // needs a full tag match, so a wrong hit is about one in 2^32. A hit only keeps a stored node in use or on disk,
+    // which is always correct; it never makes a node be rebuilt or deleted.
+    private const int NotBucketTableLog2 = 22;
+    private static readonly ulong[] _notBucketEntries = new ulong[1 << NotBucketTableLog2];
+
+    /// <summary>How far a count goes past a bucket, so the bound outlasts that many emptied slots before a recount.</summary>
+    internal const int CountLimit = 4 * MaxSlots;
 
     internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
 
     /// <summary>Whether the node at <paramref name="path"/> was seen not to be a bucket, so a bucketed database would hold it.</summary>
-    internal static bool IsKnownNotBucket(in ValueHash256 address, in TreePath path)
+    internal static bool IsKnownNotBucket(in ValueHash256 address, in TreePath path) => TryGetSlotLowerBound(address, path, out _);
+
+    /// <summary>The lower bound of the slots under the node at <paramref name="path"/> last recorded, when one is.</summary>
+    internal static bool TryGetSlotLowerBound(in ValueHash256 address, in TreePath path, out int slots)
     {
         (int index, uint tag) = NotBucketSlot(address, path);
-        return Volatile.Read(ref _notBucketTags[index]) == tag;
+        ulong entry = Volatile.Read(ref _notBucketEntries[index]);
+        slots = (int)(uint)entry;
+        return (uint)(entry >> 32) == tag;
     }
 
-    internal static void MarkNotBucket(in ValueHash256 address, in TreePath path)
+    /// <summary>Records that at least <paramref name="slots"/> slots, more than a bucket holds, are under the node at <paramref name="path"/>.</summary>
+    internal static void MarkNotBucket(in ValueHash256 address, in TreePath path, int slots = MaxSlots + 1)
     {
         (int index, uint tag) = NotBucketSlot(address, path);
-        Volatile.Write(ref _notBucketTags[index], tag);
+        Volatile.Write(ref _notBucketEntries[index], ((ulong)tag << 32) | (uint)slots);
     }
 
-    /// <summary>Forgets that the node at <paramref name="path"/> is not a bucket, once it is seen to be one.</summary>
+    /// <summary>Forgets the node at <paramref name="path"/>, once it is seen to be a bucket.</summary>
     internal static void ForgetNotBucket(in ValueHash256 address, in TreePath path)
     {
         (int index, uint tag) = NotBucketSlot(address, path);
-        Interlocked.CompareExchange(ref _notBucketTags[index], 0, tag);
+        ulong entry = Volatile.Read(ref _notBucketEntries[index]);
+        if ((uint)(entry >> 32) == tag) Interlocked.CompareExchange(ref _notBucketEntries[index], 0, entry);
     }
 
     /// <summary>Forgets every node seen not to be a bucket, as a new database needs.</summary>
-    internal static void ResetNotBucketCache() => Array.Clear(_notBucketTags);
+    internal static void ResetNotBucketCache() => Array.Clear(_notBucketEntries);
 
     internal static void RecordKnownNotBucketRead() => Interlocked.Increment(ref _knownNotBucketReads);
 
@@ -388,16 +399,17 @@ public static class StorageTrieBuckets
                 return lo;
             }
 
-            /// <summary>Whether this batch empties a slot within the range, the only way a subtree can shrink.</summary>
-            public bool ShrinksWithin(in ValueHash256 lower, in ValueHash256 upper)
+            /// <summary>The slots this batch empties within the range, the only way a subtree shrinks; all of them after a self-destruct.</summary>
+            public int EmptiedWithin(in ValueHash256 lower, in ValueHash256 upper)
             {
-                if (Cleared) return true;
+                if (Cleared) return int.MaxValue / 2;
+                int emptied = 0;
                 for (int i = LowerBound(lower); i < SortedKeys!.Length && SortedKeys[i].CompareTo(upper) <= 0; i++)
                 {
-                    if (!SortedLive![i]) return true;
+                    if (!SortedLive![i]) emptied++;
                 }
 
-                return false;
+                return emptied;
             }
         }
 
@@ -446,17 +458,19 @@ public static class StorageTrieBuckets
             }
 
             _inBucket = false;
-            // A node known to hold more than a bucket stays so unless this batch empties a slot under it.
+            // Each slot this batch empties takes at most one from a recorded lower bound; a bound that may reach a
+            // bucket is counted again.
             int count;
-            if (IsKnownNotBucket(address, path) && !ShrinksWithin(address, path))
+            if (TryGetSlotLowerBound(address, path, out int known) && known - EmptiedWithin(address, path) is var bound && bound > MaxSlots)
             {
                 _known++;
-                count = MaxSlots + 1;
+                count = bound;
+                MarkNotBucket(address, path, bound);
             }
             else
             {
                 count = CountPostState(address, path);
-                if (count > MaxSlots) MarkNotBucket(address, path);
+                if (count > MaxSlots) MarkNotBucket(address, path, count);
                 else ForgetNotBucket(address, path);
             }
 
@@ -481,9 +495,9 @@ public static class StorageTrieBuckets
             if (trie.DeleteStorageTrieNodeIfStored(address, path)) _deleted++;
         }
 
-        /// <summary>Counts the post-state slots under <paramref name="path"/>, stopping past <see cref="MaxSlots"/>.</summary>
-        private bool ShrinksWithin(in ValueHash256 address, in TreePath path) =>
-            _changes.TryGetValue(address, out AccountChanges? changes) && changes.ShrinksWithin(path.ToLowerBoundPath(), path.ToUpperBoundPath());
+        /// <summary>Counts the post-state slots under <paramref name="path"/>, stopping at <see cref="CountLimit"/>.</summary>
+        private int EmptiedWithin(in ValueHash256 address, in TreePath path) =>
+            _changes.TryGetValue(address, out AccountChanges? changes) ? changes.EmptiedWithin(path.ToLowerBoundPath(), path.ToUpperBoundPath()) : 0;
 
         private int CountPostState(in ValueHash256 address, in TreePath path)
         {
@@ -498,7 +512,7 @@ public static class StorageTrieBuckets
                 ValueHash256[] keys = changes.SortedKeys!;
                 for (int i = first; i < keys.Length && keys[i].CompareTo(upper) <= 0; i++)
                 {
-                    if (changes.SortedLive![i] && ++count > MaxSlots) return count;
+                    if (changes.SortedLive![i] && ++count == CountLimit) return count;
                 }
 
                 if (changes.Cleared) return count;
@@ -511,7 +525,7 @@ public static class StorageTrieBuckets
                 while (iterator.MoveNext())
                 {
                     if (changes is not null && changes.Slots.ContainsKey(iterator.CurrentKey)) continue;
-                    if (++count > MaxSlots) break;
+                    if (++count == CountLimit) break;
                 }
             }
 
