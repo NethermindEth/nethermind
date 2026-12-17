@@ -2706,11 +2706,13 @@ public class MempoolFootprintsTests
         TransactionFootprint warmed = new(txs[1], [], [], [], default, default, default);
         footprints.Store(1, warmed);
 
-        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, CancellationToken.None);
+        List<TransactionFootprint> reported = [];
+        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, CancellationToken.None, reported.Add);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(stored, Is.EqualTo(2));
+            Assert.That(reported, Is.EqualTo(new[] { footprints.Get(0), footprints.Get(2) }), "each stored footprint is reported once, as stored");
             Assert.That(footprints.Get(0)?.FromMempool, Is.True);
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
             Assert.That(footprints.Get(2)?.FromMempool, Is.True);
