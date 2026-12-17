@@ -115,7 +115,7 @@ internal class XdcTransactionProcessor(
         if (tx.RequiresSpecialHandling(spec))
             return ExecuteSpecialTransaction(tx, tracer, opts);
 
-        ReadCoinbaseOwner(header, spec);
+        ReadCoinbaseOwner(tx, header, spec);
         return base.Execute(tx, tracer, opts);
     }
 
@@ -123,10 +123,10 @@ internal class XdcTransactionProcessor(
     /// <remarks>
     /// The reference client reads the owner before the transaction runs (<c>ApplyTransactionWithEVM</c>), so a
     /// transaction that changes it, such as a <c>propose</c> of a resigned candidate by another account, still pays
-    /// the previous owner.
+    /// the previous owner. A randomize transaction's fees are not paid out, so its owner is not read.
     /// </remarks>
-    private void ReadCoinbaseOwner(BlockHeader header, IXdcReleaseSpec spec) =>
-        _coinbaseOwner = spec.IsTipTrc21FeeEnabled
+    private void ReadCoinbaseOwner(Transaction tx, BlockHeader header, IXdcReleaseSpec spec) =>
+        _coinbaseOwner = spec.IsTipTrc21FeeEnabled && !tx.IsSpecialTransaction(spec)
             ? _masternodeVotingContract.GetCandidateOwner(WorldState, header.GasBeneficiary!)
             : null;
 
@@ -209,7 +209,7 @@ internal class XdcTransactionProcessor(
 
         // A call frame that spends no gas: the transaction never enters the EVM, but call tracers expect one.
         if (tracer.IsTracingActions)
-            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress!, tx.To!, tx.Data, ExecutionType.TRANSACTION);
+            tracer.ReportAction(tx.GasLimit, tx.Value, tx.SenderAddress, tx.To, tx.Data, ExecutionType.TRANSACTION);
         if (tracer.IsTracingLogs)
             tracer.ReportLog(log = new LogEntry(tx.To, [], []));
         if (tracer.IsTracingActions)

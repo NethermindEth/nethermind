@@ -199,6 +199,7 @@ internal class XdcTransactionProcessorTests
             Assert.That(_stateProvider.GetBalance(beneficiary), Is.EqualTo(beneficiaryBefore), "block beneficiary was paid");
             Assert.That(_stateProvider.GetBalance(owner), Is.EqualTo(ownerBefore), "candidate owner was paid");
         }
+        _masternodeVotingContract.DidNotReceive().GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>());
     }
 
     [TestCase(true, true, 0L, true, TestName = "Randomize transaction below the base fee is exempt from the floor")]
