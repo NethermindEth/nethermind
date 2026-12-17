@@ -79,13 +79,23 @@ public class XdcBeaconSyncStrategyTests
         Assert.That(chain.CreateStrategy().ShouldBeInBeaconModeControl(), Is.False);
     }
 
-    [TestCase(false, null, false, TestName = "Pivot state not synced yet")]
-    [TestCase(true, Chain.DefaultPivot + 2 * EpochLength, false, TestName = "Head two epochs past the pivot")]
-    [TestCase(true, null, true, TestName = "Old bodies sync finished above the needed bodies")]
-    public void ShouldBeInBeaconModeControl_NoGateNeeded_DoesNotHoldFullSync(bool pivotStateSynced, ulong? headNumber, bool bodiesFeedFinished)
+    [Test]
+    public void ShouldBeInBeaconModeControl_BodiesFeedFinishesWhileWaiting_ReleasesFullSync()
     {
-        Chain chain = new() { PivotStateSynced = pivotStateSynced, BodiesFeedFinished = bodiesFeedFinished };
+        Chain chain = new();
         chain.StoreBodies(60, Chain.DefaultPivot);
+        XdcBeaconSyncStrategy strategy = chain.CreateStrategy();
+        Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.True, "old bodies sync still running");
+
+        chain.BodiesFeedFinished = true;
+        Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.False, "old bodies sync finished above the needed bodies");
+    }
+
+    [TestCase(false, null, TestName = "Pivot state not synced yet")]
+    [TestCase(true, Chain.DefaultPivot + 2 * EpochLength, TestName = "Head two epochs past the pivot")]
+    public void ShouldBeInBeaconModeControl_NoGateNeeded_DoesNotHoldFullSync(bool pivotStateSynced, ulong? headNumber)
+    {
+        Chain chain = new() { PivotStateSynced = pivotStateSynced };
         if (headNumber is not null)
             chain.SetHead(headNumber.Value);
 
@@ -102,7 +112,7 @@ public class XdcBeaconSyncStrategyTests
         public IBlockTree BlockTree { get; } = Substitute.For<IBlockTree>();
         public bool PivotStateSynced { get; init; } = true;
         public bool DownloadHeaders { get; init; } = true;
-        public bool BodiesFeedFinished { get; init; }
+        public bool BodiesFeedFinished { get; set; }
         public ulong SwitchBlock { get; init; }
 
         private static XdcBlockHeader[] CreateHeaders(ulong count)
@@ -149,7 +159,7 @@ public class XdcBeaconSyncStrategyTests
             specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
 
             ISyncProgressResolver syncProgressResolver = Substitute.For<ISyncProgressResolver>();
-            syncProgressResolver.IsFastBlocksBodiesFinished().Returns(BodiesFeedFinished);
+            syncProgressResolver.IsFastBlocksBodiesFinished().Returns(_ => BodiesFeedFinished);
 
             return new XdcBeaconSyncStrategy(syncConfig, BlockTree, stateReader, epochSwitchManager, specProvider, syncProgressResolver, LimboLogs.Instance);
         }
