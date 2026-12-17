@@ -28,6 +28,9 @@ public partial class FlatTrieVerifier
     /// </summary>
     private int _elidedStorageLeaves;
 
+    /// <summary>Whether the reader was seen to rebuild a state leaf from its stub; until then a stub is checked through the reader.</summary>
+    private int _stateStubsRebuilt;
+
     /// <summary>
     /// Verifies the state by rebuilding the tries from the flat columns in key order and comparing every node with the one
     /// stored at its path, so the trie is never walked node by node.
@@ -61,6 +64,7 @@ public partial class FlatTrieVerifier
         }
 
         Volatile.Write(ref _elidedStorageLeaves, 0);
+        Volatile.Write(ref _stateStubsRebuilt, 0);
         StreamContext context = new(this, reader, nodeReader, stored,
             new HashVerifyingTrieStore(new PersistenceReaderTrieStore(nodeReader, null), null, this), cancellationToken);
 
@@ -455,7 +459,8 @@ public partial class FlatTrieVerifier
     /// </summary>
     /// <remarks>
     /// A flat account key keeps the first 20 bytes of the account hash. The stored leaf, or the stub a layout keeps in its
-    /// place, holds the rest. A stub carries no hash: the reader rebuilds its leaf from the flat account, as the build does.
+    /// place, holds the rest. A stub carries no hash: once the reader has rebuilt one leaf from its stub, which only a layout
+    /// with state stubs does, every stub is taken as rebuilt from its flat account, as the build does.
     /// </remarks>
     private sealed class StateNodeSink(StreamContext context) : StreamingTrieBuilder.ISink
     {
@@ -499,8 +504,15 @@ public partial class FlatTrieVerifier
         {
             if (isLeaf)
             {
-                if (_leafLength == StubLeaf || ValueKeccak.Compute(_buffer.AsSpan(0, _leafLength)) == hash) return true;
-                return ReaderServes(context.NodeReader, path, hash);
+                if (_leafLength == StubLeaf)
+                {
+                    if (Volatile.Read(ref context.Owner._stateStubsRebuilt) != 0) return true;
+                    if (!ReaderServes(context.NodeReader, path, hash)) return false;
+                    Volatile.Write(ref context.Owner._stateStubsRebuilt, 1);
+                    return true;
+                }
+
+                return ValueKeccak.Compute(_buffer.AsSpan(0, _leafLength)) == hash || ReaderServes(context.NodeReader, path, hash);
             }
 
             int length = context.Stored.CopyStoredStateNode(path, _buffer);

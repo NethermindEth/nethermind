@@ -14,7 +14,6 @@ using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
-using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.ScopeProvider;
@@ -27,25 +26,22 @@ using NUnit.Framework;
 namespace Nethermind.State.Flat.Test;
 
 /// <summary>
-/// Verifies a synced state by rebuilding its tries from flat, on a database that stores every trie node, one that stores
-/// no storage leaf and a stub for each state leaf, and one that also stores no storage node with at most 16 slots under it.
+/// Verifies a synced state by rebuilding its tries from flat, on a database of each trie layout: every node stored, no
+/// storage leaf, state leaf stubs, and no storage node with at most 16 slots under it, alone and together.
 /// </summary>
 /// <remarks>
 /// A corrupted state must be counted as the trie walk counts it on the same database, as the walk is what counts every
 /// disagreement the rebuild finds.
 /// </remarks>
-[TestFixture(TrieNodeLayout.Full)]
-[TestFixture(TrieNodeLayout.LeafElided)]
-[TestFixture(TrieNodeLayout.Bucketed)]
-[NonParallelizable] // The cache of nodes seen not to be buckets is process-wide.
-public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieNodeLayout layout)
+[TestFixture(false, false, 0)]
+[TestFixture(true, false, 0)]
+[TestFixture(false, true, 0)]
+[TestFixture(true, true, 0)]
+[TestFixture(true, false, 16)]
+[TestFixture(true, true, 16)]
+public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves, int storageTrieBucketSize)
 {
-    public enum TrieNodeLayout
-    {
-        Full,
-        LeafElided,
-        Bucketed,
-    }
+    private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves, storageTrieBucketSize);
 
     // Enough slots for the root and all its children to be full branches, so the storage is built in parts.
     private const int LargeSlotCount = 4096;
@@ -62,7 +58,6 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
     [SetUp]
     public void SetUp()
     {
-        StorageTrieBuckets.ResetNotBucketCache();
         _db = new SnapshotableMemColumnsDb<FlatDbColumns>();
         BasePersistence.SetSlotEncoding(_db.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
         _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance);
@@ -171,6 +166,31 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
         }
     }
 
+    /// <summary>A stub stored in place of a state leaf on a layout that stores state leaves is not rebuilt by the reader.</summary>
+    [Test]
+    public void Verify_StateLeafStubOnALayoutWithoutStubs_Fails()
+    {
+        Assume.That(_layout.ElideStateLeaves, Is.False, "the layout rebuilds state leaves from stubs");
+        SeedState(AccountCount, index => SlotCounts[index % SlotCounts.Length]);
+
+        IDb column = _db.GetColumnDb(FlatDbColumns.StateTopNodes);
+        (TreePath path, byte[]? leaf) = Enumerable.Range(0, 256)
+            .Select(i => TreePath.Empty.Append(i >> 4).Append(i & 0xF))
+            .Select(path => (path, rlp: column.Get(StateNodeKey(path))))
+            .First(node => node.rlp is not null && StorageLeafElision.IsLeaf(node.rlp));
+        byte[] stub = new byte[StateLeafElision.StubLength];
+        StateLeafElision.WriteStub(path, leaf!, stub);
+        WriteStateNode(path, stub);
+
+        (bool isOk, FlatTrieVerifier.VerificationStats stats, _) = VerifyStreaming();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(stats.HashMismatches + stats.MissingTrieNodes, Is.GreaterThan(0));
+        }
+    }
+
     [Test]
     public void Verify_RetryAfterACorruptedRun_CountsFromZero()
     {
@@ -252,19 +272,19 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
     /// <summary>Checks the counter that names each corruption.</summary>
     /// <remarks>
     /// Where a layout rebuilds the corrupted leaf from flat, the walk sees a node that does not hash to its parent's
-    /// reference instead of a value that differs, so a value check applies only to the layout that stores every node.
+    /// reference instead of a value that differs, so a value check applies only to a layout that stores the leaf.
     /// </remarks>
     private void AssertExpectedCounter(Corruption corruption, FlatTrieVerifier.VerificationStats stats)
     {
         switch (corruption)
         {
-            case Corruption.FlatSlotChanged when layout == TrieNodeLayout.Full:
+            case Corruption.FlatSlotChanged when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MismatchedSlot, Is.EqualTo(1));
                 break;
             case Corruption.FlatSlotAdded:
                 Assert.That(stats.MissingInTrie, Is.GreaterThanOrEqualTo(1));
                 break;
-            case Corruption.FlatSlotRemoved when layout == TrieNodeLayout.Full:
+            case Corruption.FlatSlotRemoved when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MissingInFlat, Is.EqualTo(1));
                 break;
             case Corruption.StorageNodeChanged or Corruption.LargeStorageNodeChanged or Corruption.StateNodeChanged:
@@ -273,10 +293,10 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
             case Corruption.StorageNodeMissing or Corruption.LargeStorageNodeMissing or Corruption.StateNodeMissing:
                 Assert.That(stats.MissingTrieNodes, Is.GreaterThan(0));
                 break;
-            case Corruption.FlatAccountChanged when layout == TrieNodeLayout.Full:
+            case Corruption.FlatAccountChanged when !_layout.ElideStateLeaves:
                 Assert.That(stats.MismatchedAccount, Is.EqualTo(1));
                 break;
-            case Corruption.FlatAccountRemoved when layout == TrieNodeLayout.Full:
+            case Corruption.FlatAccountRemoved when !_layout.ElideStateLeaves:
                 Assert.That(stats.MissingInFlat, Is.EqualTo(1));
                 break;
         }
@@ -294,7 +314,6 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
     /// <summary>Verifies the same database by walking the trie node by node, through the same readers.</summary>
     private (bool IsOk, FlatTrieVerifier.VerificationStats Stats) VerifyByTrieWalk()
     {
-        StorageTrieBuckets.ResetNotBucketCache();
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.Sync);
         using IPersistence.IPersistenceReader trieReader = _persistence.CreateReader(ReaderFlags.Sync | ReaderFlags.FullScan);
         FlatTrieVerifier verifier = new(LimboLogs.Instance);
@@ -307,13 +326,9 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
         _addresses = new Address[accounts];
         _slotCounts = new int[accounts];
         _storageRoots = new Hash256[accounts];
-        List<(TreePath Path, byte[] Rlp)> stateNodes = [];
-        List<(ValueHash256 Address, TreePath Path, byte[] Rlp)> storageNodes = [];
-
         using (IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync))
-        using (IPersistence.IWriteBatch innerBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
         {
-            NodeCapturingBatch batch = new(innerBatch, stateNodes, storageNodes);
             StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
             for (int index = 0; index < accounts; index++)
             {
@@ -341,17 +356,9 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
             _stateRoot = stateTree.RootHash;
         }
 
-        if (layout == TrieNodeLayout.Full)
-        {
-            foreach ((TreePath path, byte[] rlp) in stateNodes) WriteStateNode(path, rlp);
-            foreach ((ValueHash256 address, TreePath path, byte[] rlp) in storageNodes) WriteStorageNode(address, path, rlp);
-        }
-        else if (layout == TrieNodeLayout.Bucketed)
-        {
-            new StorageTrieBucketizer(_db, new FlatDbConfig { Layout = FlatLayout.Flat }, LimboLogs.Instance).Run();
-        }
-
-        StorageTrieBuckets.ResetNotBucketCache();
+        // Seeded with every node stored, then converted, as a DB synced in the full layout is.
+        if (_layout != FlatTrieLayout.Full) new FlatTrieLayoutConverter(_db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, _layout);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _layout);
     }
 
     private static UInt256 SlotValue(int account, int slot) => (UInt256)(account * 100_000 + slot + 1);
@@ -400,7 +407,7 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
         ValueHash256 addressHash = ValueKeccak.Compute(address.Bytes);
         IDb column = _db.GetColumnDb(FlatDbColumns.StorageNodes);
         return Enumerable.Range(0, 16).Select(i => TreePath.Empty.Append(i))
-            .Where(path => SlotsUnder(path, slots) > StorageTrieBuckets.MaxSlots
+            .Where(path => SlotsUnder(path, slots) > Math.Max(1, _layout.ElidedStorageSlots)
                 && column.Get(StorageNodeKey(addressHash, path)) is { } rlp && !StorageLeafElision.IsLeaf(rlp))
             .Skip(skip).First();
     }
@@ -482,38 +489,6 @@ public class FlatTrieVerifierStreamingTests(FlatTrieVerifierStreamingTests.TrieN
                 key[33] = (byte)path.Length;
                 return key;
         }
-    }
-
-    /// <summary>Collects every trie node written, so a database that stores them all can be made after the batch.</summary>
-    private sealed class NodeCapturingBatch(
-        IPersistence.IWriteBatch inner,
-        List<(TreePath Path, byte[] Rlp)> stateNodes,
-        List<(ValueHash256 Address, TreePath Path, byte[] Rlp)> storageNodes) : IPersistence.IWriteBatch
-    {
-        public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp)
-        {
-            stateNodes.Add((path, rlp.ToArray()));
-            inner.SetStateTrieNode(path, rlp);
-        }
-
-        public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
-        {
-            storageNodes.Add((address, path, rlp.ToArray()));
-            inner.SetStorageTrieNode(address, path, rlp);
-        }
-
-        public void SelfDestruct(Address addr) => inner.SelfDestruct(addr);
-        public void SetAccount(Address addr, Account? account) => inner.SetAccount(addr, account);
-        public void SetStorage(Address addr, in UInt256 slot, in UInt256? value) => inner.SetStorage(addr, slot, value);
-        public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue) => inner.SetStorageRawEncoded(addrHash, slotHash, rlpValue);
-        public void SetAccountRaw(in ValueHash256 addrHash, in AccountStruct account) => inner.SetAccountRaw(addrHash, account);
-        public void DeleteAccountRange(in ValueHash256 fromPath, in ValueHash256 toPath) => inner.DeleteAccountRange(fromPath, toPath);
-        public void DeleteStorageRange(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath) => inner.DeleteStorageRange(addressHash, fromPath, toPath);
-        public void SelfDestructRange(in ValueHash256 fromPath, in ValueHash256 toPath, in ValueHash256? keptAccount) => inner.SelfDestructRange(fromPath, toPath, keptAccount);
-        public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to) => inner.DeleteStateTrieNodeRange(from, to);
-        public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) => inner.DeleteStorageTrieNodeRange(addressHash, from, to);
-        public void SetMigrationCursor(in MigrationCursor? cursor) => inner.SetMigrationCursor(cursor);
-        public void Dispose() { }
     }
 
     /// <summary>Read-only trie store over the trie nodes of a persistence reader, as sync verification reads them.</summary>

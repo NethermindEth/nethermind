@@ -32,13 +32,14 @@ namespace Nethermind.State.Flat.Test;
 [NonParallelizable]
 public class FlatTrieVerifierTimingTests
 {
-    [Test]
-    public void Time_StreamingAgainstTrieWalk(
-        [Values(TrieNodeLayout.Full, TrieNodeLayout.LeafElided, TrieNodeLayout.Bucketed)] TrieNodeLayout layout,
-        [Values(20_000)] int accounts,
-        [Values(100)] int slotsPerAccount)
+    [TestCase(false, false, 0)]
+    [TestCase(true, true, 0)]
+    [TestCase(true, true, 16)]
+    public void Time_StreamingAgainstTrieWalk(bool elideStorageLeaves, bool elideStateLeaves, int storageTrieBucketSize)
     {
-        StorageTrieBuckets.ResetNotBucketCache();
+        const int accounts = 20_000;
+        const int slotsPerAccount = 100;
+        FlatTrieLayout layout = new(elideStorageLeaves, elideStateLeaves, storageTrieBucketSize);
         using TempPath directory = TempPath.GetTempDirectory();
         using IContainer configs = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
         RocksDbFactory factory = new(configs.Resolve<IRocksDbConfigFactory>(), configs.Resolve<IDbConfig>(),
@@ -68,9 +69,9 @@ public class FlatTrieVerifierTimingTests
         stateTree.Commit();
         Hash256 stateRoot = stateTree.RootHash;
         new Importer(nodeStorage, persistence, LimboLogs.Instance).Copy(new StateId(1, stateRoot)).GetAwaiter().GetResult();
-        if (layout == TrieNodeLayout.Full) WriteEveryNode(nodeStorage, stateRoot, db);
-        else if (layout == TrieNodeLayout.Bucketed) new StorageTrieBucketizer(db, new FlatDbConfig { Layout = FlatLayout.Flat }, LimboLogs.Instance).Run();
+        if (layout != FlatTrieLayout.Full) new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, layout);
         db.Flush();
+        persistence = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout);
         seed.Stop();
         Report($"{layout}: {accounts:N0} accounts, {slots:N0} slots seeded in {seed.Elapsed}");
 
@@ -82,7 +83,6 @@ public class FlatTrieVerifierTimingTests
         Report($"{layout}: streaming {streaming.Elapsed} (cpu {Process.GetCurrentProcess().TotalProcessorTime - cpu}, {Environment.ProcessorCount} cpus), {verifier.Stats}");
         cpu = Process.GetCurrentProcess().TotalProcessorTime;
 
-        StorageTrieBuckets.ResetNotBucketCache();
         Stopwatch walk = Stopwatch.StartNew();
         FlatTrieVerifier walkVerifier = new(LimboLogs.Instance);
         bool walkIsOk;
@@ -111,41 +111,4 @@ public class FlatTrieVerifierTimingTests
     /// <summary>Appends <paramref name="line"/> to <c>flat-verifier-timing.txt</c> in the temporary directory, as the test runner keeps no progress output.</summary>
     private static void Report(string line) =>
         System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "flat-verifier-timing.txt"), line + Environment.NewLine);
-
-    /// <summary>Writes every node of the state as it is, so leaves the persistence elides are stored too.</summary>
-    private static void WriteEveryNode(NodeStorage nodeStorage, Hash256 stateRoot, IColumnsDb<FlatDbColumns> db)
-    {
-        NodeWriter writer = new(db);
-        new PatriciaTree(new RawScopedTrieStore(nodeStorage), LimboLogs.Instance).Accept(writer, stateRoot, new VisitingOptions { MaxDegreeOfParallelism = 1 });
-    }
-
-    private sealed class NodeWriter(IColumnsDb<FlatDbColumns> db) : ITreeVisitor<TreePathContextWithStorage>
-    {
-        public bool IsFullDbScan => true;
-        public bool ShouldVisit(in TreePathContextWithStorage nodeContext, in ValueHash256 nextNode) => true;
-        public void VisitTree(in TreePathContextWithStorage nodeContext, in ValueHash256 rootHash) { }
-        public void VisitMissingNode(in TreePathContextWithStorage nodeContext, in ValueHash256 nodeHash) =>
-            throw new InvalidOperationException($"Missing node {nodeHash} at {nodeContext.Path}");
-        public void VisitBranch(in TreePathContextWithStorage nodeContext, TrieNode node) => Write(nodeContext, node);
-        public void VisitExtension(in TreePathContextWithStorage nodeContext, TrieNode node) => Write(nodeContext, node);
-        public void VisitLeaf(in TreePathContextWithStorage nodeContext, TrieNode node) => Write(nodeContext, node);
-        public void VisitAccount(in TreePathContextWithStorage nodeContext, TrieNode node, in AccountStruct account) { }
-
-        private void Write(in TreePathContextWithStorage nodeContext, TrieNode node)
-        {
-            if (node.FullRlp.Length < Hash256.Size && nodeContext.Path.Length != 0) return;
-
-            TreePath path = nodeContext.Path;
-            if (nodeContext.Storage is { } address)
-            {
-                db.GetColumnDb(path.Length <= 15 ? FlatDbColumns.StorageNodes : FlatDbColumns.FallbackNodes)
-                    .PutSpan(StorageNodeKey(address.ValueHash256, path), node.FullRlp.AsSpan());
-            }
-            else
-            {
-                db.GetColumnDb(path.Length switch { <= 5 => FlatDbColumns.StateTopNodes, <= 15 => FlatDbColumns.StateNodes, _ => FlatDbColumns.FallbackNodes })
-                    .PutSpan(StateNodeKey(path), node.FullRlp.AsSpan());
-            }
-        }
-    }
 }
