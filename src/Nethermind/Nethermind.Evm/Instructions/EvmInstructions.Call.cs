@@ -216,7 +216,9 @@ public static partial class EvmInstructions
         // EIP-8279: the account enters the block access list on the transaction's first touch.
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(codeSource)) goto OutOfGas;
 
-        CodeInfo codeInfo = vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+        CodeInfo codeInfo = ProtocolVerifiers.IsActive(codeSource, spec)
+            ? ProtocolVerifiers.GetHaltingCode(codeSource, state, out Address? delegated)
+            : vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, spec, out delegated);
 
         if (TSpec.UseHotAndColdStorage && delegated is not null)
         {
@@ -252,12 +254,6 @@ public static partial class EvmInstructions
             codeInfo = TOpCall.HasOpcodeHooks
                 ? vm.ResolveDelegatedCodeInfo(codeSource, delegated, spec)
                 : vm.CodeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
-        }
-
-        // A call to a protocol verifier halts whatever code its account holds, a delegation included.
-        if (ProtocolVerifiers.IsActive(codeSource, spec))
-        {
-            codeInfo = ProtocolVerifiers.HaltingCode;
         }
 
         // EIP-150: forward the requested gas to the child frame, capped at 63/64 of remaining.

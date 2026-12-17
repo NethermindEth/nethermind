@@ -25,7 +25,7 @@ namespace Nethermind.Blockchain.Visitors
         private readonly ulong _startNumber;
         private readonly ulong _blocksToLoad;
 
-        private ChainLevelInfo _currentLevel;
+        private ChainLevelInfo? _currentLevel;
         private ulong _currentLevelNumber;
         private ulong _expectedVisitedBlocksCount;
         private ulong _blocksCheckedInCurrentLevel;
