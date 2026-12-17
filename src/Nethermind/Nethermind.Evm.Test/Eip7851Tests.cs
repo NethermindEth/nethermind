@@ -256,6 +256,29 @@ public class Eip7851Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void SetSelfDelegate_InAccountCreatedAndSelfDestructedInTheTransaction_DoesNotKeepTheAccount([Values] bool selfDestructs)
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Prepare walletCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).POP();
+        Deploy(Wallet, selfDestructs ? walletCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done : walletCode.STOP().Done);
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(Wallet).Done;
+        byte[] salt = new byte[32];
+        Address created = ContractAddress.From(Recipient, salt, initCode);
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
+            .Create2(initCode, salt, UInt256.Zero).POP()
+            .Call(created, 200_000).POP()
+            .STOP().Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(TestState.AccountExists(created), Is.EqualTo(!selfDestructs), "account exists");
+            AssertCode(created, selfDestructs ? [] : Delegation(EcdsaDisabled, NewDelegate));
+        }
+    }
+
+    [Test]
     public void SetSelfDelegate_InInitcode_TracesTheDepositedIndicatorAndItsGas()
     {
         byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done;
