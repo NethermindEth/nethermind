@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Logging;
 
 namespace Nethermind.Core;
@@ -64,19 +66,28 @@ public sealed class StatePersistenceBarrier(ILogManager? logManager = null) : IS
         Action[] drains = _drains;
         for (int i = 0; i < drains.Length; i++) drains[i]();
 
-        Action[] flushes = _flushes;
-        for (int i = 0; i < flushes.Length; i++)
+        // Each flush fsyncs another database, so they overlap; only that all are done before the state persist matters.
+        try
         {
-            try
-            {
-                flushes[i]();
-            }
-            catch (ObjectDisposedException e)
-            {
-                // On shutdown, a flush target's database can already be disposed by the time the trie store
-                // is disposed. The database already flushed itself on Dispose (see DbOnTheRocks' FlushOnExit)
-                if (_logger.IsDebug) _logger.Debug($"Skipped a block-data flush during shutdown: {e.Message}");
-            }
+            Parallel.ForEach(_flushes, Flush);
+        }
+        catch (AggregateException e)
+        {
+            ExceptionDispatchInfo.Capture(e.InnerExceptions[0]).Throw();
+        }
+    }
+
+    private void Flush(Action flush)
+    {
+        try
+        {
+            flush();
+        }
+        catch (ObjectDisposedException e)
+        {
+            // On shutdown, a flush target's database can already be disposed by the time the trie store
+            // is disposed. The database already flushed itself on Dispose (see DbOnTheRocks' FlushOnExit)
+            if (_logger.IsDebug) _logger.Debug($"Skipped a block-data flush during shutdown: {e.Message}");
         }
     }
 

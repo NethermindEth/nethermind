@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using NUnit.Framework;
 
 namespace Nethermind.Core.Test;
@@ -24,5 +25,29 @@ public class StatePersistenceBarrierTests
 
         Assert.That(() => barrier.FlushDeferred(), Throws.Nothing);
         Assert.That(laterFlushRan, Is.True, "a flush registered after a disposed target must still run");
+    }
+
+    [Test]
+    public void FlushDeferred_runs_the_flushes_side_by_side()
+    {
+        StatePersistenceBarrier barrier = new();
+        using Barrier bothRunning = new(2);
+        bool[] metTheOther = new bool[2];
+        barrier.RegisterFlush(() => metTheOther[0] = bothRunning.SignalAndWait(TimeSpan.FromSeconds(10)));
+        barrier.RegisterFlush(() => metTheOther[1] = bothRunning.SignalAndWait(TimeSpan.FromSeconds(10)));
+
+        barrier.FlushDeferred();
+
+        Assert.That(metTheOther, Is.All.True);
+    }
+
+    [Test]
+    public void FlushDeferred_throws_what_a_failed_flush_threw()
+    {
+        StatePersistenceBarrier barrier = new();
+        barrier.RegisterFlush(static () => { });
+        barrier.RegisterFlush(static () => throw new InvalidOperationException("fsync failed"));
+
+        Assert.That(() => barrier.FlushDeferred(), Throws.InvalidOperationException.With.Message.EqualTo("fsync failed"));
     }
 }
