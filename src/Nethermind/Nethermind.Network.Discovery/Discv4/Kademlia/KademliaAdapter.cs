@@ -217,6 +217,11 @@ public class KademliaAdapter(
         using CancellationTokenSource sendCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         sendCts.CancelAfter(timeout);
 
+        // Settle the handler as soon as the caller cancels, including while SendMessage is still in flight, so a
+        // cancelled request cannot claim an incoming reply before the response wait begins.
+        using CancellationTokenRegistration cancellationRegistration = token.Register(
+            static state => ((ITaskCompleter<T>)state!).TryComplete(DiscoveryResponse<T>.None),
+            messageHandler);
         AddMessageHandler(msgType, receiver.IdHash, messageHandler);
         try
         {
@@ -236,7 +241,7 @@ public class KademliaAdapter(
             if (sent is SendResult.Failed) messageHandler.TryComplete(DiscoveryResponse<T>.None);
 
             // Start the response timeout after the send: time in the outbound queue must not reduce the peer's time to answer.
-            using CancellationTokenSource responseCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using CancellationTokenSource responseCts = new();
             responseCts.CancelAfter(timeout);
             using CancellationTokenRegistration responseRegistration = responseCts.Token.Register(
                 static state => ((ITaskCompleter<T>)state!).TryComplete(DiscoveryResponse<T>.None),

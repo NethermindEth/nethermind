@@ -1008,6 +1008,47 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task Cancelled_request_should_not_claim_the_reply_during_its_send(CancellationToken token)
+        {
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(requestTimeoutMs: 1_000);
+
+            ValueHash256 sharedMdc = TestItem.KeccakA.ValueHash256;
+            using CancellationTokenSource firstPingCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            TaskCompletionSource firstSendEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseFirstSend = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int pingCount = 0;
+            _msgSender.SendMsg(Arg.Any<PingMsg>()).Returns(async callInfo =>
+            {
+                PingMsg sent = callInfo.Arg<PingMsg>();
+                sent.Mdc = sharedMdc;
+                if (Interlocked.Increment(ref pingCount) == 1)
+                {
+                    firstSendEntered.TrySetResult();
+                    await releaseFirstSend.Task;
+                    return true;
+                }
+
+                PongMsg pong = new(_receiver.Id, _timestamper.UnixTime.SecondsLong + 1, sharedMdc)
+                {
+                    FarAddress = sent.FarAddress
+                };
+                await _adapter.OnIncomingMsg(pong);
+                return true;
+            });
+
+            Task<bool> firstPing = _adapter.Ping(_receiver, firstPingCts.Token);
+            await firstSendEntered.Task.WaitAsync(token);
+            firstPingCts.Cancel();
+
+            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+
+            releaseFirstSend.TrySetResult();
+            await Assert.CatchAsync<OperationCanceledException>(async () => await firstPing);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task Concurrent_identical_pongs_each_complete_a_pending_bond(CancellationToken token)
         {
             await _adapter.DisposeAsync();
