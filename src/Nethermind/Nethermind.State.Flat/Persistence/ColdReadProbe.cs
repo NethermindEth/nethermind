@@ -121,6 +121,7 @@ public static class ColdReadProbe
         }
 
         Console.WriteLine($"ColdProbe2 window {label}: {Format(window)}");
+        Console.WriteLine($"LeafSim window {label}: {LeafElisionSim.FormatAndReset()}");
         if (_windows % 10 == 0)
         {
             lock (_lock) Console.WriteLine($"ColdProbe2 TOTAL windows={_windows}: {Format(_total)}");

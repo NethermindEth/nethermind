@@ -1000,8 +1000,18 @@ public static class BasePersistence
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _trieReader.TryLoadStateRlp(path, flags, action, arg);
 
-        public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+        public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            byte[]? rlp = null;
+            long start = Stopwatch.GetTimestamp();
+            bool found = _trieReader.TryLoadStorageRlp(address, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            long getTicks = Stopwatch.GetTimestamp() - start;
+            if (!found) return false;
+            if (LeafElisionSim.IsLeaf(rlp)) LeafElisionSim.Simulate(this, address, path, rlp, getTicks);
+            else LeafElisionSim.RecordNonLeaf(getTicks);
+            action(rlp, arg);
+            return true;
+        }
 
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) =>
             _flatReader.GetAccountRaw(addrHash);
