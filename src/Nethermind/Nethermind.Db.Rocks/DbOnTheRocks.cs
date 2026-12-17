@@ -117,6 +117,22 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         _maxWriteBufferNumber = config.WriteBufferNumber is not null ? (int)config.WriteBufferNumber.Value : int.Parse(optionsAsDict["max_write_buffer_number"]);
         _prefixExtractorLength = ParsePrefixExtractorLength(optionsAsDict);
 
+        // Probe (not for merge): dump on-disk composition once, after startup compactions settle a little.
+        System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(20));
+            try
+            {
+                if (_isDisposed) return;
+                string props = (GatherProperty("rocksdb.aggregated-table-properties") ?? "").Replace('\n', ' ');
+                Console.WriteLine($"DbSizeProbe {LogName}: sst={FetchTotalPropertyValue("rocksdb.total-sst-files-size")} keys={FetchTotalPropertyValue("rocksdb.estimate-num-keys")} readersMem={FetchTotalPropertyValue("rocksdb.estimate-table-readers-mem")} props={props}");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"DbSizeProbe {LogName} failed: {e.Message}");
+            }
+        });
+
         WriteOptions = CreateWriteOptions(config);
 
         _noWalWrite = CreateWriteOptions(config);
