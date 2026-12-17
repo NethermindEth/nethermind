@@ -439,7 +439,7 @@ public class EvmExecutorTests
             executionGas,
             stateGas,
             value = "0x0",
-            data = "0x" + new string('0', 24) + new string('1', 40) + new string('0', 194)
+            data = "0x2020" + new string('0', 24) + new string('1', 40) + new string('0', 194)
         });
 
         // Warm access plus secp256k1 verification costs 3,100 execution gas.
@@ -468,7 +468,7 @@ public class EvmExecutorTests
             flags = "0x0",
             target = verifier.ToString(),
             value = "0x0",
-            data = "0x" + new string('1', 128)
+            data = "0x2020" + new string('1', 128)
         });
 
         object first = await rpc.InvokeAsync("eth_estimateGas", parameters, CancellationToken.None);
