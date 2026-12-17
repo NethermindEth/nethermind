@@ -349,15 +349,18 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Full_sync_fast_forwards_over_blocks_already_covered_by_persisted_state()
+    public async Task Full_sync_fast_forwards_over_blocks_already_covered_by_persisted_state([Values] bool fastSync)
     {
+        ulong persistedState = 16;
         SettableFullStateFinder stateFinder = new();
-        await using IContainer node = CreateNode(builder => builder.AddSingleton<IFullStateFinder>(stateFinder));
+        void Configure(ContainerBuilder builder) => builder.AddSingleton<IFullStateFinder>(stateFinder);
+        await using IContainer node = fastSync ? CreateFastSyncNode(configurer: Configure) : CreateNode(Configure);
+        // State exactly at the pivot is available, so fast sync does not lag behind the head either.
+        node.Resolve<IBlockTree>().SyncPivot = (persistedState, Keccak.Zero);
         Context ctx = node.Resolve<Context>();
         SuggestedStateRoots suggestedStateRoots = node.Resolve<SuggestedStateRoots>();
         Assert.That(node.Resolve<IFullStateFinder>(), Is.SameAs(stateFinder));
 
-        ulong persistedState = 16;
         stateFinder.Best = persistedState;
 
         SyncPeerMock syncPeer = new(persistedState + 1, withReceipts: true, Response.AllCorrect | Response.WithTransactions);
@@ -426,6 +429,8 @@ public partial class BlockDownloaderTests
         SyncPeerMock syncPeer = new(131, withReceipts: false, Response.AllCorrect);
         PeerInfo peerInfo = new(syncPeer);
         ctx.ConfigureBestPeer(peerInfo);
+        // Without fast sync no state sync fills in the state at the pivot, so the pivot must not matter.
+        ctx.StateMissing = true;
 
         await ctx.HandleOneRequest(peerInfo);
         await ctx.HandleOneRequest(peerInfo);

@@ -29,13 +29,13 @@ public class MultiSyncModeSelectorBeaconTests(bool needToWaitForHeaders, MultiSy
     /// <returns>Enhanced expectations based on beacon sync mode.</returns>
     private SyncMode GetBeaconSyncExpectations(SyncMode baseExpectations)
     {
-        // when beacon control mode, Disconnected, Full, FastSync, StateNodes are ignored, instead we are waiting from block from beacon node
+        // when beacon control mode, Disconnected, Full, StateNodes are ignored, instead we are waiting from block from beacon node
         baseExpectations = ChangeSyncMode(BeaconSync.ControlMode, baseExpectations, SyncMode.WaitingForBlock, true, SyncMode.Disconnected, SyncMode.Full, SyncMode.StateNodes);
 
         // when beacon control mode, FastHeaders, FastBodies, FastReceipts, FastBlockAccessLists are run in parallel with waiting from block from beacon node
         baseExpectations = ChangeSyncMode(BeaconSync.ControlMode, baseExpectations, SyncMode.WaitingForBlock, false, SyncMode.FastHeaders, SyncMode.FastBodies, SyncMode.FastReceipts, SyncMode.FastBlockAccessLists);
 
-        // when beacon headers, WaitingForBlock, Full, FastSync, StateNodes are ignored, instead we are syncing beacon headers
+        // when beacon headers, WaitingForBlock, Full, StateNodes are ignored, instead we are syncing beacon headers
         baseExpectations = ChangeSyncMode(BeaconSync.Headers, baseExpectations, SyncMode.BeaconHeaders, true, SyncMode.WaitingForBlock, SyncMode.Full, SyncMode.StateNodes);
 
         // when beacon headers, FastHeaders, FastBodies, FastReceipts, FastBlockAccessLists are run in parallel with beacon headers
