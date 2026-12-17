@@ -3,8 +3,8 @@
 
 using System;
 using System.Buffers;
-using System.Diagnostics;
-using System.Threading;
+using System.Runtime.CompilerServices;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Trie;
@@ -12,20 +12,13 @@ using Nethermind.Trie.NodeBuffer;
 
 namespace Nethermind.State.Flat.Persistence;
 
-/// <summary>
-/// Prototype: storage-trie leaves are not persisted; a leaf is rebuilt from the only flat slot under its path.
-/// </summary>
+/// <summary>Recognizes trie leaves, which a <see cref="FlatTrieLayout"/> may leave out of the trie columns.</summary>
 /// <remarks>
-/// A node at a path whose flat key range holds exactly one slot is that slot's leaf, so the flat column already holds
-/// everything the leaf encodes. A leaf still stored by an older database is ignored, so reads behave as on an elided one.
+/// A storage node at a path whose flat key range holds exactly one slot is that slot's leaf, so the flat column already
+/// holds everything the leaf encodes; <see cref="StorageTrieBuckets"/> rebuilds it.
 /// </remarks>
 public static class StorageLeafElision
 {
-    private static readonly long LogIntervalTicks = Stopwatch.Frequency * 60;
-    private static long _lastLog = Stopwatch.GetTimestamp();
-
-    private static long _hashMismatch, _nonLeaves, _events;
-
     /// <summary>Whether <paramref name="rlp"/> is a two-item list whose first item is a leaf's hex-prefix path.</summary>
     public static bool IsLeaf(ReadOnlySpan<byte> rlp)
     {
@@ -62,25 +55,9 @@ public static class StorageLeafElision
         for (int i = 0; i < lengthOfLength; i++) length = (length << 8) | rlp[start + 1 + i];
         return start + 1 + lengthOfLength + length;
     }
-
-    internal static void RecordNonLeaf() { Interlocked.Increment(ref _nonLeaves); MaybeLog(); }
-
-    internal static void RecordHashMismatchFallback() => Interlocked.Increment(ref _hashMismatch);
-
-    private static void MaybeLog()
-    {
-        Interlocked.Increment(ref _events);
-        long now = Stopwatch.GetTimestamp();
-        long last = Volatile.Read(ref _lastLog);
-        if (now - last < LogIntervalTicks || Interlocked.CompareExchange(ref _lastLog, now, last) != last) return;
-        Console.WriteLine(
-            $"LeafElision hashMismatch={Volatile.Read(ref _hashMismatch)} nonLeaves={Volatile.Read(ref _nonLeaves)}");
-    }
 }
 
-/// <summary>
-/// Prototype: state-trie leaves are not persisted; a leaf is rebuilt from the only flat account under its path.
-/// </summary>
+/// <summary>State-trie leaves are not persisted; a leaf is rebuilt from the only flat account under its path.</summary>
 /// <remarks>
 /// The flat account key keeps 20 of the 32 hash bytes, and a leaf needs all of them. In place of the leaf the trie column
 /// keeps a <see cref="StubLength"/>-byte stub with the other 12, standing in for a flat account key widened to 32 bytes.
@@ -88,13 +65,9 @@ public static class StorageLeafElision
 public static class StateLeafElision
 {
     private const int FlatKeyLength = 20;
-    private const int SuffixLength = 32 - FlatKeyLength;
-    public const int StubLength = 1 + SuffixLength;
+    internal const int KeySuffixLength = 32 - FlatKeyLength;
+    public const int StubLength = 1 + KeySuffixLength;
     private const int MaxLeafLength = 256;
-    private static readonly long LogIntervalTicks = Stopwatch.Frequency * 60;
-    private static long _lastLog = Stopwatch.GetTimestamp();
-
-    private static long _storedLeaves, _stubs, _rebuilt, _hashMismatch, _notSingle, _nonLeaves, _seekTicks, _events;
 
     public static bool IsStub(ReadOnlySpan<byte> rlp) => rlp.Length == StubLength && rlp[0] == 0;
 
@@ -133,16 +106,13 @@ public static class StateLeafElision
         b = (nibble & 1) == 0 ? (byte)((b & 0x0F) | (value << 4)) : (byte)((b & 0xF0) | value);
     }
 
-    internal static void RecordNonLeaf() { Interlocked.Increment(ref _nonLeaves); MaybeLog(); }
-    internal static void RecordHashMismatchFallback() => Interlocked.Increment(ref _hashMismatch);
-
     /// <summary>Rebuilds the leaf at <paramref name="path"/> from the flat account under it and the 12 key bytes it lacks.</summary>
-    [System.Runtime.CompilerServices.SkipLocalsInit]
-    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, in TreePath path, ReadOnlySpan<byte> keySuffix, ValueHash256? hash, bool wasStored,
+    /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
+    /// <returns>Whether exactly one account is under the path and, when <paramref name="hash"/> is given, the rebuilt leaf hashes to it.</returns>
+    [SkipLocalsInit]
+    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, in TreePath path, ReadOnlySpan<byte> keySuffix, ValueHash256? hash,
         ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
     {
-        Interlocked.Increment(ref wasStored ? ref _storedLeaves : ref _stubs);
-        long start = Stopwatch.GetTimestamp();
         int count = 0;
         ValueHash256 key = default;
         byte[]? account = null;
@@ -152,18 +122,12 @@ public static class StateLeafElision
             {
                 if (++count > 1) break;
                 key = iterator.CurrentKey;
-                if (Nethermind.Serialization.Rlp.AccountDecoder.Slim.TryDecodeStruct(iterator.CurrentValue, out Nethermind.Core.AccountStruct decoded))
-                    account = Nethermind.Serialization.Rlp.AccountDecoder.Instance.Encode(decoded);
+                if (AccountDecoder.Slim.TryDecodeStruct(iterator.CurrentValue, out AccountStruct decoded))
+                    account = AccountDecoder.Instance.Encode(decoded);
             }
         }
 
-        Interlocked.Add(ref _seekTicks, Stopwatch.GetTimestamp() - start);
-        if (count != 1 || account is null)
-        {
-            Interlocked.Increment(ref _notSingle);
-            MaybeLog();
-            return false;
-        }
+        if (count != 1 || account is null) return false;
 
         keySuffix.CopyTo(key.BytesAsSpan[FlatKeyLength..]);
         int remainder = 64 - path.Length;
@@ -177,28 +141,9 @@ public static class StateLeafElision
 
         Span<byte> rlp = stackalloc byte[MaxLeafLength];
         int length = NodeRlp.WriteLeaf(nibbles[..remainder], account, rlp);
-        if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected)
-        {
-            Interlocked.Increment(ref _hashMismatch);
-            MaybeLog();
-            return false;
-        }
+        if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected) return false;
 
-        Interlocked.Increment(ref _rebuilt);
-        MaybeLog();
         action(rlp[..length], arg);
         return true;
-    }
-
-    private static void MaybeLog()
-    {
-        Interlocked.Increment(ref _events);
-        long now = Stopwatch.GetTimestamp();
-        long last = Volatile.Read(ref _lastLog);
-        if (now - last < LogIntervalTicks || Interlocked.CompareExchange(ref _lastLog, now, last) != last) return;
-        Console.WriteLine(
-            $"StateLeafElision storedLeaves={Volatile.Read(ref _storedLeaves)} stubs={Volatile.Read(ref _stubs)} rebuilt={Volatile.Read(ref _rebuilt)} " +
-            $"hashMismatch={Volatile.Read(ref _hashMismatch)} notSingle={Volatile.Read(ref _notSingle)} nonLeaves={Volatile.Read(ref _nonLeaves)} " +
-            $"seekMs={Volatile.Read(ref _seekTicks) * 1000.0 / Stopwatch.Frequency:F0}");
     }
 }

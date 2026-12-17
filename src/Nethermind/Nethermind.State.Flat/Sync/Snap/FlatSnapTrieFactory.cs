@@ -25,13 +25,15 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// EnsureInitialize/FinalizeSync are driven by the snap-sync runner at start/end of the run,
 /// so they don't need internal locking — they're never called concurrently with CreateXxxTree.
 /// </summary>
+/// <param name="trieLayout">The persisted trie layout, whose storage buckets the storage trees do not write.</param>
 public class FlatSnapTrieFactory(
     IPersistence persistence,
     IPersistenceManager persistenceManager,
     IColumnsDb<FlatDbColumns> flatDb,
     [KeyFilter(DbNames.Code)] IDb codeDb,
     ISyncConfig syncConfig,
-    ILogManager logManager) : ISnapTrieFactory
+    ILogManager logManager,
+    FlatTrieLayout? trieLayout = null) : ISnapTrieFactory
 {
     private const int AccountKeyLength = 20;
     private const int MaxNodePathLength = 64;
@@ -251,7 +253,7 @@ public class FlatSnapTrieFactory(
     {
         IPersistence.IPersistenceReader reader = new LazyReader(persistence, ReaderFlags.Sync);
         IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
-        return new FlatSnapStorageTree(reader, writeBatch, accountPath.ToCommitment(), syncConfig.EnableSnapDoubleWriteCheck);
+        return new FlatSnapStorageTree(reader, writeBatch, accountPath.ToCommitment(), syncConfig.EnableSnapDoubleWriteCheck, trieLayout?.ElidedStorageSlots ?? 0);
     }
 
     /// <summary>

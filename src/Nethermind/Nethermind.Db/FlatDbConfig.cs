@@ -63,6 +63,10 @@ public class FlatDbConfig : IFlatDbConfig
     public bool DeferStorageTrieCommit { get; set; } = true;
     public bool ApplyStorageWritesOnIdleThread { get; set; } = true;
     public FlatLayout Layout { get; set; } = FlatLayout.Auto;
+    public bool ElideStorageLeaves { get; set; } = false;
+    public bool ElideStateLeaves { get; set; } = false;
+    public int StorageTrieBucketSize { get; set; } = 0;
+    public bool ConvertTrieLayout { get; set; } = false;
     public ulong CompactSize { get; set; } = 32;
     public int MaxInFlightCompactJob { get; set; } = 32;
     public ulong MaxInMemorySnapshotBytes { get; set; } = 0;

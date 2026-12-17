@@ -8,8 +8,11 @@ using Nethermind.State.Flat.Persistence.TrieNodeLog;
 
 namespace Nethermind.State.Flat.Persistence;
 
-public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null) : IPersistence
+/// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns; <see cref="FlatTrieLayout.Full"/> when null.</param>
+public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null) : IPersistence
 {
+    private readonly FlatTrieLayout _trieLayout = trieLayout ?? FlatTrieLayout.Full;
+    private readonly StorageTrieBuckets? _storageBuckets = (trieLayout ?? FlatTrieLayout.Full).ElidedStorageSlots is > 0 and var slots ? new StorageTrieBuckets(slots) : null;
     private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
     private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
@@ -55,7 +58,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 ),
                 trieReader,
                 currentState,
-                view
+                view,
+                _storageBuckets,
+                _trieLayout.ElideStateLeaves
             );
         }
         catch
@@ -110,7 +115,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             stateNodesBatch,
             storageNodesBatch,
             fallbackNodesBatch,
-            flags);
+            flags,
+            _trieLayout.ElideStorageLeaves,
+            _trieLayout.ElideStateLeaves);
 
         StateId fromCopy = from;
         StateId toCopy = to;
@@ -172,15 +179,19 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             })
         );
 
+        if (_storageBuckets is not { HasBuckets: true }) return writeBatch;
+
         // Sync and import batches write flat ranges and nodes out of order, a migration leaves flat incomplete, and the
-        // trie node log holds nodes the snapshot does not show, so none of them can tell a bucket on write.
+        // trie node log holds nodes the snapshot does not show, so none of them can tell a bucket on write; they store
+        // bucket nodes, which reads use as they are.
         if (bypass || trieNodeLog is not NullTrieNodeLog || BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is not null)
         {
-            StorageTrieBuckets.InvalidateBucketBounds();
+            _storageBuckets.InvalidateBucketBounds();
             return writeBatch;
         }
 
         return new StorageTrieBuckets.WriteBatch(
+            _storageBuckets,
             writeBatch,
             new BaseFlatPersistence.Reader(
                 (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),

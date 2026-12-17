@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -24,12 +25,10 @@ public class FlatTreeSyncStore(
     IHistoryPivotSeeder? historyPivotSeeder,
     FlatTrieVerifier? trieVerifier,
     FlatSyncState syncState,
-    StorageTrieBucketizer? bucketizer = null) : ITreeSyncStore
+    IColumnsDb<FlatDbColumns>? flatDb = null) : ITreeSyncStore
 {
     // For flat, one cannot continue syncing after finalization as it will corrupt existing state.
     private bool _wasFinalized = false;
-
-    private int _bucketized;
 
     // The state leaves that RemoveMismatchedNode took out, by path, which SaveNode compares a new node at the path with.
     // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
@@ -431,8 +430,6 @@ public class FlatTreeSyncStore(
             Interlocked.Exchange(ref _removedBranchCount, 0);
         }
 
-        BucketizeOnce();
-
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         StateId from = reader.CurrentState;
         StateId to = new(pivotHeader);
@@ -459,25 +456,11 @@ public class FlatTreeSyncStore(
         persistenceManager.ResetPersistedStateId();
         persistence.Flush();
         syncState.Clear();
+        if (flatDb is not null) FlatDbColumnSizes.Log(flatDb, logManager.GetClassLogger<FlatTreeSyncStore>(), "after state sync");
     }
 
-    public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken)
-    {
-        BucketizeOnce(cancellationToken);
-        return trieVerifier?.VerifySyncedState(pivotHeader, cancellationToken) ?? false;
-    }
-
-    /// <summary>Drops the storage trie nodes sync stored for buckets, once the synced state is complete and before it is verified.</summary>
-    /// <remarks>
-    /// Healing after this stores what it saves again, so a later round only costs space. Rebuilt buckets carry the hash
-    /// healing checks, so a node it finds complete is complete.
-    /// </remarks>
-    private void BucketizeOnce(CancellationToken cancellationToken = default)
-    {
-        if (bucketizer is null || Interlocked.Exchange(ref _bucketized, 1) != 0) return;
-        persistence.Flush();
-        bucketizer.Run(cancellationToken);
-    }
+    public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+        trieVerifier?.VerifySyncedState(pivotHeader, cancellationToken) ?? false;
 
     public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) =>
         new FlatVerificationContext(persistence, rootNodeData, logManager);

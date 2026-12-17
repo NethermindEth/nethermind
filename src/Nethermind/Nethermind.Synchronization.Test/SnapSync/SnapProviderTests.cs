@@ -1504,9 +1504,19 @@ public partial class SnapProviderTests
     /// removes the deleted slots from flat only when no range persisted such a node: it matches the last root by hash,
     /// so healing would skip it and leave the slot under it.
     /// </summary>
+    /// <remarks>
+    /// With an elided trie layout the ranges leave out the storage buckets they complete, and healing finds a bucket whose
+    /// slots changed after its range by the hash its rebuild misses, so it fetches the node and goes down under it.
+    /// </remarks>
     [Test]
-    public async Task Flat_snap_sync_of_a_storage_over_moving_roots_heals_to_the_last_root_without_stale_slots()
+    public async Task Flat_snap_sync_of_a_storage_over_moving_roots_heals_to_the_last_root_without_stale_slots([Values(0, 1, 16)] int elidedStorageSlots)
     {
+        FlatTrieLayout trieLayout = elidedStorageSlots switch
+        {
+            0 => FlatTrieLayout.Full,
+            1 => new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: true, StorageTrieBucketSize: 0),
+            _ => new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: true, StorageTrieBucketSize: elidedStorageSlots),
+        };
         const int pairCount = 64;
         const int requestsPerRoot = 3;
         const int lastAlternatingRequest = 60;
@@ -1533,15 +1543,16 @@ public partial class SnapProviderTests
         TestSyncConfig syncConfig = new() { SnapSync = true, EnableSnapDoubleWriteCheck = true, SnapSyncAccountRangePartitionCount = 1 };
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         HealingPivot pivot = new(withPairs, withoutFirstSlots);
-        await RunSnapSync(CreateFlatSnapTrieFactory(db, syncConfig), syncConfig, pivot, server, beforeRequest: request =>
+        await RunSnapSync(CreateFlatSnapTrieFactory(db, syncConfig, trieLayout), syncConfig, pivot, server, beforeRequest: request =>
             pivot.Header = request < lastAlternatingRequest && request / requestsPerRoot % 2 == 0 ? withPairs : withoutFirstSlots);
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout);
         await HealWithTrieNodes(persistence, syncConfig, pivot, sourceStore);
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await RunSnapSync(CreateFlatSnapTrieFactory(atLastRootDb, syncConfig), syncConfig, new HealingPivot(withoutFirstSlots, withoutFirstSlots), server);
+        await RunSnapSync(CreateFlatSnapTrieFactory(atLastRootDb, syncConfig, trieLayout), syncConfig, new HealingPivot(withoutFirstSlots, withoutFirstSlots), server);
         // Heal the fixed-pivot reference at its final root before comparing the state columns.
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(withoutFirstSlots, withoutFirstSlots), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout), syncConfig,
+            new HealingPivot(withoutFirstSlots, withoutFirstSlots), sourceStore);
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
         TestErrorLogManager verifierErrors = new();
@@ -1554,8 +1565,9 @@ public partial class SnapProviderTests
             Assert.That(ReadColumn(db, FlatDbColumns.Account), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Account)), "account column");
             Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, 2 * pairCount, 0, 0, 0, 0, 0, 0)), "flat against trie");
             Assert.That(verifierErrors.Errors, Is.Empty, "trie node hashes");
-            // Metadata holds the snap checkpoint and wipe state of each run, so it is left out.
-            AssertSameColumns(atLastRootDb, db, "at the last root", withMetadata: false);
+            // Metadata holds the snap checkpoint and wipe state of each run, so it is left out. With buckets, which nodes
+            // healing writes in full depends on the roots the ranges came from.
+            if (elidedStorageSlots <= 1) AssertSameColumns(atLastRootDb, db, "at the last root", withMetadata: false);
         }
 
         BlockHeader CommitSource(ulong blockNumber)
@@ -2317,8 +2329,9 @@ public partial class SnapProviderTests
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    private static FlatSnapTrieFactory CreateFlatSnapTrieFactory(IColumnsDb<FlatDbColumns> db, ISyncConfig syncConfig) =>
-        new(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), Substitute.For<IPersistenceManager>(), db, new MemDb(), syncConfig, LimboLogs.Instance);
+    private static FlatSnapTrieFactory CreateFlatSnapTrieFactory(IColumnsDb<FlatDbColumns> db, ISyncConfig syncConfig, FlatTrieLayout? trieLayout = null) =>
+        new(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout), Substitute.For<IPersistenceManager>(), db, new MemDb(), syncConfig,
+            LimboLogs.Instance, trieLayout);
 
     private static IStateSyncPivot CreatePivot(ulong blockNumber, Hash256 stateRoot)
     {

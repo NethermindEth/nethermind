@@ -77,6 +77,7 @@ public static class BasePersistence
     private static readonly byte[] CurrentStateKey = Keccak.Compute("CurrentState").BytesToArray();
     private static readonly byte[] LayoutKey = Keccak.Compute("Layout").BytesToArray();
     private static readonly byte[] SlotEncodingKey = Keccak.Compute("SlotEncoding").BytesToArray();
+    private static readonly byte[] TrieLayoutKey = Keccak.Compute("TrieLayout").BytesToArray();
     private static readonly byte[] WipedForSyncKey = Keccak.Compute("WipedForSync").BytesToArray();
     private static readonly byte[] SnapCheckpointKey = Keccak.Compute("SnapCheckpoint").BytesToArray();
     private static readonly byte[] MigrationCursorKey = Keccak.Compute("HalfPathMigrationCursor").BytesToArray();
@@ -181,6 +182,13 @@ public static class BasePersistence
             SetLayout(metadataBatch, layout);
         }
     }
+
+    /// <summary>Reads the <see cref="FlatTrieLayout"/> recorded by <see cref="WriteTrieLayout"/>, or <c>null</c> when the DB has none.</summary>
+    internal static FlatTrieLayout? ReadTrieLayout(IReadOnlyKeyValueStore kv) =>
+        kv.Get(TrieLayoutKey) is { Length: > 0 } record ? FlatTrieLayout.Decode(record) : null;
+
+    /// <summary>Records the <see cref="FlatTrieLayout"/> of a new DB; a wipe keeps it, like the other format markers.</summary>
+    internal static void WriteTrieLayout(IWriteOnlyKeyValueStore kv, FlatTrieLayout layout) => kv.PutSpan(TrieLayoutKey, layout.Encode());
 
     internal static byte? ReadSlotEncoding(IReadOnlyKeyValueStore kv)
     {
@@ -953,7 +961,9 @@ public static class BasePersistence
         TFlatReader flatReader,
         TTrieReader trieReader,
         StateId currentState,
-        IDisposable disposer)
+        IDisposable disposer,
+        StorageTrieBuckets? storageBuckets = null,
+        bool elideStateLeaves = false)
         : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
@@ -1000,158 +1010,59 @@ public static class BasePersistence
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             LoadState(path, hash, flags, action, arg);
 
-        /// <summary>Loads a state node, rebuilding a leaf from the flat account and its stored key bytes instead of using a stored copy.</summary>
-        [SkipLocalsInit]
-        private bool LoadState<TArg>(in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
-        {
-            StateLoad load = default;
-            bool found = _trieReader.TryLoadStateRlp(path, flags, ForwardStateNonLeaf<TArg>.Action, new ForwardStateNonLeaf<TArg>(action, arg, path, ref load));
-            if (!found) return false;
-            if (load.Kind == StateLoadKind.Passed)
-            {
-                StateLeafElision.RecordNonLeaf();
-                return true;
-            }
-
-            bool wasLeaf = load.Kind == StateLoadKind.Leaf;
-            if (StateLeafElision.TryRebuild(this, path, load.Suffix.Bytes[..12], hash, wasLeaf, action, arg)) return true;
-            if (!wasLeaf) return false;
-
-            StateLeafElision.RecordHashMismatchFallback();
-            return _trieReader.TryLoadStateRlp(path, flags, action, arg);
-        }
-
-        private enum StateLoadKind : byte { Passed, Leaf, Stub }
-
-        private struct StateLoad
-        {
-            public StateLoadKind Kind;
-            public ValueHash256 Suffix;
-        }
-
-        private ref struct ForwardStateNonLeaf<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, in TreePath path, ref StateLoad load) where TArg : allows ref struct
-        {
-            public static readonly ReadOnlySpanAction<byte, ForwardStateNonLeaf<TArg>> Action = static (rlp, forward) =>
-            {
-                if (StateLeafElision.IsStub(rlp))
-                {
-                    forward._load.Kind = StateLoadKind.Stub;
-                    rlp[1..].CopyTo(forward._load.Suffix.BytesAsSpan);
-                }
-                else if (StorageLeafElision.IsLeaf(rlp))
-                {
-                    forward._load.Kind = StateLoadKind.Leaf;
-                    StateLeafElision.FullKey(forward._path, rlp).Bytes[20..].CopyTo(forward._load.Suffix.BytesAsSpan);
-                }
-                else forward._action(rlp, forward._arg);
-            };
-
-            private readonly ReadOnlySpanAction<byte, TArg> _action = action;
-            private readonly TArg _arg = arg;
-            private readonly TreePath _path = path;
-            private ref StateLoad _load = ref load;
-        }
-
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             LoadStorage(address, path, hash, flags, action, arg);
 
-        /// <summary>Loads a storage node, rebuilding a leaf from flat storage instead of using a stored copy.</summary>
+        /// <summary>Loads a state node, rebuilding a leaf stored as a stub from its flat account.</summary>
+        private bool LoadState<TArg>(in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            if (!elideStateLeaves) return _trieReader.TryLoadStateRlp(path, flags, action, arg);
+
+            bool isStub = false;
+            ValueHash256 keySuffix = default;
+            return _trieReader.TryLoadStateRlp(path, flags, ForwardNonStub<TArg>.Action, new ForwardNonStub<TArg>(action, arg, ref isStub, ref keySuffix))
+                && (!isStub || StateLeafElision.TryRebuild(this, path, keySuffix.Bytes[..StateLeafElision.KeySuffixLength], hash, action, arg));
+        }
+
+        /// <summary>Loads a storage node, rebuilding one the layout does not store from flat storage.</summary>
         /// <remarks>
-        /// A stored non-leaf node is used as it is.
-        /// A missing node whose subtree is a bucket is rebuilt from flat storage too, see <see cref="StorageTrieBuckets"/>. Without
-        /// an expected hash, as in sync and verification, the rebuild is returned unchecked, as a rebuilt leaf is.
+        /// A stored node is used as it is. A missing node whose subtree is a bucket is rebuilt, see <see cref="StorageTrieBuckets"/>.
+        /// Without an expected hash, as in sync, the rebuilt node is returned unchecked, so a caller that knows the hash compares it.
         /// </remarks>
         private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
-            if (hash is { } expected) return LoadStorageVerified(address, path, expected, flags, action, arg);
+            if (storageBuckets is null) return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
 
-            bool leaf = false;
-            bool found = _trieReader.TryLoadStorageRlp(address, path, flags, ForwardNonLeaf<TArg>.Action, new ForwardNonLeaf<TArg>(action, arg, ref leaf));
-            if (found && !leaf)
+            // The last bucket this reader rebuilt covers the nodes below its root without I/O.
+            if (hash is not null && StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, hash, action, arg)) return true;
+
+            if (_trieReader.TryLoadStorageRlp(address, path, flags, action, arg))
             {
-                StorageTrieBuckets.MarkReadNotBucket(address, path);
-                StorageLeafElision.RecordNonLeaf();
+                storageBuckets.MarkReadNotBucket(address, path);
                 return true;
             }
 
-            if (StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, null, action, arg)) return true;
-            if (StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, null,
-                found ? StorageTrieBuckets.StoredKind.Leaf : StorageTrieBuckets.StoredKind.Missing, 0, action, arg)) return true;
-            if (!found) return false;
-
-            StorageLeafElision.RecordHashMismatchFallback();
-            return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+            return storageBuckets.TryRebuild(this, _bucketReaderId, address, path, hash, action, arg);
         }
 
-        [SkipLocalsInit]
-        private bool LoadStorageVerified<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        private readonly long _bucketReaderId = storageBuckets is null ? 0 : StorageTrieBuckets.NextReaderId();
+
+        private ref struct ForwardNonStub<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool isStub, ref ValueHash256 keySuffix) where TArg : allows ref struct
         {
-            if (StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, hash, action, arg)) return true;
-
-            Span<byte> stored = stackalloc byte[StorageTrieBuckets.MaxNodeLength];
-            int storedLength = 0;
-            long start = Stopwatch.GetTimestamp();
-            bool found = _trieReader.TryLoadStorageRlp(address, path, flags, CopyStored.Action, new CopyStored(stored, ref storedLength));
-            long getTicks = Stopwatch.GetTimestamp() - start;
-            if (found && storedLength < 0) return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
-
-            ReadOnlySpan<byte> storedRlp = stored[..storedLength];
-            StorageTrieBuckets.StoredKind kind = !found ? StorageTrieBuckets.StoredKind.Missing
-                : StorageLeafElision.IsLeaf(storedRlp) ? StorageTrieBuckets.StoredKind.Leaf
-                : StorageTrieBuckets.StoredKind.NonLeaf;
-
-            // A stored non-leaf node is used as it is unless it would be a bucket on an elided database, or it is a
-            // node a bucket replaced that is still left at its path. A node already seen with more slots than a bucket
-            // needs no seek, as a bucketed database would hold it.
-            bool knownNotBucket = StorageTrieBuckets.EmulateElided && kind == StorageTrieBuckets.StoredKind.NonLeaf
-                && StorageTrieBuckets.IsKnownNotBucket(address, path);
-            if (kind == StorageTrieBuckets.StoredKind.NonLeaf && (!StorageTrieBuckets.EmulateElided || knownNotBucket) && ValueKeccak.Compute(storedRlp) == hash)
+            public static readonly ReadOnlySpanAction<byte, ForwardNonStub<TArg>> Action = static (rlp, forward) =>
             {
-                if (knownNotBucket) StorageTrieBuckets.RecordKnownNotBucketRead();
-                else StorageTrieBuckets.MarkReadNotBucket(address, path);
-                StorageLeafElision.RecordNonLeaf();
-                action(storedRlp, arg);
-                return true;
-            }
-
-            if (StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, hash, kind, getTicks, action, arg)) return true;
-            if (!found) return false;
-
-            action(storedRlp, arg);
-            return true;
-        }
-
-        private readonly long _bucketReaderId = StorageTrieBuckets.NextReaderId();
-
-        private ref struct CopyStored(Span<byte> buffer, ref int length)
-        {
-            public static readonly ReadOnlySpanAction<byte, CopyStored> Action = static (rlp, copy) =>
-            {
-                if (rlp.Length > copy._buffer.Length)
+                if (StateLeafElision.IsStub(rlp))
                 {
-                    copy._length = -1;
-                    return;
+                    forward._isStub = true;
+                    rlp[1..].CopyTo(forward._keySuffix.BytesAsSpan);
                 }
-
-                rlp.CopyTo(copy._buffer);
-                copy._length = rlp.Length;
-            };
-
-            private readonly Span<byte> _buffer = buffer;
-            private ref int _length = ref length;
-        }
-
-        private ref struct ForwardNonLeaf<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool leaf) where TArg : allows ref struct
-        {
-            public static readonly ReadOnlySpanAction<byte, ForwardNonLeaf<TArg>> Action = static (rlp, forward) =>
-            {
-                if (StorageLeafElision.IsLeaf(rlp)) forward._leaf = true;
                 else forward._action(rlp, forward._arg);
             };
 
             private readonly ReadOnlySpanAction<byte, TArg> _action = action;
             private readonly TArg _arg = arg;
-            private ref bool _leaf = ref leaf;
+            private ref bool _isStub = ref isStub;
+            private ref ValueHash256 _keySuffix = ref keySuffix;
         }
 
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) =>

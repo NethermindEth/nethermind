@@ -142,7 +142,9 @@ public static class BaseTriePersistence
         IWriteBatch stateNodes,
         IWriteBatch storageNodes,
         IWriteBatch fallbackNodes,
-        WriteFlags flags
+        WriteFlags flags,
+        bool elideStorageLeaves = false,
+        bool elideStateLeaves = false
     ) : BasePersistence.ITrieWriteBatch
     {
         [SkipLocalsInit]
@@ -200,7 +202,7 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
-            if (StorageLeafElision.IsLeaf(rlp))
+            if (elideStateLeaves && StorageLeafElision.IsLeaf(rlp))
             {
                 Span<byte> stub = stackalloc byte[StateLeafElision.StubLength];
                 StateLeafElision.WriteStub(path, rlp, stub);
@@ -226,7 +228,7 @@ public static class BaseTriePersistence
         {
             // A leaf is rebuilt from flat storage on read. A node the path held before is deleted; a tombstone for a key
             // that never existed, as in sync, would only take space until compaction.
-            if (StorageLeafElision.IsLeaf(rlp))
+            if (elideStorageLeaves && StorageLeafElision.IsLeaf(rlp))
             {
                 DeleteStorageTrieNodeIfStored(address, path);
                 return;

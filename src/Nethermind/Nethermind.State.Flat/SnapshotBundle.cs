@@ -67,6 +67,9 @@ public sealed class SnapshotBundle : IDisposable
     // block processing keeps the plain loop, so its reads do not depend on the filter.
     private readonly bool _filterInMemorySlotReads;
 
+    /// <summary>The persisted trie layout, whose elided leaves warm-up rebuilds from values already read instead of reading them.</summary>
+    internal FlatTrieLayout? TrieLayout { get; init; }
+
     /// <param name="filterInMemorySlotReads">Serve slot reads with
     /// <see cref="ReadOnlySnapshotBundle.GetSlotFiltered"/>; for read-only execution only.</param>
     /// <param name="privateNodeRecords">Write the trie nodes of this bundle to an <see cref="OverlayNodeRecordBuffer"/> over
@@ -308,6 +311,7 @@ public sealed class SnapshotBundle : IDisposable
     /// <param name="forDelete">Also warms the sibling needed when deleting the leaf collapses its branch.</param>
     /// <param name="slotAddress">The account of the storage slot <paramref name="key"/> hashes, when known, so the leaf of an existing
     /// slot can be rebuilt from its pre-block value instead of read.</param>
+    /// <param name="account">The account <paramref name="key"/> hashes, when known, so its leaf can be rebuilt from its pre-block value instead of read.</param>
     internal void WarmUp(Hash256? address, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete,
         Address? slotAddress = null, in UInt256 slotIndex = default, Address? account = null)
     {
@@ -317,8 +321,8 @@ public sealed class SnapshotBundle : IDisposable
         try
         {
             Span<byte> leafValue = stackalloc byte[BufferWarmUp.MaxLeafValueLength];
-            int leafValueLength = account is not null ? PreBlockAccountLeafValue(account, leafValue)
-                : slotAddress is null ? 0 : PreBlockLeafValue(slotAddress, slotIndex, leafValue);
+            int leafValueLength = account is not null ? TrieLayout is { ElideStateLeaves: true } ? PreBlockAccountLeafValue(account, leafValue) : 0
+                : slotAddress is not null && TrieLayout is { ElideStorageLeaves: true } ? PreBlockLeafValue(slotAddress, slotIndex, leafValue) : 0;
             BufferWarmUp.WarmUp(_nodeRecordBuffer!, transientResource.WarmedNodeBuffer, _readOnlySnapshotBundle, address, root, key, forDelete,
                 leafValue[..leafValueLength]);
         }

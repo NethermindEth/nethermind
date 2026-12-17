@@ -119,6 +119,18 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Flat db layout. `Auto` keeps the layout of an existing flat DB, and creates a new one as `FlatInTrie` below 16 GB of memory available to .NET (75% of a container's memory limit) and as `Flat` otherwise.", DefaultValue = "Auto")]
     FlatLayout Layout { get; set; }
 
+    [ConfigItem(Description = "Leave storage trie leaves out of the trie columns of a new `Flat` layout DB and rebuild each from the flat slot under its path on read. Fixed when the DB is created: an existing DB keeps the setting it was created with, and changing it needs a resync from an empty DB.", DefaultValue = "false")]
+    bool ElideStorageLeaves { get; set; }
+
+    [ConfigItem(Description = "Store state trie leaves of a new `Flat` layout DB as a 13-byte stub holding the account hash bytes the flat account key lacks, and rebuild each leaf from its flat account on read. Fixed when the DB is created: an existing DB keeps the setting it was created with, and changing it needs a resync from an empty DB.", DefaultValue = "false")]
+    bool ElideStateLeaves { get; set; }
+
+    [ConfigItem(Description = "Leave every storage trie node whose subtree holds at most this many slots out of the trie columns of a new `Flat` layout DB, and rebuild it from one range read of flat storage. 0 disables it; any other value, at most 31, also elides storage leaves; 16 is the tested value. Fixed when the DB is created: an existing DB keeps the value it was created with, and changing it needs a resync from an empty DB.", DefaultValue = "0")]
+    int StorageTrieBucketSize { get; set; }
+
+    [ConfigItem(Description = "Rewrite the trie columns of an existing `Flat` layout DB at startup to the configured ElideStorageLeaves, ElideStateLeaves and StorageTrieBucketSize, when they elide more than the DB does. The pass deletes the nodes the new layout does not store, stubs state leaves, compacts the changed columns and records the new layout before block processing starts. Without it, a DB keeps the layout it was created with.", DefaultValue = "false")]
+    bool ConvertTrieLayout { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

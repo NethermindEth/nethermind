@@ -15,20 +15,21 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync;
+using Nethermind.State.Flat.Sync.Snap;
+using Nethermind.State.Snap;
+using NSubstitute;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test.Persistence;
 
-// The cache of nodes seen not to be buckets is process-wide, so no other test may fill it meanwhile.
-[TestFixture, NonParallelizable]
 public class StorageTrieBucketsTests
 {
+    private const int BucketSize = 16;
     private static readonly ValueHash256 Contract = TestItem.AddressA.ToAccountPath;
-
-    [SetUp]
-    public void ResetNotBucketCache() => StorageTrieBuckets.ResetNotBucketCache();
+    private static readonly FlatTrieLayout BucketLayout = new(ElideStorageLeaves: true, ElideStateLeaves: false, BucketSize);
 
     [Test]
     public void Rebuilds_every_storage_node_of_a_bucket_from_flat_storage([Values(1, 2, 5, 16, 17, 60)] int slots)
@@ -114,10 +115,10 @@ public class StorageTrieBucketsTests
     }
 
     [Test]
-    public void Bucketize_deletes_every_bucket_node_of_accounts_sharing_a_key_prefix()
+    public void Conversion_deletes_every_bucket_node_of_accounts_sharing_a_key_prefix()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        IPersistence persistence = CreatePersistence(db);
+        IPersistence fullPersistence = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
         (ValueHash256 Address, int Slots)[] accounts =
         [
             (new ValueHash256("0xaabbccdd01000000000000000000000000000000000000000000000000000000"), 300),
@@ -127,7 +128,7 @@ public class StorageTrieBucketsTests
         ];
 
         int expectedStored = 0;
-        using (IPersistence.IWriteBatch batch = SyncBatch(persistence))
+        using (IPersistence.IWriteBatch batch = SyncBatch(fullPersistence))
         {
             foreach ((ValueHash256 address, int slots) in accounts)
             {
@@ -138,20 +139,89 @@ public class StorageTrieBucketsTests
             }
         }
 
-        StorageTrieBucketizer.Result? result = new StorageTrieBucketizer(db, new FlatDbConfig { Layout = FlatLayout.Flat }, LimboLogs.Instance).Run();
+        new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, BucketLayout);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(StoredNodeCount(db), Is.EqualTo(expectedStored));
-            Assert.That(result!.Value.Nodes - result.Value.Deleted, Is.EqualTo(expectedStored));
-        }
-
+        IPersistence persistence = CreatePersistence(db);
+        Assert.That(StoredNodeCount(db), Is.EqualTo(expectedStored));
         foreach ((ValueHash256 address, int slots) in accounts)
             AssertNodesLoad(persistence, address, BuildStorageTrie(slots), slots, storedNonBuckets: true);
     }
 
+    [Test]
+    public void Snap_range_does_not_write_bucket_nodes([Values(1, 5, 16, 17, 60, 300)] int slots)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots);
+
+        SnapWholeStorage(persistence, slots);
+
+        Assert.That(StoredNodeCount(db), Is.EqualTo(ExpectedStored(nodes, slots)));
+        AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
+    }
+
+    /// <summary>
+    /// The root healed to changed a slot of a bucket a range completed at an earlier root, so the bucket rebuilds to a hash
+    /// healing does not expect: healing saves the node, goes down under it, and leaves the slot as the healed root has it.
+    /// </summary>
+    [Test]
+    public void Healing_saves_a_bucket_whose_slots_changed_after_its_range_and_the_nodes_under_it()
+    {
+        const int slots = 60;
+        const int changedSlot = 7;
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        SnapWholeStorage(persistence, slots);
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots, changedSlot);
+
+        using FlatSyncState syncState = new();
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, syncState);
+        Hash256 address = Contract.ToCommitment();
+        TreePath changed = new(SlotKey(changedSlot), 64);
+        int saved = 0;
+        Heal(TreePath.Empty);
+
+        UInt256 value = default;
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+            reader.TryGetStorageRaw(Contract, SlotKey(changedSlot), ref value);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(saved, Is.EqualTo(nodes.Count(n => changed.Truncate(n.Path.Length) == n.Path)), "healing saves the path down to the changed slot");
+            Assert.That(value, Is.EqualTo((UInt256)ChangedValue), "the healed slot");
+        }
+
+        AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
+
+        void Heal(TreePath path)
+        {
+            byte[] rlp = nodes.Single(n => n.Path == path).Rlp;
+            ValueHash256 hash = ValueKeccak.Compute(rlp);
+            if (store.NodeExistsOrRemoveMismatchedNode(address, path, hash)) return;
+
+            store.SaveNode(address, path, hash, rlp);
+            saved++;
+            foreach (TreePath child in nodes.Select(static n => n.Path).Where(p => IsBelow(p, path)).ToList())
+            {
+                if (!nodes.Any(n => IsBelow(n.Path, path) && IsBelow(child, n.Path))) Heal(child);
+            }
+        }
+
+        static bool IsBelow(in TreePath path, in TreePath ancestor) => path.Length > ancestor.Length && path.Truncate(ancestor.Length) == ancestor;
+    }
+
+    private static void SnapWholeStorage(IPersistence persistence, int slots)
+    {
+        PathWithStorageSlot[] entries = [.. Enumerable.Range(0, slots)
+            .Select(static slot => new PathWithStorageSlot(SlotKey(slot), Rlp.Encode(SlotValue(slot))))
+            .OrderBy(static entry => entry.Path)];
+        using FlatSnapStorageTree tree = new(persistence.CreateReader(ReaderFlags.Sync), SyncBatch(persistence), Contract.ToCommitment(),
+            enableDoubleWriteCheck: false, BucketSize);
+        tree.BulkSetAndUpdateRootHash(entries);
+        Assert.That(tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue), Is.True);
+    }
+
     private static IPersistence CreatePersistence(SnapshotableMemColumnsDb<FlatDbColumns> db) =>
-        new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: BucketLayout);
 
     private static IPersistence.IWriteBatch SyncBatch(IPersistence persistence) =>
         persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
@@ -164,7 +234,7 @@ public class StorageTrieBucketsTests
     }
 
     private static int ExpectedStored(List<(TreePath Path, byte[] Rlp)> nodes, int slots) =>
-        nodes.Count(n => !StorageLeafElision.IsLeaf(n.Rlp) && SlotsUnder(n.Path, slots) > StorageTrieBuckets.MaxSlots);
+        nodes.Count(n => !StorageLeafElision.IsLeaf(n.Rlp) && SlotsUnder(n.Path, slots) > BucketSize);
 
     /// <summary>Loads every node by hash and by path alone; with <paramref name="storedNonBuckets"/> false, nodes over a bucket are absent.</summary>
     private static void AssertNodesLoad(IPersistence persistence, in ValueHash256 address, List<(TreePath Path, byte[] Rlp)> nodes, int slots, bool storedNonBuckets)
@@ -173,7 +243,7 @@ public class StorageTrieBucketsTests
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
         foreach ((TreePath path, byte[] rlp) in nodes)
         {
-            bool expected = storedNonBuckets || SlotsUnder(path, slots) <= StorageTrieBuckets.MaxSlots;
+            bool expected = storedNonBuckets || SlotsUnder(path, slots) <= BucketSize;
 
             byte[]? byHash = null;
             bool foundByHash = reader.TryLoadStorageRlp(address, path, ValueKeccak.Compute(rlp), ReadFlags.None,
@@ -195,12 +265,15 @@ public class StorageTrieBucketsTests
         }
     }
 
-    private static List<(TreePath Path, byte[] Rlp)> BuildStorageTrie(int slots)
+    private const byte ChangedValue = 0xff;
+
+    /// <param name="changedSlot">A slot holding <see cref="ChangedValue"/> instead of its usual value.</param>
+    private static List<(TreePath Path, byte[] Rlp)> BuildStorageTrie(int slots, int changedSlot = -1)
     {
         Address contract = TestItem.AddressA;
         RawTrieStore store = new(new TestMemDb());
         StorageTree storage = new(store.GetTrieStore(contract.ToAccountPath.ToHash256()), LimboLogs.Instance);
-        for (int slot = 0; slot < slots; slot++) storage.Set((UInt256)slot, SlotValue(slot));
+        for (int slot = 0; slot < slots; slot++) storage.Set((UInt256)slot, slot == changedSlot ? [ChangedValue] : SlotValue(slot));
         storage.Commit();
 
         StateTree state = new(store.GetTrieStore(null), LimboLogs.Instance);

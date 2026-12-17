@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -26,7 +27,9 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// The proof's nodes are written to it first, from their RLP as received or re-encoded where the boundary walk trimmed them,
 /// so the bulk set starts from them.
 /// </remarks>
-internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch writeBatch, Hash256? address, bool enableDoubleWriteCheck)
+/// <param name="bucketSlots">The most slots of a storage node the persisted layout rebuilds from flat storage instead of storing; 0 for none.</param>
+internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch writeBatch, Hash256? address, bool enableDoubleWriteCheck,
+    int bucketSlots = 0)
     : INodeRecordStore, IDisposable
 {
     private const int MaxPooledPerCategory = 16;
@@ -225,6 +228,8 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     /// <returns>Whether the node is persisted.</returns>
     private bool Persist(ulong pointer, in TreePath path, in ValueHash256 lowerBound, in ValueHash256 upperBound, bool skip)
     {
+        if (IsBucket(pointer, path, lowerBound, upperBound)) return true;
+
         _buffer!.TryLocate(pointer, out NodeRecord record);
         NodeRecordRef view = record.View;
         bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
@@ -252,6 +257,61 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
         return true;
     }
 
+    /// <summary>Whether the storage node at <paramref name="path"/> is one the layout rebuilds from flat storage, so neither it nor its subtree is written.</summary>
+    /// <remarks>
+    /// Its path lies within the range's bounds, so every slot under it is written to flat storage, by this range or by an earlier
+    /// one of the same run at the same root, and its subtree is complete in the buffer, so it holds an exact count of them.
+    /// A subtree reaching a child this range did not build is not counted; the node is persisted on the usual terms.
+    /// </remarks>
+    private bool IsBucket(ulong pointer, in TreePath path, in ValueHash256 lowerBound, in ValueHash256 upperBound) =>
+        address is not null && bucketSlots > 0
+        && path.ToLowerBoundPath() >= lowerBound && path.ToUpperBoundPath() <= upperBound
+        && CountSlots(pointer, bucketSlots) <= bucketSlots;
+
+    /// <summary>Counts the slots under the record at <paramref name="pointer"/>, stopping past <paramref name="limit"/>.</summary>
+    /// <returns>The count, or more than <paramref name="limit"/> when the subtree has more slots or a child this range did not build.</returns>
+    private int CountSlots(ulong pointer, int limit)
+    {
+        _buffer!.TryLocate(pointer, out NodeRecord record);
+        return CountSlots(record.View, limit);
+    }
+
+    [SkipLocalsInit]
+    private int CountSlots(NodeRecordRef view, int limit)
+    {
+        if (view.Kind == NodeRecordKind.Leaf) return 1;
+
+        bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
+        Span<ChildRef> children = stackalloc ChildRef[isBranch ? TrieNode.BranchesCount : 1];
+        if (isBranch) view.CopyChildren(children);
+        else children[0] = view.Child(0);
+
+        int count = 0;
+        foreach (ref readonly ChildRef child in children)
+        {
+            count += child.Kind switch
+            {
+                ChildRefKind.Empty => 0,
+                ChildRefKind.Hash when child.Pointer != 0 => CountSlots(child.Pointer, limit - count),
+                ChildRefKind.Inline => CountInlineSlots(child.InlineRlp, limit - count),
+                _ => limit + 1,
+            };
+            if (count > limit) return count;
+        }
+
+        return count;
+    }
+
+    /// <summary>Counts the slots under an embedded node, whose children are all embedded too.</summary>
+    [SkipLocalsInit]
+    private int CountInlineSlots(ReadOnlySpan<byte> rlp, int limit)
+    {
+        NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
+        Span<byte> record = stackalloc byte[NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length)];
+        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, default, 0, record);
+        return CountSlots(new NodeRecordRef(record), limit);
+    }
+
     /// <summary>Whether every child referenced by hash without a record, which this range does not write, is persisted.</summary>
     private bool AreOtherChildrenPersisted(NodeRecordRef view, in TreePath keyEnd, bool isBranch)
     {
@@ -275,7 +335,8 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
         }
         else
         {
-            if (enableDoubleWriteCheck && reader.TryLoadStorageRlp(address, path, ReadFlags.None, static (_, _) => { }, 0)) throw new InvalidOperationException($"Double storage rlp write. {address} {path}");
+            // An elided layout rebuilds a node at any path over flat slots, so only a full one can tell a stored node.
+            if (enableDoubleWriteCheck && bucketSlots == 0 && reader.TryLoadStorageRlp(address, path, ReadFlags.None, static (_, _) => { }, 0)) throw new InvalidOperationException($"Double storage rlp write. {address} {path}");
 
             writeBatch.SetStorageTrieNode(address, path, rlp);
         }
