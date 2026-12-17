@@ -8,6 +8,7 @@ using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -249,6 +250,45 @@ public class Eip7851Tests : VirtualMachineTestsBase
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
             Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
             AssertCode(created, Delegation(EcdsaDisabled, lastReverts ? first : NewDelegate));
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InInitcode_TracesTheDepositedIndicatorAndItsGas()
+    {
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done;
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+        IReleaseSpec spec = SpecProvider.GetSpec(block.Header);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        TestAllTracerWithOutput receiptTracer = CreateTracer();
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Success), receiptTracer.Error);
+            Assert.That(creation.Error, Is.Null, "error");
+            Assert.That(creation.Result!.Code, Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "created code");
+            Assert.That(creation.Result.GasUsed, Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + GasCostOf.VeryLow + CodeDepositHandler.CalculateCost(spec, creation.Result.Code!.Length)), "gas used");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromALibraryInInitcodeThatReturnsCode_TracesTheFailedDeposit()
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0).Return(1, 31).Done;
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), parityTracer);
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(creation.Error, Is.Not.Null, "error");
+            Assert.That(creation.Result, Is.Null, "result");
         }
     }
 

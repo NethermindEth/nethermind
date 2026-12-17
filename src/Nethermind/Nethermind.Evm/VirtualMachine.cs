@@ -1683,7 +1683,11 @@ public partial class VirtualMachine<TGasPolicy>(
         bool isCreateSuccess = currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert;
         // Adopted code (EIP-8298) has no return data to deposit, but is reported as the created code.
         bool hasAdoptedCode = isCreateSuccess && CodeDepositHandler.HasAdoptedCode(spec, _worldState, currentState.Env.ExecutingAccount);
-        ReadOnlyMemory<byte> outputBytes = hasAdoptedCode ? ReadOnlyMemory<byte>.Empty : callResult.Output;
+        bool hasDepositedIndicator = isCreateSuccess && !hasAdoptedCode && SpecFlags.Eip7851(spec) && _worldState.GetCodeHash(currentState.Env.ExecutingAccount) != ValueKeccak.OfAnEmptyString;
+        bool indicatorWithReturnedCode = hasDepositedIndicator && !callResult.Output.IsEmpty;
+        ReadOnlyMemory<byte> outputBytes = hasAdoptedCode ? ReadOnlyMemory<byte>.Empty
+            : hasDepositedIndicator && !indicatorWithReturnedCode ? _worldState.GetCode(currentState.Env.ExecutingAccount)
+            : callResult.Output;
 
         // Calculate the gas cost required for depositing the contract code based on the length of the output.
         ulong codeDepositGasCost = 0;
@@ -1719,7 +1723,7 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             ulong gasAvailable = TGasPolicy.GetRemainingGas(currentState.Gas);
             // EIP-3541 prefix validation precedes the EIP-170 size limit and deposit gas.
-            if (CodeDepositHandler.CodeIsInvalid(spec, outputBytes))
+            if (indicatorWithReturnedCode || (!hasDepositedIndicator && CodeDepositHandler.CodeIsInvalid(spec, outputBytes)))
             {
                 _txTracer.ReportActionRemainingGas(0);
                 _txTracer.ReportActionError(EvmExceptionType.InvalidCode);
