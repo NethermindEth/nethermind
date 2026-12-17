@@ -162,7 +162,12 @@ internal static class BufferWarmUp
         }
 
         scratch.Clear();
-        if (!TryRebuildLeaf(path, child, key, leafValue, scratch) && !reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
+        if (!TryRebuildLeaf(path, child, key, leafValue, scratch))
+        {
+            if (address is not null) StorageTrieBuckets.ForgetRebuild();
+            if (!reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
+            if (address is not null) WarmRebuiltBucket(warmed, address, path);
+        }
 
         NodeRecordCodec.Decode(scratch.AsSpan(), out NodeRecordKind kind, out ushort hashMask);
         int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), scratch.Count));
@@ -173,6 +178,51 @@ internal static class BufferWarmUp
         frame.RecordOffset = recordsLength;
         recordsLength += length;
         return true;
+    }
+
+    /// <summary>Warms every node below <paramref name="path"/> when the read of its node rebuilt a storage bucket from one range read.</summary>
+    /// <remarks>
+    /// The rest of the walk, and of the walks of other slots of the bucket on any thread, then finds them warmed instead of rebuilding
+    /// the bucket again. They come from the same slots as the node, which matched the hash its parent holds.
+    /// </remarks>
+    private static void WarmRebuiltBucket(WarmedNodeBuffer warmed, Hash256 address, in TreePath path)
+    {
+        using ArrayPoolList<byte> records = new(4096);
+        using ArrayPoolList<(TreePath Path, int Offset)> positions = new(32);
+        BucketNodes nodes = new(address, records, positions);
+        if (StorageTrieBuckets.TryWriteRebuiltSubtree(address.ValueHash256, path, ref nodes) && nodes.Count > 0) nodes.Publish(warmed);
+    }
+
+    /// <summary>The records of the nodes below a rebuilt bucket root, collected in one buffer and warmed in one write batch.</summary>
+    private readonly struct BucketNodes(Hash256 address, ArrayPoolList<byte> records, ArrayPoolList<(TreePath Path, int Offset)> nodes)
+        : StorageTrieBuckets.INodeSink
+    {
+        private readonly ArrayPoolList<byte> _records = records;
+        private readonly ArrayPoolList<(TreePath Path, int Offset)> _nodes = nodes;
+
+        public int Count => _nodes.Count;
+
+        public void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp)
+        {
+            NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
+            int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length));
+            int offset = _records.Count;
+            for (int i = 0; i < length; i++) _records.Add(0);
+            NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, hash, NodeRecordCodec.NodeKeyHash(address, path), _records.AsSpan().Slice(offset, length));
+            _nodes.Add((path, offset));
+        }
+
+        public void Publish(WarmedNodeBuffer warmed)
+        {
+            ulong basePointer;
+            using (INodeRecordWriteBatch batch = warmed.StartWriteBatch(_records.Count))
+            {
+                _records.AsSpan().CopyTo(batch.Bytes);
+                basePointer = batch.BasePointer;
+            }
+
+            foreach ((TreePath path, int offset) in _nodes.AsSpan()) warmed.Index(address, path, basePointer + (ulong)offset);
+        }
     }
 
     /// <summary>Rebuilds the leaf of <paramref name="key"/> at <paramref name="path"/> from its pre-block value, when it is the node <paramref name="child"/> refers to.</summary>

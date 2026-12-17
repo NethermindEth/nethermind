@@ -38,6 +38,7 @@ public sealed class StorageTrieBuckets
     private static long _nextReaderId;
 
     [ThreadStatic] private static Bucket? _lastBucket;
+    [ThreadStatic] private static bool _rebuiltByLastRead;
 
     // A lossy cache of slot counts per storage node: 2^22 entries, 32 MiB, each a 32-bit tag, a kind bit, a 7-bit bound
     // and the low 24 bits of the persistence batch that recorded it. A colliding insert evicts, which only costs a seek,
@@ -200,6 +201,7 @@ public sealed class StorageTrieBuckets
         if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected) return false;
 
         BucketProbe.Add(BucketProbe.RebuildOk, 1);
+        _rebuiltByLastRead = true;
         bucket.ReaderId = readerId;
         bucket.Address = address;
         bucket.Root = path;
@@ -246,10 +248,28 @@ public sealed class StorageTrieBuckets
         return (index & 1) == 0 ? b >> 4 : b & 0x0F;
     }
 
+    /// <summary>Receives the nodes below a bucket root that <see cref="WriteNode{TSink}"/> references by hash.</summary>
+    internal interface INodeSink
+    {
+        void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp);
+    }
+
+    private struct NoSink : INodeSink
+    {
+        public readonly void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp) { }
+    }
+
     /// <summary>Writes the RLP of the node at nibble <paramref name="depth"/> whose subtree holds exactly <paramref name="slots"/>.</summary>
     /// <param name="slots">One or more slots in ascending key order, all sharing the first <paramref name="depth"/> nibbles.</param>
-    [SkipLocalsInit]
     internal static int WriteNode(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination)
+    {
+        NoSink sink = default;
+        return WriteNode(slots, depth, destination, ref sink);
+    }
+
+    /// <summary>Writes the RLP of the node at nibble <paramref name="depth"/>, passing every node below it referenced by hash to <paramref name="sink"/>.</summary>
+    [SkipLocalsInit]
+    internal static int WriteNode<TSink>(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination, ref TSink sink) where TSink : struct, INodeSink
     {
         ref readonly Slot first = ref slots[0];
         Span<byte> nibbles = stackalloc byte[KeyNibbles];
@@ -270,7 +290,7 @@ public sealed class StorageTrieBuckets
         if (common > 0)
         {
             for (int i = 0; i < common; i++) nibbles[i] = (byte)Nibble(first.Key, depth + i);
-            ChildRef child = ChildOf(slots, depth + common);
+            ChildRef child = ChildOf(slots, depth + common, ref sink);
             return NodeRlp.WriteExtension(nibbles[..common], child, destination);
         }
 
@@ -282,7 +302,7 @@ public sealed class StorageTrieBuckets
             int nibble = Nibble(slots[start].Key, depth);
             int end = start + 1;
             while (end < slots.Length && Nibble(slots[end].Key, depth) == nibble) end++;
-            children[nibble] = ChildOf(slots[start..end], depth + 1);
+            children[nibble] = ChildOf(slots[start..end], depth + 1, ref sink);
             start = end;
         }
 
@@ -290,14 +310,34 @@ public sealed class StorageTrieBuckets
     }
 
     [SkipLocalsInit]
-    private static ChildRef ChildOf(ReadOnlySpan<Slot> slots, int depth)
+    private static ChildRef ChildOf<TSink>(ReadOnlySpan<Slot> slots, int depth, ref TSink sink) where TSink : struct, INodeSink
     {
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
-        int length = WriteNode(slots, depth, rlp);
-        return length < ValueHash256.MemorySize
-            ? ChildRef.ForInline(rlp[..length])
-            : ChildRef.ForHash(ValueKeccak.Compute(rlp[..length]), 0);
+        int length = WriteNode(slots, depth, rlp, ref sink);
+        if (length < ValueHash256.MemorySize) return ChildRef.ForInline(rlp[..length]);
+
+        ValueHash256 hash = ValueKeccak.Compute(rlp[..length]);
+        sink.Add(new TreePath(slots[0].Key, KeyNibbles).Truncate(depth), hash, rlp[..length]);
+        return ChildRef.ForHash(hash, 0);
     }
+
+    /// <summary>Passes every node below <paramref name="root"/> referenced by hash to <paramref name="sink"/>, when it is the root of the bucket the last read on this thread rebuilt.</summary>
+    /// <remarks>Each node comes once, with its hash, so a caller can keep the whole subtree from the one range read.</remarks>
+    /// <returns>Whether the last read on this thread rebuilt the bucket at <paramref name="root"/>.</returns>
+    [SkipLocalsInit]
+    internal static bool TryWriteRebuiltSubtree<TSink>(in ValueHash256 address, in TreePath root, ref TSink sink) where TSink : struct, INodeSink
+    {
+        Bucket? bucket = _lastBucket;
+        if (!_rebuiltByLastRead || bucket is null || bucket.ReaderId == 0 || bucket.Address != address || bucket.Root != root) return false;
+
+        _rebuiltByLastRead = false;
+        Span<byte> rlp = stackalloc byte[MaxNodeLength];
+        WriteNode(bucket.Slots.AsSpan(0, bucket.Count), root.Length, rlp, ref sink);
+        return true;
+    }
+
+    /// <summary>Forgets that a read on this thread rebuilt a bucket, before a read whose rebuild <see cref="TryWriteRebuiltSubtree{TSink}"/> is to tell.</summary>
+    internal static void ForgetRebuild() => _rebuiltByLastRead = false;
 
     /// <summary>
     /// Wraps a block persistence batch so it deletes, instead of writing, every storage trie node whose subtree in the

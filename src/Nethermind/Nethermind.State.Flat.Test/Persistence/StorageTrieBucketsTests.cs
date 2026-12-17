@@ -14,6 +14,9 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.Trie.NodeBuffer;
+using Nethermind.State.Flat.PersistedSnapshots;
+using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync;
 using Nethermind.State.Flat.Sync.Snap;
@@ -207,6 +210,46 @@ public class StorageTrieBucketsTests
         }
 
         static bool IsBelow(in TreePath path, in TreePath ancestor) => path.Length > ancestor.Length && path.Truncate(ancestor.Length) == ancestor;
+    }
+
+    [Test]
+    public void Warm_up_through_a_bucket_warms_every_node_of_the_bucket()
+    {
+        const int slots = 60;
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots);
+        using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
+        {
+            WriteSlots(batch, Contract, slots);
+            WriteNodes(batch, Contract, nodes);
+        }
+
+        Hash256 address = Contract.ToCommitment();
+        ValueHash256 root = ValueKeccak.Compute(nodes.Single(static n => n.Path.Length == 0).Rlp);
+        int multiNodeBuckets = 0;
+        using IDisposable multipleScope = Assert.EnterMultipleScope();
+        for (int slot = 0; slot < slots; slot++)
+        {
+            TreePath slotPath = new(SlotKey(slot), 64);
+            TreePath bucketRoot = nodes.Select(static n => n.Path).Where(p => slotPath.Truncate(p.Length) == p && SlotsUnder(p, slots) <= BucketSize)
+                .MinBy(static p => p.Length);
+            List<(TreePath Path, byte[] Rlp)> bucket = [.. nodes.Where(n => n.Path.Length >= bucketRoot.Length && n.Path.Truncate(bucketRoot.Length) == bucketRoot)];
+            if (bucket.Count > 1) multiNodeBuckets++;
+
+            using WarmedNodeBuffer warmed = new(64);
+            using NodeRecordBuffer buffer = new(0, NodeRecordBuffer.DefaultGenerationBytes);
+            using (ReadOnlySnapshotBundle reader = new(new SnapshotPooledList(0), persistence.CreateReader(), false, PersistedSnapshotStack.Empty(), bufferPin: null))
+                BufferWarmUp.WarmUp(buffer, warmed, reader, address, (root, 0), SlotKey(slot), forDelete: false);
+
+            foreach ((TreePath path, byte[] rlp) in bucket)
+            {
+                Assert.That(warmed.TryGet(address, path, out NodeRecord record, out _), Is.True, $"slot {slot}, node at {path}");
+                Assert.That(record.View.Rlp.ToArray(), Is.EqualTo(rlp), $"slot {slot}, node at {path}");
+            }
+        }
+
+        Assert.That(multiNodeBuckets, Is.Positive, "some slot is under a bucket of more than its leaf");
     }
 
     private static void SnapWholeStorage(IPersistence persistence, int slots)
