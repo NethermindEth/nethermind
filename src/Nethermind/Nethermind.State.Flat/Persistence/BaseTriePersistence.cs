@@ -200,6 +200,13 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
+            if (StorageLeafElision.IsLeaf(rlp))
+            {
+                Span<byte> stub = stackalloc byte[StateLeafElision.StubLength];
+                StateLeafElision.WriteStub(path, rlp, stub);
+                rlp = stub;
+            }
+
             switch (path.Length)
             {
                 case <= StateNodesTopThreshold:

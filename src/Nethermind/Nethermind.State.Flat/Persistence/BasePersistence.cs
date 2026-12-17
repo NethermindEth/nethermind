@@ -979,7 +979,7 @@ public static class BasePersistence
         public byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags)
         {
             byte[]? rlp = null;
-            _trieReader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            LoadState(path, null, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
             return rlp;
         }
 
@@ -992,13 +992,65 @@ public static class BasePersistence
         }
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStateRlp(path, flags, action, arg);
+            LoadState(path, null, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             LoadStorage(address.ValueHash256, path, null, flags, action, arg);
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStateRlp(path, flags, action, arg);
+            LoadState(path, hash, flags, action, arg);
+
+        /// <summary>Loads a state node, rebuilding a leaf from the flat account and its stored key bytes instead of using a stored copy.</summary>
+        [SkipLocalsInit]
+        private bool LoadState<TArg>(in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            StateLoad load = default;
+            bool found = _trieReader.TryLoadStateRlp(path, flags, ForwardStateNonLeaf<TArg>.Action, new ForwardStateNonLeaf<TArg>(action, arg, path, ref load));
+            if (!found) return false;
+            if (load.Kind == StateLoadKind.Passed)
+            {
+                StateLeafElision.RecordNonLeaf();
+                return true;
+            }
+
+            bool wasLeaf = load.Kind == StateLoadKind.Leaf;
+            if (StateLeafElision.TryRebuild(this, path, load.Suffix.Bytes[..12], hash, wasLeaf, action, arg)) return true;
+            if (!wasLeaf) return false;
+
+            StateLeafElision.RecordHashMismatchFallback();
+            return _trieReader.TryLoadStateRlp(path, flags, action, arg);
+        }
+
+        private enum StateLoadKind : byte { Passed, Leaf, Stub }
+
+        private struct StateLoad
+        {
+            public StateLoadKind Kind;
+            public ValueHash256 Suffix;
+        }
+
+        private ref struct ForwardStateNonLeaf<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, in TreePath path, ref StateLoad load) where TArg : allows ref struct
+        {
+            public static readonly ReadOnlySpanAction<byte, ForwardStateNonLeaf<TArg>> Action = static (rlp, forward) =>
+            {
+                if (StateLeafElision.IsStub(rlp))
+                {
+                    forward._load.Kind = StateLoadKind.Stub;
+                    rlp[1..].CopyTo(forward._load.Suffix.BytesAsSpan);
+                }
+                else if (StorageLeafElision.IsLeaf(rlp))
+                {
+                    forward._load.Kind = StateLoadKind.Leaf;
+                    StateLeafElision.FullKey(forward._path, rlp).Bytes[20..].CopyTo(forward._load.Suffix.BytesAsSpan);
+                }
+                else forward._action(rlp, forward._arg);
+            };
+
+            private readonly ReadOnlySpanAction<byte, TArg> _action = action;
+            private readonly TArg _arg = arg;
+            private readonly TreePath _path = path;
+            private ref StateLoad _load = ref load;
+        }
 
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             LoadStorage(address, path, hash, flags, action, arg);
