@@ -17,12 +17,13 @@ namespace Nethermind.Consensus.Processing;
 /// </summary>
 /// <remarks>
 /// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282, EIP-8483) spend no block gas. Withdrawals add
-/// one item per new recipient. Each queue adds its address and four header words, plus the slots of records queued
-/// before the block, up to its per-block maximum.
+/// one item per new recipient. Each queue adds its address and four header words (three for EIP-8483, whose slot 1 is
+/// unused), plus the slots of records queued before the block, up to its per-block maximum.
 /// </remarks>
 public static class BlockAccessListItemReserve
 {
-    /// <summary>Address item plus the excess, count, head and tail words of a request queue contract.</summary>
+    /// <summary>Address item plus the excess, count, head and tail words of a request queue contract; one more than the
+    /// EIP-8483 queues read, which keeps their bound an upper one.</summary>
     internal const int QueueFixedItems = 1 + 4;
 
     private static readonly UInt256 QueueHeadSlot = 2;

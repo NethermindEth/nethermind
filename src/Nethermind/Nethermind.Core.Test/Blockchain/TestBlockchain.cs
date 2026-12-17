@@ -361,6 +361,10 @@ public class TestBlockchain : IDisposable
 
             state.CreateAccount(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 0, Eip8483TestConstants.PqBuilderRegistration.Nonce);
             state.InsertCode(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483TestConstants.PqBuilderRegistration.CodeHash, Eip8483TestConstants.PqBuilderRegistration.Code, genesisSpec);
+
+            // Both contracts STATICCALL the verifier to check the proof of possession and revert when it has no code.
+            state.CreateAccount(Eip8483TestConstants.LeanXmssVerifier.Address, 0, Eip8483TestConstants.LeanXmssVerifier.Nonce);
+            state.InsertCode(Eip8483TestConstants.LeanXmssVerifier.Address, Eip8483TestConstants.LeanXmssVerifier.CodeHash, Eip8483TestConstants.LeanXmssVerifier.Code, genesisSpec);
         }
     }
 
