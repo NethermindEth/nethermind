@@ -1098,9 +1098,13 @@ public static class BasePersistence
                 : StorageTrieBuckets.StoredKind.NonLeaf;
 
             // A stored non-leaf node is used as it is unless it would be a bucket on an elided database, or it is a
-            // node a bucket replaced that is still left at its path.
-            if (kind == StorageTrieBuckets.StoredKind.NonLeaf && !StorageTrieBuckets.EmulateElided && ValueKeccak.Compute(storedRlp) == hash)
+            // node a bucket replaced that is still left at its path. A node already seen with more slots than a bucket
+            // needs no seek, as a bucketed database would hold it.
+            bool knownNotBucket = StorageTrieBuckets.EmulateElided && kind == StorageTrieBuckets.StoredKind.NonLeaf
+                && StorageTrieBuckets.IsKnownNotBucket(address, path);
+            if (kind == StorageTrieBuckets.StoredKind.NonLeaf && (!StorageTrieBuckets.EmulateElided || knownNotBucket) && ValueKeccak.Compute(storedRlp) == hash)
             {
+                if (knownNotBucket) StorageTrieBuckets.RecordKnownNotBucketRead();
                 StorageLeafElision.RecordNonLeaf();
                 action(storedRlp, arg);
                 return true;

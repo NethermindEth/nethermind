@@ -53,9 +53,43 @@ public static class StorageTrieBuckets
     // Write side.
     private static long _writeRoots, _writeInherited, _writeKept, _writeElidedBytes, _writeKeptBytes, _writeDeleted, _writeSeeks, _writeSeekTicks, _batches;
 
+    private static long _knownNotBucketReads, _knownNotBucketWrites;
+
     [ThreadStatic] private static Bucket? _lastBucket;
 
+    // A lossy set of storage nodes seen with more than MaxSlots slots: 2^26 bits, 8 MiB. A false or outdated hit only
+    // keeps a stored node in use or on disk, which is always correct; it never makes a node be rebuilt or deleted.
+    private const int NotBucketBitsLog2 = 26;
+    private static readonly long[] _notBucketBits = new long[1 << (NotBucketBitsLog2 - 6)];
+
     internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
+
+    /// <summary>Whether the node at <paramref name="path"/> was seen not to be a bucket, so a bucketed database would hold it.</summary>
+    internal static bool IsKnownNotBucket(in ValueHash256 address, in TreePath path)
+    {
+        ulong bit = NotBucketBit(address, path);
+        return (Volatile.Read(ref _notBucketBits[bit >> 6]) & (1L << (int)(bit & 63))) != 0;
+    }
+
+    internal static void MarkNotBucket(in ValueHash256 address, in TreePath path)
+    {
+        ulong bit = NotBucketBit(address, path);
+        Interlocked.Or(ref _notBucketBits[bit >> 6], 1L << (int)(bit & 63));
+    }
+
+    internal static void RecordKnownNotBucketRead() => Interlocked.Increment(ref _knownNotBucketReads);
+
+    private static ulong NotBucketBit(in ValueHash256 address, in TreePath path)
+    {
+        ReadOnlySpan<ulong> a = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(address.Bytes);
+        ReadOnlySpan<ulong> p = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(path.Path.Bytes);
+        ulong h = a[0] ^ (a[1] * 0x9E3779B97F4A7C15UL) ^ (p[0] * 0xC2B2AE3D27D4EB4FUL) ^ (p[1] * 0x165667B19E3779F9UL)
+            ^ (p[2] * 0xD6E8FEB86659FD93UL) ^ (p[3] * 0xFF51AFD7ED558CCDUL) ^ (ulong)path.Length;
+        h ^= h >> 33;
+        h *= 0xC4CEB9FE1A85EC53UL;
+        h ^= h >> 33;
+        return h >> (64 - NotBucketBitsLog2);
+    }
 
     /// <summary>A flat slot: its hashed key and its value's minimal big-endian bytes.</summary>
     internal struct Slot
@@ -132,6 +166,7 @@ public static class StorageTrieBuckets
         if (count is 0 or > MaxSlots)
         {
             Interlocked.Increment(ref count == 0 ? ref _empty : ref _notBucket);
+            if (count > MaxSlots) MarkNotBucket(address, path);
             if (stored == StoredKind.NonLeaf)
             {
                 Interlocked.Increment(ref _notBucketStored);
@@ -275,7 +310,7 @@ public static class StorageTrieBuckets
             $"cacheHits={Volatile.Read(ref _cacheHits)} cacheMisses={Volatile.Read(ref _cacheMisses)} hashMismatch={Volatile.Read(ref _hashMismatch)} " +
             $"notBucket={Volatile.Read(ref _notBucket)} notBucketStored={Volatile.Read(ref _notBucketStored)} empty={Volatile.Read(ref _empty)} " +
             $"bucketRoots={Volatile.Read(ref _bucketRoots)} bucketSlots={Volatile.Read(ref _bucketSlots)} seeks={Volatile.Read(ref _seeks)} " +
-            $"seekMs={Ms(Volatile.Read(ref _seekTicks)):F0} notBucketSeekMs={Ms(Volatile.Read(ref _notBucketSeekTicks)):F0} wastedGetMs={Ms(Volatile.Read(ref _wastedGetTicks)):F0}");
+            $"seekMs={Ms(Volatile.Read(ref _seekTicks)):F0} notBucketSeekMs={Ms(Volatile.Read(ref _notBucketSeekTicks)):F0} wastedGetMs={Ms(Volatile.Read(ref _wastedGetTicks)):F0} knownNotBucketReads={Volatile.Read(ref _knownNotBucketReads)}");
     }
 
     private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
@@ -298,7 +333,7 @@ public static class StorageTrieBuckets
         private ValueHash256 _bucketAddress;
         private TreePath _bucketRoot;
 
-        private long _roots, _inherited, _kept, _elidedBytes, _keptBytes, _deleted, _seeks, _seekTicks;
+        private long _roots, _inherited, _kept, _elidedBytes, _keptBytes, _deleted, _seeks, _seekTicks, _known;
 
         private sealed class AccountChanges
         {
@@ -369,7 +404,18 @@ public static class StorageTrieBuckets
             }
 
             _inBucket = false;
-            int count = CountPostState(address, path);
+            int count;
+            if (IsKnownNotBucket(address, path))
+            {
+                _known++;
+                count = MaxSlots + 1;
+            }
+            else
+            {
+                count = CountPostState(address, path);
+                if (count > MaxSlots) MarkNotBucket(address, path);
+            }
+
             if (count is >= 2 and <= MaxSlots)
             {
                 _inBucket = true;
@@ -482,12 +528,13 @@ public static class StorageTrieBuckets
             Interlocked.Add(ref _writeDeleted, _deleted);
             Interlocked.Add(ref _writeSeeks, _seeks);
             Interlocked.Add(ref _writeSeekTicks, _seekTicks);
+            Interlocked.Add(ref _knownNotBucketWrites, _known);
             Interlocked.Increment(ref _batches);
             if (_roots + _inherited + _kept > 0)
             {
                 Console.WriteLine(
                     $"TrieBuckets write batch roots={_roots} inherited={_inherited} kept={_kept} elidedBytes={_elidedBytes} keptBytes={_keptBytes} deleted={_deleted} " +
-                    $"seeks={_seeks} seekMs={Ms(_seekTicks):F1} | total batches={Volatile.Read(ref _batches)} roots={Volatile.Read(ref _writeRoots)} " +
+                    $"seeks={_seeks} seekMs={Ms(_seekTicks):F1} knownNotBucket={_known} | total knownNotBucket={Volatile.Read(ref _knownNotBucketWrites)} batches={Volatile.Read(ref _batches)} roots={Volatile.Read(ref _writeRoots)} " +
                     $"inherited={Volatile.Read(ref _writeInherited)} kept={Volatile.Read(ref _writeKept)} elidedBytes={Volatile.Read(ref _writeElidedBytes)} " +
                     $"keptBytes={Volatile.Read(ref _writeKeptBytes)} deleted={Volatile.Read(ref _writeDeleted)} seeks={Volatile.Read(ref _writeSeeks)} " +
                     $"seekMs={Ms(Volatile.Read(ref _writeSeekTicks)):F0}");
