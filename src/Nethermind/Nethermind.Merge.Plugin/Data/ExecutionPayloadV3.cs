@@ -45,10 +45,6 @@ public class ExecutionPayloadV3 : ExecutionPayload, IExecutionPayloadFactory<Exe
         }
 
         Block block = baseResult.Data;
-        block.Header.ParentBeaconBlockRoot = ParentBeaconBlockRoot;
-        block.Header.BlobGasUsed = BlobGasUsed;
-        block.Header.ExcessBlobGas = ExcessBlobGas;
-        block.Header.RequestsHash = ExecutionRequests is not null ? ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(ExecutionRequests) : null;
         if (InclusionListTransactions is { } wire)
         {
             TransactionDecodingResult decoded = TxsDecoder.DecodeTxsBorrowingBuffers(wire, skipErrors: true);
@@ -56,6 +52,16 @@ public class ExecutionPayloadV3 : ExecutionPayload, IExecutionPayloadFactory<Exe
             block.EncodedInclusionListTransactions = decoded.Encodings;
         }
         return baseResult;
+    }
+
+    private protected override BlockHeader BuildHeader()
+    {
+        BlockHeader header = base.BuildHeader();
+        header.ParentBeaconBlockRoot = ParentBeaconBlockRoot;
+        header.BlobGasUsed = BlobGasUsed;
+        header.ExcessBlobGas = ExcessBlobGas;
+        header.RequestsHash = ExecutionRequests is not null ? ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(ExecutionRequests) : null;
+        return header;
     }
 
     public override bool ValidateForkOnNewPayload(ISpecProvider specProvider, int newPayloadVersion)

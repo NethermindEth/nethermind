@@ -285,6 +285,35 @@ public class TransactionTests
         }
     }
 
+    public enum BorrowedPreHash { SameArray, OtherArray, Slice, Owned, AlreadyHashed }
+
+    [Test]
+    public void TrySetBorrowedHash_publishes_only_for_the_exact_borrowed_array([Values] BorrowedPreHash preHash)
+    {
+        byte[] encoded = [0xc1, 0x80];
+        byte[] padded = [.. encoded, 0x00];
+        Transaction tx = new();
+        switch (preHash)
+        {
+            case BorrowedPreHash.Slice: tx.SetPreHashMemoryNoLock(padded.AsMemory(0, encoded.Length)); break;
+            case BorrowedPreHash.Owned: tx.SetPreHash(encoded); break;
+            default: tx.SetPreHashMemoryNoLock(encoded); break;
+        }
+        if (preHash is BorrowedPreHash.AlreadyHashed) _ = tx.Hash;
+        byte[] source = preHash switch
+        {
+            BorrowedPreHash.OtherArray => [.. encoded],
+            BorrowedPreHash.Slice => padded,
+            _ => encoded,
+        };
+        // Not the real hash, so the test sees whether the batched value was taken.
+        ValueHash256 batched = Keccak.OfAnEmptyString.ValueHash256;
+
+        tx.TrySetBorrowedHash(source, in batched);
+
+        Assert.That(tx.Hash, Is.EqualTo(preHash is BorrowedPreHash.SameArray ? new Hash256(batched) : Keccak.Compute(encoded)));
+    }
+
     [Test]
     public void TryJoinProofs_joins_only_proofs_of_48_bytes([Values(null, 0, 47, 48, 49)] int? lastProofLength)
     {

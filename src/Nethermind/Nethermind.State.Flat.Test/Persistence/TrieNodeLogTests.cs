@@ -300,6 +300,30 @@ public class TrieNodeLogTests
     }
 
     [Test]
+    public void Every_read_path_returns_the_logged_value_or_hides_a_tombstoned_one([Values(null, 0, 532, 677, 678, 2000)] int? length)
+    {
+        // With the 20-byte header and the 3-byte key, 677 bytes are the longest value that fits the 700-byte read buffer.
+        byte[]? expected = length is null ? null : Value(1, length.Value);
+        WriteTop(0, 1, Rlp1);
+        _log.Drain();
+        using (IPersistence.IWriteBatch batch = Batch(1, 2)) batch.SetStateTrieNode(TopPath, expected);
+
+        using ITrieNodeLog.IView view = _log.OpenView(_db, ReaderFlags.None);
+        IReadOnlyKeyValueStore column = view.GetColumn(FlatDbColumns.StateTopNodes);
+        byte[] key = Bytes.FromHexString("0x123455"); // TopPath's column key
+        byte[]?[] received = [null];
+        bool found = column.TryGet(key, ReadFlags.None, static (value, target) => target[0] = value.ToArray(), received);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(column.Get(key), Is.EqualTo(expected));
+            Assert.That(found, Is.EqualTo(expected is not null));
+            Assert.That(received[0], Is.EqualTo(expected));
+            Assert.That(column.KeyExists(key), Is.EqualTo(expected is not null));
+        }
+    }
+
+    [Test]
     public void Three_columns_are_logged_and_fallback_goes_direct()
     {
         Hash256 address = TestItem.KeccakA;

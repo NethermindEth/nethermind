@@ -111,7 +111,8 @@ public class InputData
             if (frame.Proof.IsEmpty && frame.Data.Length == TxFrame.ClaimLength
                 && (frame.Target ?? transaction.SenderAddress) == Eip8141Constants.Secp256k1VerifierAddress && frame.ProvesSigHash)
             {
-                if (!frame.GetProofKey()[(32 - Address.Size)..].SequenceEqual(privateKey.Address.Bytes))
+                ReadOnlySpan<byte> key = frame.GetProofKey();
+                if (!key[..^Address.Size].IsZero() || !key[^Address.Size..].SequenceEqual(privateKey.Address.Bytes))
                 {
                     throw new T8nException($"proof frame {i} key does not match secretKey", T8nErrorCodes.ErrorJson);
                 }

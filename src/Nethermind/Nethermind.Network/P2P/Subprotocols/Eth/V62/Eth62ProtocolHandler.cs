@@ -570,14 +570,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 NotifiedTransactions.Set(tx.Hash.ValueHash256);
             }
 
-            // A blob tx hash does not cover the sidecar: if a copy with a bad sidecar was rejected first, judge this
-            // copy on its own, as the sparse path does. Done before the only submission, since a rejected owned tx
-            // has its sidecar buffers returned to the pool.
-            if (tx.CarriesBlobs && tx.Hash is { } hash)
-            {
-                _txPool.ForgetInvalidBlobProofs(hash);
-            }
-
             bool canRecycle = false;
             // This handler is the peer the pool charges for frame validation that ends in a rejection.
             AcceptTxResult accepted = _txPool is IRecyclableTxPool recyclablePool
