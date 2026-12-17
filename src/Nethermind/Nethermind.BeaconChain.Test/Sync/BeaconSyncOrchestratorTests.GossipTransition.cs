@@ -179,6 +179,8 @@ public partial class BeaconSyncOrchestratorTests
         ulong startSlot = startEpoch * Spec.SlotsPerEpoch + 1;
         Dictionary<string, FakeTopic> topics = [];
         await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, startEpoch, topics, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        // Activating the service is what subscribes the subnets to the slots.
+        container.Resolve<BeaconChainService>();
         LocalMetadataSource metadata = container.Resolve<LocalMetadataSource>();
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         Attnets expected = AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, startEpoch);

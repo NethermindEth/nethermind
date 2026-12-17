@@ -102,14 +102,14 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
         }
         Metrics.BeaconChainGossipReceivedByTopic.Increment(subnetLabel ?? new StringLabel(label));
 
-        if (Route(message.Topic, out string? topicName, out bool gloas, out bool column, out ulong subnetId) is { } drop)
+        if (Route(message.Topic, out _, out bool gloas, out bool column, out ulong subnetId) is { } drop)
         {
             return Drop(label, GossipDropReason.UnknownTopic, drop);
         }
 
         return column
             ? columns.Handle(subnetId, gloas, message.Data.Span, verdict, source)
-            : gossip.Handle(topicName!, gloas, message.Data.Span, verdict, source);
+            : gossip.Handle(label, gloas, message.Data.Span, verdict, source);
     }
 
     /// <summary>Finds the router and fork of a message on <paramref name="topic"/>.</summary>

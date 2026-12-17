@@ -9,7 +9,9 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Serialization.Ssz.Merkleization;
 
@@ -17,7 +19,7 @@ namespace Nethermind.BeaconChain.Attestations;
 
 /// <summary>
 /// Joins the node's long-lived <c>beacon_attestation_{subnet_id}</c> topics and advertises them, and joins the topics local aggregators
-/// collect from for the slots they aggregate in.
+/// collect from for the slots they aggregate in. Queues the attestations received on them that pass every gossip rule for fork choice.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -41,7 +43,7 @@ namespace Nethermind.BeaconChain.Attestations;
 /// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>
 /// </remarks>
-public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, ILogManager logManager)
+public sealed class AttestationSubnets
 {
     /// <summary>phase0/p2p-interface.md <c>SUBNETS_PER_NODE</c>.</summary>
     public const int SubnetsPerNode = 2;
@@ -55,13 +57,43 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
     // phase0/p2p-interface.md ATTESTATION_SUBNET_PREFIX_BITS: ceillog2(ATTESTATION_SUBNET_COUNT) + ATTESTATION_SUBNET_EXTRA_BITS.
     private const int AttestationSubnetPrefixBits = 6;
 
-    private readonly ILogger _logger = logManager.GetClassLogger<AttestationSubnets>();
+    /// <summary>The most attestations from joined subnets queued for fork choice per wall slot, so they cannot take the room of aggregates.</summary>
+    /// <remarks>Each costs the worker a second signature check against its target state; one past the budget still reaches fork choice in the aggregates that include it.</remarks>
+    private const int SubnetAttestationsPerSlot = BeaconSyncOrchestrator.VoteQueueCapacity / 4;
+
+    private readonly BeaconChainSpec _spec;
+    private readonly SlotClock _slotClock;
+    private readonly IGossipRouter _gossip;
+    private readonly IBeaconSyncOrchestrator _orchestrator;
+    private readonly LocalMetadataSource _metadata;
+    private readonly BeaconDiscovery _discovery;
+    private readonly HeadSnapshotHolder _headSnapshots;
+    private readonly CommitteeCacheLru _committees;
+    private readonly SingleAttestationValidator _validator;
+    private readonly ILogger _logger;
+    private readonly PerSlotBudget _subnetAttestations = new(SubnetAttestationsPerSlot);
     private readonly Lock _lock = new();
     private readonly HashSet<(ulong Subnet, ulong Slot)> _aggregations = [];
     private Attnets _longLived = Attnets.None;
     // Null after a change that threw, when the topics joined are not known.
     private Attnets? _joined = Attnets.None;
     private Attnets _advertised = Attnets.None;
+
+    public AttestationSubnets(BeaconChainSpec spec, SlotClock slotClock, IGossipRouter gossip, IBeaconSyncOrchestrator orchestrator, LocalMetadataSource metadata, BeaconDiscovery discovery,
+        HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, SingleAttestationValidator validator, ILogManager logManager)
+    {
+        _spec = spec;
+        _slotClock = slotClock;
+        _gossip = gossip;
+        _orchestrator = orchestrator;
+        _metadata = metadata;
+        _discovery = discovery;
+        _headSnapshots = headSnapshots;
+        _committees = committees;
+        _validator = validator;
+        _logger = logManager.GetClassLogger<AttestationSubnets>();
+        orchestrator.GossipSlotStarted += Update;
+    }
 
     /// <summary>Records that a local aggregator collects the attestations of <paramref name="subnet"/> in <paramref name="slot"/>.</summary>
     /// <remarks>The caller bounds <paramref name="slot"/>, so at most one entry for each subnet and slot of the lookahead is held.</remarks>
@@ -72,20 +104,20 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
 
     /// <summary>Joins the long-lived subnets of the epoch of <paramref name="currentSlot"/> and the aggregation subnets near it, leaves the others, and advertises the change.</summary>
     /// <remarks>
-    /// Called by the slot tick once gossip has started, so a long-lived subnet is advertised only once its topics are joined. No long-lived
+    /// Called on <see cref="IBeaconSyncOrchestrator.GossipSlotStarted"/>, so a long-lived subnet is advertised only once its topics are joined. No long-lived
     /// subnet is joined before <see cref="BeaconDiscovery.Start"/> has loaded the node id.
     /// </remarks>
     internal void Update(ulong currentSlot)
     {
-        if (discovery.LocalCustody?.NodeId is { } nodeId)
+        if (_discovery.LocalCustody?.NodeId is { } nodeId)
         {
-            ulong epoch = spec.GetEpoch(currentSlot);
-            Attnets longLived = epoch >= spec.GloasForkEpoch ? Attnets.None : ComputeSubscribedSubnets(nodeId, epoch);
-            if (!longLived.IsEmpty && headSnapshots.Current?.State is ForkedBeaconState.OfFulu { State: { } headState })
+            ulong epoch = _spec.GetEpoch(currentSlot);
+            Attnets longLived = epoch >= _spec.GloasForkEpoch ? Attnets.None : ComputeSubscribedSubnets(nodeId, epoch);
+            if (!longLived.IsEmpty && _headSnapshots.Current?.State is ForkedBeaconState.OfFulu { State: { } headState })
             {
                 ulong headEpoch = headState.GetCurrentEpoch();
-                committees.GetOrBuild(headState, headEpoch);
-                committees.GetOrBuild(headState, headEpoch + 1);
+                _committees.GetOrBuild(headState, headEpoch);
+                _committees.GetOrBuild(headState, headEpoch + 1);
             }
 
             lock (_lock) _longLived = longLived;
@@ -108,7 +140,7 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
 
             if (wanted != _joined)
             {
-                if (!wanted.IsEmpty) headSnapshots.CaptureState = true;
+                if (!wanted.IsEmpty) _headSnapshots.CaptureState = true;
                 Attnets? joined = _joined;
                 _joined = null;
                 for (ulong subnet = 0; subnet < GossipTopics.AttestationSubnetCount; subnet++)
@@ -116,8 +148,8 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
                     bool join = wanted.Contains(subnet);
                     if (joined is not null && join == joined.Contains(subnet)) continue;
                     string name = GossipTopics.BeaconAttestationTopicNames[subnet];
-                    if (join) gossip.JoinTopic(name);
-                    else gossip.LeaveTopic(name);
+                    if (join) _gossip.AddTopic(name, new SubnetHandler(this, subnet));
+                    else _gossip.RemoveTopic(name);
                 }
 
                 _joined = wanted;
@@ -126,10 +158,10 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
 
             if (_longLived != _advertised)
             {
-                metadata.SetAttnets(_longLived);
-                discovery.UpdateLocalAttnets(_longLived);
+                _metadata.SetAttnets(_longLived);
+                _discovery.UpdateLocalAttnets(_longLived);
                 _advertised = _longLived;
-                if (_logger.IsInfo) _logger.Info($"Joined long-lived attestation subnets {_longLived} at epoch {spec.GetEpoch(currentSlot)}");
+                if (_logger.IsInfo) _logger.Info($"Joined long-lived attestation subnets {_longLived} at epoch {_spec.GetEpoch(currentSlot)}");
             }
         }
     }
@@ -156,5 +188,33 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, IGossipRouter gossi
         }
 
         return subnets;
+    }
+
+    private (MessageValidity Validity, GossipDropReason Reason) HandleAttestation(ulong subnet, ReadOnlySpan<byte> payload)
+    {
+        SingleAttestation attestation;
+        try
+        {
+            SingleAttestation.Decode(payload, out attestation);
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsTrace) _logger.Trace($"Malformed attestation on subnet {subnet}: {e.Message}");
+            return (MessageValidity.Rejected, GossipDropReason.InvalidSsz);
+        }
+
+        AttestationCheck check = _validator.Check(attestation, subnet, verifySignature: true);
+        // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
+        // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
+        if (check.Vote is { } vote && _subnetAttestations.TryTake(_slotClock.CurrentSlot)) _orchestrator.QueueGossipAttestation(vote);
+        return (check.Validity, check.Reason);
+    }
+
+    private sealed class SubnetHandler(AttestationSubnets subnets, ulong subnet) : IGossipTopicHandler
+    {
+        // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
+        public int MaxMessageSize => 240;
+
+        public (MessageValidity Validity, GossipDropReason Reason) Handle(ReadOnlySpan<byte> payload) => subnets.HandleAttestation(subnet, payload);
     }
 }

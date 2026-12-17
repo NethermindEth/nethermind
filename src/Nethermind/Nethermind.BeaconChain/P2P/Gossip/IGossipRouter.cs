@@ -26,9 +26,6 @@ public interface IGossipRouter
     event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
 
-    /// <summary>Raised with an attestation on a joined subnet that passed every gossip rule, already accepted, in the form fork choice takes.</summary>
-    event Action<Attestation>? AttestationReceived;
-
     /// <summary>Subscribes all gossip topics for <paramref name="forkDigest"/>, the Gloas-only ones too when it is a Gloas digest; does nothing when they are already subscribed.</summary>
     /// <remarks>Several digests are subscribed at once around a fork digest change (see <see cref="GossipTopics.DigestsAround"/>).</remarks>
     /// <exception cref="InvalidOperationException">The P2P host is not started.</exception>
@@ -37,14 +34,14 @@ public interface IGossipRouter
     /// <summary>Unsubscribes the gossip topics of <paramref name="forkDigest"/>; does nothing when none are subscribed.</summary>
     void UnsubscribeDigest(ForkDigest forkDigest);
 
-    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest; does nothing where it is already joined.</summary>
-    /// <remarks>Digests subscribed later join it too.</remarks>
-    void JoinTopic(string name);
+    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest and gives its messages to <paramref name="handler"/>; does nothing where it is already joined.</summary>
+    /// <remarks>Digests subscribed later join it too. A topic already added keeps its first handler until <see cref="RemoveTopic"/>.</remarks>
+    void AddTopic(string name, IGossipTopicHandler handler);
 
     /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>
-    void LeaveTopic(string name);
+    void RemoveTopic(string name);
 
-    /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event.</summary>
+    /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event or gives it to the handler of its added topic.</summary>
     /// <param name="verdict">The message's pending verdict, handed off with a raised event or a message held for the next slot.</param>
     /// <param name="source">The authenticated delivering peer; direct local calls share the null-source budget.</param>
     /// <returns>

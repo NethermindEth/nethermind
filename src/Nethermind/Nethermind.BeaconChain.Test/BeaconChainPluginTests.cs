@@ -187,7 +187,7 @@ public class BeaconChainPluginTests
     }
 
     [Test]
-    public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_the_orchestrator_and_the_validator_api()
+    public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_and_the_validator_api()
     {
         List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
         using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, typeof(SingleAttestationValidator), typeof(AttestationSubnets));
@@ -199,8 +199,7 @@ public class BeaconChainPluginTests
 
         Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
         {
-            (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
-            (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
+            (typeof(AttestationSubnets), typeof(SingleAttestationValidator), true),
             (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
             (typeof(AggregatorApi), typeof(AttestationSubnets), true),
         }));

@@ -24,6 +24,7 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
+using NSubstitute;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -433,14 +434,15 @@ public partial class GossipRouterTests
         Dictionary<string, FakeTopic> topics = [];
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: id => topics[id] = new FakeTopic());
 
-        router.JoinTopic(names[0]);
+        IGossipTopicHandler handler = Substitute.For<IGossipTopicHandler>();
+        router.AddTopic(names[0], handler);
         router.SubscribeDigest(fuluDigests[0]);
-        router.JoinTopic(names[1]);
-        router.JoinTopic(names[1]);
+        router.AddTopic(names[1], handler);
+        router.AddTopic(names[1], handler);
         router.SubscribeDigest(fuluDigests[1]);
         router.SubscribeDigest(gloasDigest);
         bool[] joined = Subscribed();
-        router.LeaveTopic(names[0]);
+        router.RemoveTopic(names[0]);
         bool[] afterLeaving = Subscribed();
         router.UnsubscribeDigest(fuluDigests[0]);
         bool[] afterRotation = Subscribed();

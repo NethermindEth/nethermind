@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading.Channels;
-using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
@@ -54,8 +53,7 @@ public sealed class BeaconSyncOrchestrator(
     ExecutionPayloadEnvelopePool envelopePool,
     HeadSnapshotHolder headSnapshots,
     ColumnBackfill columnBackfill,
-    ForkChoiceSnapshotHolder forkChoiceSnapshots,
-    AttestationSubnets attestationSubnets)
+    ForkChoiceSnapshotHolder forkChoiceSnapshots) : IBeaconSyncOrchestrator
 {
     private const int MaxBackfillDepth = 32;
 
@@ -103,10 +101,6 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The most gossip votes and slashings verified per worker pass, so a flood of them delays queued blocks by one batch at most.</summary>
     internal const int VotesPerPass = 64;
 
-    /// <summary>The most attestations from joined subnets queued for fork choice per wall slot, so they cannot take the room of aggregates.</summary>
-    /// <remarks>Each costs the worker a second signature check against its target state; one past the budget still reaches fork choice in the aggregates that include it.</remarks>
-    internal const int SubnetAttestationsPerSlot = VoteQueueCapacity / 4;
-
     private const int WorkItemsPerPass = 64;
 
     private const int HeadStepImportInterval = 64;
@@ -131,8 +125,6 @@ public sealed class BeaconSyncOrchestrator(
     // Each queued vote costs a BLS verify and a forged one is never penalized, so votes wait apart: a flood of them must not fill _work and drop gossip blocks.
     private readonly Channel<QueuedVote> _votes = Channel.CreateBounded<QueuedVote>(
         new BoundedChannelOptions(VoteQueueCapacity) { SingleReader = true });
-
-    private readonly PerSlotBudget _subnetAttestations = new(SubnetAttestationsPerSlot);
 
     // Keep early local attestations separate so they wait for their slot without blocking current votes.
     private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(
@@ -3026,8 +3018,7 @@ public sealed class BeaconSyncOrchestrator(
         {
             TryStartColumnGossip();
             ReconcileGossipDigests(epoch);
-            // After the digests are joined, so a subnet is advertised only once its topics are.
-            attestationSubnets.Update(slot);
+            GossipSlotStarted?.Invoke(slot);
         }
 
         await DrainPendingRetriesAsync(token);
@@ -3060,12 +3051,6 @@ public sealed class BeaconSyncOrchestrator(
                 verdict.Complete(MessageValidity.Throttled);
             }
         };
-        // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
-        // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
-        gossipRouter.AttestationReceived += attestation =>
-        {
-            if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);
-        };
 
         static void ThrottleUnless(bool queued, GossipVerdict verdict)
         {
@@ -3076,9 +3061,11 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
-    /// <returns><c>false</c> when the vote queue is full and the attestation is dropped.</returns>
-    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+    /// <inheritdoc/>
+    public event Action<ulong>? GossipSlotStarted;
+
+    /// <inheritdoc/>
+    public bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
 
     private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
     {

@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
-using Nethermind.BeaconChain.Attestations;
-using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
@@ -11,7 +9,6 @@ using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
@@ -81,7 +78,6 @@ internal static class BeaconTestServices
         failedBlocks ??= new FailedBlockRoots();
         return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
     }
 
@@ -117,8 +113,7 @@ internal static class BeaconTestServices
             envelopePool ?? CreateExecutionPayloadEnvelopePool(store),
             headSnapshots,
             columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
-            new ForkChoiceSnapshotHolder(),
-            new AttestationSubnets(spec, gossipRouter, new LocalMetadataSource(), discovery, headSnapshots, new CommitteeCacheLru(), logManager));
+            new ForkChoiceSnapshotHolder());
     }
 }
 

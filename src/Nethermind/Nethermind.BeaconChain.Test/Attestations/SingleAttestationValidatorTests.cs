@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Test.ValidatorApi;
@@ -43,8 +42,8 @@ public class SingleAttestationValidatorTests
         int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0).ToArray();
         ulong subnet = HeadSlot % Presets.SlotsPerEpoch;
         // The slot's subnet, the next one, and the subnet of the slot after that, for the future-slot case.
-        for (ulong offset = 0; offset <= 2; offset++) node.Gossip.JoinTopic(GossipTopics.BeaconAttestationTopicNames[subnet + offset]);
-        node.Orchestrator.RouteGossipEvents();
+        for (ulong offset = 0; offset <= 2; offset++) node.Subnets.Add(subnet + offset, HeadSlot);
+        node.Subnets.JoinAggregations(HeadSlot);
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         SingleAttestation attestation = new() { CommitteeIndex = 0, AttesterIndex = (ulong)committee[1], Data = data };
         switch (flaw)

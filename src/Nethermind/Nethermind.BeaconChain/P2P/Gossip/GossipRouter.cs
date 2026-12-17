@@ -7,7 +7,6 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
-using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -88,8 +87,7 @@ public enum GossipDropReason
 /// rules of each topic. Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and
 /// signatures need the head state and run in the import pipeline consuming these events.
 /// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
-/// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
-/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>.
+/// A message on a topic added by <see cref="AddTopic"/> is the exception: the topic's <see cref="IGossipTopicHandler"/> checks every rule and consumes it.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
 /// <param name="status">Where the finalized checkpoint is read from.</param>
@@ -98,9 +96,8 @@ public enum GossipDropReason
 /// Checks a Fulu block's header against the published fork-choice snapshot, lookahead and key cache, so the block is accepted, and forwarded,
 /// before its data and execution payload are.
 /// </param>
-/// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
-    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
+    FailedBlockRoots failedBlocks, ColumnGossipRouter headers,
     // Lazy because the P2P host is built from this router.
     Lazy<IBeaconP2P> p2p) : IGossipRouter
 {
@@ -113,9 +110,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Fixed-size SSZ: validator_index (8), PayloadAttestationData (32 + 8 + 1 + 1) and the BLS signature (96).
     private const int PayloadAttestationMessageSize = 146;
-
-    // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
-    private const int SingleAttestationSize = 240;
 
     internal const int SeenCacheSize = 2048;
     private const int SeenProposalCacheSize = 1024;
@@ -171,7 +165,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
-    private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
+    private readonly LruKeyCache<ValueHash256> _seenAddedTopicMessages = new(SeenCacheSize, "beacon gossip seen added topic messages");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
@@ -179,8 +173,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // The topics joined on demand on each subscribed pre-Gloas digest, by name.
     private readonly Dictionary<ForkDigest, Dictionary<string, ITopic>> _joinedTopics = [];
 
-    // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
-    private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
+    // The handlers of the topics to join on demand, by name; written under _subscriptionLock, read on the network thread.
+    private readonly ConcurrentDictionary<string, IGossipTopicHandler> _topicHandlers = new();
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -231,9 +225,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     public event Action<AttesterSlashingGloas, GossipVerdict>? GloasAttesterSlashingReceived;
     public event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     public event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
-
-    /// <inheritdoc/>
-    public event Action<Attestation>? AttestationReceived;
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
     /// <inheritdoc/>
@@ -471,7 +462,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             {
                 Dictionary<string, ITopic> joinedTopics = [];
                 _joinedTopics[forkDigest] = joinedTopics;
-                foreach ((string name, _) in _joinedNames)
+                foreach ((string name, _) in _topicHandlers)
                 {
                     JoinTopic(forkDigest, joinedTopics, name);
                 }
@@ -508,15 +499,15 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
     }
 
-    /// <summary>Whether the topic <paramref name="name"/> was joined by <see cref="JoinTopic"/> and not left since.</summary>
-    internal bool IsTopicJoined(string name) => _joinedNames.ContainsKey(name);
+    /// <summary>Whether the topic <paramref name="name"/> was added by <see cref="AddTopic"/> and not removed since.</summary>
+    internal bool IsTopicJoined(string name) => _topicHandlers.ContainsKey(name);
 
     /// <inheritdoc/>
-    public void JoinTopic(string name)
+    public void AddTopic(string name, IGossipTopicHandler handler)
     {
         lock (_subscriptionLock)
         {
-            _joinedNames.TryAdd(name, 0);
+            _topicHandlers.TryAdd(name, handler);
             foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)
             {
                 JoinTopic(digest, topics, name);
@@ -525,11 +516,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <inheritdoc/>
-    public void LeaveTopic(string name)
+    public void RemoveTopic(string name)
     {
         lock (_subscriptionLock)
         {
-            _joinedNames.TryRemove(name, out _);
+            _topicHandlers.TryRemove(name, out _);
             foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
             {
                 if (!topics.TryGetValue(name, out ITopic? topic)) continue;
@@ -564,8 +555,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         GossipTopics.AttesterSlashing => gloasTopic ? HandleGloasAttesterSlashing(message, verdict) : HandleFuluAttesterSlashing(message, verdict),
         GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
-        _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
+        _ => HandleAddedTopic(name, gloasTopic, message, verdict),
     };
 
     // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
@@ -645,32 +635,24 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             vote => ReleasePayloadAttestationAttempt(vote, source));
     }
 
-    // Every rule runs in SingleAttestationValidator, so an attestation is accepted or refused here and its vote raised already accepted.
-    private MessageValidity HandleAttestation(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
+    // The topic's handler runs every rule and consumes the message itself, so its verdict is given here.
+    private MessageValidity HandleAddedTopic(string name, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
-        string name = GossipTopics.BeaconAttestationTopicNames[subnet];
-        if (gloasTopic || !IsTopicJoined(name))
+        if (gloasTopic || !_topicHandlers.TryGetValue(name, out IGossipTopicHandler? handler))
         {
             return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }
 
-        Attestation? vote = null;
         return Handle(name, message, verdict,
-            static payload => { SingleAttestation.Decode(payload, out SingleAttestation attestation); return attestation; },
-            attestation =>
+            static payload => payload,
+            payload =>
             {
-                AttestationCheck check = attestations.Check(attestation, subnet, verifySignature: true);
-                vote = check.Vote;
-                return check.Validity switch
-                {
-                    MessageValidity.Accepted => Verdict.Settle(MessageValidity.Accepted),
-                    MessageValidity.Rejected => Verdict.Reject(check.Reason),
-                    _ => Verdict.Ignore(check.Reason),
-                };
+                (MessageValidity validity, GossipDropReason reason) = handler.Handle(payload);
+                return validity == MessageValidity.Accepted ? Verdict.Settle(validity) : new Verdict(reason, validity);
             },
-            (_, _) => AttestationReceived?.Invoke(vote!),
-            SingleAttestationSize,
-            _seenAttestationMessages);
+            static (_, _) => { },
+            handler.MaxMessageSize,
+            _seenAddedTopicMessages);
     }
 
     private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Action<T, GossipVerdict> raise,
