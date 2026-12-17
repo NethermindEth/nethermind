@@ -3338,7 +3338,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto OutOfGas;
 
                 ICodeInfoRepository codeInfoRepository = vm.CodeInfoRepository;
-                CodeInfo codeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+                CodeInfo codeInfo = ProtocolVerifiers.IsActive(codeSource, spec)
+                    ? ProtocolVerifiers.GetHaltingCode(codeSource, vm.WorldState, out Address? delegated)
+                    : codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, spec, out delegated);
                 if (delegated is not null)
                 {
                     if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, delegated))
@@ -3346,12 +3348,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                     vm.WorldState.AddAccountRead(delegated);
                     codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
-                }
-
-                // As on the node: a call to a protocol verifier halts whatever code its account holds.
-                if (ProtocolVerifiers.IsActive(codeSource, spec))
-                {
-                    codeInfo = ProtocolVerifiers.HaltingCode;
                 }
 
                 if (!TSpec.TryReserveChildGas(ref policy, in gasLimit, spec, out ulong childGas))
