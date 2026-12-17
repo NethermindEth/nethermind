@@ -1510,6 +1510,23 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         readOptions.SetTotalOrderSeek(true);
         using Iterator iterator = CreateIterator(readOptions, _columnFamily);
         byte[] seekKey = new byte[8];
+        // Cold range-read cost: fresh random positions, so each seek lands on blocks the sample below has not touched.
+        foreach (int take in (int[])[1, 16, 1, 16])
+        {
+            double[] micros = new double[300];
+            for (int s = 0; s < micros.Length; s++)
+            {
+                random.NextBytes(seekKey);
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                iterator.Seek(seekKey);
+                for (int i = 1; i < take && iterator.Valid(); i++) iterator.Next();
+                micros[s] = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+            }
+            Array.Sort(micros);
+            double sum = 0;
+            foreach (double m in micros) sum += m;
+            Console.WriteLine($"DbSeekProbe {LogName}: take={take} avg={sum / micros.Length:F1}us p50={micros[150]:F1} p90={micros[270]:F1} p99={micros[297]:F1}");
+        }
         for (int s = 0; s < 400; s++)
         {
             random.NextBytes(seekKey);
