@@ -13,9 +13,11 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.ScopeProvider;
@@ -199,6 +201,44 @@ public class SnapshotBundleWarmerTests
         source.WarmUp(_buffer, (hash, pointer), ValueKeccak.Zero, forDelete: false);
 
         Assert.That(source.FetchCount, Is.Zero, "the node is read from the buffer or the warmed nodes");
+    }
+
+    [Test]
+    public void Warm_up_rebuilds_an_existing_slot_leaf_from_its_pre_block_value([Values] bool matchingValue, [Values] bool underBranch)
+    {
+        ValueHash256 key = ValueKeccak.Compute("slot"u8);
+        // The longest value, so the rebuilt leaf has the longest RLP at the root.
+        byte[] value = Rlp.Encode(Enumerable.Repeat((byte)0xFF, 32).ToArray());
+        byte[] keyNibbles = Nibbles.BytesToNibbleBytes(key.Bytes);
+        int depth = underBranch ? 1 : 0;
+        byte[] leaf = Leaf(keyNibbles[depth..], value);
+        Dictionary<TreePath, byte[]> nodes = [];
+        TreePath leafPath = TreePath.FromNibble(keyNibbles[..depth]);
+        nodes[leafPath] = leaf;
+        byte[] rootRlp = leaf;
+        if (underBranch)
+        {
+            byte[]?[] children = new byte[16][];
+            children[keyNibbles[0]] = leaf;
+            children[(keyNibbles[0] + 1) % 16] = FlatTestHelpers.LeafRlp(0x80);
+            rootRlp = FlatTestHelpers.BranchRlp(children);
+            nodes[TreePath.Empty] = rootRlp;
+        }
+
+        using WarmedNodeBuffer warmed = new(1);
+        DictionaryNodeSource source = new(nodes, warmed, TestItem.KeccakC);
+        byte[] hint = matchingValue ? value : Rlp.Encode(new byte[] { 0x01 });
+        source.WarmUp(_buffer, (ValueKeccak.Compute(rootRlp), 0), key, forDelete: false, hint);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(source.FetchCount, Is.EqualTo(depth + (matchingValue ? 0 : 1)), "only a leaf whose rebuilt hash matches skips its read");
+            Assert.That(warmed.TryGet(TestItem.KeccakC, leafPath, out NodeRecord record, out _), Is.True);
+            Assert.That(record.Hash, Is.EqualTo(ValueKeccak.Compute(leaf)));
+        }
+
+        static byte[] Leaf(byte[] nibbles, byte[] leafValue) =>
+            RlpTestHelper.EncodeSequence(Rlp.Encode(HexPrefix.ToBytes(nibbles, isLeaf: true)), Rlp.Encode(leafValue));
     }
 
     [Test]
