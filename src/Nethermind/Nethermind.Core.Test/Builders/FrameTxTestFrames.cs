@@ -100,6 +100,7 @@ public static class FrameTxTestFrames
 
     /// <summary>A leanSPHINCS proof frame by a fixed key over an explicit digest ending in <paramref name="fill"/>.</summary>
     /// <param name="valid">When <see langword="false"/>, the signature is tampered with so the claim does not hold.</param>
+    /// <remarks>Needs the native leanSPHINCS backend, which has no win-arm64 build; Evm.Test runs there, so use <see cref="LeanSphincsProof"/> with a fake verifier in it.</remarks>
     public static TxFrame LeanSphincsDigestProof(byte fill, bool valid = true, ulong gasLimit = LeanSphincsProofGas)
     {
         byte[] digest = new byte[Hash256.Size];
