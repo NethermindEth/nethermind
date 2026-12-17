@@ -63,6 +63,18 @@ public class VotesManagerTests
         Vote malleableVote = new(info, 450) { Signature = malleableSig, Signer = legitimateVotes[0].Signer };
         yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. legitimateVotes, malleableVote], info, 0)
             .SetName("MalleableDuplicateSigner");
+
+        // Votes for a competing block in the same round neither count towards nor block the quorum
+        BlockRoundInfo competingInfo = new(Keccak.Compute("competing"), currentRound, header.Number);
+        Vote[] quorumVotes = [.. keysForMasternodes.Take(quorumCount).Select(k => XdcTestHelper.BuildSignedVote(info, 450, k))];
+        Vote[] competingVotes = [.. keysForMasternodes.Skip(quorumCount).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. competingVotes, .. quorumVotes], info, 1)
+            .SetName("QuorumWithCompetingBlockVotesInSameRound");
+
+        Vote[] belowQuorumVotes = [.. keysForMasternodes.Take(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(info, 450, k))];
+        Vote[] remainingCompetingVotes = [.. keysForMasternodes.Skip(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. remainingCompetingVotes, .. belowQuorumVotes], info, 0)
+            .SetName("CompetingBlockVotesInSameRoundDoNotCount");
     }
 
     [TestCaseSource(nameof(HandleVoteCases))]
