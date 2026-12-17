@@ -1940,6 +1940,12 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             {
                 worldState.CreateAccountIfNotExists(senderAddress, UInt256.Zero);
             }
+            // Left in the pool after the head included it: a run without validation would raise the sender's nonce past
+            // its next transactions, so none of their runs would be recorded either.
+            else if (worldState.GetNonce(senderAddress) > tx.Nonce)
+            {
+                return;
+            }
 
             // eip-2930; cancellation-responsive so an over-declared access list can't stall the end-of-block join.
             if (blockState.Spec.UseTxAccessLists)
