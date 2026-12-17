@@ -760,6 +760,103 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
+    [Test]
+    public async Task FindBlockHash_serves_a_processed_block_without_reading_the_index([Values] bool compactIndex)
+    {
+        _receiptConfig.CompactTxIndex = compactIndex;
+        // The index written lands outside the one read, which stays empty, so a hit can only come from the cache.
+        IndexReadDb index = new();
+        StatePersistenceBarrier barrier = new();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter(barrier);
+        PersistentReceiptStorage storage = CreateStorageWithIndex(index, writer, barrier);
+        (Block block, TxReceipt[] _) = PrepareBlock();
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        writer.Drain();
+        Hash256 hash = block.Transactions[0].Hash!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+            Assert.That(index.SpanReads, Is.Zero);
+        }
+
+        _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.Null, "a block no longer canonical is left to the index");
+            Assert.That(index.SpanReads, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void FindBlockHash_caches_the_location_it_read_until_the_index_entry_is_removed()
+    {
+        (Block block, TxReceipt[] _) = InsertBlock();
+        Hash256 hash = block.Transactions[0].Hash!;
+        IDb transactions = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        byte[] entry = transactions[hash.Bytes]!;
+
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+        transactions.Remove(hash.Bytes);
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash), "served from the cache");
+
+        transactions[hash.Bytes] = entry;
+        _storage.RemoveReceipts(block);
+        Assert.That(_storage.FindBlockHash(hash), Is.Null);
+    }
+
+    [Test]
+    public void FindBlockHash_reads_the_index_again_once_the_cached_block_is_not_canonical([Values] bool compactIndex)
+    {
+        _receiptConfig.CompactTxIndex = compactIndex;
+        CreateStorage();
+        (Block block, TxReceipt[] _) = InsertBlock();
+        Hash256 hash = block.Transactions[0].Hash!;
+
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+        _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(compactIndex ? TestItem.KeccakC : block.Hash));
+    }
+
+    [Test]
+    public void FindBlockHash_does_not_cache_a_block_that_does_not_hold_the_transaction()
+    {
+        (Block block, TxReceipt[] _) = InsertBlock();
+        Hash256 hash = block.Transactions[0].Hash!;
+        IDb transactions = _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions);
+        // A number entry left by a reorganisation names the block now canonical at that height.
+        Block other = Build.A.Block.WithNumber(block.Number).WithReceiptsRoot(TestItem.KeccakA).WithExtraData([1])
+            .WithTransactions(Build.A.Transaction.WithNonce(5).SignedAndResolved().TestObject).TestObject;
+        InsertBlock(other);
+        transactions[hash.Bytes] = Rlp.Encode(block.Number);
+
+        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(other.Hash));
+        transactions.Remove(hash.Bytes);
+        Assert.That(_storage.FindBlockHash(hash), Is.Null);
+    }
+
+    [Test]
+    public void Receipts_cache_holds_the_configured_number_of_blocks()
+    {
+        _receiptConfig.ReceiptsCacheSize = 2;
+        CreateStorage();
+        Block[] blocks = new Block[3];
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            (blocks[i], _) = InsertBlock(Build.A.Block.WithNumber((ulong)i + 1).WithReceiptsRoot(TestItem.KeccakA)
+                .WithTransactions(Build.A.Transaction.WithNonce((ulong)i).SignedAndResolved().TestObject).TestObject);
+        }
+
+        // Only the cached blocks are still served once the stored receipts are gone.
+        foreach (Block block in blocks) _receiptsDb.GetColumnDb(ReceiptsColumns.Blocks).Remove(StoredReceiptsKey(block));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.Get(blocks[0]), Is.Empty);
+            Assert.That(_storage.Get(blocks[1]), Has.Length.EqualTo(1));
+            Assert.That(_storage.Get(blocks[2]), Has.Length.EqualTo(1));
+        }
+    }
+
     private static IContainer CreateRocksDbContainer(string path)
     {
         InitConfig initConfig = new() { BaseDbPath = path };

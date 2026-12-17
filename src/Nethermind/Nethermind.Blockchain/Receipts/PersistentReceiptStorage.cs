@@ -58,9 +58,22 @@ namespace Nethermind.Blockchain.Receipts
         /// <summary>Entries examined before cancellation is honoured, so a spent budget costs a walk its tail.</summary>
         private const int SweepMinimumEntriesPerPass = 4096;
 
-        private const int CacheSize = 64;
-        private readonly LruCache<ValueHash256, TxReceipt[]> _receiptsCache = new(CacheSize, CacheSize, "receipts");
-        private readonly LruKeyCache<ValueHash256> _singleReceiptBlocks = new(CacheSize, CacheSize, "single receipt blocks");
+        private readonly LruCache<ValueHash256, TxReceipt[]> _receiptsCache;
+        private readonly LruKeyCache<ValueHash256> _singleReceiptBlocks;
+
+        // Where recent transactions are, as hints that spare the index read: an entry is added only for a block that
+        // holds the transaction and whose index entry is written, and served only while that block is canonical, so a
+        // hit names the block the index names. Index writes and removals drop the entries of their transactions.
+        private readonly AssociativeCache<ValueHash256, TxLocation> _txLocations;
+        // Bracket each removal from the index, so a lookup that read the index before or during one does not cache what it read.
+        private long _txIndexRemovalsStarted;
+        private long _txIndexRemovalsFinished;
+
+        private sealed class TxLocation(ulong blockNumber, Hash256 blockHash)
+        {
+            public ulong BlockNumber { get; } = blockNumber;
+            public Hash256 BlockHash { get; } = blockHash;
+        }
 
         private readonly IDeferredBlockDataWriter? _deferredWriter;
 
@@ -154,6 +167,10 @@ namespace Nethermind.Blockchain.Receipts
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
             _storageDecoder = storageDecoder ?? (receiptConfig is { StoreTxHashes: false } ? ReceiptArrayStorageDecoder.WithoutTxHashes : ReceiptArrayStorageDecoder.Instance);
             _receiptConfig = receiptConfig ?? throw new ArgumentNullException(nameof(receiptConfig));
+            int cacheSize = Math.Max(1, receiptConfig.ReceiptsCacheSize);
+            _receiptsCache = new(cacheSize, cacheSize, "receipts");
+            _singleReceiptBlocks = new(cacheSize, cacheSize, "single receipt blocks");
+            _txLocations = new(Math.Max(0, receiptConfig.TxLookupCacheSize));
             _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<PersistentReceiptStorage>();
 
             _migratedBlockNumber = Get(MigrationBlockNumberKey, ulong.MaxValue);
@@ -184,12 +201,14 @@ namespace Nethermind.Blockchain.Receipts
         {
             if (_deferredWriter is null)
             {
+                bool indexed = ShouldIndexTxs(e.Block.Number, _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL);
                 EnsureCanonical(e.Block);
                 NewCanonicalReceipts?.Invoke(this, e);
 
                 // Don't block the main loop
                 Task.Run(() =>
                 {
+                    if (indexed) CacheTxLocations(e.Block);
                     PruneOldTxIndex(e.Block);
                 });
                 return;
@@ -238,14 +257,21 @@ namespace Nethermind.Blockchain.Receipts
                 }
 
                 bool hasOldBlock = TryGetOldTxIndexBlock(entry.Block, out ReceiptRecoveryBlock oldBlock);
+                if (hasOldBlock) BeginTxIndexRemoval();
                 try
                 {
                     WriteDeferredCanonicalBatch(entry, hasOldBlock, ref oldBlock);
                 }
                 finally
                 {
-                    if (hasOldBlock) oldBlock.Dispose();
+                    if (hasOldBlock)
+                    {
+                        oldBlock.Dispose();
+                        EndTxIndexRemoval();
+                    }
                 }
+
+                CacheTxLocations(entry.Block);
 
                 // Removing the block-level entry drops all its txs from the lazy scan; the durable write above now serves them.
                 _pendingCanonical.TryRemove(new KeyValuePair<ValueHash256, PendingCanonicalEntry>(key, entry));
@@ -268,6 +294,7 @@ namespace Nethermind.Blockchain.Receipts
         {
             if (!TryGetOldTxIndexBlock(newMain, out ReceiptRecoveryBlock oldBlock)) return;
 
+            BeginTxIndexRemoval();
             try
             {
                 using IColumnsWriteBatch<ReceiptsColumns> batch = _database.StartWriteBatch();
@@ -277,6 +304,7 @@ namespace Nethermind.Blockchain.Receipts
             finally
             {
                 oldBlock.Dispose();
+                EndTxIndexRemoval();
             }
         }
 
@@ -341,10 +369,19 @@ namespace Nethermind.Blockchain.Receipts
 
         public Hash256? FindBlockHash(Hash256 txHash)
         {
+            if (TryGetTxLocation(txHash, out Hash256? cachedHash))
+            {
+                return cachedHash;
+            }
+
             if (!_pendingCanonical.IsEmpty && TryFindPendingBlockHash(txHash, out Hash256? pendingHash))
             {
                 return pendingHash;
             }
+
+            // Read before the index, so a removal that overlaps the read keeps its result out of the cache.
+            long removals = Volatile.Read(ref _txIndexRemovalsStarted);
+            bool cacheable = removals == Volatile.Read(ref _txIndexRemovalsFinished);
 
             TxIndexEntry entry = default;
             if (!_transactionDb.TryGet(txHash.Bytes, ReadFlags.None, static (value, target) => target[0] = TxIndexEntry.Decode(value), new Span<TxIndexEntry>(ref entry))
@@ -353,8 +390,59 @@ namespace Nethermind.Blockchain.Receipts
                 return FindReceiptObsolete(txHash)?.BlockHash;
             }
 
-            return entry.BlockHash ?? _blockTree.FindBlockHash(entry.BlockNumber);
+            Hash256? blockHash = entry.BlockHash ?? _blockTree.FindBlockHash(entry.BlockNumber);
+            if (cacheable && blockHash is not null) CacheTxLocation(txHash, in entry, blockHash, removals);
+            return blockHash;
         }
+
+        /// <summary>Serves a cached location while its block is canonical: the index then names the same block.</summary>
+        private bool TryGetTxLocation(Hash256 txHash, [NotNullWhen(true)] out Hash256? blockHash)
+        {
+            if (_txLocations.TryGet(txHash.ValueHash256, out TxLocation? location)
+                && location is not null
+                && _blockTree.FindBlockHash(location.BlockNumber) is { } canonicalHash
+                && canonicalHash == location.BlockHash)
+            {
+                blockHash = location.BlockHash;
+                return true;
+            }
+
+            blockHash = null;
+            return false;
+        }
+
+        /// <summary>
+        /// Caches the location the index gave, once the block is shown to hold the transaction: a number entry names
+        /// whichever block is canonical at that height, which after a reorganisation need not be the transaction's.
+        /// </summary>
+        private void CacheTxLocation(Hash256 txHash, in TxIndexEntry entry, Hash256 blockHash, long removals)
+        {
+            ulong? blockNumber = entry.BlockHash is null
+                ? entry.BlockNumber
+                : _blockTree.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing)?.Number;
+            if (blockNumber is not { } number || FindStoredTransactionIndex(number, blockHash, txHash) < 0) return;
+
+            ValueHash256 key = txHash.ValueHash256;
+            _txLocations.Set(in key, new TxLocation(number, blockHash));
+            if (Volatile.Read(ref _txIndexRemovalsStarted) != removals) _txLocations.Delete(in key);
+        }
+
+        /// <summary>Caches the location of each transaction of a block whose index entries are written.</summary>
+        private void CacheTxLocations(Block block)
+        {
+            Transaction[] transactions = block.Transactions;
+            if (transactions.Length == 0 || block.Hash is not { } blockHash) return;
+
+            TxLocation location = new(block.Number, blockHash);
+            foreach (Transaction tx in transactions)
+            {
+                if (tx.Hash is { } txHash) _txLocations.Set(in txHash.ValueHash256, location);
+            }
+        }
+
+        private void BeginTxIndexRemoval() => Interlocked.Increment(ref _txIndexRemovalsStarted);
+
+        private void EndTxIndexRemoval() => Interlocked.Increment(ref _txIndexRemovalsFinished);
 
         private readonly record struct TxIndexEntry(bool Found, Hash256? BlockHash, ulong BlockNumber)
         {
@@ -1518,6 +1606,7 @@ namespace Nethermind.Blockchain.Receipts
         {
             _receiptsCache.Clear();
             _singleReceiptBlocks.Clear();
+            _txLocations.Clear();
         }
 
         [SkipLocalsInit]
@@ -1655,6 +1744,7 @@ namespace Nethermind.Blockchain.Receipts
             int sliceDeletes = 0;
             byte[]? resumeKey = null;
             IWriteBatch batch = _transactionDb.StartWriteBatch();
+            BeginTxIndexRemoval();
             try
             {
                 using ISortedView view = sorted.GetViewBetween(resumeFrom ?? ReadOnlySpan<byte>.Empty, upperBound);
@@ -1666,6 +1756,7 @@ namespace Nethermind.Blockchain.Receipts
                         && (isHeightRetained is null || !isHeightRetained(pointedBlock)))
                     {
                         batch[view.CurrentKey] = null;
+                        if (view.CurrentKey.Length == ValueHash256.MemorySize) _txLocations.Delete(new ValueHash256(view.CurrentKey));
                         removed++;
 
                         if (++sliceDeletes >= SweepDeleteSliceSize)
@@ -1692,6 +1783,8 @@ namespace Nethermind.Blockchain.Receipts
                 {
                     batch.Dispose();
                 }
+
+                EndTxIndexRemoval();
             }
 
             return resumeKey;
@@ -1741,14 +1834,25 @@ namespace Nethermind.Blockchain.Receipts
 
         private void RemoveBlockTx(Block block)
         {
-            using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
-            foreach (Transaction tx in block.Transactions)
+            BeginTxIndexRemoval();
+            try
             {
-                writeBatch[(tx.Hash ?? tx.CalculateHash()).Bytes] = null;
+                using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
+                foreach (Transaction tx in block.Transactions)
+                {
+                    Hash256 hash = tx.Hash ?? tx.CalculateHash();
+                    writeBatch[hash.Bytes] = null;
+                    _txLocations.Delete(in hash.ValueHash256);
+                }
+            }
+            finally
+            {
+                EndTxIndexRemoval();
             }
         }
 
-        private static void RemoveBlockTx(ref ReceiptRecoveryBlock block, IWriteBatch writeBatch)
+        /// <remarks>Callers bracket the removal with <see cref="BeginTxIndexRemoval"/> and <see cref="EndTxIndexRemoval"/>.</remarks>
+        private void RemoveBlockTx(ref ReceiptRecoveryBlock block, IWriteBatch writeBatch)
         {
             try
             {
@@ -1756,6 +1860,7 @@ namespace Nethermind.Blockchain.Receipts
                 {
                     ValueHash256 txHash = block.GetNextTransactionValueHash();
                     writeBatch[txHash.Bytes] = null;
+                    _txLocations.Delete(in txHash);
                 }
             }
             catch
@@ -1779,10 +1884,13 @@ namespace Nethermind.Blockchain.Receipts
             Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
             if (!TryGetCanonicalIndexValue(block.Number, block.Hash!, lastBlockNumber, buffer, out ReadOnlySpan<byte> value)) return;
 
+            // A cached location the entry moves away from may still be canonical, as when the transaction's earlier
+            // block is not yet replaced, so it is dropped rather than left to the canonical check.
             foreach (Transaction tx in block.Transactions)
             {
                 tx.Hash ??= tx.CalculateHash();
                 writeBatch.PutSpan(tx.Hash.Bytes, value);
+                _txLocations.Delete(in tx.Hash.ValueHash256);
             }
         }
 
@@ -1797,6 +1905,7 @@ namespace Nethermind.Blockchain.Receipts
             for (int i = 0; i < txHashes.Length; i++)
             {
                 writeBatch.PutSpan(txHashes[i].Bytes, value);
+                _txLocations.Delete(in txHashes[i]);
             }
         }
 
