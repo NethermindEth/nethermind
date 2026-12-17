@@ -191,7 +191,10 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     /// <summary>Whether a proof frame's <c>msg</c> is exactly 32 or 40 zero bytes, so its claim is over the signature hash of
     /// that length.</summary>
-    public bool ProvesSigHash => GetProofMsg() is { Length: 32 or 40 } msg && msg.IndexOfAnyExcept((byte)0) < 0;
+    public bool ProvesSigHash => IsSigHashMsg(GetProofMsg());
+
+    /// <summary>Whether <paramref name="msg"/> is exactly 32 or 40 zero bytes, which stand for the signature hash of that length.</summary>
+    public static bool IsSigHashMsg(ReadOnlySpan<byte> msg) => msg.Length is 32 or 40 && msg.IndexOfAnyExcept((byte)0) < 0;
 
     /// <summary>EIP-8141 <c>resolve_claim</c>: writes a proof frame's claim to <paramref name="destination"/>, the leading
     /// bytes of <paramref name="sigHash40"/> in place of a <c>msg</c> that stands for the signature hash.</summary>

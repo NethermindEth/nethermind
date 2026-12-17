@@ -68,8 +68,8 @@ public sealed class FrameTxContext(
     public TxFrame[] Frames { get; } = frames;
 
     /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
-    /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and <c>TXPARAM(0x08)</c>
-    /// need it.</remarks>
+    /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and a <c>HASCLAIM</c> with a
+    /// zero <c>msg</c> need it.</remarks>
     public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.ComputeValue(transaction);
 
     private ValueHash256? _sigHash = sigHash;
@@ -85,11 +85,6 @@ public sealed class FrameTxContext(
         FrameTxSigHash.Compute(transaction, wide);
         return wide;
     }
-
-    /// <summary>Bytes 8 to 39 of the wide signature hash, which <c>TXPARAM(0x10)</c> returns.</summary>
-    public ValueHash256 SigHashLast32 => _sigHashLast32 ??= new ValueHash256(SigHash40[(FrameTxSigHash.WideLength - ValueHash256.MemorySize)..]);
-
-    private ValueHash256? _sigHashLast32;
 
     /// <summary>The <c>max_cost</c> an approving payer is charged up front: <c>required_max_fee</c> at the block's
     /// base fees plus the largest tip the <c>max_fee</c> budget allows.</summary>
@@ -149,9 +144,23 @@ public sealed class FrameTxContext(
     /// <summary><c>HASCLAIM</c>: whether some proof frame's resolved target, left-padded, equals <paramref name="verifier"/>
     /// and <c>resolve_claim</c> of its data equals <paramref name="claim"/> byte for byte, both length bytes included.</summary>
     /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup.
-    /// A zero <c>msg</c> in <paramref name="claim"/> is literal, not the signature hash.</remarks>
-    public bool HasClaim(in ValueHash256 verifier, ReadOnlySpan<byte> claim) =>
-        (_claims ??= ResolveClaims()).GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, claim));
+    /// As in a proof frame, a <c>msg</c> of exactly 32 or 40 zero bytes in <paramref name="claim"/> stands for the signature
+    /// hash of that length.</remarks>
+    [SkipLocalsInit]
+    public bool HasClaim(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
+    {
+        HashSet<FrameClaim> claims = _claims ??= ResolveClaims();
+        if (!TxFrame.TryGetClaimLength(claim, out int length) || length != claim.Length || !TxFrame.IsSigHashMsg(claim[(length - claim[1])..]))
+        {
+            return claims.GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, claim));
+        }
+
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
+        resolved = resolved[..length];
+        claim.CopyTo(resolved);
+        SigHash40[..claim[1]].CopyTo(resolved[(length - claim[1])..]);
+        return claims.GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, resolved));
+    }
 
     /// <summary>Whether some proof frame at <paramref name="verifier"/> proves the 66-byte claim <c>0x2020 || leftpad32(key) || msg</c>.</summary>
     [SkipLocalsInit]
