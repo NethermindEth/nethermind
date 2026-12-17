@@ -396,6 +396,9 @@ public class DbConfig : IDbConfig
         // key-gap coefficient of variation is below this dimensionless threshold, and otherwise uses binary search.
         "block_based_table_factory.index_block_search_type=kAuto;" +
         "block_based_table_factory.uniform_cv_threshold=0.2;" +
+        // A whole-key bloom per memtable lets a point read skip the memtables' skiplist searches when they lack the key.
+        "memtable_whole_key_filtering=true;" +
+        "memtable_prefix_bloom_size_ratio=0.02;" +
         "";
     public string? FlatAccountDbAdditionalRocksDbOptions { get; set; }
 
@@ -412,6 +415,9 @@ public class DbConfig : IDbConfig
         // Smaller
         "write_buffer_size=32000000;" +
         "max_write_buffer_number=4;" +
+        // A whole-key bloom per memtable lets a point read skip the memtables' skiplist searches when they lack the key.
+        "memtable_whole_key_filtering=true;" +
+        "memtable_prefix_bloom_size_ratio=0.02;" +
         "";
 
     public string? FlatStorageDbAdditionalRocksDbOptions { get; set; }
