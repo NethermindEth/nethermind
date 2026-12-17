@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 using Nethermind.Logging;
 
 namespace Nethermind.Blockchain.Visitors
@@ -19,7 +20,7 @@ namespace Nethermind.Blockchain.Visitors
         private readonly ProgressReporter _progress;
         private int _good = 0;
         private int _bad = 0;
-        private ChainLevelInfo _currentLevel;
+        private ChainLevelInfo? _currentLevel;
         private ulong _checked = 0;
         private readonly ulong _toCheck;
 
@@ -56,7 +57,7 @@ namespace Nethermind.Blockchain.Visitors
             int transactionsLength = block.Transactions.Length;
             if (txReceiptsLength != transactionsLength)
             {
-                if (_currentLevel.MainChainBlock?.BlockHash == block.Hash)
+                if (_currentLevel?.MainChainBlock?.BlockHash == block.Hash)
                 {
                     _bad++;
                     await OnBlockWithoutReceipts(block, transactionsLength, txReceiptsLength);
@@ -87,7 +88,7 @@ namespace Nethermind.Blockchain.Visitors
             if (useIterator)
             {
                 int txReceiptsLength = 0;
-                if (_receiptStorage.TryGetReceiptsIterator(block.Number, block.Hash, out ReceiptsIterator iterator))
+                if (_receiptStorage.TryGetReceiptsIterator(block.Number, block.GetOrCalculateHash(), out ReceiptsIterator iterator))
                 {
                     try
                     {

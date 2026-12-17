@@ -304,6 +304,22 @@ public class FrameTransactionForRpcTests
     }
 
     [Test]
+    public void FrameTransactionForRpc_ToTransaction_MeasuresNonceBeforeBlockInclusion([Values] bool explicitBudget)
+    {
+        FrameTransactionForRpc rpc = new()
+        {
+            Nonce = 128,
+            MaxFee = explicitBudget ? 100_000 : null,
+            Frames = [new FrameForRpc(SelfVerify(50_000))]
+        };
+
+        Transaction tx = rpc.ToTransaction(spec: Eip8250Prototype.Instance).Data ?? throw new AssertionException("Conversion failed");
+
+        // Empty key list followed by the RLP-encoded nonce (c0 81 80).
+        Assert.That(tx.FrameCalldataStats, Is.EqualTo((0, 3)));
+    }
+
+    [Test]
     public void FrameTransactionForRpc_ToTransaction_RejectsMaxFeeWithPerGasCaps([Values] bool perBlob)
     {
         FrameTransactionForRpc rpc = (FrameTransactionForRpc)TransactionForRpc.FromTransaction(BuildMinimalFrameTx());

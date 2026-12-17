@@ -1947,11 +1947,6 @@ namespace Nethermind.TxPool
                 }
             }
 
-            if ((handlingOptions & TxHandlingOptions.PersistentBroadcast) != 0 && tx.CarriesBlobs && tx.Hash is { } localHash)
-            {
-                _hashCache.TryDeleteInvalidBlobProofs(localHash);
-            }
-
             AcceptTxResult accepted = AcceptTxResult.Invalid;
 
             // The head spec is only readable under the lock below, so the state is declared here for the
@@ -2003,7 +1998,8 @@ namespace Nethermind.TxPool
                     }
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
-                        _hashCache.SetInvalidBlobProofs(tx.Hash);
+                        // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
+                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -2098,7 +2094,7 @@ namespace Nethermind.TxPool
                 return AnnounceResult.Delayed;
             }
 
-            if (!_hashCache.Get(in hash) || _hashCache.HasInvalidBlobProofs(in hash))
+            if (!_hashCache.Get(in hash))
             {
                 return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
@@ -3446,7 +3442,7 @@ namespace Nethermind.TxPool
 
         public bool IsKnown(Hash256? hash) => hash is not null && IsKnown(in hash.ValueHash256);
 
-        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash) && !_hashCache.HasInvalidBlobProofs(in hash);
+        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash);
 
         public event EventHandler<TxEventArgs>? NewPending;
         public event EventHandler<TxEventArgs>? BlobDataReady;

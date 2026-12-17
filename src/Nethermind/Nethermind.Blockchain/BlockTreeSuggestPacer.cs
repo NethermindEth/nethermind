@@ -48,7 +48,7 @@ public class BlockTreeSuggestPacer : IDisposable
             : signal.Task;
     }
 
-    private void BlockTreeOnNewHeadBlock(object sender, BlockEventArgs e)
+    private void BlockTreeOnNewHeadBlock(object? sender, BlockEventArgs e)
     {
         TaskCompletionSource? completionSource;
         lock (_lock)

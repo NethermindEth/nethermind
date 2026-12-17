@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
 namespace Nethermind.Core;
@@ -75,8 +74,6 @@ public static class Eip8141Constants
 
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");
-
-    public static readonly ValueHash256 ExpiryVerifierCodeHash = ValueKeccak.Compute(ExpiryVerifierCode);
 
     /// <summary>Execution gas a well-formed expiry frame must budget to run: its predeploy target's cold account
     /// access plus what <see cref="ExpiryVerifierCode"/> itself draws on the path that does not revert.</summary>

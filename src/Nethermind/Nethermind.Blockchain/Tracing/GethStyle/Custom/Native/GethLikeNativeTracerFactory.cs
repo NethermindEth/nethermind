@@ -29,7 +29,7 @@ public static class GethLikeNativeTracerFactory
 
     private static readonly Dictionary<string, SpecAwareNativeTracerFactory> _tracers = [];
 
-    public static bool IsNativeTracer(string tracerName) => !string.IsNullOrWhiteSpace(tracerName) && _tracers.ContainsKey(tracerName);
+    public static bool IsNativeTracer(string? tracerName) => !string.IsNullOrWhiteSpace(tracerName) && _tracers.ContainsKey(tracerName);
 
     private static void RegisterNativeTracers()
     {
@@ -92,7 +92,7 @@ public static class GethLikeNativeTracerFactory
 
     public static GethLikeNativeTxTracer CreateTracer(GethTraceOptions options, Block block, Transaction transaction, IWorldState worldState, IReleaseSpec releaseSpec)
     {
-        if (!_tracers.TryGetValue(options.Tracer, out SpecAwareNativeTracerFactory? tracerDelegate))
+        if (options.Tracer is null || !_tracers.TryGetValue(options.Tracer, out SpecAwareNativeTracerFactory? tracerDelegate))
             throw new ArgumentException($"Unknown tracer: {options.Tracer}");
 
         GethLikeNativeTxTracer tracer = tracerDelegate(options, block, transaction, worldState, releaseSpec);

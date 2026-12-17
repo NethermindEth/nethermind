@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 
 namespace Nethermind.Facade.Proxy.Models.Simulate;
@@ -10,6 +11,7 @@ public class TransactionWithSourceDetails
 {
     public bool HadGasLimitInRequest;
     public bool HadNonceInRequest;
+    public FrameTransactionForRpc? FrameRequest;
 
     /// <summary>The gas limit the block must still be able to include, or <c>null</c> to skip that check.</summary>
     public ulong? GasLimitToFitBlock;
