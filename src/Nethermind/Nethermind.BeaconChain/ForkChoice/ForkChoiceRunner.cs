@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers.Binary;
 using System.Collections;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -17,7 +16,6 @@ using Nethermind.Core.Attributes;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
-using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 
 namespace Nethermind.BeaconChain.ForkChoice;
 
@@ -72,15 +70,6 @@ public sealed class ForkChoiceRunner : IForkChoiceState
 
     /// <summary>Caches the head for gossip authentication; ticks, blocks, slashings and invalidation clear it. Votes do not, avoiding a head recomputation per aggregate.</summary>
     private Hash256? _lastHeadRoot;
-    private readonly List<(Hash256 Head, ulong Epoch, int Count)> _gossipCommitteeCounts = [];
-
-    private ulong _offHeadBuildEpoch;
-
-    private int _offHeadBuilds;
-
-    /// <summary>The target epoch and aggregator of each aggregate that cost one of <see cref="_offHeadBuilds"/>, so one selected aggregator cannot spend them all.</summary>
-    /// <remarks>Keyed as p2p-interface.md keys its first-aggregate-per-aggregator rule, so a previous-epoch duty does not use up a current-epoch one.</remarks>
-    private readonly HashSet<(ulong TargetEpoch, ulong AggregatorIndex)> _offHeadAggregators = [];
 
     private ulong _otherShufflingBodyBuildEpoch;
 
@@ -122,8 +111,6 @@ public sealed class ForkChoiceRunner : IForkChoiceState
 
     private readonly record struct QueuedAttestation(ulong Slot, ulong[] AttestingIndices, Hash256 BlockRoot, ulong TargetEpoch, bool? PayloadPresent);
 
-    private readonly record struct AggregatorProof(ulong AggregatorIndex, BlsSignature SelectionProof, Hash256 MessageRoot, BlsSignature Signature);
-
     private readonly record struct BlockProposer(ulong Slot, ulong ProposerIndex);
 
     /// <summary>
@@ -135,10 +122,7 @@ public sealed class ForkChoiceRunner : IForkChoiceState
     /// <summary>Two epochs of the canonical shuffling plus a few forks; each entry is a whole checkpoint state.</summary>
     private const int MaxVoteStates = 8;
 
-    /// <summary>A sibling of a decision block can carry the same RANDAO reveal and so the same committees; such a target is rare, and each costs a whole state.</summary>
-    private const int MaxOffHeadBuildsPerEpoch = 2;
-
-    /// <summary>The same rare sibling for body votes, counted per epoch of the including block so a range sync does not spend it in one wall-clock epoch.</summary>
+    /// <summary>A sibling of a decision block can carry the same RANDAO reveal and so the same committees; such a target is rare, and each costs a whole state. Counted per epoch of the including block so a range sync does not spend it in one wall-clock epoch.</summary>
     private const int MaxOtherShufflingBodyBuildsPerEpoch = 2;
 
     /// <summary>Eight blocks' worth of body votes (<c>MAX_ATTESTATIONS_ELECTRA</c>) waiting for a build; past it the oldest is dropped.</summary>
@@ -921,46 +905,13 @@ public sealed class ForkChoiceRunner : IForkChoiceState
         return _protoArray.GetAncestor(GetHead(), dependentSlot) == _protoArray.GetAncestor(parentRoot, dependentSlot);
     }
 
-    /// <summary>
-    /// The spec's <c>on_attestation</c>: validates the attestation against the store, indexes and
-    /// verifies it against the target checkpoint state, and records the LMD votes — queueing
-    /// current-slot attestations until the next tick.
-    /// </summary>
-    /// <remarks>
-    /// The committees and the signature domain come from the target checkpoint state, whose fork is
-    /// that of the target epoch rather than of the container: a Gloas block's body can carry a vote
-    /// targeting a Fulu epoch, and a checkpoint rooted in a Fulu block can be a Gloas state.
-    /// </remarks>
-    /// <param name="isFromBlock">Whether the attestation came in a block body, which skips the wall-clock recency checks.</param>
-    /// <param name="verifySignature">Skippable for attestations whose aggregate signature was already verified by the state transition.</param>
-    /// <exception cref="ForkChoiceException">The attestation violates a <c>validate_on_attestation</c> rule or its signature is invalid.</exception>
-    /// <exception cref="BeaconStateException">The attestation's bitfields are inconsistent with the target state's committees.</exception>
+    /// <inheritdoc/>
     public void OnAttestation(Attestation attestation, bool isFromBlock = false, bool verifySignature = true) =>
         OnAttestation(attestation.Data!, attestation.AggregationBits!, attestation.CommitteeBits!, attestation.Signature, isFromBlock, verifySignature, gloasContainer: false);
 
-    /// <inheritdoc cref="OnAttestation(Attestation, bool, bool)"/>
-    /// <remarks>The Gloas <c>is_valid_indexed_attestation</c> bound on the attesting indices applies before any signature is aggregated, even against a Fulu target state.</remarks>
+    /// <inheritdoc/>
     public void OnAttestation(AttestationGloas attestation, bool isFromBlock = false, bool verifySignature = true) =>
         OnAttestation(attestation.Data!, attestation.AggregationBits!, attestation.CommitteeBits!, attestation.Signature, isFromBlock, verifySignature, gloasContainer: true);
-
-    /// <summary>Applies an aggregate after authenticating its wrapper under p2p-interface.md beacon_aggregate_and_proof.</summary>
-    /// <remarks>Gossip authenticates with the head committee; fork choice checks the vote separately against its target state.</remarks>
-    internal void OnAggregateAndProof(SignedAggregateAndProof signed)
-    {
-        AggregateAndProof message = signed.Message!;
-        Attestation aggregate = message.Aggregate!;
-        OnAttestation(aggregate.Data!, aggregate.AggregationBits!, aggregate.CommitteeBits!, aggregate.Signature, isFromBlock: false, verifySignature: true, gloasContainer: false,
-            new AggregatorProof(message.AggregatorIndex, message.SelectionProof, SszRoots.HashTreeRoot(message), signed.Signature));
-    }
-
-    /// <inheritdoc cref="OnAggregateAndProof(SignedAggregateAndProof)"/>
-    internal void OnAggregateAndProof(SignedAggregateAndProofGloas signed)
-    {
-        AggregateAndProofGloas message = signed.Message!;
-        AttestationGloas aggregate = message.Aggregate!;
-        OnAttestation(aggregate.Data!, aggregate.AggregationBits!, aggregate.CommitteeBits!, aggregate.Signature, isFromBlock: false, verifySignature: true, gloasContainer: true,
-            new AggregatorProof(message.AggregatorIndex, message.SelectionProof, SszRoots.HashTreeRoot(message), signed.Signature));
-    }
 
     /// <summary>
     /// The spec's <c>on_attestation</c> with <c>is_from_block</c> for a vote in the body of <paramref name="blockRoot"/>, the block
@@ -982,59 +933,16 @@ public sealed class ForkChoiceRunner : IForkChoiceState
         OnAttestation(attestation.Data!, attestation.AggregationBits!, attestation.CommitteeBits!, attestation.Signature, isFromBlock: true, verifySignature: false, gloasContainer: true, includingBlock: blockRoot);
 
     private void OnAttestation(AttestationData data, BitArray aggregationBits, BitArray committeeBits, BlsSignature signature, bool isFromBlock, bool verifySignature, bool gloasContainer,
-        AggregatorProof? aggregator = null, Hash256? includingBlock = null, bool deferred = false)
+        Hash256? includingBlock = null, bool deferred = false)
     {
+        ValidateAttestation(data, isFromBlock);
         CheckpointRef target = CheckpointRef.From(data.Target!);
         Hash256 beaconBlockRoot = data.BeaconBlockRoot!;
-
-        if (aggregator is not null)
-        {
-            if (!_protoArray.ContainsBlock(beaconBlockRoot))
-                throw new ForkChoiceException($"Attestation head block {beaconBlockRoot} is unknown to fork choice");
-            CheckGossipCommitteeRange(committeeBits, target.Epoch);
-        }
-
-        if (!isFromBlock)
-        {
-            // The spec's validate_target_epoch_against_current_time.
-            ulong currentEpoch = _store.CurrentEpoch;
-            ulong previousEpoch = currentEpoch > Presets.GenesisEpoch ? currentEpoch - 1 : Presets.GenesisEpoch;
-            ulong attestationEpoch = BeaconStateAccessors.ComputeEpochAtSlot(data.Slot);
-            if (attestationEpoch != currentEpoch && attestationEpoch != previousEpoch)
-                throw new ForkChoiceException($"Attestation target epoch {target.Epoch} is not the current or previous epoch ({currentEpoch})");
-            if (data.Slot > _store.CurrentSlot)
-                throw new ForkChoiceException($"Attestation for slot {data.Slot} is from the future (current slot {_store.CurrentSlot})");
-        }
-
-        if (_protoArray.GetBlockSlot(beaconBlockRoot) is not ulong blockSlot)
-            throw new ForkChoiceException($"Attestation head block {beaconBlockRoot} is unknown to fork choice");
-        if (target.Epoch != BeaconStateAccessors.ComputeEpochAtSlot(data.Slot))
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The aggregate attestation's epoch matches its target".
-            throw new ForkChoiceException($"Attestation target epoch {target.Epoch} does not match its slot {data.Slot}") { RejectGossip = aggregator is not null };
-        if (aggregator is null && !_protoArray.ContainsBlock(target.Root))
-            throw new ForkChoiceException($"Attestation target {target.Root} is unknown to fork choice");
-        if (blockSlot > data.Slot)
-            throw new ForkChoiceException($"Attestation for slot {data.Slot} votes for the newer block at slot {blockSlot}");
-        // The LMD vote must be consistent with the FFG vote target.
-        if (GetCheckpointBlock(beaconBlockRoot, target.Epoch) != target.Root)
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The target block is an ancestor of the LMD vote block".
-            throw new ForkChoiceException($"Attestation target {target.Root} is not the head block's ancestor at the target epoch start") { RejectGossip = true };
-
         ShufflingKey? key = GetShufflingKey(target);
         ForkedBeaconState? targetState = HeldVoteState(target, key);
-        ulong[]? verifiedIndices = null;
-        if (aggregator is { } gossipProof)
-        {
-            targetState = GetGossipTargetState(target, targetState, data, aggregationBits, committeeBits, signature, gossipProof, out verifiedIndices);
-            verifySignature &= verifiedIndices is null;
-        }
-
-        // p2p-interface.md beacon_aggregate_and_proof: IGNORE unless the finalized checkpoint is an ancestor of the voted block.
-        if (aggregator is not null && !_protoArray.IsFinalizedCheckpointOrDescendant(beaconBlockRoot, _store.FinalizedCheckpoint))
-            throw new ForkChoiceException($"Aggregate head block {beaconBlockRoot} does not descend from the finalized checkpoint {_store.FinalizedCheckpoint}");
 
         if (gloasContainer || _spec.IsGloasSlot(data.Slot))
-            ValidatePayloadStatusVote(data, blockSlot, aggregator is not null);
+            ValidatePayloadStatusVote(data);
 
         bool fromIncludingBlock = false;
         if (includingBlock is not null)
@@ -1046,15 +954,14 @@ public sealed class ForkChoiceRunner : IForkChoiceState
             }
 
             (targetState, verifySignature, fromIncludingBlock) = source;
-            verifiedIndices = null;
         }
 
         bool unheld = targetState is null;
-        targetState ??= ComputeCheckpointState(target, requireHeld: aggregator is not null);
-        ulong[] attestingIndices = verifiedIndices ?? AttestingIndices(targetState, target.Epoch, data, aggregationBits, committeeBits, signature);
+        targetState ??= ComputeCheckpointState(target);
+        IndexedVote vote = GetIndexedVote(targetState, target.Epoch, data, aggregationBits, committeeBits, signature);
+        ulong[] attestingIndices = vote.AttestingIndices;
         if (gloasContainer)
             ThrowIfOverGloasIndexedAttestationBound(attestingIndices, "Attestation");
-        IndexedVote vote = new(attestingIndices, data, signature);
         if (!vote.IsValid(targetState, _pubkeys, verifySignature, deferral: null))
             throw new ForkChoiceException("Attestation indices or aggregate signature are invalid");
 
@@ -1078,6 +985,36 @@ public sealed class ForkChoiceRunner : IForkChoiceState
         ApplyVotes(attestingIndices, beaconBlockRoot, data.Slot, target.Epoch, payloadPresent);
     }
 
+    /// <inheritdoc/>
+    public void ValidateAttestation(AttestationData data, bool isFromBlock)
+    {
+        CheckpointRef target = CheckpointRef.From(data.Target!);
+        Hash256 beaconBlockRoot = data.BeaconBlockRoot!;
+        if (!isFromBlock)
+        {
+            // The spec's validate_target_epoch_against_current_time.
+            ulong currentEpoch = _store.CurrentEpoch;
+            ulong previousEpoch = currentEpoch > Presets.GenesisEpoch ? currentEpoch - 1 : Presets.GenesisEpoch;
+            ulong attestationEpoch = BeaconStateAccessors.ComputeEpochAtSlot(data.Slot);
+            if (attestationEpoch != currentEpoch && attestationEpoch != previousEpoch)
+                throw new ForkChoiceException($"Attestation target epoch {target.Epoch} is not the current or previous epoch ({currentEpoch})");
+            if (data.Slot > _store.CurrentSlot)
+                throw new ForkChoiceException($"Attestation for slot {data.Slot} is from the future (current slot {_store.CurrentSlot})");
+        }
+
+        if (_protoArray.GetBlockSlot(beaconBlockRoot) is not ulong blockSlot)
+            throw new ForkChoiceException($"Attestation head block {beaconBlockRoot} is unknown to fork choice");
+        if (target.Epoch != BeaconStateAccessors.ComputeEpochAtSlot(data.Slot))
+            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The aggregate attestation's epoch matches its target".
+            throw new ForkChoiceException($"Attestation target epoch {target.Epoch} does not match its slot {data.Slot}") { RejectGossip = true };
+        if (blockSlot > data.Slot)
+            throw new ForkChoiceException($"Attestation for slot {data.Slot} votes for the newer block at slot {blockSlot}");
+        // The LMD vote must be consistent with the FFG vote target, which a target fork choice does not hold never is.
+        if (GetCheckpointBlock(beaconBlockRoot, target.Epoch) != target.Root)
+            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The target block is an ancestor of the LMD vote block".
+            throw new ForkChoiceException($"Attestation target {target.Root} is not the head block's ancestor at the target epoch start") { RejectGossip = true };
+    }
+
     /// <summary>Whether gossip needs the worker to recompute the cached head.</summary>
     internal bool IsHeadStale => _lastHeadRoot is null;
 
@@ -1085,13 +1022,13 @@ public sealed class ForkChoiceRunner : IForkChoiceState
     public ForkedBeaconState GetHeldJustifiedState() => GetHeldBlockState(_store.JustifiedCheckpoint.Root);
 
     /// <inheritdoc/>
-    public ForkedBeaconState GetHeldHeadState()
-    {
-        Hash256 head = _lastHeadRoot ?? throw new ForkChoiceException("No cached head for gossip validation");
-        return GetHeldBlockState(head);
-    }
+    public Hash256 GetCachedHeadRoot() => _lastHeadRoot ?? throw new ForkChoiceException("No cached head for gossip validation");
 
-    private ForkedBeaconState GetHeldBlockState(Hash256 blockRoot)
+    /// <inheritdoc/>
+    public ForkedBeaconState GetHeldHeadState() => GetHeldBlockState(GetCachedHeadRoot());
+
+    /// <inheritdoc/>
+    public ForkedBeaconState GetHeldBlockState(Hash256 blockRoot)
     {
         ulong slot = _protoArray.GetBlockSlot(blockRoot) ?? throw new ForkChoiceException($"Block {blockRoot} is unknown to fork choice");
         if (_spec.IsGloasSlot(slot))
@@ -1104,152 +1041,28 @@ public sealed class ForkChoiceRunner : IForkChoiceState
         throw new ForkChoiceException($"No held state for the block {blockRoot}");
     }
 
-    /// <summary>How many times the committee count of a gossip aggregate's epoch was computed by walking the registry.</summary>
-    internal int GossipCommitteeCountScans { get; private set; }
-    /// <summary>Registry walks a slot may spend on committee counts of epochs outside the current and previous one.</summary>
-    internal const int MaxOutOfWindowCommitteeScansPerSlot = 2;
-    private ulong _outOfWindowCommitteeScanSlot;
-    private int _outOfWindowCommitteeScans;
-
-    private void CheckGossipCommitteeRange(BitArray committeeBits, ulong epoch)
-    {
-        int index = 0;
-        while (index < committeeBits.Length && !committeeBits[index]) index++;
-        if (index == 0) return;
-
-        ForkedBeaconState state = GetHeldHeadState();
-        int count = -1;
-        foreach ((Hash256 Head, ulong Epoch, int Count) entry in _gossipCommitteeCounts)
-        {
-            if (entry.Head == _lastHeadRoot && entry.Epoch == epoch)
-            {
-                count = entry.Count;
-                break;
-            }
-        }
-        if (count < 0)
-        {
-            // The sender names the epoch: one outside the window is scanned within a slot budget and kept out of the memo, so it can
-            // neither evict the window's entries nor exceed the budget; past it the epoch IGNORE that follows refuses the message.
-            ulong currentEpoch = _store.CurrentEpoch;
-            bool inWindow = epoch == currentEpoch || epoch + 1 == currentEpoch;
-            if (!inWindow)
-            {
-                if (_outOfWindowCommitteeScanSlot != _store.CurrentSlot)
-                {
-                    _outOfWindowCommitteeScanSlot = _store.CurrentSlot;
-                    _outOfWindowCommitteeScans = 0;
-                }
-                if (_outOfWindowCommitteeScans >= MaxOutOfWindowCommitteeScansPerSlot) return;
-                _outOfWindowCommitteeScans++;
-            }
-
-            GossipCommitteeCountScans++;
-            int active = 0;
-            foreach (Validator validator in ValidatorsOf(state))
-                if (validator.IsActiveValidator(epoch)) active++;
-            count = CommitteeCache.GetCommitteeCountPerSlot(active);
-            if (inWindow)
-            {
-                if (_gossipCommitteeCounts.Count == CommitteeCacheLru.DefaultCapacity)
-                    _gossipCommitteeCounts.RemoveAt(0);
-                _gossipCommitteeCounts.Add((_lastHeadRoot!, epoch, count));
-            }
-        }
-        // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The committee index is within the expected range".
-        if (index >= count)
-            throw new ForkChoiceException($"Committee index {index} is out of range at epoch {epoch}") { RejectGossip = true };
-    }
-
-    // p2p-interface.md beacon_aggregate_and_proof: authenticate committee membership and all three signatures before applying votes.
-    private void VerifyAggregator(ForkedBeaconState state, ulong targetEpoch, ulong slot, BitArray committeeBits, AggregatorProof proof, IndexedVote vote)
-    {
-        // get_attesting_indices has already refused committee bits naming no committee or one out of range.
-        int committeeIndex = 0;
-        while (!committeeBits[committeeIndex])
-            committeeIndex++;
-
-        CommitteeCache committees = state switch
-        {
-            ForkedBeaconState.OfFulu fulu => _committees.GetOrBuild(fulu.State, targetEpoch),
-            ForkedBeaconState.OfGloas gloas => _committees.GetOrBuild(gloas.State, targetEpoch),
-            _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
-        };
-        ReadOnlySpan<int> committee = committees.GetBeaconCommittee(slot, committeeIndex);
-        if (!BeaconStateAccessors.IsAggregator(committee.Length, proof.SelectionProof))
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The selection proof selects the validator as an aggregator".
-            throw new ForkChoiceException($"Validator {proof.AggregatorIndex} is not selected as an aggregator for slot {slot}") { RejectGossip = true };
-        if (proof.AggregatorIndex > int.MaxValue || !committee.Contains((int)proof.AggregatorIndex))
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The aggregator is a member of the committee".
-            throw new ForkChoiceException($"Aggregator {proof.AggregatorIndex} is not a member of committee {committeeIndex} at slot {slot}") { RejectGossip = true };
-        RequireCachedKeys(state, [proof.AggregatorIndex]);
-        RequireCachedKeys(state, vote.AttestingIndices);
-        if (!SignatureSets.TryGetValidatorKey(_pubkeys, ValidatorsOf(state), proof.AggregatorIndex, out G1Affine key))
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The selection proof signature is valid".
-            throw new ForkChoiceException($"Aggregator {proof.AggregatorIndex} has no valid public key") { RejectGossip = true };
-
-        // compute_signing_root(slot, domain): hash_tree_root of a uint64 is its little-endian chunk.
-        Span<byte> slotRoot = stackalloc byte[32];
-        slotRoot.Clear();
-        BinaryPrimitives.WriteUInt64LittleEndian(slotRoot, slot);
-        Hash256 selectionRoot = Domains.ComputeSigningRoot(new Hash256(slotRoot), GetDomain(state, DomainType.SelectionProof, targetEpoch));
-        Hash256 aggregatorRoot = Domains.ComputeSigningRoot(proof.MessageRoot, GetDomain(state, DomainType.AggregateAndProof, targetEpoch));
-
-        BlockSignatureBatch batch = new(_pubkeys.SignatureVerifier);
-        if (!BlockSignatureBatch.Verify(_pubkeys.SignatureVerifier, key, proof.SelectionProof, selectionRoot, batch.Defer("Aggregate selection proof is invalid"))
-            || !BlockSignatureBatch.Verify(_pubkeys.SignatureVerifier, key, proof.Signature, aggregatorRoot, batch.Defer("Aggregator signature is invalid"))
-            || !vote.IsValid(state, _pubkeys, verifySignature: true, batch.Defer("Aggregate signature is invalid")))
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The aggregate signature is valid".
-            throw new ForkChoiceException("Aggregate indices or signatures are invalid") { RejectGossip = true };
-
-        try
-        {
-            batch.Verify();
-        }
-        catch (BeaconStateException e)
-        {
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The selection proof signature is valid"; "[REJECT] The aggregator signature is valid".
-            throw new ForkChoiceException(e.Message) { RejectGossip = true };
-        }
-    }
-
     private void RequireCachedKeys(ForkedBeaconState state, ReadOnlySpan<ulong> indices)
     {
-        int count = state switch
-        {
-            ForkedBeaconState.OfFulu fulu => fulu.State.ReadOnlyValidators.Length,
-            ForkedBeaconState.OfGloas gloas => gloas.State.ReadOnlyValidators.Length,
-            _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
-        };
-        if (!_pubkeys.HasKeys(indices, count))
+        if (!_pubkeys.HasKeys(indices, state.ReadOnlyValidators.Length))
             throw new ForkChoiceException("Validator public key cache is incomplete");
     }
 
-    private static Hash256 GetDomain(ForkedBeaconState state, ReadOnlySpan<byte> domainType, ulong epoch) => state switch
-    {
-        ForkedBeaconState.OfFulu fulu => fulu.State.GetDomain(domainType, epoch),
-        ForkedBeaconState.OfGloas gloas => gloas.State.GetDomain(domainType, epoch),
-        _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
-    };
-
     /// <summary>Enforces Gloas payload-status indices: 0/1, 0 in the block's own slot, and 1 only for roots in store.payloads. Pre-Gloas blocks are exempt only for on_block, not index-1 votes (gloas/fork-choice.md, EIP-7732).</summary>
-    private void ValidatePayloadStatusVote(AttestationData data, ulong blockSlot, bool gossip)
+    private void ValidatePayloadStatusVote(AttestationData data)
     {
         if (data.Index > 1)
             throw new ForkChoiceException($"Attestation index {data.Index} is not a payload status (0 or 1)");
-        if (blockSlot == data.Slot && data.Index != 0)
-            // ethereum/consensus-specs gloas/p2p-interface.md: "[REJECT] For same-slot attestations, the payload cannot yet be present".
-            throw new ForkChoiceException($"Attestation for slot {data.Slot} votes for the payload of a block from its own slot") { RejectGossip = true };
-        if (gossip && data.Index == 1)
-        {
-            // gloas/p2p-interface.md verify_attestation_payload_status: REJECT invalidated payloads, IGNORE optimistic payloads.
-            if (_invalidPayloads.Contains(data.BeaconBlockRoot!))
-                throw new ForkChoiceException($"Attestation votes for the invalidated payload of {data.BeaconBlockRoot}") { RejectGossip = true };
-        }
+        if (data.Index != 0 && GetBlockSlot(data.BeaconBlockRoot!) == data.Slot)
+            throw new ForkChoiceException($"Attestation for slot {data.Slot} votes for the payload of a block from its own slot");
         if (data.Index == 1 && !_payloads.Contains(data.BeaconBlockRoot!))
             throw new ForkChoiceException($"Attestation votes for the payload of {data.BeaconBlockRoot}, which is not verified");
-        if (gossip && data.Index == 1 && !IsGloasPayloadValid(data.BeaconBlockRoot!))
-            throw new ForkChoiceException($"Attestation votes for the optimistic payload of {data.BeaconBlockRoot}");
+    }
+
+    /// <inheritdoc/>
+    public ExecutionStatus GetGloasPayloadStatus(Hash256 blockRoot)
+    {
+        if (_invalidPayloads.Contains(blockRoot)) return ExecutionStatus.Invalid;
+        return _payloads.Contains(blockRoot) && IsGloasPayloadValid(blockRoot) ? ExecutionStatus.Valid : ExecutionStatus.Optimistic;
     }
 
     private bool IsGloasPayloadValid(Hash256 root)
@@ -1933,85 +1746,46 @@ public sealed class ForkChoiceRunner : IForkChoiceState
         return state;
     }
 
-    /// <summary>
-    /// The target state a gossip aggregate is checked against: <paramref name="held"/> or the head's own target state when either has the
-    /// head's shuffling, or, for a target of another shuffling, <paramref name="held"/> or <c>null</c> once the aggregate authenticated with
-    /// that head state, so the caller builds its own.
-    /// </summary>
+    /// <inheritdoc/>
     /// <remarks>
     /// specs/phase0/fork-choice.md on_attestation reads only the committees, the signing domain and the registry size from
     /// <c>store_target_checkpoint_state</c>. The committees and the fork of a target epoch are fixed by its shuffling decision
     /// block (<see cref="BeaconStateAccessors.GetShufflingDecisionRoot(BeaconStateFulu, ulong)"/>), and every index the vote names
     /// comes from those committees, so the head target's state stands in for every target with the same decision block.
-    /// p2p-interface.md validate_beacon_aggregate_and_proof_gossip reads the committees, the domain and the keys from
-    /// <c>store.block_states[get_head(store).root]</c>, so an aggregate of another shuffling is authenticated with the head target's
-    /// state first, even when a state of its target is held; only then does it cost a state of its own, at most one per aggregator and
-    /// <see cref="MaxOffHeadBuildsPerEpoch"/> per epoch.
     /// An ancestor of the head before its decision block lacks the RANDAO reveals of the blocks up to that block, so its committees
-    /// are another shuffling's and a vote for it is ignored without a build.
+    /// are another shuffling's.
     /// </remarks>
-    /// <exception cref="ForkChoiceException">The target is such an ancestor, the aggregate does not authenticate with the head state, or the builds for other shufflings are spent.</exception>
-    /// <param name="held">A state held for the target's shuffling, which stands in for the head's only when the shuffling is the head's.</param>
-    /// <param name="verifiedIndices">The attesting indices whose aggregate signature verified against the returned state, or <c>null</c> for another shuffling.</param>
-    private ForkedBeaconState? GetGossipTargetState(CheckpointRef target, ForkedBeaconState? held, AttestationData data, BitArray aggregationBits, BitArray committeeBits, BlsSignature signature, AggregatorProof proof, out ulong[]? verifiedIndices)
+    public ForkedBeaconState GetHeldHeadCheckpointState(CheckpointRef target, out bool hasTargetShuffling)
     {
-        verifiedIndices = null;
-        Hash256 head = _lastHeadRoot ?? throw new ForkChoiceException("No cached head for gossip validation");
+        Hash256 head = GetCachedHeadRoot();
         CheckpointRef headTarget = new(target.Epoch, GetCheckpointBlock(head, target.Epoch));
         ShufflingKey? headKey = GetShufflingKey(headTarget);
-        bool sameShuffling = target == headTarget || HasShufflingOf(head, target);
-        if (!sameShuffling && _protoArray.IsDescendant(target.Root, head))
-            throw new ForkChoiceException($"Aggregate target {target} is an ancestor of the head with another shuffling than the head's target {headTarget}");
+        hasTargetShuffling = target == headTarget || HasShufflingOf(head, target);
+        if (!hasTargetShuffling && _protoArray.IsDescendant(target.Root, head))
+            throw new ForkChoiceException($"Attestation target {target} is an ancestor of the head with another shuffling than the head's target {headTarget}");
 
-        ForkedBeaconState headState = (sameShuffling ? held : null) ?? HeldVoteState(headTarget, headKey) ?? GetCheckpointState(headTarget, requireHeld: true);
-        ulong[] headIndices = AttestingIndices(headState, target.Epoch, data, aggregationBits, committeeBits, signature, rejectGossip: true);
-        VerifyAggregator(headState, target.Epoch, data.Slot, committeeBits, proof, new IndexedVote(headIndices, data, signature));
-        if (sameShuffling)
-        {
-            verifiedIndices = headIndices;
-            return headState;
-        }
-        if (held is not null)
-            return held;
-
-        ulong epoch = _store.CurrentEpoch;
-        if (epoch != _offHeadBuildEpoch)
-        {
-            _offHeadBuildEpoch = epoch;
-            _offHeadBuilds = 0;
-            _offHeadAggregators.Clear();
-        }
-
-        if (_offHeadBuilds == MaxOffHeadBuildsPerEpoch || !_offHeadAggregators.Add((target.Epoch, proof.AggregatorIndex)))
-            throw new ForkChoiceException($"Aggregate target {target} has another shuffling than the head's target {headTarget}, and this epoch's builds for those are spent");
-
-        _offHeadBuilds++;
-        return null;
+        ForkedBeaconState? held = hasTargetShuffling ? HeldVoteState(target, GetShufflingKey(target)) : null;
+        ForkedBeaconState headState = held ?? HeldVoteState(headTarget, headKey) ?? GetCheckpointState(headTarget, requireHeld: true);
+        // Lets on_attestation find it for every target of the shuffling.
+        RegisterVoteState(headKey, headState);
+        return headState;
     }
 
-    private ulong[] AttestingIndices(ForkedBeaconState state, ulong targetEpoch, AttestationData data, BitArray aggregationBits, BitArray committeeBits, BlsSignature signature, bool rejectGossip = false)
+    /// <inheritdoc/>
+    public bool IsCheckpointStateHeld(CheckpointRef checkpoint) => HeldVoteState(checkpoint, GetShufflingKey(checkpoint)) is not null;
+
+    /// <inheritdoc/>
+    public bool DescendsFromFinalized(Hash256 blockRoot) => _protoArray.IsFinalizedCheckpointOrDescendant(blockRoot, _store.FinalizedCheckpoint);
+
+    private IndexedVote GetIndexedVote(ForkedBeaconState state, ulong targetEpoch, AttestationData data, BitArray aggregationBits, BitArray committeeBits, BlsSignature signature)
     {
-        CommitteeCache committees = state switch
-        {
-            ForkedBeaconState.OfFulu fulu => _committees.GetOrBuild(fulu.State, targetEpoch),
-            ForkedBeaconState.OfGloas gloas => _committees.GetOrBuild(gloas.State, targetEpoch),
-            _ => throw new NotSupportedException($"Unhandled checkpoint state {state.GetType().Name}"),
-        };
         try
         {
-            return state switch
-            {
-                ForkedBeaconState.OfFulu fulu => fulu.State.GetAttestingIndices(
-                    new Attestation { AggregationBits = aggregationBits, Data = data, Signature = signature, CommitteeBits = committeeBits }, committees),
-                ForkedBeaconState.OfGloas gloas => gloas.State.GetAttestingIndices(
-                    new AttestationGloas { AggregationBits = aggregationBits, Data = data, Signature = signature, CommitteeBits = committeeBits }, committees),
-                _ => throw new NotSupportedException($"Unhandled checkpoint state {state.GetType().Name}"),
-            };
+            return IndexedVote.FromCommittees(state, _committees.GetOrBuild(state, targetEpoch), data, aggregationBits, committeeBits, signature);
         }
         catch (BeaconStateException e)
         {
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The committee index is within the expected range"; "[REJECT] The number of aggregation bits matches the committee size".
-            throw new ForkChoiceException(e.Message) { RejectGossip = rejectGossip };
+            throw new ForkChoiceException(e.Message);
         }
     }
 

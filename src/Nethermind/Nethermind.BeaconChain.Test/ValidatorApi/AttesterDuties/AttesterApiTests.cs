@@ -178,8 +178,8 @@ public class AttesterApiTests
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         Attestation queued = new() { Data = new AttestationData { Slot = HeadSlot } };
         for (int i = 0; i < BeaconSyncOrchestrator.VoteQueueCapacity; i++)
-            if (!node.Orchestrator.QueueGossipAttestation(queued)) break;
-        Assert.That(node.Orchestrator.QueueGossipAttestation(queued), Is.False);
+            if (!node.Votes.Queue(queued)) break;
+        Assert.That(node.Votes.Queue(queued), Is.False);
         SingleAttestation attestation = await SignedAttestation(node, state);
 
         IReadOnlyList<SubmissionFailure> failures = await node.Attester.SubmitAttestations([attestation], CancellationToken.None);

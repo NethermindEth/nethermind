@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
@@ -628,12 +629,13 @@ public class ForkChoiceRunnerTests
         UnsignedChain chain = UnsignedChain.Create();
         GossipStates states = new(chain.Anchor.AnchorState);
         ForkChoiceRunner runner = new(chain.Spec, chain.Anchor.AnchorState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
+        AggregateVerifier verifier = CreateVerifier(chain);
         if (headComputed) runner.GetHead();
         int loadsBefore = states.Loads;
         SignedAggregateAndProof aggregate = GossipAggregate(chain, 0, chain.AnchorRoot, 0, 0, signingState: null);
         aggregate.Message!.Aggregate!.CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [1] = true };
 
-        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => runner.OnAggregateAndProof(aggregate))!;
+        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => verifier.Apply(runner, aggregate))!;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(refusal.RejectGossip, Is.False, "missing local head data cannot convict the relay");
@@ -664,14 +666,15 @@ public class ForkChoiceRunnerTests
         BeaconStateFulu headState = chain.Anchor.AnchorState.Clone();
         GossipStates states = new(headState) { Held = true };
         ForkChoiceRunner runner = new(chain.Spec, headState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
+        AggregateVerifier verifier = CreateVerifier(chain);
         runner.GetHead();
         SignedAggregateAndProof aggregate = GossipAggregate(chain, 0, chain.AnchorRoot, 0, 0, signingState: null);
         aggregate.Message!.Aggregate!.CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [1] = true };
-        Assert.That(() => runner.OnAggregateAndProof(aggregate), Throws.TypeOf<ForkChoiceException>().With.Message.Contains("out of range"));
+        Assert.That(() => verifier.Apply(runner, aggregate), Throws.TypeOf<ForkChoiceException>().With.Message.Contains("out of range"));
         headState.Validators = null;
         int loadsBefore = states.Loads;
 
-        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => runner.OnAggregateAndProof(aggregate))!;
+        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => verifier.Apply(runner, aggregate))!;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(refusal.RejectGossip, Is.True, "the cached committee count still proves the index is invalid");
@@ -687,6 +690,7 @@ public class ForkChoiceRunnerTests
         InMemoryStates states = new();
         states.States[chain.AnchorRoot] = chain.Anchor.AnchorState;
         ForkChoiceRunner runner = new(chain.Spec, chain.Anchor.AnchorState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
+        AggregateVerifier verifier = CreateVerifier(chain);
         TickToSlot(runner, slot);
         UnsignedChain.ChainBlock head = chain.Extend(chain.AnchorRoot, slot, payloadHashByte: 0xA1);
         states.States[head.Root] = head.PostState;
@@ -697,7 +701,7 @@ public class ForkChoiceRunnerTests
         SignedAggregateAndProof aggregate = GossipAggregate(chain, slot, head.Root, targetEpoch, 0, signingState: null);
         aggregate.Message!.Aggregate!.CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [1] = true };
 
-        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => runner.OnAggregateAndProof(aggregate))!;
+        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => verifier.Apply(runner, aggregate))!;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(refusal.RejectGossip, Is.True, "an unavailable decision root cannot hide a provable gossip violation");
@@ -710,6 +714,7 @@ public class ForkChoiceRunnerTests
         const ulong targetEpoch = 2;
         ulong epochStart = targetEpoch * Presets.SlotsPerEpoch;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(epochStart + 6);
+        AggregateVerifier verifier = CreateVerifier(chain);
         // All past the decision slot 31, so the anchor fixes the epoch-2 shuffling of every one of them.
         List<UnsignedChain.ChainBlock> targets = ImportLine(chain, runner, chain.AnchorRoot, 33, 41, 50, 60, 63);
         runner.GetHead();
@@ -720,7 +725,7 @@ public class ForkChoiceRunnerTests
         {
             try
             {
-                runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, target.Root, targetEpoch, member, signingState: null));
+                verifier.Apply(runner, GossipAggregate(chain, voteSlot, target.Root, targetEpoch, member, signingState: null));
             }
             catch (Exception e) when (e is ForkChoiceException or BeaconStateException)
             {
@@ -730,7 +735,7 @@ public class ForkChoiceRunnerTests
 
         int buildsAfterFlood = builds.Count;
         ulong weightBefore = Weight(runner, targets[^1].Root);
-        runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, targets[^1].Root, targetEpoch, member, signingState));
+        verifier.Apply(runner, GossipAggregate(chain, voteSlot, targets[^1].Root, targetEpoch, member, signingState));
         ulong weightAfter = Weight(runner, targets[^1].Root);
         int buildsAfterSignedVote = builds.Count;
         runner.GetCheckpointState(new CheckpointRef(targetEpoch, targets[0].Root));
@@ -749,6 +754,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 6);
+        AggregateVerifier verifier = CreateVerifier(chain);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
         UnsignedChain.ChainBlock a = ImportLine(chain, runner, parent.Root, 31)[0];
         UnsignedChain.ChainBlock b = ImportLine(chain, runner, parent.Root, 32)[0];
@@ -759,7 +765,7 @@ public class ForkChoiceRunnerTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(head, Is.AnyOf(a.Root, b.Root), "fixture bug: the head must be one of the two branches");
-        Assert.That(() => runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, other.Root, targetEpoch, member, signingState: null)),
+        Assert.That(() => verifier.Apply(runner, GossipAggregate(chain, voteSlot, other.Root, targetEpoch, member, signingState: null)),
             Throws.InstanceOf<Exception>());
         Assert.That(builds.Count, Is.EqualTo(1), "only the head's target state is built for a peer's aggregate");
         Assert.That(Weight(runner, other.Root), Is.EqualTo(weightBefore), "the vote does not count");
@@ -770,6 +776,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt((targetEpoch + 1) * Presets.SlotsPerEpoch - 1);
+        AggregateVerifier verifier = CreateVerifier(chain);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
         UnsignedChain.ChainBlock a = ImportLine(chain, runner, parent.Root, 31)[0];
         UnsignedChain.ChainBlock b = ImportLine(chain, runner, parent.Root, 32)[0];
@@ -794,7 +801,7 @@ public class ForkChoiceRunnerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(head, Is.EqualTo(a.Root), "fixture bug: A's two votes must make it the head");
-            Assert.That(() => runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, b.Root, targetEpoch, member, bState)),
+            Assert.That(() => verifier.Apply(runner, GossipAggregate(chain, voteSlot, b.Root, targetEpoch, member, bState)),
                 Throws.TypeOf<ForkChoiceException>().With.Message.Contains($"Aggregator {member} is not a member of committee 0"));
             Assert.That(builds.Count, Is.EqualTo(buildsBefore), "both the head's and B's target states are held");
         }
@@ -815,6 +822,7 @@ public class ForkChoiceRunnerTests
         UnsignedChain chain = UnsignedChain.Create();
         EvictableGossipStates states = new(chain);
         ForkChoiceRunner runner = new(chain.Spec, chain.Anchor.AnchorState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
+        AggregateVerifier verifier = CreateVerifier(chain);
         BuildCounter builds = new(runner);
         TickToSlot(runner, targetEpoch * Presets.SlotsPerEpoch + 6);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
@@ -831,11 +839,11 @@ public class ForkChoiceRunnerTests
         SignedAggregateAndProof aggregate = GossipAggregate(chain, voteSlot, other.Root, targetEpoch, member, signingState);
         if (sourceHeld)
         {
-            runner.OnAggregateAndProof(aggregate);
+            verifier.Apply(runner, aggregate);
         }
         else
         {
-            ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => runner.OnAggregateAndProof(aggregate))!;
+            ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => verifier.Apply(runner, aggregate))!;
             Assert.That(refusal.RejectGossip, Is.False, "a valid vote with an evicted source cannot convict its relay");
         }
 
@@ -851,6 +859,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 30);
+        AggregateVerifier verifier = CreateVerifier(chain);
         List<UnsignedChain.ChainBlock> siblings = [];
         foreach (ulong slot in (ulong[])[28, 29, 30, 31])
         {
@@ -874,7 +883,7 @@ public class ForkChoiceRunnerTests
             (BeaconStateFulu signingState, ulong voteSlot, int member) = aggregators[i];
             try
             {
-                runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, others[i].Root, targetEpoch, member, signingState));
+                verifier.Apply(runner, GossipAggregate(chain, voteSlot, others[i].Root, targetEpoch, member, signingState));
             }
             catch (ForkChoiceException e) when (e.Message.Contains("spent"))
             {
@@ -892,12 +901,13 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 6);
+        AggregateVerifier verifier = CreateVerifier(chain);
         List<UnsignedChain.ChainBlock> line = ImportLine(chain, runner, chain.AnchorRoot, 30, 31, 40);
         (BeaconStateFulu signingState, ulong voteSlot, int member) = FirstCommitteeMember(line[^1], targetEpoch);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(runner.GetHead(), Is.EqualTo(line[^1].Root), "fixture bug: the line's tip must be the head");
-        Assert.That(() => runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, line[0].Root, targetEpoch, member, signingState)),
+        Assert.That(() => verifier.Apply(runner, GossipAggregate(chain, voteSlot, line[0].Root, targetEpoch, member, signingState)),
             Throws.TypeOf<ForkChoiceException>().With.Message.Contains("ancestor of the head"));
         Assert.That(builds.Count, Is.Zero);
     }
@@ -907,11 +917,12 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 1;
         (UnsignedChain chain, ForkChoiceRunner runner) = CreateRunner(rejectEverySignature);
+        AggregateVerifier verifier = CreateVerifier(chain, rejectEverySignature);
         TickToSlot(runner, 2 * Presets.SlotsPerEpoch - 1);
         List<UnsignedChain.ChainBlock> line = ImportLine(chain, runner, chain.AnchorRoot, 30, 32, 40);
         (BeaconStateFulu signingState, ulong voteSlot, int member) = FirstCommitteeMember(line[^1], targetEpoch);
         ulong weightBefore = Weight(runner, line[0].Root) - Weight(runner, line[1].Root);
-        Action gossip = () => runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, line[0].Root, targetEpoch, member, signingState));
+        Action gossip = () => verifier.Apply(runner, GossipAggregate(chain, voteSlot, line[0].Root, targetEpoch, member, signingState));
 
         if (rejectEverySignature)
             Assert.That(gossip, Throws.TypeOf<ForkChoiceException>());
@@ -925,6 +936,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong currentEpoch = 3;
         (UnsignedChain chain, ForkChoiceRunner runner) = CreateRunner();
+        AggregateVerifier verifier = CreateVerifier(chain);
         TickToSlot(runner, (currentEpoch + 1) * Presets.SlotsPerEpoch - 1);
         List<UnsignedChain.ChainBlock> siblings = [];
         foreach (ulong slot in (ulong[])[29, 30, 31])
@@ -941,8 +953,8 @@ public class ForkChoiceRunnerTests
             .First(candidate => candidate.Member == aggregator);
         ulong[] weightsBefore = [.. others.Select(other => Weight(runner, other.Root))];
 
-        runner.OnAggregateAndProof(GossipAggregate(chain, previousSlot, others[0].Root, currentEpoch - 1, aggregator, previousState));
-        runner.OnAggregateAndProof(GossipAggregate(chain, currentSlot, others[1].Root, currentEpoch, aggregator, currentState));
+        verifier.Apply(runner, GossipAggregate(chain, previousSlot, others[0].Root, currentEpoch - 1, aggregator, previousState));
+        verifier.Apply(runner, GossipAggregate(chain, currentSlot, others[1].Root, currentEpoch, aggregator, currentState));
 
         Assert.That(others.Select((other, i) => Weight(runner, other.Root) - weightsBefore[i]), Is.EqualTo((ulong[])[0, EffectiveBalance]),
             "the current-epoch vote replaces the previous-epoch one as the aggregator's latest message");
@@ -953,6 +965,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 6);
+        AggregateVerifier verifier = CreateVerifier(chain);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
         UnsignedChain.ChainBlock a = chain.Extend(parent.Root, 31, payloadHashByte: 31);
         UnsignedChain.ChainBlock b = chain.Extend(parent.Root, 32, payloadHashByte: 32);
@@ -974,7 +987,7 @@ public class ForkChoiceRunnerTests
         (_, ulong voteSlot, int member) = FirstCommitteeMember(b, targetEpoch);
         int buildsBefore = builds.Count;
 
-        Assert.That(() => runner.OnAggregateAndProof(GossipAggregate(chain, voteSlot, b.Root, targetEpoch, member, signingState: null)), Throws.InstanceOf<Exception>());
+        Assert.That(() => verifier.Apply(runner, GossipAggregate(chain, voteSlot, b.Root, targetEpoch, member, signingState: null)), Throws.InstanceOf<Exception>());
         runner.GetCheckpointState(new CheckpointRef(targetEpoch, b.Root));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -1115,6 +1128,7 @@ public class ForkChoiceRunnerTests
     {
         ForkCrossingChain chain = ForkCrossingChain.Instance;
         ForkChoiceRunner runner = FinalizedOnFirstGloasBlock(chain);
+        AggregateVerifier verifier = new(chain.Spec, new PubkeyCache(), new CommitteeCacheLru());
         runner.GetHead();
         const ulong voteEpoch = 2;
         AttestationData data = new()
@@ -1143,7 +1157,7 @@ public class ForkChoiceRunnerTests
             Signature = unsigned,
         };
 
-        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => runner.OnAggregateAndProof(aggregate))!;
+        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => verifier.Apply(runner, aggregate))!;
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(runner.FinalizedCheckpoint, Is.EqualTo(new CheckpointRef(ForkCrossingChain.ForkEpoch, chain.First.Root)), "fixture bug: the first Gloas block must be finalized");
         Assert.That(refusal.Message, Does.Contain("not a member"));
@@ -1843,6 +1857,9 @@ public class ForkChoiceRunnerTests
             runner.OnAttesterSlashing(slashing, verifySignatures: false);
         }
     }
+
+    private static AggregateVerifier CreateVerifier(UnsignedChain chain, bool rejectEverySignature = false) =>
+        new(chain.Spec, rejectEverySignature ? RejectingSignatureVerifier.PubkeysFor(chain.Anchor.AnchorState.Validators!) : chain.Anchor.Pubkeys, new CommitteeCacheLru());
 
     private static (UnsignedChain Chain, ForkChoiceRunner Runner) CreateRunner(bool rejectEverySignature = false)
     {

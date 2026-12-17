@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Types;
 
 namespace Nethermind.BeaconChain.Attestations;
@@ -13,6 +15,21 @@ public readonly record struct IndexedVote(ulong[] AttestingIndices, AttestationD
     public IndexedVote(IndexedAttestation attestation) : this(attestation.AttestingIndices!, attestation.Data!, attestation.Signature) { }
 
     public IndexedVote(IndexedAttestationGloas attestation) : this(attestation.AttestingIndices!, attestation.Data!, attestation.Signature) { }
+
+    /// <summary>The spec's <c>get_indexed_attestation</c> in the fork of <paramref name="state"/>.</summary>
+    /// <param name="committees">The committees of the attestation's epoch in <paramref name="state"/>.</param>
+    /// <exception cref="BeaconStateException">The bitfields are inconsistent with <paramref name="committees"/>.</exception>
+    public static IndexedVote FromCommittees(ForkedBeaconState state, CommitteeCache committees, AttestationData data, BitArray aggregationBits, BitArray committeeBits, BlsSignature signature) => new(
+        state switch
+        {
+            ForkedBeaconState.OfFulu fulu => fulu.State.GetAttestingIndices(
+                new Attestation { AggregationBits = aggregationBits, Data = data, Signature = signature, CommitteeBits = committeeBits }, committees),
+            ForkedBeaconState.OfGloas gloas => gloas.State.GetAttestingIndices(
+                new AttestationGloas { AggregationBits = aggregationBits, Data = data, Signature = signature, CommitteeBits = committeeBits }, committees),
+            _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
+        },
+        data,
+        signature);
 
     /// <summary>The spec's <c>is_valid_indexed_attestation</c> in the fork of <paramref name="state"/>.</summary>
     /// <param name="deferral">Defers the signature to a batch; <c>null</c> verifies it now.</param>

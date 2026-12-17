@@ -435,7 +435,7 @@ public partial class BeaconSyncOrchestratorTests
         BeaconSyncOrchestrator orchestrator = harness.Orchestrator;
 
         await orchestrator.ImportEnvelopeAsync(EnvelopeFor(TestItem.KeccakA, WallSlot), CancellationToken.None);
-        orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipAggregateItem(new SignedAggregateAndProof()));
+        orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.ForkChoiceWorkItem(static _ => { }));
         await CompleteWorkerAsync(orchestrator, CancellationToken.None);
 
         Assert.That(harness.Engine.FcuCalls, Has.Count.EqualTo(expectedFcus));

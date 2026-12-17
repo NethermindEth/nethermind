@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
@@ -19,8 +18,6 @@ public interface IGossipRouter
 {
     /// <summary>Raised with the block decoded as the SSZ shape of its topic's fork.</summary>
     event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
-    event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
-    event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
     event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
 
@@ -67,13 +64,6 @@ public interface IGossipRouter
     /// <remarks>The spec IGNOREs later envelopes for the pair only once a valid one is seen, so an unverified envelope must never mark it.</remarks>
     /// <returns>Whether the pair was not marked yet, so this envelope is the first valid one for it.</returns>
     bool MarkEnvelopeSeen(Hash256 blockRoot, ulong builderIndex);
-
-    /// <summary>Whether p2p-interface.md Seen covers this aggregate by its epoch/aggregator or its data, committee and bits.</summary>
-    bool IsAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex);
-
-    /// <summary>Records an aggregate that passed every gossip check, its selection proof and aggregator signature included.</summary>
-    /// <remarks>The spec IGNOREs later aggregates by these sets only once a valid one is seen, so an unverified aggregate must never mark them.</remarks>
-    void MarkAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex);
 
     /// <summary>Whether a payload attestation must come from a member of its slot's PTC, as told by <see cref="SetPtc"/>; unset, every validator index is tracked.</summary>
     bool RequiresPtc { set; }

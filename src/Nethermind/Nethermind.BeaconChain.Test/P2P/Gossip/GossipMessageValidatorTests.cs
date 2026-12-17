@@ -3,11 +3,14 @@
 
 using System.Collections;
 using Google.Protobuf;
+using NSubstitute;
 using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
@@ -248,10 +251,12 @@ public class GossipMessageValidatorTests
     public void Aggregate_covered_by_a_valid_one_is_ignored(SeenAggregateCase seenCase, bool ignored)
     {
         (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
-        AttestationGloas seen = GloasAggregate(participants: 2).Message!.Aggregate!;
         if (seenCase != SeenAggregateCase.NothingSeen)
         {
-            router.MarkAggregateSeen(seen.Data!, seen.CommitteeBits!, seen.AggregationBits!, aggregatorIndex: 7);
+            SignedAggregateAndProofGloas seen = GloasAggregate(participants: 2);
+            seen.Message!.AggregatorIndex = 7;
+            validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(seen)), GossipVerdict.None);
+            raised.Clear();
         }
 
         SignedAggregateAndProofGloas candidate = GloasAggregate(participants: seenCase switch
@@ -307,11 +312,12 @@ public class GossipMessageValidatorTests
         {
             CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
+        BeaconChainStore store = BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, status);
         List<object> raised = [];
         router.BeaconBlockReceived += (message, _) => raised.Add(message);
-        router.AggregateAndProofReceived += (message, _) => raised.Add(message);
-        router.GloasAggregateAndProofReceived += (message, _) => raised.Add(message);
+        IForkChoiceState forkChoice = Substitute.For<IForkChoiceState>();
+        BeaconTestServices.AddAggregateAttestations(router, BeaconTestServices.CreateWorker(work => { work(forkChoice); return true; }), new RecordingAggregateVerifier(raised.Add), Sepolia, clock, store);
         BeaconTestServices.AddAttesterSlashings(router, () => raised.Add(nameof(AttesterSlashings)));
         router.ExecutionPayloadEnvelopeReceived += (message, _) => raised.Add(message);
         router.PayloadAttestationMessageReceived += (message, _) => raised.Add(message);

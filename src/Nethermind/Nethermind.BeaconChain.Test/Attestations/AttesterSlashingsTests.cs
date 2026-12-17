@@ -65,11 +65,12 @@ public class AttesterSlashingsTests
         Assert.That((refused.Single(), retried.Single()), Is.EqualTo((MessageValidity.Throttled, MessageValidity.Accepted)));
     }
 
-    private sealed class Fixture : IForkChoiceState
+    private sealed class Fixture
     {
         private readonly bool _gloas;
         private readonly BeaconStateFulu _state = UnsignedChain.Create().Anchor.AnchorState;
         private readonly Queue<Action<IForkChoiceState>> _queued = [];
+        private readonly IForkChoiceState _forkChoice = Substitute.For<IForkChoiceState>();
 
         public Fixture(bool gloas)
         {
@@ -77,12 +78,17 @@ public class AttesterSlashingsTests
             Router = GossipRouterTests.CreateRouter();
             PubkeyCache pubkeys = new() { SignatureVerifier = new AcceptingSignatureVerifier() };
             pubkeys.Build(_state.Validators!);
-            IBeaconSyncOrchestrator orchestrator = Substitute.For<IBeaconSyncOrchestrator>();
-            orchestrator.QueueWork(Arg.Any<Action<IForkChoiceState>>()).Returns(call =>
+            IBeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateWorker(work =>
             {
-                if (!QueueFull) _queued.Enqueue(call.Arg<Action<IForkChoiceState>>());
+                if (!QueueFull) _queued.Enqueue(work);
                 return !QueueFull;
             });
+            _forkChoice.GetHeldHeadState().Returns(new ForkedBeaconState.OfFulu(_state));
+            _forkChoice.GetHeldJustifiedState().Returns(new ForkedBeaconState.OfFulu(_state));
+            _forkChoice.When(static state => state.OnAttesterSlashing(Arg.Any<AttesterSlashing>(), Arg.Any<bool>())).Do(call =>
+                Apply(call.Arg<AttesterSlashing>().Attestation1!.AttestingIndices!, call.Arg<AttesterSlashing>().Attestation2!.AttestingIndices!, gloas: false));
+            _forkChoice.When(static state => state.OnAttesterSlashing(Arg.Any<AttesterSlashingGloas>(), Arg.Any<bool>())).Do(call =>
+                Apply(call.Arg<AttesterSlashingGloas>().Attestation1!.AttestingIndices!, call.Arg<AttesterSlashingGloas>().Attestation2!.AttestingIndices!, gloas: true));
             _ = new AttesterSlashings(Router, orchestrator, pubkeys, LimboLogs.Instance);
         }
 
@@ -106,15 +112,8 @@ public class AttesterSlashingsTests
 
         public void RunQueued()
         {
-            while (_queued.TryDequeue(out Action<IForkChoiceState>? work)) work(this);
+            while (_queued.TryDequeue(out Action<IForkChoiceState>? work)) work(_forkChoice);
         }
-
-        public ForkedBeaconState GetHeldHeadState() => new ForkedBeaconState.OfFulu(_state);
-        public ForkedBeaconState GetHeldJustifiedState() => GetHeldHeadState();
-        public void OnAttesterSlashing(AttesterSlashing slashing, bool verifySignatures) =>
-            Apply(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, gloas: false);
-        public void OnAttesterSlashing(AttesterSlashingGloas slashing, bool verifySignatures) =>
-            Apply(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, gloas: true);
 
         private void Apply(ulong[] indices1, ulong[] indices2, bool gloas)
         {

@@ -3,8 +3,10 @@
 
 using System.Collections;
 using System.IO;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -35,6 +37,7 @@ public partial class GossipRouterTests
     public void Compressed_payload_over_max_compressed_len_is_rejected_before_decompression(string name, bool gloasTopic, int compressedLength, GossipDropReason reason)
     {
         GossipRouter router = CreateRouter();
+        BeaconTestServices.AddAggregateAttestations(router, static () => { }, Sepolia, BeaconTestServices.GenesisClock(Sepolia), BeaconTestServices.CreateBeaconChainStore());
         byte[] message = SnappyOfExactLength(compressedLength, out _);
 
         MessageValidity validity = router.Handle(name, gloasTopic, message);
@@ -49,10 +52,11 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_Gloas_aggregate_compressed_past_max_compressed_len_of_its_type_bound_is_consumed()
     {
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))),
-            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, FirstGloasSlot + 1));
+        SlotClock clock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6)));
+        BeaconChainStore store = BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, FirstGloasSlot + 1);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store);
         int received = 0;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        BeaconTestServices.AddAggregateAttestations(router, () => received++, Sepolia, clock, store);
         SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(FirstGloasSlot + 1);
         aggregate.Message!.Aggregate!.AggregationBits = new BitArray(8 * 4096) { [0] = true };
         byte[] ssz = SignedAggregateAndProofGloas.Encode(aggregate);
@@ -156,9 +160,11 @@ public partial class GossipRouterTests
     private static (GossipRouter Router, BeaconChainStore Store) CreateRouterWithStore()
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
-        DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
-        return (BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), store), store);
+        return (BeaconTestServices.CreateGossipRouter(Spec, CurrentClock(Spec), store), store);
     }
+
+    private static SlotClock CurrentClock(BeaconChainSpec spec) =>
+        new(spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(spec.GenesisTime + CurrentSlot * spec.SecondsPerSlot).AddSeconds(6)));
 
     // electra p2p beacon_aggregate_and_proof: both REJECTs follow the future-slot IGNORE.
     [TestCase(true, false, false, TestName = "aggregate whose target epoch differs from its slot's")]
@@ -169,7 +175,7 @@ public partial class GossipRouterTests
     {
         (GossipRouter router, BeaconChainStore store) = CreateRouterWithStore();
         int received = 0;
-        router.AggregateAndProofReceived += (_, _) => received++;
+        BeaconTestServices.AddAggregateAttestations(router, () => received++, Spec, CurrentClock(Spec), store);
         SignedAggregateAndProof aggregate = CreateAggregate(earlyNextSlot ? CurrentSlot + 1 : CurrentSlot);
         store.PutBlock(aggregate.Message!.Aggregate!.Data!.BeaconBlockRoot!, TestChain.CreateBlock(CurrentSlot, Hash256.Zero));
         if (wrongTarget) aggregate.Message!.Aggregate!.Data!.Target!.Epoch++;
@@ -183,7 +189,9 @@ public partial class GossipRouterTests
     [Test]
     public async Task Aggregate_unknown_block_precedes_target_and_participant_rejections([Values] bool gloas, [Values] bool wrongTarget)
     {
-        (GossipRouter router, _) = gloas ? CreateSepoliaRouterWithStore() : CreateRouterWithStore();
+        (GossipRouter router, BeaconChainStore store) = gloas ? CreateSepoliaRouterWithStore() : CreateRouterWithStore();
+        BeaconChainSpec spec = gloas ? Sepolia : Spec;
+        BeaconTestServices.AddAggregateAttestations(router, static () => { }, spec, BeaconTestServices.GenesisClock(spec), store);
         byte[] payload;
         if (gloas)
         {
@@ -220,17 +228,17 @@ public partial class GossipRouterTests
         failed.Add(Hash256.Zero, wallSlot);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), gloas ? Sepolia : Spec);
         DateTime now = gloas ? SepoliaSlotStart(wallSlot) : DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + wallSlot * Spec.SecondsPerSlot);
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, new SlotClock(gloas ? Sepolia : Spec, new ManualTimestamper(now.AddSeconds(6))), store, failedBlocks: failed);
+        SlotClock clock = new(gloas ? Sepolia : Spec, new ManualTimestamper(now.AddSeconds(6)));
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, clock, store, failedBlocks: failed);
         int received = 0;
-        router.AggregateAndProofReceived += (_, _) => received++;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        AggregateAttestations aggregates = BeaconTestServices.AddAggregateAttestations(router, () => received++, gloas ? Sepolia : Spec, clock, store, failed);
         SignedAggregateAndProof signed = CreateAggregate(slot);
         AggregateAndProof message = signed.Message!;
         Attestation aggregate = message.Aggregate!;
         aggregate.CommitteeBits!.SetAll(false);
         aggregate.CommitteeBits[committeeIndex] = true;
         if (verified)
-            router.MarkAggregateSeen(aggregate.Data!, aggregate.CommitteeBits, aggregate.AggregationBits!, message.AggregatorIndex);
+            aggregates.MarkSeen(aggregate.Data!, aggregate.CommitteeBits, aggregate.AggregationBits!, message.AggregatorIndex);
 
         byte[] payload;
         if (gloas)

@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
@@ -238,8 +239,10 @@ public partial class GossipValidationTests
         IEnumerable<string> expected = UnroutedSuites.SelectMany(static s => s.Handlers.Select(handler => $"{s.Fork}/{handler}"));
         ManualTimestamper timestamper = new(DateTime.UnixEpoch);
         SlotClock clock = new(FuluDriverSupport.DefaultSpec, timestamper);
-        GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec),
-            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance));
+        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec);
+        ColumnGossipRouter headers = new(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance);
+        GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, store, new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), headers);
+        AddAggregates(probe, new CountingWorker(static () => { }), FuluDriverSupport.DefaultSpec, clock, store, new FailedBlockRoots(), headers);
         _ = new AttesterSlashings(probe, new CountingWorker(static () => { }), new PubkeyCache(), LimboLogs.Instance);
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
@@ -316,14 +319,31 @@ public partial class GossipValidationTests
         return router.GetDropCount(GossipDropReason.UnjoinedSubnet) == unjoinedBefore;
     }
 
+    private static AggregateAttestations AddAggregates(GossipRouter router, CountingWorker worker, BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
+        new(router, worker, new AggregateVerifier(spec, new PubkeyCache(), new CommitteeCacheLru()), spec, clock, store, failedBlocks, headers, LimboLogs.Instance);
+
+    private static void MarkSeen(AggregateAttestations aggregates, byte[] ssz, bool gloas)
+    {
+        if (gloas)
+        {
+            SignedAggregateAndProofGloas.Decode(ssz, out SignedAggregateAndProofGloas signed);
+            AttestationGloas aggregate = signed.Message!.Aggregate!;
+            aggregates.MarkSeen(aggregate.Data!, aggregate.CommitteeBits!, aggregate.AggregationBits!, signed.Message.AggregatorIndex);
+        }
+        else
+        {
+            SignedAggregateAndProof.Decode(ssz, out SignedAggregateAndProof signed);
+            Attestation aggregate = signed.Message!.Aggregate!;
+            aggregates.MarkSeen(aggregate.Data!, aggregate.CommitteeBits!, aggregate.AggregationBits!, signed.Message.AggregatorIndex);
+        }
+    }
+
     /// <summary>Counts the work queued for messages that passed their synchronous checks, without running it.</summary>
     private sealed class CountingWorker(Action onQueued) : IBeaconSyncOrchestrator
     {
         public event Action<ulong>? GossipSlotStarted { add { } remove { } }
 
-        public bool QueueGossipAttestation(Attestation attestation) => true;
-
-        public bool QueueWork(Action<IForkChoiceState> work)
+        public bool QueueWork(Action<IForkChoiceState> work, ulong notBeforeSlot)
         {
             onQueued();
             return true;
@@ -372,18 +392,8 @@ public partial class GossipValidationTests
             forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch));
         GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers);
         int raised = 0;
-        Action? markVerified = null;
         router.BeaconBlockReceived += (_, _) => raised++;
-        router.AggregateAndProofReceived += (a, _) =>
-        {
-            raised++;
-            markVerified = () => router.MarkAggregateSeen(a.Message!.Aggregate!.Data!, a.Message.Aggregate.CommitteeBits!, a.Message.Aggregate.AggregationBits!, a.Message.AggregatorIndex);
-        };
-        router.GloasAggregateAndProofReceived += (a, _) =>
-        {
-            raised++;
-            markVerified = () => router.MarkAggregateSeen(a.Message!.Aggregate!.Data!, a.Message.Aggregate.CommitteeBits!, a.Message.Aggregate.AggregationBits!, a.Message.AggregatorIndex);
-        };
+        AggregateAttestations aggregates = AddAggregates(router, new CountingWorker(() => raised++), spec, clock, seeded.Store, seeded.FailedBlocks, headers);
         _ = new AttesterSlashings(router, new CountingWorker(() => raised++), new PubkeyCache(), LimboLogs.Instance);
         router.ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
         router.PayloadAttestationMessageReceived += (_, _) => raised++;
@@ -396,7 +406,6 @@ public partial class GossipValidationTests
             string label = $"message {i} ({message.Name}) expected {message.Expected}{(message.Reason is null ? "" : $" ({message.Reason})")}";
             long[] dropsBefore = [.. DropReasons.Select(router.GetDropCount)];
             int raisedBefore = raised;
-            markVerified = null;
 
             timestamper.UtcNow = DateTimeOffset.FromUnixTimeMilliseconds(message.TimeMs).UtcDateTime;
             MessageValidity validity = router.Handle(meta.Topic, gloas, File.ReadAllBytes(Path.Combine(testCase.CasePath, message.Name + ".ssz_snappy")));
@@ -419,9 +428,9 @@ public partial class GossipValidationTests
             }
 
             observations?.Add(new Observation(meta.Topic, message.Expected, message.Reason, actual));
-            // The import pipeline marks the aggregate seen sets once a raised aggregate verifies, as one the vector expects valid would.
-            if (actual == RouterVerdict.Raised && message.Expected == "valid")
-                markVerified?.Invoke();
+            // The worker marks the aggregate seen sets once a raised aggregate verifies, as one the vector expects valid would.
+            if (actual == RouterVerdict.Raised && message.Expected == "valid" && meta.Topic == GossipTopics.BeaconAggregateAndProof)
+                MarkSeen(aggregates, SszConsensusTestLoader.ReadSszSnappy(Path.Combine(testCase.CasePath, message.Name + ".ssz_snappy")), gloas);
 
             if (actual != RouterVerdict.Raised && (message.Reason is null || !IsSynchronousVerdict(testCase.Fork, meta.Topic, message.Reason, actual)))
                 failures.Add($"{label} but the router's verdict {actual} has no row in {nameof(SynchronousVerdicts)}");

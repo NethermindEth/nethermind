@@ -18,7 +18,7 @@ namespace Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 /// <summary>Serves <see cref="IAggregatorApi"/> from the attestations the node validated and the gossip checks it runs.</summary>
 /// <remarks>
 /// A submitted aggregate goes through the <c>beacon_aggregate_and_proof</c> checks a gossip aggregate does: the stateless ones in
-/// <see cref="GossipRouter"/> on the calling thread, then the aggregator's and the aggregate's on the worker, which feeds it to fork
+/// <see cref="AggregateAttestations"/> on the calling thread, then the aggregator's and the aggregate's on the worker, which feeds it to fork
 /// choice. The aggregate is published once accepted, whether or not the call still waits for the verdict, which it does for at most a third
 /// of a slot: one accepted later is in fork choice and marked seen, so it would otherwise never reach peers, as a resubmission is ignored.
 /// An accepted aggregate whose publication failed is held while gossip still takes its epoch, and published when it is submitted again.
@@ -31,6 +31,7 @@ public sealed class AggregatorApi(
     IGossipRouter gossip,
     AttestationPool attestationPool,
     AttestationSubnets attestationSubnets,
+    AggregateAttestations aggregateAttestations,
     ValidatorApiHead apiHead) : IAggregatorApi
 {
     /// <summary>The longest a submitted aggregate waits for the worker's verdict: a third of a slot, so an aggregate due two thirds into its slot is still published within it.</summary>
@@ -164,7 +165,7 @@ public sealed class AggregatorApi(
         // Runs to the verdict even when the call stops waiting for it.
         async Task<string?> PublishOnceChecked() => await verdictGiven.Task switch
         {
-            MessageValidity.Ignored when gossip.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) =>
+            MessageValidity.Ignored when aggregateAttestations.IsSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) =>
                 _unpublished.TryGetValue(held, out byte[]? unpublished) && unpublished.AsSpan().SequenceEqual(compressed) ? Publish() : null,
             MessageValidity.Accepted => Publish(),
             MessageValidity.Rejected => "The aggregate fails a beacon_aggregate_and_proof gossip rule.",

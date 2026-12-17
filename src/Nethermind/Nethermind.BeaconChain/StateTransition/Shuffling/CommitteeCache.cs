@@ -117,6 +117,14 @@ public sealed class CommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCa
     public CommitteeCache GetOrBuild(BeaconStateGloas state, ulong epoch) =>
         GetOrBuild(state, epoch, state.GetShufflingDecisionRoot(epoch));
 
+    /// <summary><see cref="GetOrBuild(BeaconStateElectra, ulong)"/> for a state of either fork.</summary>
+    public CommitteeCache GetOrBuild(ForkedBeaconState state, ulong epoch) => state switch
+    {
+        ForkedBeaconState.OfFulu fulu => GetOrBuild(fulu.State, epoch),
+        ForkedBeaconState.OfGloas gloas => GetOrBuild(gloas.State, epoch),
+        _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
+    };
+
     internal CommitteeCache GetOrBuild(BeaconStateGloas state, ulong epoch, Hash256 decisionRoot)
     {
         lock (_lock)

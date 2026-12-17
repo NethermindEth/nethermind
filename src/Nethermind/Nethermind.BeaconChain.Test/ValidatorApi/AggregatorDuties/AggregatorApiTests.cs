@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Net;
 using Autofac;
+using NSubstitute;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -11,6 +12,7 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.StateTransition;
@@ -127,20 +129,27 @@ public class AggregatorApiTests
     [TestCaseSource(nameof(AggregateVerdicts))]
     public async Task Submitted_aggregates_get_the_gossip_verdict_and_only_an_accepted_one_is_published(MessageValidity workerVerdict, string? refusal)
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        int queued = 0;
+        IForkChoiceState forkChoice = Substitute.For<IForkChoiceState>();
+        IBeaconSyncOrchestrator worker = BeaconTestServices.CreateWorker(work =>
+        {
+            queued++;
+            if (workerVerdict == MessageValidity.Throttled) return false;
+            work(forkChoice);
+            return true;
+        });
+        RecordingAggregateVerifier verifier = new(_ =>
+        {
+            if (workerVerdict != MessageValidity.Accepted) throw new ForkChoiceException("scripted refusal") { RejectGossip = workerVerdict == MessageValidity.Rejected };
+        });
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs, aggregateChecks: (worker, verifier));
         node.Heads.Current = Head(HeadState(HeadSlot), HeadRoot, executionInSync: true);
         node.Store.PutBlock(HeadRoot, TestChain.CreateBlock(HeadSlot, BoundaryRoot));
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         // The seen aggregate covers another member, so it does not cover the one checked on the worker.
         SignedAggregateAndProof checkedOnWorker = Aggregate(aggregator: 1, member: 0, data), twoCommittees = Aggregate(aggregator: 2, member: 0, data), alreadySeen = Aggregate(aggregator: 3, member: 1, data);
         twoCommittees.Message!.Aggregate!.CommitteeBits![1] = true;
-        node.Gossip.MarkAggregateSeen(data, alreadySeen.Message!.Aggregate!.CommitteeBits!, alreadySeen.Message.Aggregate.AggregationBits!, 3);
-        List<ulong> checkedAggregators = [];
-        node.Gossip.AggregateAndProofReceived += (aggregate, verdict) =>
-        {
-            checkedAggregators.Add(aggregate.Message!.AggregatorIndex);
-            verdict.Complete(workerVerdict);
-        };
+        node.Aggregates.MarkSeen(data, alreadySeen.Message!.Aggregate!.CommitteeBits!, alreadySeen.Message.Aggregate.AggregationBits!, 3);
 
         BeaconNodeApiError? beforeGossip = await Refusal(() => node.Aggregator.SubmitAggregateAndProofs([checkedOnWorker], CancellationToken.None).AsTask());
         node.Orchestrator.GossipStarted = true;
@@ -149,7 +158,7 @@ public class AggregatorApiTests
         string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), GossipTopics.BeaconAggregateAndProof);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(beforeGossip, Is.EqualTo(BeaconNodeApiError.NotReady));
-        Assert.That(checkedAggregators, Is.EqualTo(new[] { 1UL }), "the stateless rules refuse two committees before the worker, and a seen aggregate is not checked");
+        Assert.That(queued, Is.EqualTo(1), "the stateless rules refuse two committees before the worker, and a seen aggregate is not checked");
         Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(refusal is null ? new[] { 1 } : [0, 1]), "a seen aggregate is no failure");
         Assert.That(failures.Count > 1 ? failures[0].Message : null, refusal is null ? Is.Null : Does.Contain(refusal));
         Assert.That(node.Published, Is.EqualTo(refusal is null ? new[] { (topic, Snappy.CompressToArray(SignedAggregateAndProof.Encode(checkedOnWorker))) } : []));
@@ -158,19 +167,23 @@ public class AggregatorApiTests
     [Test]
     public async Task Aggregate_accepted_after_the_call_stopped_waiting_is_still_published()
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        Action<IForkChoiceState>? pending = null;
+        IBeaconSyncOrchestrator worker = BeaconTestServices.CreateWorker(work =>
+        {
+            pending = work;
+            return true;
+        });
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs, aggregateChecks: (worker, new RecordingAggregateVerifier(static _ => { })));
         node.Heads.Current = Head(HeadState(HeadSlot), HeadRoot, executionInSync: true);
         node.Store.PutBlock(HeadRoot, TestChain.CreateBlock(HeadSlot, BoundaryRoot));
         node.Orchestrator.GossipStarted = true;
         SignedAggregateAndProof aggregate = Aggregate(aggregator: 1, member: 0, await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None));
-        GossipVerdict? pending = null;
-        node.Gossip.AggregateAndProofReceived += (_, verdict) => pending = verdict;
         using CancellationTokenSource stopWaiting = new();
 
         Task<IReadOnlyList<SubmissionFailure>> submission = node.Aggregator.SubmitAggregateAndProofs([aggregate], stopWaiting.Token).AsTask();
         await stopWaiting.CancelAsync();
         Assert.That(async () => await submission, Throws.InstanceOf<OperationCanceledException>());
-        pending!.Complete(MessageValidity.Accepted);
+        pending!(Substitute.For<IForkChoiceState>());
 
         string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), GossipTopics.BeaconAggregateAndProof);
         Assert.That(() => node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate))) }).After(5000, 10));
@@ -179,20 +192,15 @@ public class AggregatorApiTests
     [Test]
     public async Task Aggregate_accepted_but_not_published_is_published_when_submitted_again()
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        int checkedOnWorker = 0;
+        IForkChoiceState forkChoice = Substitute.For<IForkChoiceState>();
+        IBeaconSyncOrchestrator worker = BeaconTestServices.CreateWorker(work => { work(forkChoice); return true; });
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs, aggregateChecks: (worker, new RecordingAggregateVerifier(_ => checkedOnWorker++)));
         node.Heads.Current = Head(HeadState(HeadSlot), HeadRoot, executionInSync: true);
         node.Store.PutBlock(HeadRoot, TestChain.CreateBlock(HeadSlot, BoundaryRoot));
         node.Orchestrator.GossipStarted = true;
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         SignedAggregateAndProof aggregate = Aggregate(aggregator: 1, member: 0, data), otherOfTheAggregator = Aggregate(aggregator: 1, member: 1, data);
-        int checkedOnWorker = 0;
-        // As the worker does, an accepted aggregate marks its aggregator seen.
-        node.Gossip.AggregateAndProofReceived += (received, verdict) =>
-        {
-            checkedOnWorker++;
-            node.Gossip.MarkAggregateSeen(data, received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex);
-            verdict.Complete(MessageValidity.Accepted);
-        };
 
         node.PublishFails = true;
         IReadOnlyList<SubmissionFailure> failed = await node.Aggregator.SubmitAggregateAndProofs([aggregate], CancellationToken.None);

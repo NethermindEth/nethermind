@@ -77,7 +77,7 @@ public partial class GossipRouterTests
         ColumnGossipRouter headers = new(Sepolia, clock, LimboLogs.Instance, forkChoice: snapshots);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, headers: headers);
         int received = 0;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        BeaconTestServices.AddAggregateAttestations(router, () => received++, Sepolia, clock, store, headers: headers);
 
         SignedAggregateAndProofGloas aggregate = VoteFor(blockRoot, voteSlot, index);
         aggregate.Message!.Aggregate!.CommitteeBits!.SetAll(false);

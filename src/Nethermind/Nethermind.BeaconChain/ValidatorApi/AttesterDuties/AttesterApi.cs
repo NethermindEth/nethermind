@@ -23,7 +23,7 @@ public sealed class AttesterApi(
     BeaconChainSpec spec,
     SlotClock slotClock,
     CommitteeCacheLru committeeCache,
-    BeaconSyncOrchestrator orchestrator,
+    AttestationVotes votes,
     SingleAttestationValidator attestationValidator,
     ValidatorApiHead apiHead) : IAttesterApi
 {
@@ -138,7 +138,7 @@ public sealed class AttesterApi(
                 AttestationCheck check = attestationValidator.Check(attestation, subnet: null, verifySignature: !accepted);
                 if (accepted && check.Refusal is null) continue;
                 string? refusal = check.Refusal
-                    ?? (orchestrator.QueueGossipAttestation(check.Vote!) ? Publish(attestation, check.Subnet) : "The local attestation queue is full. Retry later.");
+                    ?? (votes.Queue(check.Vote!) ? Publish(attestation, check.Subnet) : "The local attestation queue is full. Retry later.");
                 if (refusal is null)
                     _acceptedAttestations.Add((attestation.Data!.Target!.Epoch, attestation.AttesterIndex));
                 else

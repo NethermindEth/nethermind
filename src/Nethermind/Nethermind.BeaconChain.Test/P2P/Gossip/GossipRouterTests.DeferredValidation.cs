@@ -824,7 +824,7 @@ public partial class GossipRouterTests
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 16, maxPendingBytes: 1 << 20, TimeSpan.FromMilliseconds(100));
         if (checkFails)
         {
-            fixture.Router.AggregateAndProofReceived += static (_, _) => throw new InvalidOperationException("local fault");
+            fixture.OnVoteRaised = static () => throw new InvalidOperationException("local fault");
         }
 
         (GossipVerdict? raised, Task validation) = fixture.SendVote(fixture.Sender, aggregatorIndex: 1);
@@ -997,13 +997,32 @@ public partial class GossipRouterTests
 
     private static byte[] GloasBlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlockGloas.Encode(CreateMinimalGloasBlock(slot)));
 
-    private sealed class DeferredFixture(IContainer container, PubsubRouter pubsub, GossipRouter router, DeferredGossipValidation validation, List<GossipVerdict> raised,
+    /// <summary>Leaves the verdict of every aggregate it can decode to the test.</summary>
+    private sealed class HeldVotes(List<GossipVerdict> raised) : IGossipTopicHandler
+    {
+        public Action OnRaised { get; set; } = static () => { };
+        public int MaxMessageSize => MaxSignedAggregateAndProofSizeGloas;
+
+        public GossipTopicResult Handle(ReadOnlySpan<byte> payload) =>
+            GossipPayload.TryDecode<SignedAggregateAndProofGloas>(payload, default, out _)
+                ? GossipTopicResult.Defer(verdict =>
+                {
+                    raised.Add(verdict);
+                    OnRaised();
+                })
+                : GossipTopicResult.Drop(MessageValidity.Rejected, GossipDropReason.InvalidSsz);
+    }
+
+    private sealed class DeferredFixture(IContainer container, PubsubRouter pubsub, GossipRouter router, DeferredGossipValidation validation, List<GossipVerdict> raised, HeldVotes votes,
         (PeerId Peer, List<Rpc> Sent, Func<Rpc, Task> Receive) sender, (PeerId Peer, List<Rpc> Sent, Func<Rpc, Task> Receive) neighbor) : IAsyncDisposable
     {
         public PubsubRouter Pubsub { get; } = pubsub;
         public GossipRouter Router { get; } = router;
         public DeferredGossipValidation Validation { get; } = validation;
         public List<GossipVerdict> Raised { get; } = raised;
+
+        /// <summary>Runs as each aggregate's check starts, after its verdict is added to <see cref="Raised"/>.</summary>
+        public Action OnVoteRaised { set => votes.OnRaised = value; }
         public PeerId Sender { get; } = sender.Peer;
         public PeerId Neighbor { get; } = neighbor.Peer;
         public ManualTimestamper Timestamper { get; private init; } = null!;
@@ -1024,7 +1043,8 @@ public partial class GossipRouterTests
             GossipRouter router = BeaconTestServices.CreateGossipRouter(GloasSpec, clock, BeaconTestServices.CreateStoreHolding(GloasSpec, Hash256.Zero, CurrentSlot));
             List<GossipVerdict> raised = [];
             router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
-            router.GloasAggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
+            HeldVotes votes = new(raised);
+            router.AddTopic(GossipTopics.BeaconAggregateAndProof, BeaconFork.Gloas, votes);
             GossipMessageValidator validator = new(router, new ColumnGossipRouter(GloasSpec, clock, LimboLogs.Instance), GloasSpec, clock);
             if (gloasColumns)
             {
@@ -1057,7 +1077,7 @@ public partial class GossipRouterTests
             (PeerId Peer, List<Rpc> Sent, Func<Rpc, Task> Receive) sender = await ConnectSubscribedPeer(pubsub, BlockTopic, protocol);
             (PeerId Peer, List<Rpc> Sent, Func<Rpc, Task> Receive) neighbor = await ConnectSubscribedPeer(pubsub, BlockTopic, protocol);
             ((IRoutingStateContainer)pubsub).Mesh[BlockTopic].UnionWith([sender.Peer, neighbor.Peer]);
-            return new DeferredFixture(container, pubsub, router, validation, raised, sender, neighbor) { Timestamper = timestamper };
+            return new DeferredFixture(container, pubsub, router, validation, raised, votes, sender, neighbor) { Timestamper = timestamper };
         }
 
         public static readonly string AggregateTopic = GossipTopics.Topic(ForkDigest.Compute(GloasSpec, GloasSpec.GetEpoch(CurrentSlot)), GossipTopics.BeaconAggregateAndProof);

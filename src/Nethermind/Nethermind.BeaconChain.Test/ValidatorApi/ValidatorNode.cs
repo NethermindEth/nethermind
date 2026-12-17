@@ -28,15 +28,18 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
 {
     private readonly IContainer _container;
 
-    public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null)
+    public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null,
+        (IBeaconSyncOrchestrator Worker, IAggregateVerifier Verifier)? aggregateChecks = null)
     {
         BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch, SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance };
         Clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
-        _container = BeaconChainTestContainer.Builder()
+        ContainerBuilder builder = BeaconChainTestContainer.Builder()
             .AddSingleton(spec)
             .AddSingleton<ITimestamper>(Clock)
-            .AddSingleton<IBeaconP2P>(this)
-            .Build();
+            .AddSingleton<IBeaconP2P>(this);
+        if (aggregateChecks is { } checks)
+            builder.AddSingleton(checks.Worker).AddSingleton(checks.Verifier);
+        _container = builder.Build();
     }
 
     public IBeaconNodeValidatorApi Api => _container.Resolve<IBeaconNodeValidatorApi>();
@@ -55,6 +58,8 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
     public GossipRouter Gossip => _container.Resolve<GossipRouter>();
     public AttestationPool Pool => _container.Resolve<AttestationPool>();
+    public AttestationVotes Votes => _container.Resolve<AttestationVotes>();
+    public AggregateAttestations Aggregates => _container.Resolve<AggregateAttestations>();
     public AttestationSubnets Subnets => _container.Resolve<AttestationSubnets>();
     public LocalMetadataSource Metadata => _container.Resolve<LocalMetadataSource>();
     public BeaconDiscovery Discovery => _container.Resolve<BeaconDiscovery>();

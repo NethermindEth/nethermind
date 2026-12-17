@@ -1854,18 +1854,13 @@ public class BlockImporterTests
         UnsignedChain chain = UnsignedChain.Create();
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool());
         importer.OnSlotTick(2);
+        SlotClock clock = chain.Anchor.ClockAtSlot(2);
+        BeaconChainStore store = BeaconTestServices.CreateStoreHolding(chain.Spec, UnknownBlockRoot, 1);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
+        BeaconTestServices.AddAggregateAttestations(router, WorkerOn(importer), CreateAggregateVerifier(chain), chain.Spec, clock, store);
         long refusedBefore = RefusedByForkChoice("gossip_aggregate");
-        Attestation vote = chain.Vote(1, UnknownBlockRoot);
 
-        if (gloasContainer)
-        {
-            AttestationGloas gloasVote = new() { AggregationBits = vote.AggregationBits, Data = vote.Data, Signature = vote.Signature, CommitteeBits = vote.CommitteeBits };
-            importer.OnGossipAggregate(new SignedAggregateAndProofGloas { Message = new AggregateAndProofGloas { AggregatorIndex = 0, Aggregate = gloasVote } });
-        }
-        else
-        {
-            importer.OnGossipAggregate(new SignedAggregateAndProof { Message = new AggregateAndProof { AggregatorIndex = 0, Aggregate = vote } });
-        }
+        router.Handle(GossipTopics.BeaconAggregateAndProof, gloasContainer, AggregateGossip(new AggregateAndProof { Aggregate = chain.Vote(1, UnknownBlockRoot) }, gloasContainer).Payload);
 
         Assert.That(RefusedByForkChoice("gossip_aggregate") - refusedBefore, Is.EqualTo(1), "the aggregate reached fork choice, which refused its unknown head block");
     }
@@ -1878,10 +1873,8 @@ public class BlockImporterTests
         importer.OnSlotTick(2);
         long refusedBefore = RefusedByForkChoice("gossip_attestation");
 
-        bool? accepted = importer.OnGossipAttestation(chain.Vote(1, UnknownBlockRoot));
+        new AttestationVotes(WorkerOn(importer), LimboLogs.Instance).Queue(chain.Vote(1, UnknownBlockRoot));
 
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(accepted, Is.Null, "a vote for a block fork choice does not hold is ignored, not rejected");
         Assert.That(RefusedByForkChoice("gossip_attestation") - refusedBefore, Is.EqualTo(1), "the attestation reached fork choice, which refused its unknown head block");
     }
 
@@ -1890,34 +1883,33 @@ public class BlockImporterTests
     {
         UnsignedChain chain = UnsignedChain.Create();
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool());
-        ForkChoiceRunner runner = (ForkChoiceRunner)typeof(BlockImporter).GetField("_runner", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(importer)!;
+        AggregateVerifier verifier = CreateAggregateVerifier(chain);
         importer.OnSlotTick(2);
         importer.ComputeHead();
-        long refusedBefore = RefusedByForkChoice("gossip_aggregate");
-        const int aggregates = ForkChoiceRunner.MaxOutOfWindowCommitteeScansPerSlot * 4;
+        const int aggregates = AggregateVerifier.MaxOutOfWindowCommitteeScansPerSlot * 4;
 
         // The current epoch's count is memoized by the first aggregate naming it.
-        Aggregate(1, committeeIndex: 5);
-        int scansForTheWindow = runner.GossipCommitteeCountScans;
+        AssertRefused(1, committeeIndex: 5);
+        int scansForTheWindow = verifier.CommitteeCountScans;
         // The sender names the target epoch, and each unseen epoch costs a registry walk to find its committee count.
         for (ulong epoch = 40; epoch < 40 + aggregates; epoch++)
-            Aggregate(BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch), committeeIndex: 5);
-        int scansAfterTheBurst = runner.GossipCommitteeCountScans;
-        Aggregate(1, committeeIndex: 5);
+            AssertRefused(BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch), committeeIndex: 5);
+        int scansAfterTheBurst = verifier.CommitteeCountScans;
+        AssertRefused(1, committeeIndex: 5);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(RefusedByForkChoice("gossip_aggregate") - refusedBefore, Is.EqualTo(aggregates + 2), "every aggregate is refused");
-        Assert.That(scansAfterTheBurst - scansForTheWindow, Is.EqualTo(ForkChoiceRunner.MaxOutOfWindowCommitteeScansPerSlot), "the registry walks stop at the slot budget");
-        Assert.That(runner.GossipCommitteeCountScans, Is.EqualTo(scansAfterTheBurst), "the burst does not evict the current epoch's count");
+        Assert.That(scansAfterTheBurst - scansForTheWindow, Is.EqualTo(AggregateVerifier.MaxOutOfWindowCommitteeScansPerSlot), "the registry walks stop at the slot budget");
+        Assert.That(verifier.CommitteeCountScans, Is.EqualTo(scansAfterTheBurst), "the burst does not evict the current epoch's count");
 
-        void Aggregate(ulong slot, int committeeIndex)
+        void AssertRefused(ulong slot, int committeeIndex)
         {
             Attestation vote = chain.Vote(1, chain.AnchorRoot);
             vote.Data!.Slot = slot;
             vote.Data.Target!.Epoch = chain.Spec.GetEpoch(slot);
             vote.CommitteeBits![0] = false;
             vote.CommitteeBits[committeeIndex] = true;
-            importer.OnGossipAggregate(new SignedAggregateAndProof { Message = new AggregateAndProof { AggregatorIndex = 0, Aggregate = vote } });
+            Assert.That(() => verifier.Apply(((IBlockImporter)importer).ForkChoice, new SignedAggregateAndProof { Message = new AggregateAndProof { AggregatorIndex = 0, Aggregate = vote } }),
+                Throws.TypeOf<ForkChoiceException>());
         }
     }
 
@@ -1996,16 +1988,16 @@ public class BlockImporterTests
             AggregationBits = new BitArray(1, true),
             CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [outOfRange ? 1 : 0] = true },
         };
-        (Func<byte[]> Encode, Func<GossipVerdict, BeaconSyncOrchestrator.WorkItem> Work, Action<ForkChoiceRunner> Apply) aggregate = AggregateGossip(new AggregateAndProof { Aggregate = vote }, gloas);
 
-        await BeaconSyncOrchestratorTests.AssertOperationVerdictAsync(importer, 0, GossipTopics.BeaconAggregateAndProof, aggregate.Encode(), aggregate.Work,
-            knownBlock && outOfRange ? MessageValidity.Rejected : MessageValidity.Ignored, router, gloas);
+        await BeaconSyncOrchestratorTests.AssertAggregateVerdictAsync(importer, 0, router,
+            worker => BeaconTestServices.AddAggregateAttestations(router, worker, CreateAggregateVerifier(chain), chain.Spec, clock, store),
+            AggregateGossip(new AggregateAndProof { Aggregate = vote }, gloas).Payload, gloas, knownBlock && outOfRange ? MessageValidity.Rejected : MessageValidity.Ignored);
     }
 
     // p2p-interface.md beacon_aggregate_and_proof: the aggregator is a committee member whose selection proof and
     // signature are valid, so a valid aggregate re-wrapped by anyone else is refused before its votes apply.
     [Test]
-    public async Task Gossip_aggregate_applies_only_once_its_aggregator_authenticates([Values] bool gloasContainer, [Values] AggregatorForgery forgery)
+    public void Gossip_aggregate_applies_only_once_its_aggregator_authenticates([Values] bool gloasContainer, [Values] AggregatorForgery forgery)
     {
         const ulong slot = 1;
         UnsignedChain chain = UnsignedChain.Create(forgery == AggregatorForgery.NotSelected ? ImportableBlobBlock.Create(blobCount: 0, validatorCount: 1024) : null);
@@ -2046,18 +2038,24 @@ public class BlockImporterTests
         if (forgery == AggregatorForgery.WrongTargetEpoch) vote.Data!.Target!.Epoch++;
         MessageValidity expected = forgery == AggregatorForgery.None ? MessageValidity.Accepted
             : forgery is AggregatorForgery.MissingPublicKeys or AggregatorForgery.UnknownBlock ? MessageValidity.Ignored : MessageValidity.Rejected;
-        (Func<byte[]> Encode, Func<GossipVerdict, BeaconSyncOrchestrator.WorkItem> Work, Action<ForkChoiceRunner> Apply) aggregate = AggregateGossip(new AggregateAndProof { AggregatorIndex = (ulong)aggregator, Aggregate = vote, SelectionProof = selectionProof },
-            gloasContainer, root => SignAs(signer, root, DomainType.AggregateAndProof));
-        byte[] payload = aggregate.Encode();
+        Action<AggregateVerifier, IForkChoiceState> apply = AggregateGossip(new AggregateAndProof { AggregatorIndex = (ulong)aggregator, Aggregate = vote, SelectionProof = selectionProof },
+            gloasContainer, root => SignAs(signer, root, DomainType.AggregateAndProof)).Apply;
         if (forgery == AggregatorForgery.MissingPublicKeys) chain.Anchor.Pubkeys.Build([]);
-        await BeaconSyncOrchestratorTests.AssertOperationVerdictAsync(importer, slot + 1, GossipTopics.BeaconAggregateAndProof, payload, aggregate.Work, expected);
+        importer.ComputeHead();
+
+        Action gossip = () => apply(CreateAggregateVerifier(chain), ((IBlockImporter)importer).ForkChoice);
+
+        if (expected == MessageValidity.Accepted)
+            Assert.That(gossip, Throws.Nothing);
+        else
+            Assert.That(gossip, Throws.TypeOf<ForkChoiceException>().With.Property(nameof(ForkChoiceException.RejectGossip)).EqualTo(expected == MessageValidity.Rejected));
 
         BlsSignature SignAs(int validator, Hash256 root, ReadOnlySpan<byte> domainType) =>
             ImportableBlobBlock.Sign(GloasTestFixtures.DeriveKey(validator), root, state.GetDomain(domainType, 0));
     }
 
     [Test]
-    public async Task Gossip_aggregate_valid_for_head_but_not_target_does_not_charge_the_delivering_peer([Values] bool gloasContainer)
+    public void Gossip_aggregate_valid_for_head_but_not_target_does_not_charge_the_delivering_peer([Values] bool gloasContainer)
     {
         const ulong epoch = 2;
         ulong currentSlot = 3 * Presets.SlotsPerEpoch - 1;
@@ -2096,16 +2094,21 @@ public class BlockImporterTests
                 Signature = Sign(SszRoots.HashTreeRoot(data), DomainType.BeaconAttester),
             },
         };
-        (Func<byte[]> Encode, Func<GossipVerdict, BeaconSyncOrchestrator.WorkItem> Work, Action<ForkChoiceRunner> Apply) aggregate = AggregateGossip(message, gloasContainer, root => Sign(root, DomainType.AggregateAndProof));
-        Assert.That(() => aggregate.Apply(runner),
-            Throws.TypeOf<ForkChoiceException>().With.Message.EqualTo("Attestation indices or aggregate signature are invalid"), "only target-state validation refuses this head-authenticated vote");
-        await BeaconSyncOrchestratorTests.AssertOperationVerdictAsync(importer, currentSlot, GossipTopics.BeaconAggregateAndProof,
-            aggregate.Encode(), aggregate.Work, MessageValidity.Ignored);
+        Action<AggregateVerifier, IForkChoiceState> apply = AggregateGossip(message, gloasContainer, root => Sign(root, DomainType.AggregateAndProof)).Apply;
+
+        ForkChoiceException refusal = Assert.Throws<ForkChoiceException>(() => apply(CreateAggregateVerifier(chain), runner))!;
+
+        Assert.That((refusal.Message, refusal.RejectGossip), Is.EqualTo(("Attestation indices or aggregate signature are invalid", false)), "only target-state validation refuses this head-authenticated vote");
 
         BlsSignature Sign(Hash256 root, ReadOnlySpan<byte> domain) => ImportableBlobBlock.SignAs(member, root, headState.GetDomain(domain, epoch));
     }
 
-    private static (Func<byte[]> Encode, Func<GossipVerdict, BeaconSyncOrchestrator.WorkItem> Work, Action<ForkChoiceRunner> Apply) AggregateGossip(
+    private static AggregateVerifier CreateAggregateVerifier(UnsignedChain chain) => new(chain.Spec, chain.Anchor.Pubkeys, new CommitteeCacheLru());
+
+    /// <summary>A worker that runs queued work at once on the fork choice of <paramref name="importer"/>.</summary>
+    private static IBeaconSyncOrchestrator WorkerOn(IBlockImporter importer) => BeaconTestServices.CreateWorker(work => { work(importer.ForkChoice); return true; });
+
+    private static (byte[] Payload, Action<AggregateVerifier, IForkChoiceState> Apply) AggregateGossip(
         AggregateAndProof message, bool gloas, Func<Hash256, BlsSignature>? sign = null)
     {
         if (gloas)
@@ -2118,14 +2121,12 @@ public class BlockImporterTests
                 Aggregate = new AttestationGloas { Data = vote.Data, AggregationBits = vote.AggregationBits, CommitteeBits = vote.CommitteeBits, Signature = vote.Signature },
             };
             SignedAggregateAndProofGloas signed = new() { Message = converted, Signature = sign?.Invoke(SszRoots.HashTreeRoot(converted)) ?? default };
-            return (() => Snappy.CompressToArray(SignedAggregateAndProofGloas.Encode(signed)),
-                verdict => new BeaconSyncOrchestrator.GossipGloasAggregateItem(signed, verdict), runner => runner.OnAggregateAndProof(signed));
+            return (Snappy.CompressToArray(SignedAggregateAndProofGloas.Encode(signed)), (verifier, state) => verifier.Apply(state, signed));
         }
         else
         {
             SignedAggregateAndProof signed = new() { Message = message, Signature = sign?.Invoke(SszRoots.HashTreeRoot(message)) ?? default };
-            return (() => Snappy.CompressToArray(SignedAggregateAndProof.Encode(signed)),
-                verdict => new BeaconSyncOrchestrator.GossipAggregateItem(signed, verdict), runner => runner.OnAggregateAndProof(signed));
+            return (Snappy.CompressToArray(SignedAggregateAndProof.Encode(signed)), (verifier, state) => verifier.Apply(state, signed));
         }
     }
 
@@ -2299,9 +2300,7 @@ public class BlockImporterTests
     {
         if (computeHead) importer.ComputeHead();
         GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, chain.Anchor.ClockAtSlot(2));
-        IBeaconSyncOrchestrator worker = Substitute.For<IBeaconSyncOrchestrator>();
-        worker.QueueWork(Arg.Do<Action<IForkChoiceState>>(work => work(importer.ForkChoice))).Returns(true);
-        _ = new AttesterSlashings(router, worker, chain.Anchor.Pubkeys, LimboLogs.Instance);
+        _ = new AttesterSlashings(router, WorkerOn(importer), chain.Anchor.Pubkeys, LimboLogs.Instance);
         byte[] payload = Snappy.CompressToArray(gloas ? AttesterSlashingGloas.Encode(ToGloas(slashing)) : AttesterSlashing.Encode(slashing));
         return GossipRouterTests.AssertDeferredPeerPenaltyAsync(GossipTopics.AttesterSlashing, payload, verdict =>
         {

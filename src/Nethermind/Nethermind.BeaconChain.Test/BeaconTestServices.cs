@@ -85,11 +85,25 @@ internal static class BeaconTestServices
     }
 
     /// <summary>Adds the attester slashing topics to <paramref name="router"/>, with a worker that only tells <paramref name="onQueued"/> of each queued slashing.</summary>
-    public static AttesterSlashings AddAttesterSlashings(IGossipRouter router, Action onQueued)
+    public static AttesterSlashings AddAttesterSlashings(IGossipRouter router, Action onQueued) =>
+        new(router, CreateWorker(_ => { onQueued(); return true; }), new PubkeyCache(), LimboLogs.Instance);
+
+    /// <summary>Adds the aggregate topics to <paramref name="router"/>, with a worker that only tells <paramref name="onQueued"/> of each queued aggregate.</summary>
+    public static AggregateAttestations AddAggregateAttestations(IGossipRouter router, Action onQueued, BeaconChainSpec spec, SlotClock clock, BeaconChainStore store,
+        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null) =>
+        AddAggregateAttestations(router, CreateWorker(_ => { onQueued(); return true; }), new RecordingAggregateVerifier(static _ => { }), spec, clock, store, failedBlocks, headers);
+
+    /// <summary>Adds the aggregate topics to <paramref name="router"/>; the default <paramref name="headers"/> has no fork-choice snapshot.</summary>
+    public static AggregateAttestations AddAggregateAttestations(IGossipRouter router, IBeaconSyncOrchestrator orchestrator, IAggregateVerifier verifier, BeaconChainSpec spec,
+        SlotClock clock, BeaconChainStore store, FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null) =>
+        new(router, orchestrator, verifier, spec, clock, store, failedBlocks ?? new FailedBlockRoots(), headers ?? new ColumnGossipRouter(spec, clock, LimboLogs.Instance), LimboLogs.Instance);
+
+    /// <summary>A worker whose <see cref="IBeaconSyncOrchestrator.QueueWork"/> gives the work to <paramref name="queue"/> and returns its answer.</summary>
+    public static IBeaconSyncOrchestrator CreateWorker(Func<Action<IForkChoiceState>, bool> queue)
     {
         IBeaconSyncOrchestrator orchestrator = Substitute.For<IBeaconSyncOrchestrator>();
-        orchestrator.QueueWork(Arg.Do<Action<IForkChoiceState>>(_ => onQueued())).Returns(true);
-        return new AttesterSlashings(router, orchestrator, new PubkeyCache(), LimboLogs.Instance);
+        orchestrator.QueueWork(Arg.Any<Action<IForkChoiceState>>(), Arg.Any<ulong>()).Returns(call => queue(call.Arg<Action<IForkChoiceState>>()));
+        return orchestrator;
     }
 
     /// <summary>The keys of <paramref name="validators"/>.</summary>
@@ -143,4 +157,11 @@ internal sealed class StubBeaconP2P(Func<string, ITopic> getTopic) : IBeaconP2P
     public Task StartAsync(CancellationToken token) => Task.CompletedTask;
     public ITopic GetTopic(string topicId) => getTopic(topicId);
     public void Publish(string topicId, byte[] data) { }
+}
+
+/// <summary>Accepts every aggregate that <paramref name="onApply"/> does not throw for, without reading the state.</summary>
+internal sealed class RecordingAggregateVerifier(Action<object> onApply) : IAggregateVerifier
+{
+    public void Apply(IForkChoiceState state, SignedAggregateAndProof signed) => onApply(signed);
+    public void Apply(IForkChoiceState state, SignedAggregateAndProofGloas signed) => onApply(signed);
 }

@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
@@ -1074,7 +1075,7 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
-    public async Task Gloas_gossip_aggregate_reaches_the_importer()
+    public async Task Gloas_gossip_aggregate_reaches_fork_choice()
     {
         Harness harness = CreateHarness();
         harness.Orchestrator.RouteGossipEvents();
@@ -1088,24 +1089,21 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
-    public async Task Gossip_aggregate_that_holds_the_worker_past_the_threshold_is_logged_with_its_target([Values] bool pastThreshold)
+    public async Task Gossip_aggregate_that_holds_the_worker_past_the_threshold_is_logged([Values] bool pastThreshold)
     {
         Nethermind.Core.Test.TestLogger logger = new();
         Harness harness = CreateHarness(logManager: new OneLoggerLogManager(new ILogger(logger)));
         harness.Orchestrator.SlowWorkItemThreshold = pastThreshold ? TimeSpan.Zero : TimeSpan.FromHours(1);
         harness.Orchestrator.RouteGossipEvents();
         SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(slot: WallSlot);
-        Checkpoint target = aggregate.Message!.Aggregate!.Data!.Target!;
 
         harness.Router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(aggregate));
         await CompleteWorkerAsync(harness.Orchestrator, CancellationToken.None);
 
-        string[] lines = [.. logger.LogList.Where(static l => l.StartsWith("Import worker spent") && l.Contains(" on a gossip aggregate"))];
+        string[] lines = [.. logger.LogList.Where(static l => l.StartsWith("Import worker spent") && l.Contains($" ms on the work queued by {typeof(AggregateAttestations)}"))];
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(1), "fixture: the aggregate reaches fork choice");
         Assert.That(lines, Has.Length.EqualTo(pastThreshold ? 1 : 0));
-        if (pastThreshold)
-            Assert.That(lines[0], Does.EndWith($" ms on a gossip aggregate for slot {WallSlot} with target epoch {target.Epoch} root {target.Root}"));
     }
 
     [Test]
@@ -1586,7 +1584,9 @@ public partial class BeaconSyncOrchestratorTests
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
         sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
-        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot), getTopic: getTopic);
+        BeaconChainStore votedBlocks = BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, WallSlot);
+        bool ownRouter = router is null;
+        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, votedBlocks, getTopic: getTopic);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
@@ -1607,6 +1607,7 @@ public partial class BeaconSyncOrchestratorTests
             columnPool: sidecarPool,
             envelopePool: envelopePool,
             headSnapshots: headSnapshots);
+        if (ownRouter) BeaconTestServices.AddAggregateAttestations(router, orchestrator, importer, Spec, slotClock, votedBlocks);
 
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(anchorSlot);
         orchestrator.PtcReader = (_, slot) => importer.Ptc(slot);
@@ -1641,8 +1642,11 @@ public partial class BeaconSyncOrchestratorTests
         public IBlockImporter Create(ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot) => importer;
     }
 
-    private sealed class ScriptedImporter : IBlockImporter
+    private sealed class ScriptedImporter : IBlockImporter, IAggregateVerifier
     {
+        public ScriptedImporter() =>
+            ForkChoice.When(static state => state.OnAttestation(Arg.Any<Attestation>(), Arg.Any<bool>(), Arg.Any<bool>())).Do(call => Apply(call.Arg<Attestation>()));
+
         /// <summary>Where a recorded payload's envelope is persisted, as the real importer does before the orchestrator pools it.</summary>
         public BeaconChainStore? Store { get; init; }
         public HashSet<Hash256> Known { get; } = [];
@@ -1800,14 +1804,20 @@ public partial class BeaconSyncOrchestratorTests
         }
 
         public void OnFinalized(CheckpointRef finalized) => Finalizations.Add(finalized);
-        public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => Consume(aggregate);
-        public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => Consume(aggregate);
-        public bool? OnGossipAttestation(Attestation attestation) => Consume(attestation);
         public bool? AcceptsGossipOperations { get; set; } = true;
         public Func<object, bool?>? GossipOperationVerdict { get; set; }
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => Consume(message);
         public IForkChoiceState ForkChoice { get; } = Substitute.For<IForkChoiceState>();
         public Func<ulong, ulong[]?> Ptc { get; set; } = static _ => EveryValidator;
+
+        void IAggregateVerifier.Apply(IForkChoiceState state, SignedAggregateAndProof signed) => Apply(signed);
+        void IAggregateVerifier.Apply(IForkChoiceState state, SignedAggregateAndProofGloas signed) => Apply(signed);
+
+        private void Apply(object operation)
+        {
+            bool? verdict = Consume(operation);
+            if (verdict != true) throw new ForkChoiceException("scripted refusal") { RejectGossip = verdict == false };
+        }
 
         private bool? Consume(object operation)
         {

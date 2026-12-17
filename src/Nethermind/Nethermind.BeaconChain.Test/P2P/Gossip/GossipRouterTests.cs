@@ -258,26 +258,15 @@ public partial class GossipRouterTests
     private static byte[] BlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slot, Hash256.Zero)));
 
     [Test]
-    public void Valid_messages_raise_typed_events_with_round_tripped_content()
+    public void Valid_block_raises_its_event_with_round_tripped_content()
     {
         GossipRouter router = CreateRouter();
         List<byte[]> received = [];
         router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
-        router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
 
-        byte[][] payloads =
-        [
-            SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, Hash256.Zero)),
-            SignedAggregateAndProof.Encode(CreateAggregate(CurrentSlot)),
-        ];
+        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot));
 
-        string[] names = GossipTopics.SubscribedTopicNames;
-        for (int i = 0; i < names.Length; i++)
-        {
-            router.Handle(names[i], gloasTopic: false, Snappy.CompressToArray(payloads[i]));
-        }
-
-        Assert.That(received, Is.EqualTo(payloads), "every message decodes and round-trips through its typed event");
+        Assert.That(received, Is.EqualTo(new[] { SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, Hash256.Zero)) }));
     }
 
     private static IEnumerable<TestCaseData> DroppedBlockMessageCases()

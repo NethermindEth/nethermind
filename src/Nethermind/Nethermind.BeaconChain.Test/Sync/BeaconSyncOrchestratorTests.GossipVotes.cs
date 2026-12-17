@@ -3,9 +3,11 @@
 
 using System.Runtime.CompilerServices;
 using Google.Protobuf;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
@@ -30,7 +32,7 @@ public partial class BeaconSyncOrchestratorTests
         Harness harness = CreateHarness();
         Attestation attestation = new() { Data = new AttestationData() };
 
-        bool queued = harness.Orchestrator.QueueGossipAttestation(attestation);
+        bool queued = Votes(harness).Queue(attestation);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -223,7 +225,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             MessageValidity validity = kind switch
             {
-                FloodKind.QueuedWork => harness.Orchestrator.QueueWork(_ => harness.Importer.GossipOperations.Add(FloodKind.QueuedWork)) ? MessageValidity.Ignored : MessageValidity.Throttled,
+                FloodKind.QueuedWork => harness.Orchestrator.QueueWork(_ => harness.Importer.GossipOperations.Add(FloodKind.QueuedWork), notBeforeSlot: 0) ? MessageValidity.Ignored : MessageValidity.Throttled,
                 FloodKind.Aggregate => router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(Aggregate(validator))),
                 _ => PtcVote(router, slot, validator, payloadPresent: true),
             };
@@ -445,7 +447,7 @@ public partial class BeaconSyncOrchestratorTests
         Attestation future = new() { Data = new AttestationData { Slot = WallSlot + 1 } };
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
+            Assert.That(Votes(harness).Queue(future), Is.True);
             Assert.That(PtcVote(router, slot, validatorIndex: 1), Is.EqualTo(MessageValidity.Ignored));
         }
         if (tickAlreadyQueued)
@@ -476,20 +478,20 @@ public partial class BeaconSyncOrchestratorTests
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         Attestation future = new() { Data = new AttestationData { Slot = WallSlot + 1 } };
         for (int i = 0; i < BeaconSyncOrchestrator.MaxVotesAheadOfTick; i++)
-            Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
-        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False);
+            Assert.That(Votes(harness).Queue(future), Is.True);
+        Assert.That(Votes(harness).Queue(future), Is.False);
 
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False, "processing without a tick cannot free the pending allowance");
+        Assert.That(Votes(harness).Queue(future), Is.False, "processing without a tick cannot free the pending allowance");
         await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
-        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False, "pending votes and votes behind a queued tick share the allowance");
+        Assert.That(Votes(harness).Queue(future), Is.False, "pending votes and votes behind a queued tick share the allowance");
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(BeaconSyncOrchestrator.MaxVotesAheadOfTick));
 
         future = new Attestation { Data = new AttestationData { Slot = WallSlot + 2 } };
         for (int i = 0; i < BeaconSyncOrchestrator.MaxVotesAheadOfTick; i++)
-            Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
-        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False);
+            Assert.That(Votes(harness).Queue(future), Is.True);
+        Assert.That(Votes(harness).Queue(future), Is.False);
     }
 
     [Test]
@@ -773,10 +775,15 @@ public partial class BeaconSyncOrchestratorTests
     private static (ulong Slot, GossipRouter Router, Harness Harness) CreatePayloadVoteHarness()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
-            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
-        return (slot, router, CreateHarness(router: router));
+        SlotClock clock = new(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9)));
+        BeaconChainStore store = BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store);
+        Harness harness = CreateHarness(router: router);
+        BeaconTestServices.AddAggregateAttestations(router, harness.Orchestrator, harness.Importer, Sepolia, clock, store);
+        return (slot, router, harness);
     }
+
+    private static AttestationVotes Votes(Harness harness) => new(harness.Orchestrator, LimboLogs.Instance);
 
     private static MessageValidity PtcVoteWithoutPtc(GossipRouter router, ulong slot, ulong validatorIndex, byte signatureSeed = 0) =>
         router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true, Snappy.CompressToArray(PayloadAttestationMessage.Encode(new PayloadAttestationMessage

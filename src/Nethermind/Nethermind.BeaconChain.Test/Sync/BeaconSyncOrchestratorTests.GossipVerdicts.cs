@@ -7,6 +7,7 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
@@ -298,37 +299,39 @@ public partial class BeaconSyncOrchestratorTests
         }, expected);
     }
 
-    internal static async Task AssertOperationVerdictAsync(IBlockImporter importer, ulong slot, string topic, byte[] payload,
-        Func<GossipVerdict, BeaconSyncOrchestrator.WorkItem> work, MessageValidity expected, GossipRouter? router = null, bool gloas = false, bool computeHead = true,
-        BeaconSyncOrchestrator.WorkItem? preceding = null)
+    internal static Task AssertOperationVerdictAsync(IBlockImporter importer, ulong slot, string topic, byte[] payload,
+        Func<GossipVerdict, BeaconSyncOrchestrator.WorkItem> work, MessageValidity expected, bool computeHead = true, BeaconSyncOrchestrator.WorkItem? preceding = null) =>
+        AssertWorkerVerdictAsync(importer, slot, topic, payload, (orchestrator, verdict) => orchestrator.WorkWriter.TryWrite(work(verdict)), expected, computeHead, preceding);
+
+    /// <summary>Gives an aggregate to <paramref name="router"/>, whose handler <paramref name="addTopic"/> adds over the worker running <paramref name="importer"/>.</summary>
+    internal static Task AssertAggregateVerdictAsync(IBlockImporter importer, ulong slot, GossipRouter router, Action<IBeaconSyncOrchestrator> addTopic, byte[] payload, bool gloas,
+        MessageValidity expected, BeaconSyncOrchestrator.WorkItem? preceding = null) =>
+        AssertWorkerVerdictAsync(importer, slot, GossipTopics.BeaconAggregateAndProof, payload, (orchestrator, verdict) =>
+        {
+            addTopic(orchestrator);
+            MessageValidity immediate = router.Handle(GossipTopics.BeaconAggregateAndProof, gloas, payload, verdict);
+            if (!verdict.IsHandedOff) verdict.Complete(immediate);
+        }, expected, computeHead: true, preceding);
+
+    private static async Task AssertWorkerVerdictAsync(IBlockImporter importer, ulong slot, string topic, byte[] payload, Action<BeaconSyncOrchestrator, GossipVerdict> deliver,
+        MessageValidity expected, bool computeHead, BeaconSyncOrchestrator.WorkItem? preceding)
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
         harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         if (computeHead) importer.ComputeHead();
-        if (router is not null)
-        {
-            router.AggregateAndProofReceived += (aggregate, verdict) => harness.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipAggregateItem(aggregate, verdict));
-            router.GloasAggregateAndProofReceived += (aggregate, verdict) => harness.Orchestrator.WorkWriter.TryWrite(new BeaconSyncOrchestrator.GossipGloasAggregateItem(aggregate, verdict));
-        }
         await GossipRouterTests.AssertDeferredPeerPenaltyAsync(topic, payload, async verdict =>
         {
             if (preceding is not null) harness.Orchestrator.WorkWriter.TryWrite(preceding);
-            if (router is null)
-                harness.Orchestrator.WorkWriter.TryWrite(work(verdict));
-            else
-            {
-                MessageValidity immediate = router.Handle(topic, gloas, payload, verdict);
-                if (!verdict.IsHandedOff) verdict.Complete(immediate);
-            }
+            deliver(harness.Orchestrator, verdict);
             await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }, expected);
     }
 
-    internal static async Task AssertOperationAfterSkippedTickAsync(BlockImporter importer, ulong slot, GossipRouter router, string topic, byte[] payload, bool gloas, PubkeyCache pubkeys)
+    internal static async Task AssertOperationAfterSkippedTickAsync(BlockImporter importer, ulong slot, GossipRouter router, Action<IBeaconSyncOrchestrator> addTopics, string topic, byte[] payload, bool gloas)
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot - 1, router: router);
-        _ = new AttesterSlashings(router, harness.Orchestrator, pubkeys, LimboLogs.Instance);
+        addTopics(harness.Orchestrator);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
         harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         importer.ComputeHead();
@@ -366,7 +369,9 @@ public partial class BeaconSyncOrchestratorTests
             : SignedAggregateAndProofGloas.Encode(GloasBlockImporterTests.SignedAggregate(first)));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
-        _ = new AttesterSlashings(router, harness.Orchestrator, BeaconTestServices.CreatePubkeys(chain.AnchorState.Validators!), LimboLogs.Instance);
+        PubkeyCache pubkeys = BeaconTestServices.CreatePubkeys(chain.AnchorState.Validators!);
+        _ = new AttesterSlashings(router, harness.Orchestrator, pubkeys, LimboLogs.Instance);
+        BeaconTestServices.AddAggregateAttestations(router, harness.Orchestrator, new AggregateVerifier(chain.Spec, pubkeys, new CommitteeCacheLru()), chain.Spec, clock, store);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         harness.Orchestrator.RouteGossipEvents();
@@ -416,22 +421,13 @@ public partial class BeaconSyncOrchestratorTests
         public BlockImportResult Import(ForkedSignedBeaconBlock block, Hash256 root, bool verifySignatures) => inner.Import(block, root, verifySignatures);
         public ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.ImportEnvelope(envelope);
         public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.VerifyGossipEnvelope(envelope);
-        public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
-        public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
-        public bool? OnGossipAttestation(Attestation attestation) => RecordVote(() => inner.OnGossipAttestation(attestation));
-        public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => RecordVote(() => inner.OnGossipPayloadAttestation(message));
+        public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => inner.OnGossipPayloadAttestation(message);
 
         public BlockImportResult ImportRequested(ForkedSignedBeaconBlock block, Hash256 root, bool fetchedByRoot = false)
         {
             BlockImportResult result = inner.ImportRequested(block, root, fetchedByRoot);
             AfterImport?.Invoke(result);
             return result;
-        }
-
-        private bool? RecordVote(Func<bool?> validate)
-        {
-            VoteSlots.Add(_appliedSlot);
-            return validate();
         }
     }
 

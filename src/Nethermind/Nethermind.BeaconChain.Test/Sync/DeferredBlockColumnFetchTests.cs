@@ -1465,9 +1465,6 @@ public class DeferredBlockColumnFetchTests
         public HeadView ComputeHead() => inner.ComputeHead();
         public void OnForkchoiceUpdated(Hash256 headRoot, Hash256 headExecutionHash, PayloadStatusV1 status) => inner.OnForkchoiceUpdated(headRoot, headExecutionHash, status);
         public void OnFinalized(CheckpointRef finalized) => inner.OnFinalized(finalized);
-        public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => inner.OnGossipAggregate(aggregate);
-        public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => inner.OnGossipAggregate(aggregate);
-        public bool? OnGossipAttestation(Attestation attestation) => inner.OnGossipAttestation(attestation);
         public IForkChoiceState ForkChoice => inner.ForkChoice;
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => inner.OnGossipPayloadAttestation(message);
     }

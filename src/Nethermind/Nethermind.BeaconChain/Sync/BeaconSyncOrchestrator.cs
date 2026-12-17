@@ -285,12 +285,7 @@ public sealed class BeaconSyncOrchestrator(
     internal sealed record RangeBlockItem(ForkedSignedBeaconBlock Block, IBeaconSyncPeer? Source = null, CancellationToken RoundToken = default) : WorkItem;
     // A gossip item carries its message's pending verdict, which the worker gives once the checks the router left to it finish.
     internal sealed record GossipBlockItem(ForkedSignedBeaconBlock Block, GossipVerdict? Verdict = null) : WorkItem;
-    internal sealed record GossipAggregateItem(SignedAggregateAndProof Aggregate, GossipVerdict? Verdict = null) : WorkItem;
-    internal sealed record GossipGloasAggregateItem(SignedAggregateAndProofGloas Aggregate, GossipVerdict? Verdict = null) : WorkItem;
     internal sealed record GossipPayloadAttestationItem(PayloadAttestationMessage Message, GossipVerdict? Verdict = null) : WorkItem;
-
-    /// <summary>An unaggregated attestation already checked as <c>beacon_attestation_{subnet_id}</c> gossip and published; only fork choice is left.</summary>
-    internal sealed record GossipAttestationItem(Attestation Attestation) : WorkItem;
 
     /// <summary>Work queued by <see cref="IBeaconSyncOrchestrator.QueueWork"/>.</summary>
     internal sealed record ForkChoiceWorkItem(Action<IForkChoiceState> Work) : WorkItem;
@@ -808,8 +803,6 @@ public sealed class BeaconSyncOrchestrator(
         GossipVerdict? verdict = item switch
         {
             GossipBlockItem gossip => gossip.Verdict,
-            GossipAggregateItem aggregate => aggregate.Verdict,
-            GossipGloasAggregateItem aggregate => aggregate.Verdict,
             GossipPayloadAttestationItem payloadAttestation => payloadAttestation.Verdict,
             GossipEnvelopeItem envelope => envelope.Verdict,
             _ => null,
@@ -831,24 +824,6 @@ public sealed class BeaconSyncOrchestrator(
             case GossipBlockItem gossip:
                 await ProcessGossipBlockAsync(gossip.Block, token, gossip.Verdict);
                 break;
-            case GossipAggregateItem { Aggregate: { Message: { Aggregate: { } vote } message } aggregate } aggregateItem:
-                bool? aggregateAccepted = gossipRouter.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
-                if (aggregateAccepted == true)
-                {
-                    gossipRouter.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
-                }
-
-                aggregateItem.Verdict?.Settle(aggregateAccepted);
-                break;
-            case GossipGloasAggregateItem { Aggregate: { Message: { Aggregate: { } vote } message } aggregate } gloasAggregateItem:
-                bool? gloasAggregateAccepted = gossipRouter.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
-                if (gloasAggregateAccepted == true)
-                {
-                    gossipRouter.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
-                }
-
-                gloasAggregateItem.Verdict?.Settle(gloasAggregateAccepted);
-                break;
             case GossipPayloadAttestationItem payloadAttestation:
                 if (gossipRouter.GetSettledPayloadAttestationValidity(payloadAttestation.Message) is { } settledVote)
                 {
@@ -868,12 +843,10 @@ public sealed class BeaconSyncOrchestrator(
 
                 payloadAttestation.Verdict?.Settle(voteAccepted);
                 break;
-            case GossipAttestationItem attestation:
-                _importer!.OnGossipAttestation(attestation.Attestation);
-                break;
             case ForkChoiceWorkItem queued:
-                queued.Work(_importer!.ForkChoice);
-                if (_importer.IsHeadStale)
+                bool headWasStale = _importer!.IsHeadStale;
+                queued.Work(_importer.ForkChoice);
+                if (!headWasStale && _importer.IsHeadStale)
                 {
                     await RunHeadStepAsync(token);
                 }
@@ -954,8 +927,6 @@ public sealed class BeaconSyncOrchestrator(
 
     private static string DescribeWorkItem(WorkItem item) => item switch
     {
-        GossipAggregateItem { Aggregate.Message.Aggregate.Data: { Target: { } target } data } => $"a gossip aggregate for slot {data.Slot} with target epoch {target.Epoch} root {target.Root}",
-        GossipGloasAggregateItem { Aggregate.Message.Aggregate.Data: { Target: { } target } data } => $"a gossip aggregate for slot {data.Slot} with target epoch {target.Epoch} root {target.Root}",
         ForkChoiceWorkItem queued => $"the work queued by {queued.Work.Method.DeclaringType}",
         RangeBlockItem range => $"the range block at slot {range.Block.Slot}",
         GossipBlockItem gossip => $"the gossip block at slot {gossip.Block.Slot}",
@@ -2999,12 +2970,10 @@ public sealed class BeaconSyncOrchestrator(
         gossipRouter.RequiresPtc = true;
         // A queue that is full refuses the work for local load, which the router throttles: no penalty, and a later copy is checked again.
         gossipRouter.BeaconBlockReceived += (block, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipBlockItem(block, verdict)), verdict);
-        gossipRouter.AggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipAggregateItem(aggregate, verdict)), verdict);
-        gossipRouter.GloasAggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipGloasAggregateItem(aggregate, verdict)), verdict);
         gossipRouter.ExecutionPayloadEnvelopeReceived += (envelope, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict)), verdict);
         gossipRouter.PayloadAttestationMessageReceived += (vote, verdict) =>
         {
-            if (!QueueVote(new GossipPayloadAttestationItem(vote, verdict)))
+            if (!QueueVote(new GossipPayloadAttestationItem(vote, verdict), notBeforeSlot: 0))
             {
                 verdict.Complete(MessageValidity.Throttled);
             }
@@ -3023,12 +2992,9 @@ public sealed class BeaconSyncOrchestrator(
     public event Action<ulong>? GossipSlotStarted;
 
     /// <inheritdoc/>
-    public bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+    public bool QueueWork(Action<IForkChoiceState> work, ulong notBeforeSlot) => QueueVote(new ForkChoiceWorkItem(work), notBeforeSlot);
 
-    /// <inheritdoc/>
-    public bool QueueWork(Action<IForkChoiceState> work) => QueueVote(new ForkChoiceWorkItem(work));
-
-    private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
+    private bool QueueVote(WorkItem vote, ulong notBeforeSlot)
     {
         ulong newestTick = Volatile.Read(ref _newestSlotTick);
         Channel<QueuedVote> queue = notBeforeSlot > newestTick ? _pendingAttestations : _votes;

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -84,9 +83,9 @@ public enum GossipDropReason
 /// Validation here is intentionally limited to what needs no beacon state: snappy decompression
 /// within the type's size bound, SSZ decoding as the topic fork's type, duplicate suppression, slot
 /// sanity against the wall clock and the finalized checkpoint, and the stateless field and limit
-/// rules of each topic. Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and
-/// signatures need the head state and run in the import pipeline consuming these events.
-/// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
+/// rules of each topic. Proposer signature and shuffling and parent-block checks
+/// need the head state and run in the import pipeline consuming these events.
+/// A block for the next slot that arrives early is held and raised once its slot starts.
 /// A message on a topic added by <see cref="AddTopic"/> is the exception: the topic's <see cref="IGossipTopicHandler"/> checks and consumes it.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
@@ -104,9 +103,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
 
-    // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
-    private const int MaxSignedAggregateAndProofSizeGloas = 16829;
-
     // Fixed-size SSZ: validator_index (8), PayloadAttestationData (32 + 8 + 1 + 1) and the BLS signature (96).
     private const int PayloadAttestationMessageSize = 146;
 
@@ -114,13 +110,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private const int SeenProposalCacheSize = 1024;
     private const int SeenEnvelopeCacheSize = 1024;
     private const int EnvelopeBlockCacheSize = 1024;
-
-    // p2p-interface.md Seen: retain two epochs of TARGET_AGGREGATORS_PER_COMMITTEE aggregators per committee and slot.
-    private static readonly int SeenAggregatorCacheSize = 2 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot * (int)Presets.TargetAggregatorsPerCommittee;
-
-    // p2p-interface.md Seen: retain two epochs of two distinct votes per committee; eviction only permits repeat verification.
-    private static readonly int SeenAggregateDataCacheSize = 4 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot;
-    private const int SeenAggregateBitsPerData = (int)Presets.TargetAggregatorsPerCommittee;
 
     /// <summary>The most payload attestations raised for fork choice to verify per (peer, slot, validator) while none has verified.</summary>
     internal const int PayloadAttestationVerifyAttempts = 3;
@@ -140,9 +129,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     /// <summary>The most held, uncached parent blocks decoded per slot for the parent-slot check.</summary>
     internal const int ParentSlotReadsPerSlot = 16;
-
-    /// <summary>The most held, uncached blocks decoded per slot for an aggregate's payload claim.</summary>
-    internal const int VotedBlockSlotReadsPerSlot = 16;
 
     /// <summary>The most stored blocks decoded per slot to read the slot of the held, uncached block a payload attestation votes on.</summary>
     internal const int PtcBlockSlotReadsPerSlot = 16;
@@ -182,11 +168,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Written by the import worker once an envelope verifies; read on the network thread.
     private readonly LruKeyCache<(Hash256 Root, ulong BuilderIndex)> _seenEnvelopes = new(SeenEnvelopeCacheSize, "beacon gossip envelopes");
 
-    // Written by the import worker once an aggregate verifies, its aggregator included; read on the network thread.
-    private readonly LruKeyCache<(ulong TargetEpoch, ulong AggregatorIndex)> _seenAggregators = new(SeenAggregatorCacheSize, "beacon gossip aggregators");
-    private readonly Lock _seenAggregateBitsLock = new();
-    private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), List<BitArray>> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
-
     // Unverified attempts are peer-scoped so forged votes cannot suppress another peer's genuine vote.
     private readonly Lock _payloadAttestationLock = new();
     // Keyed by slot and dropped a whole slot at a time; a flood of distinct indices evicts only unverified pairs, so it neither censors a vote nor reopens a verified pair.
@@ -197,7 +178,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // One budget per rule, so messages naming held blocks under one rule cannot starve the store reads of another.
     private readonly PerSlotBudget _parentSlotReads = new(ParentSlotReadsPerSlot);
-    private readonly PerSlotBudget _votedBlockSlotReads = new(VotedBlockSlotReadsPerSlot);
     private readonly PerSlotBudget _envelopeBlockDecodes = new(StoreDecodesPerSlot);
     private readonly PerSlotBudget _ptcBlockSlotReads = new(PtcBlockSlotReadsPerSlot);
     private readonly ByteBudget _unseenBlockEnvelopes = new(UnseenBlockEnvelopeBytes, UnseenBlockEnvelopeCount);
@@ -213,8 +193,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     /// <inheritdoc/>
     public event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
-    public event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
-    public event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
     public event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     public event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
 
@@ -227,87 +205,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     internal bool IsEnvelopeSeen(Hash256 blockRoot, ulong builderIndex) => _seenEnvelopes.Get((blockRoot, builderIndex));
     /// <inheritdoc/>
     public bool MarkEnvelopeSeen(Hash256 blockRoot, ulong builderIndex) => _seenEnvelopes.Set((blockRoot, builderIndex));
-
-    /// <inheritdoc/>
-    public bool IsAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex)
-    {
-        if (_seenAggregators.Get((data.Target!.Epoch, aggregatorIndex)))
-        {
-            return true;
-        }
-
-        (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
-        lock (_seenAggregateBitsLock)
-        {
-            if (_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
-            {
-                foreach (BitArray prior in seen)
-                {
-                    if (IsNonStrictSuperset(prior, aggregationBits))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
-    /// <inheritdoc/>
-    public void MarkAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex)
-    {
-        _seenAggregators.Set((data.Target!.Epoch, aggregatorIndex));
-        (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
-        lock (_seenAggregateBitsLock)
-        {
-            if (!_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
-            {
-                seen = [];
-                _seenAggregateBits.Set(key, seen);
-            }
-
-            // p2p-interface.md is_non_strict_superset: a set the new one covers answers no additional lookup.
-            seen.RemoveAll(prior => IsNonStrictSuperset(aggregationBits, prior));
-            if (seen.Count == SeenAggregateBitsPerData)
-            {
-                seen.RemoveAt(0);
-            }
-
-            seen.Add(new BitArray(aggregationBits));
-        }
-    }
-
-    // is_non_strict_superset (p2p-interface.md) compares bits of one committee; bits of another length cover nothing.
-    private static bool IsNonStrictSuperset(BitArray prior, BitArray bits)
-    {
-        if (prior.Length != bits.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < bits.Length; i++)
-        {
-            if (bits[i] && !prior[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    // p2p-interface.md beacon_aggregate_and_proof: aggregate_cache_key is (hash_tree_root(aggregate.data), committee index).
-    private static (ValueHash256 DataRoot, int CommitteeIndex) AggregateDataKey(AttestationData data, BitArray committeeBits)
-    {
-        int committeeIndex = 0;
-        while (committeeIndex < committeeBits.Length && !committeeBits[committeeIndex])
-        {
-            committeeIndex++;
-        }
-
-        return (SszRoots.HashTreeRoot(data).ValueHash256, committeeIndex);
-    }
 
     /// <inheritdoc/>
     public bool RequiresPtc { get; set; }
@@ -531,7 +428,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     public MessageValidity Handle(string name, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source = null) => name switch
     {
         GossipTopics.BeaconBlock => HandleBeaconBlock(message, gloasTopic, verdict),
-        GossipTopics.BeaconAggregateAndProof => gloasTopic ? HandleGloasAggregateAndProof(message, verdict) : HandleFuluAggregateAndProof(message, verdict),
         GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
         _ => HandleAddedTopic(name, gloasTopic, message, verdict),
@@ -543,19 +439,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             payload => DecodeBlock(payload, gloasTopic),
             block => ValidateBlock(block, gloasTopic),
             (block, pending) => BeaconBlockReceived?.Invoke(block, pending));
-
-    private MessageValidity HandleFuluAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
-        Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
-            static payload => { SignedAggregateAndProof.Decode(payload, out SignedAggregateAndProof aggregate); return aggregate; },
-            aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Fulu),
-            (aggregate, pending) => AggregateAndProofReceived?.Invoke(aggregate, pending));
-
-    private MessageValidity HandleGloasAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
-        Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
-            static payload => { SignedAggregateAndProofGloas.Decode(payload, out SignedAggregateAndProofGloas aggregate); return aggregate; },
-            aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Gloas),
-            (aggregate, pending) => GloasAggregateAndProofReceived?.Invoke(aggregate, pending),
-            MaxSignedAggregateAndProofSizeGloas);
 
     /// <summary>
     /// Runs every <c>execution_payload</c> rule except the envelope signature, which needs the block's state: an envelope
@@ -613,7 +496,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             {
                 GossipTopicResult result = topic.Handler.Handle(payload);
                 consume = result.Consume;
-                if (consume is not null) return null;
+                if (consume is not null) return result.HeldUntilSlot is { } slot ? Verdict.DeferTo(slot) : null;
                 return result.Validity == MessageValidity.Accepted ? Verdict.Settle(result.Validity) : new Verdict(result.Reason, result.Validity);
             },
             (_, pending) => consume?.Invoke(pending),
@@ -873,60 +756,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         return new ForkedSignedBeaconBlock.OfFulu(fulu);
     }
 
-    // validate_beacon_aggregate_and_proof_gossip: the index and committee-bit REJECTs come first, then the two seen-set IGNOREs.
-    // A nonzero committee index needs the head registry before the clock can decide an IGNORE.
-    private Verdict? ValidateAggregate(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex, BeaconFork fork)
-    {
-        if (data.Index > fork.MaxAttestationDataIndex)
-        {
-            return Verdict.Reject(GossipDropReason.InvalidField);
-        }
-
-        if (CountSetBits(committeeBits) != 1)
-        {
-            return Verdict.Reject(GossipDropReason.InvalidField);
-        }
-
-        if (IsAggregateSeen(data, committeeBits, aggregationBits, aggregatorIndex))
-        {
-            return Verdict.Ignore(GossipDropReason.Duplicate);
-        }
-
-        if (CheckVotedBlock(data.BeaconBlockRoot!) is { } blockVerdict)
-            return blockVerdict;
-
-        // ethereum/consensus-specs gloas/p2p-interface.md: committee range rejection precedes timing ignores.
-        if (!committeeBits[0])
-            return null;
-
-        Verdict? timing = CheckNotFromFuture(data.Slot);
-        if (timing is { DeferToSlot: null })
-        {
-            return timing;
-        }
-
-        ulong epoch = spec.GetEpoch(data.Slot);
-        if (!IsCurrentOrPreviousEpoch(epoch))
-        {
-            return Verdict.Ignore(GossipDropReason.StaleSlot);
-        }
-
-        bool invalidPayloadClaim = fork == BeaconFork.Gloas && data.Index != 0 && headers.HasFinalizedAncestor(data.BeaconBlockRoot!)
-            && IsVoteForHeldBlockAtItsSlot(data);
-        if (data.Target!.Epoch != epoch || CountSetBits(aggregationBits) == 0 || invalidPayloadClaim)
-        {
-            // An early next-slot aggregate has not yet passed the future-slot IGNORE ordered before these REJECTs.
-            return timing is null ? Verdict.Reject(GossipDropReason.InvalidField) : Verdict.Ignore(GossipDropReason.InvalidField);
-        }
-
-        return timing;
-    }
-
-    // ethereum/consensus-specs gloas/p2p-interface.md: a same-slot attestation must use index 0.
-    private bool IsVoteForHeldBlockAtItsSlot(AttestationData data) =>
-        _storedBlockSlots.TryRead(data.BeaconBlockRoot!, _votedBlockSlotReads, out ulong blockSlot)
-        && blockSlot == data.Slot;
-
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md). verify_execution_requests_limits MAY run at
     // deserialization, so it rejects first. Known invalid blocks reject; other unheld roots MAY be queued until retrieved.
     private Verdict? ValidateEnvelope(SignedExecutionPayloadEnvelope envelope)
@@ -1182,16 +1011,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         return slotClock.MillisecondsToNextSlot <= MaximumGossipClockDisparityMs ? null : Verdict.DeferTo(slot);
     }
 
-    // deneb p2p is_current_or_previous_epoch: start(epoch) - disparity <= now <= start(epoch + 2) + disparity, both ends inclusive.
-    private bool IsCurrentOrPreviousEpoch(ulong epoch)
-    {
-        ulong currentSlot = slotClock.CurrentSlot;
-        long now = slotClock.UnixMilliseconds;
-        ulong latestSlot = now + MaximumGossipClockDisparityMs >= slotClock.SlotStartMilliseconds(currentSlot + 1) ? currentSlot + 1 : currentSlot;
-        ulong earliestSlot = currentSlot > 0 && now - MaximumGossipClockDisparityMs <= slotClock.SlotStartMilliseconds(currentSlot) ? currentSlot - 1 : currentSlot;
-        return epoch <= spec.GetEpoch(latestSlot) && epoch + 1 >= spec.GetEpoch(earliestSlot);
-    }
-
     private bool Defer(ulong slot, Action raise, ByteBudget.Charge charge)
     {
         lock (_deferredLock)
@@ -1236,20 +1055,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             Interlocked.Increment(ref Metrics.GossipAcceptedCount);
             raise();
         }
-    }
-
-    private static int CountSetBits(BitArray bits)
-    {
-        int count = 0;
-        for (int i = 0; i < bits.Length; i++)
-        {
-            if (bits[i])
-            {
-                count++;
-            }
-        }
-
-        return count;
     }
 
     /// <summary>Gloas when <paramref name="digest"/> is one of the digests in effect from the Gloas fork onward, otherwise Fulu.</summary>

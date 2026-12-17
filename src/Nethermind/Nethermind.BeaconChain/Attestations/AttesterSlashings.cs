@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Diagnostics.CodeAnalysis;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -15,7 +14,6 @@ using Nethermind.Core.Collections;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
-using Nethermind.Serialization.Ssz;
 
 namespace Nethermind.BeaconChain.Attestations;
 
@@ -90,7 +88,7 @@ public sealed class AttesterSlashings
         return GossipTopicResult.Defer(verdict =>
         {
             // A full queue refuses the slashing for local load: no penalty, and a later copy is checked again.
-            if (!_orchestrator.QueueWork(state => verdict.Settle(Process(state, vote1, vote2, apply))))
+            if (!_orchestrator.QueueWork(state => verdict.Settle(Process(state, vote1, vote2, apply)), notBeforeSlot: 0))
             {
                 verdict.Complete(MessageValidity.Throttled);
             }
@@ -107,12 +105,7 @@ public sealed class AttesterSlashings
         try
         {
             ForkedBeaconState head = state.GetHeldHeadState();
-            ReadOnlySpan<Validator> validators = head switch
-            {
-                ForkedBeaconState.OfFulu fulu => fulu.State.ReadOnlyValidators,
-                ForkedBeaconState.OfGloas gloas => gloas.State.ReadOnlyValidators,
-                _ => throw new NotSupportedException("Unsupported head state"),
-            };
+            ReadOnlySpan<Validator> validators = head.ReadOnlyValidators;
 
             // ethereum/consensus-specs p2p-interface.md: "[REJECT] At least one validator in the intersection is slashable".
             if (!HasSlashableValidator(validators, BeaconStateAccessors.ComputeEpochAtSlot(head.Slot), vote1.AttestingIndices, vote2.AttestingIndices))
@@ -173,26 +166,11 @@ public sealed class AttesterSlashings
         return true;
     }
 
-    private bool TryDecode<T>(ReadOnlySpan<byte> payload, [NotNullWhen(true)] out T? slashing) where T : class, ISszCodec<T>
-    {
-        try
-        {
-            T.Decode(payload, out slashing);
-            return true;
-        }
-        catch (Exception e)
-        {
-            if (_logger.IsTrace) _logger.Trace($"Malformed attester slashing: {e.Message}");
-            slashing = null;
-            return false;
-        }
-    }
-
     private sealed class FuluHandler(AttesterSlashings slashings) : IGossipTopicHandler
     {
         public int MaxMessageSize => Eth2MessageId.MaxGossipSize;
 
-        public GossipTopicResult Handle(ReadOnlySpan<byte> payload) => slashings.TryDecode(payload, out AttesterSlashing? slashing)
+        public GossipTopicResult Handle(ReadOnlySpan<byte> payload) => GossipPayload.TryDecode(payload, slashings._logger, out AttesterSlashing? slashing)
             ? slashings.Check(new IndexedVote(slashing.Attestation1!), new IndexedVote(slashing.Attestation2!), gloas: false, state => state.OnAttesterSlashing(slashing, verifySignatures: true))
             : GossipTopicResult.Drop(MessageValidity.Rejected, GossipDropReason.InvalidSsz);
     }
@@ -202,7 +180,7 @@ public sealed class AttesterSlashings
         // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
         public int MaxMessageSize => 2097616;
 
-        public GossipTopicResult Handle(ReadOnlySpan<byte> payload) => slashings.TryDecode(payload, out AttesterSlashingGloas? slashing)
+        public GossipTopicResult Handle(ReadOnlySpan<byte> payload) => GossipPayload.TryDecode(payload, slashings._logger, out AttesterSlashingGloas? slashing)
             ? slashings.Check(new IndexedVote(slashing.Attestation1!), new IndexedVote(slashing.Attestation2!), gloas: true, state => state.OnAttesterSlashing(slashing, verifySignatures: true))
             : GossipTopicResult.Drop(MessageValidity.Rejected, GossipDropReason.InvalidSsz);
     }

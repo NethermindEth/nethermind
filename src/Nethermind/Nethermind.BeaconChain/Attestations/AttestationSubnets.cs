@@ -64,7 +64,7 @@ public sealed class AttestationSubnets
     private readonly BeaconChainSpec _spec;
     private readonly SlotClock _slotClock;
     private readonly IGossipRouter _gossip;
-    private readonly IBeaconSyncOrchestrator _orchestrator;
+    private readonly AttestationVotes _votes;
     private readonly LocalMetadataSource _metadata;
     private readonly BeaconDiscovery _discovery;
     private readonly HeadSnapshotHolder _headSnapshots;
@@ -80,12 +80,12 @@ public sealed class AttestationSubnets
     private Attnets _advertised = Attnets.None;
 
     public AttestationSubnets(BeaconChainSpec spec, SlotClock slotClock, IGossipRouter gossip, IBeaconSyncOrchestrator orchestrator, LocalMetadataSource metadata, BeaconDiscovery discovery,
-        HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, SingleAttestationValidator validator, ILogManager logManager)
+        HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, SingleAttestationValidator validator, AttestationVotes votes, ILogManager logManager)
     {
         _spec = spec;
         _slotClock = slotClock;
         _gossip = gossip;
-        _orchestrator = orchestrator;
+        _votes = votes;
         _metadata = metadata;
         _discovery = discovery;
         _headSnapshots = headSnapshots;
@@ -206,7 +206,7 @@ public sealed class AttestationSubnets
         AttestationCheck check = _validator.Check(attestation, subnet, verifySignature: true);
         // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
         // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
-        if (check.Vote is { } vote && _subnetAttestations.TryTake(_slotClock.CurrentSlot)) _orchestrator.QueueGossipAttestation(vote);
+        if (check.Vote is { } vote && _subnetAttestations.TryTake(_slotClock.CurrentSlot)) _votes.Queue(vote);
         return check.Validity == MessageValidity.Accepted ? GossipTopicResult.Accept() : GossipTopicResult.Drop(check.Validity, check.Reason);
     }
 

@@ -22,12 +22,18 @@ public abstract class ForkedBeaconState
     private ForkedBeaconState() { }
     public abstract ulong Slot { get; }
     public abstract BeaconFork Fork { get; }
+    public abstract ReadOnlySpan<Validator> ReadOnlyValidators { get; }
+
+    /// <summary>The spec's <c>get_domain</c>.</summary>
+    public abstract Hash256 GetDomain(ReadOnlySpan<byte> domainType, ulong epoch);
 
     public sealed class OfFulu(BeaconStateFulu state) : ForkedBeaconState
     {
         public BeaconStateFulu State { get; } = state;
         public override ulong Slot => State.Slot;
         public override BeaconFork Fork => BeaconFork.Fulu;
+        public override ReadOnlySpan<Validator> ReadOnlyValidators => State.ReadOnlyValidators;
+        public override Hash256 GetDomain(ReadOnlySpan<byte> domainType, ulong epoch) => State.GetDomain(domainType, epoch);
     }
 
     public sealed class OfGloas(BeaconStateGloas state) : ForkedBeaconState
@@ -35,6 +41,8 @@ public abstract class ForkedBeaconState
         public BeaconStateGloas State { get; } = state;
         public override ulong Slot => State.Slot;
         public override BeaconFork Fork => BeaconFork.Gloas;
+        public override ReadOnlySpan<Validator> ReadOnlyValidators => State.ReadOnlyValidators;
+        public override Hash256 GetDomain(ReadOnlySpan<byte> domainType, ulong epoch) => State.GetDomain(domainType, epoch);
     }
 }
 
