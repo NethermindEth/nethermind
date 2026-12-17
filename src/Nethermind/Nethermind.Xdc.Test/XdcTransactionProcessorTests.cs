@@ -422,13 +422,7 @@ internal class XdcTransactionProcessorTests
         XdcReleaseSpec spec = UseRealSpec(new XdcReleaseSpec { BlockSignerContract = TestItem.AddressF });
         for (ulong i = 0; i < accountNonce; i++)
             _stateProvider!.IncrementNonce(TestItem.AddressA);
-        Transaction tx = Build.A.Transaction
-            .WithTo(TestItem.AddressF)
-            .WithGasPrice(0)
-            .WithGasLimit(200_000)
-            .WithNonce(0)
-            .WithSenderAddress(TestItem.AddressA)
-            .TestObject;
+        Transaction tx = BuildSignTransaction(nonce: 0);
         XdcBlockHeader header = (XdcBlockHeader)Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject;
 
         // The sign route charges no gas, and the pool admits a sign transaction whatever its gas limit, as XDPoSChain's does.
@@ -478,17 +472,18 @@ internal class XdcTransactionProcessorTests
 
     private TransactionResult ExecuteSignTransaction(ulong nonce, ITxTracer tracer, ExecutionOptions opts)
     {
-        Transaction tx = Build.A.Transaction
-            .WithTo(TestItem.AddressF)
-            .WithValue(0)
-            .WithGasPrice(0)
-            .WithGasLimit(200_000)
-            .WithNonce(nonce)
-            .WithSenderAddress(TestItem.AddressA)
-            .TestObject;
         _transactionProcessor!.SetBlockExecutionContext(Build.A.XdcBlockHeader().WithNumber(1).WithGasLimit(30_000_000).TestObject);
-        return _transactionProcessor.Process(tx, tracer, opts);
+        return _transactionProcessor.Process(BuildSignTransaction(nonce), tracer, opts);
     }
+
+    private static Transaction BuildSignTransaction(ulong nonce) => Build.A.Transaction
+        .WithTo(TestItem.AddressF)
+        .WithValue(0)
+        .WithGasPrice(0)
+        .WithGasLimit(200_000)
+        .WithNonce(nonce)
+        .WithSenderAddress(TestItem.AddressA)
+        .TestObject;
 
     private static UInt256 ToWord(Address address) => new(address.Bytes.PadLeft(32), isBigEndian: true);
 

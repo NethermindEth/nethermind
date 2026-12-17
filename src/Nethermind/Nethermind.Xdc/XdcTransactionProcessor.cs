@@ -137,6 +137,8 @@ internal class XdcTransactionProcessor(
         {
             if (tx.IsSignTransaction(xdcSpec))
             {
+                // Unlike other transactions, a simulated sign transaction leaves the nonce as it is: XDPoSChain's
+                // ApplySignTransaction skips the increment along with the check under SkipNonceChecks.
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation))
                 {
                     ulong nonce = WorldState.GetNonce(tx.SenderAddress);
