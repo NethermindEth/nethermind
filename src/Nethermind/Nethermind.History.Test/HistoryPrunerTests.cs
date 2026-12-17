@@ -2119,7 +2119,11 @@ public class HistoryPrunerTests
         Assert.That(pruner.OldestBlockHeader?.Number, Is.EqualTo(9_000UL));
         pruner.TryPruneHistory(CancellationToken.None);
 
-        Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningReclaimCursor), Is.False);
+        }
         retention.Received().OnPruningPassStarting(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<ulong>());
     }
 

@@ -1364,11 +1364,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             : ulong.Max(DecodePointer(cleanupVal), _minDeletableBlockNumber);
         _lastSavedSliceCleanupCursor = cleanupVal is null ? ulong.MaxValue : _sliceCleanupCursor;
 
-        // A frozen frontier must not leak to disk through the first-save sentinels either.
+        // A frozen frontier must not leak to disk through the first-save sentinels either. Only the cleanup
+        // cursor needs it: with no pointer on disk the reclaim cursor and the BAL pointer already count as saved.
         if (_frontierFrozen)
         {
-            _lastSavedBlocksReclaimCursor = _blocksReclaimCursor;
-            _lastSavedBalsDeletePointer = _balsDeletePointer;
             _lastSavedSliceCleanupCursor = _sliceCleanupCursor;
         }
 
