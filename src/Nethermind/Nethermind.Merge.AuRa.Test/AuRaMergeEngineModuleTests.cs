@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Autofac.Core;
@@ -20,7 +21,9 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Threading;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
@@ -218,6 +221,55 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
             Assert.That(head.Number, Is.EqualTo(1UL));
             Assert.That(head.Timestamp, Is.EqualTo(FirstBlockTimestamp));
             Assert.That(chain.StateReader.GetCode(head, rewritten), Is.EqualTo(code));
+        }
+    }
+
+    // Regression: the AuRa merge chain must take its improvement window from the shared registration,
+    // SecondsPerSlot * SingleBlockImprovementOfSlot, like the other merge test chains. A window fixed at
+    // SecondsPerSlot (12 s) let a build that started late under CI load be cancelled before it included anything.
+    [Test]
+    public async Task Improvement_window_follows_SingleBlockImprovementOfSlot()
+    {
+        PayloadAttributes payloadAttributes = new() { Timestamp = 100, PrevRandao = TestItem.KeccakA, SuggestedFeeRecipient = Address.Zero };
+        MergeAuRaTestBlockchain blockchain = new()
+        {
+            ParallelExecutionOverride = Parallel,
+            SingleBlockImprovementOfSlotOverride = 0
+        };
+        using MergeTestBlockchain chain = await blockchain.BuildMergeTestBlockchain(configurer: builder => builder
+            .AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(London.Instance))
+            .AddDecorator<IBlockProducer>((_, inner) => new BuildUntilCancelledBlockProducer(inner, payloadAttributes)));
+
+        Block head = chain.BlockTree.Head!;
+        using CancellationTokenSource cts = new();
+        using IBlockImprovementContext context = chain.BlockImprovementContextFactory.StartBlockImprovementContext(
+            head, head.Header, payloadAttributes, DateTimeOffset.UtcNow, UInt256.Zero, new SharedCancellationTokenSource(cts));
+
+        // The build runs until it is cancelled, so it ends with the window: at once here, after 12 s with a fixed window.
+        Assert.That(() => context.ImprovementTask.IsCompleted, Is.True.After(10_000, 10),
+            "the improvement must end when its SingleBlockImprovementOfSlot window does");
+        Assert.That(await context.ImprovementTask, Is.SameAs(head));
+    }
+
+    // Builds like the producer it decorates, except for the given payload attributes, whose build waits until cancelled.
+    private sealed class BuildUntilCancelledBlockProducer(IBlockProducer inner, PayloadAttributes waitFor) : IBlockProducer
+    {
+        public Task<Block?> BuildBlock(BlockHeader? parentHeader = null, IBlockTracer? blockTracer = null, PayloadAttributes? payloadAttributes = null,
+            IBlockProducer.Flags flags = IBlockProducer.Flags.None, CancellationToken cancellationToken = default) =>
+            ReferenceEquals(payloadAttributes, waitFor)
+                ? WaitUntilCancelled(cancellationToken)
+                : inner.BuildBlock(parentHeader, blockTracer, payloadAttributes, flags, cancellationToken);
+
+        public Task<Block?> BuildBlock(BlockHeader? parentHeader, IBlockTracer? blockTracer, PayloadAttributes? payloadAttributes,
+            IBlockProducer.Flags flags, CancellationToken cancellationToken, CancellationToken abandonToken) =>
+            ReferenceEquals(payloadAttributes, waitFor)
+                ? WaitUntilCancelled(cancellationToken)
+                : inner.BuildBlock(parentHeader, blockTracer, payloadAttributes, flags, cancellationToken, abandonToken);
+
+        private static async Task<Block?> WaitUntilCancelled(CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return null;
         }
     }
 
