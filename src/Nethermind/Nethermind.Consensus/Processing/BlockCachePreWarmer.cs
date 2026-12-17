@@ -261,6 +261,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 using ParallelUnbalancedWork.BackgroundWork? seedWork = seeds
                     ? ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ => SeedWhereEmpty(recorded!, suggestedBlock, spec, footprints!, token))
                     : null;
+                // A mempool run taken over is invalidated as soon as one before it writes what it read, and a hot slot's
+                // refreshes run one after another, so a refresh worker started once the jobs are handed out falls behind.
+                if (seeds) StartRefreshing(blockState);
                 using ParallelUnbalancedWork.BackgroundWork addressWork = ParallelUnbalancedWork.BackgroundFor(
                     0, 1, HelperOptions, _ => ((IThreadPoolWorkItem)addressWarmer).Execute());
                 using ParallelUnbalancedWork.BackgroundWork? discoveryWork = discoveryCandidates is null ? null
@@ -2023,7 +2026,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     /// <summary>
     /// Starts the block's refresh worker once its warm pass has handed out every job, so the refreshes take the capacity
-    /// the pass leaves idle rather than a share of the pass.
+    /// the pass leaves idle rather than a share of the pass; with the pass where mempool runs are taken over.
     /// </summary>
     private void StartRefreshing(BlockState blockState)
     {

@@ -2290,6 +2290,21 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     [Test]
+    public void A_run_taken_over_that_reads_what_an_earlier_one_writes_is_refreshed_before_the_transaction_workers_start()
+    {
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), Call(TestItem.PrivateKeyB, 0, Counter), Unrelated());
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(block, null), () => PreWarmer.SpeculativeMarkerPublished);
+
+        bool refreshedFirst = false;
+        PreWarmer.BeforeTransactionWorkers = () => refreshedFirst =
+            SpinWait.SpinUntil(() => PreWarmer.Footprints?.Get(1) is { Refreshed: true }, TimeSpan.FromSeconds(10));
+        RunPreWarmCaches(PreWarmer, block);
+        PreWarmer.BeforeTransactionWorkers = null;
+
+        Assert.That(refreshedFirst, Is.True);
+    }
+
+    [Test]
     public void A_transaction_whose_sender_lands_after_its_run_was_taken_over_is_left_to_the_run()
     {
         Transaction late = Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei);
