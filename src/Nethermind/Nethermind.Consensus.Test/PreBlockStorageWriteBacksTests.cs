@@ -35,14 +35,32 @@ public class PreBlockStorageWriteBacksTests
     }
 
     [Test]
-    public void Moves_the_creation_ahead_and_keeps_the_rest_of_the_order()
+    public void Moves_the_creation_and_each_earlier_transaction_that_can_create_ahead_and_keeps_the_rest_of_the_order([Values] bool earlierCreates)
     {
-        Block block = BuildBlock(withCreation: true);
+        Block block = BuildBlock(withCreation: true, earlierCreates);
         int[] order = [2, 0, 1];
 
         using PreBlockStorageWriteBacks writeBacks = Create(block, new GasValidationResultSlot[3], order: order);
 
-        Assert.That(order, Is.EqualTo(new[] { 1, 2, 0 }));
+        Assert.That(order, Is.EqualTo(earlierCreates ? new[] { 0, 1, 2 } : new[] { 1, 2, 0 }));
+    }
+
+    [Test]
+    public void The_candidate_waits_for_an_earlier_creation_and_reads_a_slot_it_destroyed_as_zero([Values] bool destroyed)
+    {
+        Block block = BuildBlock(withCreation: true, earlierCreates: true);
+        GasValidationResultSlot[] gasResults = NewSlots();
+        using PreBlockStorageWriteBacks writeBacks = Create(block, gasResults);
+
+        Task<(bool, UInt256)> reader = Task.Run(() => Resolve(writeBacks, WrittenBack, CreationIndex));
+        Assert.That(reader.Wait(TimeSpan.FromMilliseconds(100)), Is.False, "The candidate must wait for the earlier creation.");
+
+        BlockAccessListAtIndex earlier = new() { Index = CreationIndex - 1 };
+        if (destroyed) earlier.RecordPreBlockStorageWipe(Created, PreBlockStorageWipe.Created);
+        writeBacks.Publish(CreationIndex - 1, earlier);
+        gasResults[CreationIndex - 2].TrySetResult(new GasValidationResult(0, 0, null));
+
+        Assert.That(reader.Wait(TimeSpan.FromSeconds(10)) ? reader.Result : (!destroyed, PreBlockValue), Is.EqualTo((destroyed, UInt256.Zero)));
     }
 
     [Test]
@@ -112,9 +130,10 @@ public class PreBlockStorageWriteBacksTests
         return PreBlockStorageWriteBacks.TryCreate(block, parent, order ?? [0, 1, 2], gasResults, new object(), static _ => null, cancellation, rejection);
     }
 
-    private static Block BuildBlock(bool withCreation)
+    /// <param name="earlierCreates">Whether the factory creates before the candidate, at index 1, rather than after it.</param>
+    private static Block BuildBlock(bool withCreation, bool earlierCreates = false)
     {
-        ReadOnlyAccountChanges factory = new(Factory, [], [WrittenBack], [], [new NonceChange(1, 2)], []);
+        ReadOnlyAccountChanges factory = new(Factory, [], [WrittenBack], [], [new NonceChange(earlierCreates ? 1u : 3u, 2)], []);
         ReadOnlyAccountChanges created = new(Created, [], [Wiped, WrittenBack], [], [new NonceChange(CreationIndex, 1)], []);
         Block block = Build.A.Block.WithTransactions(Build.A.Transaction.TestObject, Build.A.Transaction.TestObject, Build.A.Transaction.TestObject).TestObject;
         block.BlockAccessList = new ReadOnlyBlockAccessList(withCreation ? [created, factory] : [factory], withCreation ? 2 : 1);
@@ -134,9 +153,9 @@ public class PreBlockStorageWriteBacksTests
         return slice;
     }
 
-    private static (bool Wiped, UInt256 Value) Resolve(PreBlockStorageWriteBacks writeBacks, UInt256 slot)
+    private static (bool Wiped, UInt256 Value) Resolve(PreBlockStorageWriteBacks writeBacks, UInt256 slot, uint readerIndex = CreationIndex + 1)
     {
-        bool wiped = writeBacks.TryResolve(new StorageCell(Created, slot), CreationIndex + 1, out UInt256 value);
+        bool wiped = writeBacks.TryResolve(new StorageCell(Created, slot), readerIndex, out UInt256 value);
         return (wiped, value);
     }
 }

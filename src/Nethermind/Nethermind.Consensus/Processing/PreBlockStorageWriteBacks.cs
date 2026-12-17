@@ -24,13 +24,17 @@ namespace Nethermind.Consensus.Processing;
 /// only a nonce change, which a transaction signed by the account or a CREATE of a contract with a zero nonce also
 /// makes. A slot the creating transaction writes back to its pre-block value has no change in the list, so a later
 /// reader cannot tell it from a wiped slot. Such a reader waits until the candidate transaction completes, then reads
-/// what it published. The candidate transactions run first, so the transaction a reader waits for is always running
-/// or done.
+/// what it published. A creation that the same transaction destroys nets its nonce change away, so the list does not
+/// show it: before the candidate reads the slot, it waits for each earlier transaction that can create. The candidate
+/// and those transactions run first, in index order, so the transaction a reader waits for is always running or done.
 /// </remarks>
 internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, IDisposable
 {
     private readonly Dictionary<AddressAsKey, Creation> _creations;
     private readonly Dictionary<uint, Creation> _byIndex;
+    /// <summary>By block access index: the candidates and the earlier transactions that can create.</summary>
+    private readonly bool[] _runsFirst;
+    private readonly int _runsFirstCount;
     private readonly Block _block;
     private readonly GasValidationResultSlot[] _gasResults;
     private readonly object _failureSource;
@@ -42,6 +46,8 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     private PreBlockStorageWriteBacks(
         Dictionary<AddressAsKey, Creation> creations,
         Dictionary<uint, Creation> byIndex,
+        bool[] runsFirst,
+        int runsFirstCount,
         Block block,
         GasValidationResultSlot[] gasResults,
         object failureSource,
@@ -51,6 +57,8 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     {
         _creations = creations;
         _byIndex = byIndex;
+        _runsFirst = runsFirst;
+        _runsFirstCount = runsFirstCount;
         _block = block;
         _gasResults = gasResults;
         _failureSource = failureSource;
@@ -83,6 +91,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     {
         Dictionary<AddressAsKey, Creation>? creations = null;
         Dictionary<uint, Creation>? byIndex = null;
+        uint lastCreation = 0;
         uint lastTxIndex = (uint)block.Transactions.Length;
         foreach (ReadOnlyAccountChanges account in block.BlockAccessList!.AccountChanges)
         {
@@ -97,21 +106,55 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
             ref Creation? first = ref CollectionsMarshal.GetValueRefOrAddDefault(byIndex ??= [], index, out _);
             creation.Next = first;
             first = creation;
+            lastCreation = Math.Max(lastCreation, index);
         }
 
         if (creations is null) return null;
 
-        PreBlockStorageWriteBacks writeBacks = new(creations, byIndex!, block, gasResults, failureSource, getFailure, cancellation, rejection);
-        writeBacks.MoveCreationsToFront(txExecutionOrder, block.Transactions.Length);
+        bool[] runsFirst = FindTransactionsThatCanCreate(block, lastCreation);
+        int runsFirstCount = 0;
+        foreach (uint index in byIndex!.Keys) runsFirst[index] = true;
+        foreach (bool first in runsFirst) runsFirstCount += first ? 1 : 0;
+
+        PreBlockStorageWriteBacks writeBacks = new(creations, byIndex, runsFirst, runsFirstCount, block, gasResults, failureSource, getFailure, cancellation, rejection);
+        writeBacks.MoveToFront(txExecutionOrder, block.Transactions.Length);
         return writeBacks;
     }
 
-    private void MoveCreationsToFront(int[] txExecutionOrder, int length)
+    /// <summary>Marks, by block access index, the transactions before <paramref name="lastCreation"/> that can run a creation.</summary>
+    /// <remarks>
+    /// A creation increments its creator's nonce, and the creator at the top of the call tree existed before the
+    /// transaction, so the list shows that change even when the transaction destroys what it created. Apart from a
+    /// contract-creation transaction, only a creation or an authorization changes a nonce other than the sender's own
+    /// increment. The test over-approximates: a transaction it marks only runs earlier.
+    /// </remarks>
+    private static bool[] FindTransactionsThatCanCreate(Block block, uint lastCreation)
+    {
+        bool[] canCreate = new bool[lastCreation + 1];
+        for (uint index = 1; index < lastCreation; index++)
+            canCreate[index] = block.Transactions[index - 1].To is null;
+
+        foreach (ReadOnlyAccountChanges account in block.BlockAccessList!.AccountChanges)
+        {
+            foreach (NonceChange change in account.NonceChanges)
+            {
+                if (change.Index >= lastCreation) break;
+                if (change.Index == 0) continue;
+
+                Transaction tx = block.Transactions[change.Index - 1];
+                if (account.Address != tx.SenderAddress || change.Value != tx.Nonce + 1) canCreate[change.Index] = true;
+            }
+        }
+
+        return canCreate;
+    }
+
+    private void MoveToFront(int[] txExecutionOrder, int length)
     {
         int front = 0;
-        for (int txIndex = 0; txIndex < length && front < _byIndex.Count; txIndex++)
+        for (int txIndex = 0; txIndex < length && front < _runsFirstCount; txIndex++)
         {
-            if (!IsCreation(txIndex)) continue;
+            if (!RunsFirst(txIndex)) continue;
 
             int position = Array.IndexOf(txExecutionOrder, txIndex, front, length - front);
             Array.Copy(txExecutionOrder, front, txExecutionOrder, front + 1, position - front);
@@ -119,12 +162,25 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         }
     }
 
-    private bool IsCreation(int txIndex) => _byIndex.ContainsKey((uint)txIndex + 1);
+    private bool RunsFirst(int txIndex) => RunsFirst((uint)txIndex + 1);
 
-    /// <summary>Records the wipe and the write-backs of the transaction at <paramref name="index"/> from its slice.</summary>
+    private bool RunsFirst(uint index) => index < _runsFirst.Length && _runsFirst[index];
+
+    /// <summary>Records the wipes and the write-backs of the transaction at <paramref name="index"/> from its slice.</summary>
     /// <remarks>Runs on the transaction's worker before it completes its gas result, which publishes the values to the readers.</remarks>
     public void Publish(uint index, BlockAccessListAtIndex slice)
     {
+        if (!RunsFirst(index)) return;
+
+        if (slice.MayHavePreBlockStorageWipes)
+        {
+            foreach (Creation later in _creations.Values)
+            {
+                if (later.Index > index && slice.GetAccountChanges(later.Address)?.PreBlockStorageWipe == PreBlockStorageWipe.Created)
+                    later.WipedEarlier = true;
+            }
+        }
+
         if (!_byIndex.TryGetValue(index, out Creation? creation)) return;
 
         for (; creation is not null; creation = creation.Next)
@@ -144,7 +200,17 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     public bool TryResolve(in StorageCell cell, uint readerIndex, out UInt256 value)
     {
         value = default;
-        if (!_creations.TryGetValue(cell.Address, out Creation? creation) || creation.Index >= readerIndex) return false;
+        if (!_creations.TryGetValue(cell.Address, out Creation? creation) || creation.Index > readerIndex) return false;
+
+        if (creation.Index == readerIndex)
+        {
+            for (uint index = 1; index < readerIndex; index++)
+            {
+                if (RunsFirst(index)) WaitFor((int)index - 1);
+            }
+
+            return creation.WipedEarlier;
+        }
 
         WaitFor((int)creation.Index - 1);
         if (!creation.Wiped) return false;
@@ -190,6 +256,8 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         /// <summary>The next creation by the same transaction.</summary>
         public Creation? Next;
         public bool Wiped;
+        /// <summary>Whether an earlier transaction created over the account and destroyed it.</summary>
+        public bool WipedEarlier;
         public Dictionary<UInt256, UInt256>? WriteBacks;
     }
 }

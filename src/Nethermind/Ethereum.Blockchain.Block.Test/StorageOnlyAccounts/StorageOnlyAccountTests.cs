@@ -27,7 +27,9 @@ namespace Ethereum.Blockchain.Block.Test.StorageOnlyAccounts;
 /// value before the creation, <c>create_onto_storage_only_account_then_read_written_back_slot</c> reads the slot written
 /// back to its pre-block value and a wiped slot in a later transaction of the block,
 /// <c>create2_onto_storage_only_account_reverted_write</c> runs init code that DELEGATECALLs a write and a revert, so the slot
-/// stays wiped, <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next
+/// stays wiped, <c>create2_selfdestruct_then_create2_writes_back_slot</c> creates over the account and destroys it in one
+/// transaction, which nets its nonce change away, then creates over it again and writes a slot to its pre-block value,
+/// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next
 /// block, so the post state expects an account with 1 wei and no storage, and <c>zero_fee_to_storage_only_fee_recipient</c>
 /// credits it with a zero fee, which removes it. Two fixtures change the nonce of an account that holds storage with a
 /// zero nonce without a creation, so its storage stays: <c>zero_nonce_contract_creates_then_later_tx_updates_its_storage</c>
