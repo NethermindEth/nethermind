@@ -386,9 +386,8 @@ static partial class RuleBot
                 prs[key[1..]] = new(!string.IsNullOrEmpty(pr.Author?.Bot) ? pr.Author.Bot + "[bot]" : string.IsNullOrEmpty(pr.Author?.Login) ? "ghost" : pr.Author.Login, threads);
             }
         }
-        Save(Path.Combine(data, "comments.json"), new CommentFile(since, comments.OrderBy(item => item.Key).Select(item => item.Value).ToList()));
-        Save(Path.Combine(data, "prs.json"), prs);
         var trusted = new SortedSet<string>(apps, StringComparer.Ordinal);
+        var failed = 0;
         foreach (var login in comments.Values.Select(c => c.Author).Concat(prs.Values.Select(pr => pr.Author)).Where(login => login != "ghost" && !IsBot(login) && !apps.Contains(login)).Distinct().Order(StringComparer.Ordinal))
         {
             try
@@ -398,9 +397,12 @@ static partial class RuleBot
             catch (BotExit)
             {
                 Console.Error.WriteLine($"collect: no permission for {login}, not trusted");
+                if (++failed >= 3 && trusted.Count == apps.Count) break;
             }
         }
         if (trusted.Count == apps.Count && comments.Count > 0) throw new BotExit(1, "collect: no repo writer found among the authors, check the token can read collaborator permissions");
+        Save(Path.Combine(data, "comments.json"), new CommentFile(since, comments.OrderBy(item => item.Key).Select(item => item.Value).ToList()));
+        Save(Path.Combine(data, "prs.json"), prs);
         Save(Path.Combine(data, "trusted.json"), trusted);
         Console.WriteLine($"collect: {comments.Count} inline review comments since {since}, {page} REST pages, {numbers.Count} PRs with a matching comment in {queries} GraphQL queries, {Math.Round(started.Elapsed.TotalSeconds, MidpointRounding.ToEven):0}s");
     }
@@ -420,7 +422,7 @@ static partial class RuleBot
         foreach (var root in comments)
         {
             if (root.ReplyTo is not (null or 0) || !prs.TryGetValue(root.Pr.ToString(CultureInfo.InvariantCulture), out var pr) || root.Author == pr.Author
-                || !trusted.Contains(root.Author) || !trusted.Contains(pr.Author)) continue;
+                || IsBot(pr.Author) || !trusted.Contains(root.Author) || !trusted.Contains(pr.Author)) continue;
             var state = pr.Threads.TryGetValue(root.Id.ToString(CultureInfo.InvariantCulture), out var known) ? known : [false, false];
             var chain = replies[root.Id].Prepend(root).Select(c => (c.Author, c.Body)).ToList();
             yield return new(root.Pr, root.Author, root.Bot || IsBot(root.Author), root.Path, root.Line, root.Created, root.Body, root.Url, root.Association, Classify(new(state[0], state[1], chain), pr.Author));

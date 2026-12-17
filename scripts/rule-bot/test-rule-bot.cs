@@ -180,6 +180,13 @@ var tests = new (string Name, Func<Task> Body)[]
         var rows = FindingsFrom(comments, prs, new HashSet<string> { "reviewer", "author", "claude[bot]" }).ToList();
         Equal("r1", string.Join(',', rows.Select(r => r.Url[^2..])));
     })),
+    ("test_findings_skip_prs_opened_by_a_trusted_app", Sync(() =>
+    {
+        List<Comment> comments = [Slim(ApiRow(1, 7)), Slim(ApiRow(2, 8, author: "claude[bot]", bot: true)), Slim(ApiRow(3, 8))];
+        var prs = Parse<Dictionary<string, PrThreads>>("""{"7": {"author": "author", "threads": {}}, "8": {"author": "claude[bot]", "threads": {}}}""");
+        var rows = FindingsFrom(comments, prs, new HashSet<string> { "reviewer", "author", "claude[bot]" }).ToList();
+        Equal("r1", string.Join(',', rows.Select(r => r.Url[^2..])));
+    })),
     ("test_collect_trusts_writers_and_apps_only", async () =>
     {
         using var scope = new Seams();
@@ -208,6 +215,61 @@ var tests = new (string Name, Func<Task> Body)[]
             ? Dumps(new List<ApiComment> { ApiRow(1, 7) })
             : """{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
         Equal(1, (await Throws(() => Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)))).Code);
+    }),
+    ("test_collect_stops_when_no_writer_is_visible_among_apps", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        Api = (args, _) => Task.FromResult(args[0].EndsWith("/permission", StringComparison.Ordinal) ? "read" : args[0] != "graphql"
+            ? Dumps(new List<ApiComment> { ApiRow(1, 7), ApiRow(2, 7, author: "claude[bot]", bot: true) })
+            : """{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+        Equal(1, (await Throws(() => Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)))).Code);
+    }),
+    ("test_collect_trusts_nobody_on_an_empty_page", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        Api = (args, _) => Task.FromResult(Dumps(new List<ApiComment>()));
+        await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default));
+        Equal("", string.Join(',', Load<List<string>>(Path.Combine(directory.Path, "trusted.json"))));
+    }),
+    ("test_collect_writes_nothing_when_no_writer_is_visible", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        Api = (args, _) => Task.FromResult(args[0].EndsWith("/permission", StringComparison.Ordinal) ? "read" : args[0] != "graphql"
+            ? Dumps(new List<ApiComment> { ApiRow(1, 7) })
+            : """{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+        await Throws(() => Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)));
+        True(!File.Exists(Path.Combine(directory.Path, "comments.json")) && !File.Exists(Path.Combine(directory.Path, "prs.json")));
+    }),
+    ("test_collect_trusts_an_admin_who_only_opened_the_pr", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        Api = (args, _) => Task.FromResult(args[0].EndsWith("/permission", StringComparison.Ordinal) ? (args[0].Contains("/owner/") ? "admin" : "write") : args[0] != "graphql"
+            ? Dumps(new List<ApiComment> { ApiRow(1, 7) })
+            : """{"data":{"repository":{"p7":{"author":{"login":"owner"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+        await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default));
+        Equal("owner,reviewer", string.Join(',', Load<List<string>>(Path.Combine(directory.Path, "trusted.json"))));
+    }),
+    ("test_collect_gives_up_after_three_failed_lookups_without_a_writer", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        var asked = 0;
+        Api = (args, _) =>
+        {
+            if (args[0].EndsWith("/permission", StringComparison.Ordinal))
+            {
+                asked++;
+                throw new BotExit(1, "forbidden");
+            }
+            if (args[0] == "graphql") return Task.FromResult("""{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+            return Task.FromResult(Dumps(new List<ApiComment> { ApiRow(1, 7), ApiRow(2, 7, author: "a"), ApiRow(3, 7, author: "b"), ApiRow(4, 7, author: "c") }));
+        };
+        Equal(1, (await Throws(() => Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)))).Code);
+        Equal(3, asked);
     }),
 
     ("test_general_section_counts_as_enforced", Sync(() => True(EnforcedOnMaster("CA1510", EditorConfigRules(EditorConfigSample), new Dictionary<string, string>())))),
