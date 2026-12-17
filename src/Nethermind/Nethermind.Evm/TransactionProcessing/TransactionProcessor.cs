@@ -1669,21 +1669,19 @@ namespace Nethermind.Evm.TransactionProcessing
                 {
                     if (tx.IsContractCreation)
                     {
-                        // EIP-8298: adopted code is already in place, so the creation reports it rather than
-                        // the initcode's ignored return data, as the create-end trace does.
-                        if (substate.HasAdoptedCode)
-                        {
-                            if (_tracerFlags.IsTracingReceipt)
-                            {
-                                substate = new(WorldState.GetCode(env.ExecutingAccount), substate.Refund, substate.DestroyList, substate.Logs, shouldRevert: false, logger: Logger)
-                                {
-                                    ShouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch,
-                                };
-                            }
-                        }
-                        else if (!DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out deployException))
+                        bool reportsInstalledCode = substate.HasAdoptedCode
+                            || (SpecFlags.Eip7851(spec) && WorldState.GetCodeHash(env.ExecutingAccount) != ValueKeccak.OfAnEmptyString);
+                        if (!substate.HasAdoptedCode && !DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out deployException))
                         {
                             goto FailContractCreate;
+                        }
+
+                        if (reportsInstalledCode && _tracerFlags.IsTracingReceipt)
+                        {
+                            substate = new(WorldState.GetCode(env.ExecutingAccount), substate.Refund, substate.DestroyList, substate.Logs, shouldRevert: false, logger: Logger)
+                            {
+                                ShouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch,
+                            };
                         }
                     }
 

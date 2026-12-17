@@ -296,6 +296,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
             Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Success), receiptTracer.Error);
             Assert.That(creation.Error, Is.Null, "error");
             Assert.That(creation.Result!.Code, Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "created code");
+            Assert.That(receiptTracer.ReturnValue, Is.EqualTo(Delegation(EcdsaDisabled, NewDelegate)), "receipt return value");
             Assert.That(creation.Result.GasUsed, Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + GasCostOf.VeryLow + CodeDepositHandler.CalculateCost(spec, creation.Result.Code!.Length)), "gas used");
         }
     }
