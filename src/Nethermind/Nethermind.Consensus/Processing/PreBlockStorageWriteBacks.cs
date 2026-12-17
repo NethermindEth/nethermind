@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -29,6 +30,7 @@ namespace Nethermind.Consensus.Processing;
 internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, IDisposable
 {
     private readonly Dictionary<AddressAsKey, Creation> _creations;
+    private readonly Dictionary<uint, Creation> _byIndex;
     private readonly Block _block;
     private readonly GasValidationResultSlot[] _gasResults;
     private readonly object _failureSource;
@@ -39,6 +41,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
 
     private PreBlockStorageWriteBacks(
         Dictionary<AddressAsKey, Creation> creations,
+        Dictionary<uint, Creation> byIndex,
         Block block,
         GasValidationResultSlot[] gasResults,
         object failureSource,
@@ -47,6 +50,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         CancellationToken rejection)
     {
         _creations = creations;
+        _byIndex = byIndex;
         _block = block;
         _gasResults = gasResults;
         _failureSource = failureSource;
@@ -78,6 +82,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         CancellationToken rejection)
     {
         Dictionary<AddressAsKey, Creation>? creations = null;
+        Dictionary<uint, Creation>? byIndex = null;
         uint lastTxIndex = (uint)block.Transactions.Length;
         foreach (ReadOnlyAccountChanges account in block.BlockAccessList!.AccountChanges)
         {
@@ -87,12 +92,16 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
             if (index == 0 || index > lastTxIndex) continue;
             if (!parentState.TryGetAccount(account.Address, out AccountStruct parent) || parent.Nonce != 0 || !parent.HasStorage || parent.HasCode) continue;
 
-            (creations ??= []).Add(account.Address, new Creation(index));
+            Creation creation = new(account.Address, index);
+            (creations ??= []).Add(account.Address, creation);
+            ref Creation? first = ref CollectionsMarshal.GetValueRefOrAddDefault(byIndex ??= [], index, out _);
+            creation.Next = first;
+            first = creation;
         }
 
         if (creations is null) return null;
 
-        PreBlockStorageWriteBacks writeBacks = new(creations, block, gasResults, failureSource, getFailure, cancellation, rejection);
+        PreBlockStorageWriteBacks writeBacks = new(creations, byIndex!, block, gasResults, failureSource, getFailure, cancellation, rejection);
         writeBacks.MoveCreationsToFront(txExecutionOrder, block.Transactions.Length);
         return writeBacks;
     }
@@ -100,7 +109,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     private void MoveCreationsToFront(int[] txExecutionOrder, int length)
     {
         int front = 0;
-        for (int txIndex = 0; txIndex < length && front < _creations.Count; txIndex++)
+        for (int txIndex = 0; txIndex < length && front < _byIndex.Count; txIndex++)
         {
             if (!IsCreation(txIndex)) continue;
 
@@ -110,27 +119,17 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         }
     }
 
-    private bool IsCreation(int txIndex)
-    {
-        foreach (Creation creation in _creations.Values)
-        {
-            if (creation.Index == txIndex + 1) return true;
-        }
-
-        return false;
-    }
+    private bool IsCreation(int txIndex) => _byIndex.ContainsKey((uint)txIndex + 1);
 
     /// <summary>Records the wipe and the write-backs of the transaction at <paramref name="index"/> from its slice.</summary>
     /// <remarks>Runs on the transaction's worker before it completes its gas result, which publishes the values to the readers.</remarks>
     public void Publish(uint index, BlockAccessListAtIndex slice)
     {
-        foreach ((AddressAsKey address, Creation creation) in _creations)
+        if (!_byIndex.TryGetValue(index, out Creation? creation)) return;
+
+        for (; creation is not null; creation = creation.Next)
         {
-            if (creation.Index != index
-                || slice.GetAccountChanges(address) is not { PreBlockStorageWipe: PreBlockStorageWipe.Created } changes)
-            {
-                continue;
-            }
+            if (slice.GetAccountChanges(creation.Address) is not { PreBlockStorageWipe: PreBlockStorageWipe.Created } changes) continue;
 
             creation.Wiped = true;
             foreach (UInt256 key in changes.StorageReads)
@@ -184,9 +183,12 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
             throw new InvalidBlockException(_block, $"Transaction {txIndex}, which can wipe pre-block storage, failed: {error.Message}", error);
     }
 
-    private sealed class Creation(uint index)
+    private sealed class Creation(Address address, uint index)
     {
+        public readonly Address Address = address;
         public readonly uint Index = index;
+        /// <summary>The next creation by the same transaction.</summary>
+        public Creation? Next;
         public bool Wiped;
         public Dictionary<UInt256, UInt256>? WriteBacks;
     }
