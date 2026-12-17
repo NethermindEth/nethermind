@@ -55,30 +55,30 @@ public static class BlockAccessListItemReserve
 
         if (spec.WithdrawalRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, spec.Eip7002ContractAddress, Eip7002Constants.WithdrawalRequestPredeployAddress,
-                Eip7002Constants.CodeHash, MaxWithdrawalRequestsPerBlock, WithdrawalRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip7002ContractAddress, Eip7002Constants.CodeHash,
+                MaxWithdrawalRequestsPerBlock, WithdrawalRequestSlots);
         }
 
         if (spec.ConsolidationRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, spec.Eip7251ContractAddress, Eip7251Constants.ConsolidationRequestPredeployAddress,
-                Eip7251Constants.CodeHash, MaxConsolidationRequestsPerBlock, ConsolidationRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip7251ContractAddress, Eip7251Constants.CodeHash,
+                MaxConsolidationRequestsPerBlock, ConsolidationRequestSlots);
         }
 
         if (spec.BuilderRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositRequestPredeployAddress,
-                Eip8282Constants.BuilderDepositCodeHash, MaxBuilderDepositRequestsPerBlock, BuilderDepositRequestSlots);
-            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitRequestPredeployAddress,
-                Eip8282Constants.BuilderExitCodeHash, MaxBuilderExitRequestsPerBlock, BuilderExitRequestSlots);
+            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositCodeHash,
+                MaxBuilderDepositRequestsPerBlock, BuilderDepositRequestSlots);
+            reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitCodeHash,
+                MaxBuilderExitRequestsPerBlock, BuilderExitRequestSlots);
         }
 
         if (spec.PqRegistrationRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
-                Eip8483Constants.PqValidatorRegistrationCodeHash, MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots);
-            reserve += Queue(state, blockAccessList, spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
-                Eip8483Constants.PqBuilderRegistrationCodeHash, MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationCodeHash,
+                MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots);
+            reserve += Queue(state, blockAccessList, spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationCodeHash,
+                MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots);
         }
 
         return reserve;
@@ -96,13 +96,15 @@ public static class BlockAccessListItemReserve
         return recipients.Count;
     }
 
-    private static long Queue(IWorldState state, GeneratedBlockAccessList blockAccessList, Address? contract, Address canonicalAddress,
-        in ValueHash256 canonicalCodeHash, int maxPerBlock, int slotsPerRecord)
+    private static long Queue(IWorldState state, GeneratedBlockAccessList blockAccessList, Address? contract,
+        in ValueHash256 predeployCodeHash, int maxPerBlock, int slotsPerRecord)
     {
         if (contract is null) return 0;
 
+        // The predeploy code never reads ADDRESS, so its storage layout holds wherever the spec places it; any other
+        // code may dequeue up to the maximum.
         long dequeued = maxPerBlock;
-        if (contract == canonicalAddress && state.GetCodeHash(contract) == canonicalCodeHash)
+        if (state.GetCodeHash(contract) == predeployCodeHash)
         {
             UInt256 head = ReadWord(state, contract, QueueHeadSlot);
             UInt256 tail = ReadWord(state, contract, QueueTailSlot);
