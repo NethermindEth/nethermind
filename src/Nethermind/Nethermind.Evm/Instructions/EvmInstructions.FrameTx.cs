@@ -111,7 +111,6 @@ public static unsafe partial class EvmInstructions
             // 0x05 and 0x06 are undefined: the envelope has no per-gas fee caps, and max_cost depends on the
             // including block's base fees.
             0x07 => stack.PushUInt256<TTracingInst>((UInt256)(blobHashes?.Length ?? 0)),
-            0x08 => stack.PushBytes<TTracingInst>(ctx.SigHash.BytesAsSpan),
             0x09 => stack.PushUInt256<TTracingInst>((UInt256)ctx.Frames.Length),
             0x0A => stack.PushUInt256<TTracingInst>((UInt256)ctx.CurrentFrameIndex),
             0x0B => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
@@ -234,7 +233,8 @@ public static unsafe partial class EvmInstructions
 
     /// <summary>HASCLAIM (0xb4): push 1 if some proof frame proves the claim <c>(verifier, key, msg)</c>, and 0 otherwise.</summary>
     /// <remarks>A transaction is valid only if every claim holds, so 1 means <c>verifier</c> accepted a proof for <c>key</c>
-    /// and <c>msg</c>. Operands are compared as whole words (EIP-8141 § HASCLAIM).</remarks>
+    /// and <c>msg</c>. Operands are compared as whole words, and a zero <c>msg</c> stands for the canonical signature hash
+    /// (EIP-8141 § HASCLAIM).</remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static EvmExceptionType InstructionHasClaim<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -252,7 +252,8 @@ public static unsafe partial class EvmInstructions
         ValueHash256 key = new(keyWord);
         if (!stack.PopWord256(out Span<byte> msgWord)) return EvmExceptionType.StackUnderflow;
 
-        return ctx.HasClaim(in verifier, in key, new ValueHash256(msgWord))
+        ValueHash256 msg = msgWord.IndexOfAnyExcept((byte)0) < 0 ? ctx.SigHash : new ValueHash256(msgWord);
+        return ctx.HasClaim(in verifier, in key, in msg)
             ? stack.PushOne<TTracingInst>()
             : stack.PushZero<TTracingInst, OnFlag>();
     }

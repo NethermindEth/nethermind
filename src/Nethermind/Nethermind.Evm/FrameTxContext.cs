@@ -68,8 +68,8 @@ public sealed class FrameTxContext(
     public TxFrame[] Frames { get; } = frames;
 
     /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
-    /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and <c>TXPARAM(0x08)</c>
-    /// need it.</remarks>
+    /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and a <c>HASCLAIM</c> with a
+    /// zero <c>msg</c> need it.</remarks>
     public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.ComputeValue(transaction);
 
     private ValueHash256? _sigHash = sigHash;
@@ -132,7 +132,7 @@ public sealed class FrameTxContext(
     /// <summary><c>HASCLAIM</c>: whether some proof frame proves the claim <c>(verifier, key, msg)</c>, compared as whole words
     /// with its resolved target, left-padded, and the <c>key</c> and <c>msg</c> that <c>resolve_claim</c> returns for it.</summary>
     /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup,
-    /// which the instruction's cost of 3 assumes. A zero <paramref name="msg"/> is the digest zero, not the signature hash.</remarks>
+    /// which the instruction's cost of 3 assumes. The caller resolves a zero <c>msg</c> operand to <see cref="SigHash"/>.</remarks>
     public bool HasClaim(in ValueHash256 verifier, in ValueHash256 key, in ValueHash256 msg) =>
         (_claims ??= ResolveClaims()).Contains(new FrameClaim(verifier, key, msg));
 

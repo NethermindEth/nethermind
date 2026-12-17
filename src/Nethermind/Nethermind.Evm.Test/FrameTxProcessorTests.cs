@@ -1528,15 +1528,20 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, AddressAsWord(Sender));
     }
 
+    /// <summary>EIP-8141 § TXPARAM: 0x08 is undefined, so code tests for a signature hash claim with a zero <c>msg</c>.</summary>
     [Test]
-    public void Execute_TxParamSigHash_ExposesCanonicalHash()
+    public void Execute_TxParamSigHash_ExceptionallyHalts()
     {
         Transaction tx = TxParamObserverTx(0x08);
+        FrameReceiptTracer tracer = new();
 
-        TransactionResult result = Process(tx);
+        TransactionResult result = Process(tx, tracer: tracer);
 
-        Assert.That(result.TransactionExecuted, Is.True);
-        AssertStorage(Observer, 0, new UInt256(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+        }
     }
 
     [Test]
@@ -1728,6 +1733,7 @@ public partial class FrameTxProcessorTests
     [TestCase(0, 7, false, 1, TestName = "Execute_HasClaim_ProvenClaim_PushesOne")]
     [TestCase(1, 7, false, 0, TestName = "Execute_HasClaim_OtherKey_PushesZero")]
     [TestCase(0, 8, false, 0, TestName = "Execute_HasClaim_OtherMsg_PushesZero")]
+    [TestCase(0, 0, false, 0, TestName = "Execute_HasClaim_ZeroMsgWithoutASigHashClaim_PushesZero")]
     [TestCase(0, 7, true, 0, TestName = "Execute_HasClaim_VerifierWithUpperBytesSet_PushesZero")]
     [TestCase(2, 7, false, 0, TestName = "Execute_HasClaim_OtherVerifier_PushesZero")]
     public void Execute_HasClaim_TestsTheClaimSet(int claim, byte msg, bool dirtyVerifier, int expected)
@@ -1752,24 +1758,23 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, (UInt256)expected);
     }
 
-    /// <summary>A claim over the canonical signature hash matches <c>TXPARAM(0x08)</c>; a zero <c>msg</c> operand is the digest
-    /// zero, not a sentinel for it.</summary>
+    /// <summary>A claim over the canonical signature hash matches a zero <c>msg</c>, which stands for it, and the hash itself.</summary>
     [Test]
-    public void Execute_HasClaim_SigHashClaim_MatchesTheSigHashNotZero([Values] bool zeroMsg)
+    public void Execute_HasClaim_SigHashClaim_MatchesAZeroMsgAndTheSigHash([Values] bool zeroMsg)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Prepare msg = zeroMsg ? Prepare.EvmCode.PushData(0) : Prepare.EvmCode.PushData(0x08).Op(Instruction.TXPARAM);
-        DeployContract(Observer, msg
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
+        UInt256 msg = zeroMsg ? UInt256.Zero : new UInt256(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true);
+        DeployContract(Observer, Prepare.EvmCode.PushData(msg)
             .PushData(AddressAsWord(TestItem.AddressB)).PushData(AddressAsWord(Eip8141Constants.Secp256k1VerifierAddress))
             .Op(Instruction.HASCLAIM).PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
 
         TransactionResult result = Process(tx);
 
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AssertStorage(Observer, 0, zeroMsg ? UInt256.Zero : UInt256.One);
+        AssertStorage(Observer, 0, UInt256.One);
     }
 
     [Test]
