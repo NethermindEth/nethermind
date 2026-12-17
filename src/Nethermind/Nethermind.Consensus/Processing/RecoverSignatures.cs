@@ -166,7 +166,10 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            // A group's recovery leaves one of its cores to the hand-over to block processing, which otherwise waits behind
+            // the recovery workers for a CPU.
+            int concurrency = group is not null ? Math.Max(1, group.Concurrency - 1) : Math.Max(1, Environment.ProcessorCount / 2);
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, concurrency, cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
