@@ -38,10 +38,10 @@ public class BlockValidator(
     private readonly ILogger _logger = logManager?.GetClassLogger<BlockValidator>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
 
-    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error) =>
+    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error) =>
         _headerValidator.Validate(header, parent, isUncle, out error);
 
-    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error, bool validateHash) =>
+    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error, bool validateHash) =>
         _headerValidator.Validate(header, parent, isUncle, out error, validateHash);
 
     public bool ValidateOrphaned(BlockHeader header, [NotNullWhen(false)] out string? error) =>
@@ -55,7 +55,7 @@ public class BlockValidator(
     /// <remarks>
     /// Parent may be absent during BeaconSync
     /// </remarks>
-    public bool ValidateOrphanedBlock(Block block, out string? error) =>
+    public bool ValidateOrphanedBlock(Block block, [NotNullWhen(false)] out string? error) =>
         ValidateBlock<OnFlag>(block, null, out error);
 
     /// <summary>
@@ -74,7 +74,7 @@ public class BlockValidator(
     /// <returns>
     /// <c>true</c> if the <paramref name="block"/> is valid; otherwise, <c>false</c>.
     /// </returns>
-    public bool ValidateSuggestedBlock(Block block, BlockHeader parent, out string? errorMessage, bool validateHashes = true) =>
+    public bool ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? errorMessage, bool validateHashes = true) =>
         ValidateBlock<OffFlag>(block, parent, out errorMessage, validateHashes);
 
     private bool ValidateBlock<TOrphaned>(Block block, BlockHeader? parent, out string? errorMessage, bool validateHashes = true) where TOrphaned : struct, IFlag
@@ -175,7 +175,7 @@ public class BlockValidator(
     /// <param name="suggestedBlock">Block received from the network - unchanged.</param>
     /// <param name="error">Detailed error message if validation fails otherwise <value>null</value>.</param>
     /// <returns><c>true</c> if the <paramref name="processedBlock"/> is valid; otherwise, <c>false</c>.</returns>
-    public bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, out string? error)
+    public bool ValidateProcessedBlock(Block processedBlock, TxReceipt[] receipts, Block suggestedBlock, [NotNullWhen(false)] out string? error)
     {
         // EIP-7928: enforce the BAL item gas-limit floor against the BAL produced during
         // execution. The pre-execution check in ValidateBlockLevelAccessList only fires when
@@ -215,7 +215,8 @@ public class BlockValidator(
             suggestedBlock.GeneratedBlockAccessList = processedBlock.GeneratedBlockAccessList;
         }
 
-        error = DescribeMismatch(processedBlock, receipts, suggestedBlock, _logger);
+        error = DescribeMismatch(processedBlock, receipts, suggestedBlock, _logger)
+            ?? BlockErrorMessages.InvalidHeaderHash(suggestedBlock.Hash, processedBlock.Hash);
         return false;
     }
 
@@ -335,7 +336,7 @@ public class BlockValidator(
             return false;
         }
 
-        if (validateHashes && block.Withdrawals is not null && !ValidateWithdrawalsHashMatches(block, out Hash256 withdrawalsRoot))
+        if (validateHashes && block.Withdrawals is not null && !ValidateWithdrawalsHashMatches(block, out Hash256? withdrawalsRoot))
         {
             error = BlockErrorMessages.InvalidWithdrawalsRoot(block.Header.WithdrawalsRoot, withdrawalsRoot);
             if (_logger.IsWarn) _logger.Warn($"Withdrawals root hash mismatch in block {block.ToString(Block.Format.FullHashAndNumber)}: expected {block.Header.WithdrawalsRoot}, got {withdrawalsRoot}");
@@ -474,7 +475,7 @@ public class BlockValidator(
     public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated) =>
         ValidateBodyAgainstHeader(header, toBeValidated, out _);
 
-    public virtual bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, out string? error)
+    public virtual bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error)
     {
         if (!ValidateTxRootMatchesTxs(header, toBeValidated, out Hash256? txRoot))
         {
@@ -515,7 +516,7 @@ public class BlockValidator(
 
         if (block.BlockAccessList is not null)
         {
-            if (!ValidateBlockLevelAccessListHashMatches(block, out Hash256 blockLevelAccessListHash))
+            if (!ValidateBlockLevelAccessListHashMatches(block, out Hash256? blockLevelAccessListHash))
             {
                 error = BlockErrorMessages.InvalidBlockLevelAccessListHash(block.Header.BlockAccessListHash, blockLevelAccessListHash);
                 if (_logger.IsWarn) _logger.Warn($"Block level access list hash mismatch in block {block.ToString(Block.Format.FullHashAndNumber)}: expected {block.Header.BlockAccessListHash}, got {blockLevelAccessListHash}");
@@ -540,7 +541,7 @@ public class BlockValidator(
 
     }
 
-    private bool ValidateBlockLevelAccessListSize(Block block, int itemCount, ref string? error)
+    private bool ValidateBlockLevelAccessListSize(Block block, int itemCount, [NotNullWhen(false)] ref string? error)
     {
         if (ItemLimitError(block.Header, itemCount) is { } limitError)
         {

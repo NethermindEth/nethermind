@@ -123,7 +123,7 @@ public sealed class TxValidator : ITxValidator
         IReleaseSpec releaseSpec,
         ulong blockGasLimit,
         TxValidationOptions options) =>
-        _validators.TryGetByTxType(transaction.Type, out ITxValidator validator)
+        _validators.TryGetByTxType(transaction.Type, out ITxValidator? validator)
             ? validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options)
             : TxErrorMessages.InvalidTxType(releaseSpec.Name);
 }
