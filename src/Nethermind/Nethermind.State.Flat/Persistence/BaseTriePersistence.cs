@@ -224,11 +224,21 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
-            // A leaf is rebuilt from flat storage on read; deleting the key also drops a node the path held before.
+            // A leaf is rebuilt from flat storage on read. A node the path held before is deleted; a tombstone for a key
+            // that never existed, as in sync, would only take space until compaction.
             if (StorageLeafElision.IsLeaf(rlp))
             {
-                if (path.Length <= ShortenedPathThreshold) storageNodes.Set(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path), null, flags);
-                else fallbackNodes.Set(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), null, flags);
+                if (path.Length <= ShortenedPathThreshold)
+                {
+                    ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
+                    if (storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
+                }
+                else
+                {
+                    ReadOnlySpan<byte> key = EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path);
+                    if (fallbackNodesSnap.KeyExists(key)) fallbackNodes.Set(key, null, flags);
+                }
+
                 return;
             }
 
