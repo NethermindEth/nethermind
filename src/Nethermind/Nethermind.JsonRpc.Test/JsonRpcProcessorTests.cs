@@ -106,6 +106,7 @@ public class JsonRpcProcessorTests
     [TestCase(ErrorCodes.ResourceUnavailable, false, TestName = "ResourceUnavailable (-32002) is not WARN")]
     [TestCase(ErrorCodes.LimitExceeded, false, TestName = "LimitExceeded (-32005) without suppression is not WARN")]
     [TestCase(ErrorCodes.PrunedHistoryUnavailable, false, TestName = "PrunedHistoryUnavailable (4444) is not WARN")]
+    [TestCase(ErrorCodes.ExecutionReverted, false, TestName = "ExecutionReverted (3) is not WARN")]
     public async Task Error_response_log_level_follows_error_class(int errorCode, bool expectWarn)
     {
         IJsonRpcService service = CreateService(request => new JsonRpcErrorResponse
