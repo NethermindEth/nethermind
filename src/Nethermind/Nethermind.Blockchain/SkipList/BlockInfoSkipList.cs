@@ -149,7 +149,7 @@ public sealed class BlockInfoSkipList(
             if (number == 0) return null;
 
             ulong skipNumber = GetSkipNumber(number);
-            if (strategy.GetHighestAnchorNumberBelow(number) > skipNumber || (entry ??= BuildEntry(current!)) is null)
+            if (strategy.GetHighestAnchorNumberBelow(number) > skipNumber || (entry ??= BuildEntry(current!)) is not { } skipEntry)
             {
                 // Skipping would jump over an anchor, or a header the skip spans is missing, as below the total
                 // difficulty an earlier version stored, so step to the parent.
@@ -159,9 +159,9 @@ public sealed class BlockInfoSkipList(
             }
             else
             {
-                accumulated += entry.Value.SkipDifficulty;
+                accumulated += skipEntry.SkipDifficulty;
                 number = skipNumber;
-                hash = entry.Value.SkipHash;
+                hash = skipEntry.SkipHash;
             }
         }
     }

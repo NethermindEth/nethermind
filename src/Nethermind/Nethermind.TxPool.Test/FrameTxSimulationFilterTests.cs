@@ -71,7 +71,7 @@ public class FrameTxSimulationFilterTests
         {
             Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
             Assert.That(tx.PayerAddress, Is.EqualTo(TestItem.AddressB));
-            simulator.Received(1).Simulate(tx.Transaction, signaturesPreValidated: signaturesVerified);
+            simulator.Received(1).Simulate(tx.Transaction, proofsPreVerified: signaturesVerified);
         }
     }
 
@@ -140,7 +140,7 @@ public class FrameTxSimulationFilterTests
     }
 
     private static Transaction SelfVerifyTx(Address sender) =>
-        FrameTx(sender, [Secp256k1Signature(sender)], SelfVerify(PrefixFrameGas));
+        FrameTx(sender, Secp256k1Proof(sender), SelfVerify(PrefixFrameGas));
 
     private static void RunPayerFilter(TestReadOnlyStateProvider state, MempoolTransaction tx)
     {
@@ -270,7 +270,7 @@ public class FrameTxSimulationFilterTests
         IChainHeadInfoProvider? headInfo = null)
     {
         FrameTxSimulationFilter filter = new(simulator, LimboLogs.Instance.GetClassLogger<FrameTxSimulationFilterTests>(), headInfo);
-        TxFilteringState filteringState = new(tx.Transaction, state, Eip8141Prototype.Instance) { FrameSignaturesVerified = signaturesVerified };
+        TxFilteringState filteringState = new(tx.Transaction, state, Eip8141Prototype.Instance) { FrameProofsVerified = signaturesVerified };
         return filter.Accept(tx, ref filteringState, options);
     }
 }

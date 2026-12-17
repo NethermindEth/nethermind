@@ -40,7 +40,7 @@ public class PeerRequestFailureTests
         await using Fixture fixture = await Fixture.CreateAsync(token);
         fixture.Fail(earlier, 1);
 
-        return PeerManager.IsUnresponsiveFailure(fixture.Peer, (Exception)Activator.CreateInstance(exceptionType)!);
+        return BeaconPeerManager.IsUnresponsiveFailure(fixture.Peer, (Exception)Activator.CreateInstance(exceptionType)!);
     }
 
     [Test]
@@ -73,7 +73,7 @@ public class PeerRequestFailureTests
 
         await fixture.Manager.RunMaintenanceRoundAsync(token);
 
-        Assert.That(PeerManager.ConsecutiveFailuresForTest(fixture.Peer), Is.EqualTo(3));
+        Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(fixture.Peer), Is.EqualTo(3));
     }
 
     [Test]
@@ -154,7 +154,7 @@ public class PeerRequestFailureTests
     {
         await using Fixture fixture = await Fixture.CreateAsync(token);
 
-        Assert.That(PeerManager.IsUnresponsiveFailure(fixture.Peer, new PeerSessionClosedException("Channel closed")), Is.True);
+        Assert.That(BeaconPeerManager.IsUnresponsiveFailure(fixture.Peer, new PeerSessionClosedException("Channel closed")), Is.True);
     }
 
     [Test]
@@ -185,7 +185,7 @@ public class PeerRequestFailureTests
 
         await fixture.Manager.RunMaintenanceRoundAsync(token);
 
-        Assert.That(PeerManager.IsUnresponsiveFailure(fixture.Peer, new TimeoutException()), Is.True);
+        Assert.That(BeaconPeerManager.IsUnresponsiveFailure(fixture.Peer, new TimeoutException()), Is.True);
     }
 
     [Test]
@@ -210,7 +210,7 @@ public class PeerRequestFailureTests
         await using Fixture fixture = await Fixture.CreateAsync(token, withUsablePeer: true);
         fixture.Fail(PeerFailureReason.RequestFailed, Limit);
 
-        fixture.Time.Add(PeerManager.RequestFailureDecayInterval - TimeSpan.FromSeconds(1));
+        fixture.Time.Add(BeaconPeerManager.RequestFailureDecayInterval - TimeSpan.FromSeconds(1));
         bool selectableBeforeTheInterval = fixture.IsSelectable;
         fixture.Time.Add(TimeSpan.FromSeconds(1));
         bool selectableAfterTheInterval = fixture.IsSelectable;
@@ -227,12 +227,12 @@ public class PeerRequestFailureTests
     {
         await using Fixture fixture = await Fixture.CreateAsync(token, withUsablePeer: true);
         fixture.Fail(PeerFailureReason.RequestFailed, 1);
-        fixture.Time.Add(PeerManager.RequestFailureDecayInterval - TimeSpan.FromSeconds(1));
+        fixture.Time.Add(BeaconPeerManager.RequestFailureDecayInterval - TimeSpan.FromSeconds(1));
         fixture.Fail(PeerFailureReason.RequestFailed, Limit - 1);
 
         fixture.Time.Add(TimeSpan.FromSeconds(2));
         bool selectableSoonAfterTheLimit = fixture.IsSelectable;
-        fixture.Time.Add(PeerManager.RequestFailureDecayInterval);
+        fixture.Time.Add(BeaconPeerManager.RequestFailureDecayInterval);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(selectableSoonAfterTheLimit, Is.False, "the interval counts from the latest failure, so a peer that just reached the limit is not tried in the next round");
@@ -328,7 +328,7 @@ public class PeerRequestFailureTests
         private HangableStatusSource? _hang;
 
         public ManualTimestamper Time { get; } = new();
-        public PeerManager Manager { get; private set; } = null!;
+        public BeaconPeerManager Manager { get; private set; } = null!;
         public IBeaconSyncPeer Peer { get; private set; } = null!;
         public bool IsSelectable => Manager.GetBestPeers(0).Contains(Peer);
         public BeaconChainConfig Config => _client.Config;
@@ -355,7 +355,7 @@ public class PeerRequestFailureTests
 
             await fixture._client.P2P.StartAsync(token);
             await fixture._server.P2P.StartAsync(token);
-            fixture.Manager = new PeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
+            fixture.Manager = new BeaconPeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
             Assert.That(await fixture.Manager.TryAddPeerAsync(LoopbackAddress(fixture._server.P2P), token), Is.True);
             if (fixture._usable is not null)
             {

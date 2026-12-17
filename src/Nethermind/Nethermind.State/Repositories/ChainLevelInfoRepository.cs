@@ -119,6 +119,17 @@ namespace Nethermind.State.Repositories
 
         public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, ReconcileCommittedLevel);
 
+        public bool AreBothCanonical(ulong first, Hash256 firstHash, ulong second, Hash256 secondHash)
+        {
+            // A reorg updates levels in ascending order. Do not mix the new prefix with the old head.
+            if (Monitor.IsEntered(_writeLock)) return false;
+            lock (_writeLock)
+            {
+                return ReadMainChainBlock(first, out ValueHash256 a, out _) && a == firstHash.ValueHash256
+                    && ReadMainChainBlock(second, out ValueHash256 b, out _) && b == secondHash.ValueHash256;
+            }
+        }
+
         public ChainLevelInfo? LoadLevel(ulong number)
         {
             LevelNumber key = new(number);

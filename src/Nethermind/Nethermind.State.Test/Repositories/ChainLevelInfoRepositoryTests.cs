@@ -30,6 +30,30 @@ namespace Nethermind.Store.Test.Repositories;
 public class ChainLevelInfoRepositoryTests
 {
     [Test]
+    public void Canonical_pair_must_come_from_one_committed_branch()
+    {
+        using IContainer container = CreateContainer(new MemDb());
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        repository.PersistLevel(10, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 10)));
+        repository.PersistLevel(11, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 11)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakA, 11, TestItem.KeccakB), Is.True);
+            using (BatchWrite batch = repository.StartBatch())
+            {
+                repository.PersistLevel(10, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakC, 10)), batch);
+                Assert.That(repository.AreBothCanonical(10, TestItem.KeccakC, 11, TestItem.KeccakB), Is.False);
+                repository.PersistLevel(11, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakD, 11)), batch);
+            }
+
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakC, 11, TestItem.KeccakD), Is.True);
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakA, 11, TestItem.KeccakD), Is.False);
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakC, 11, TestItem.KeccakB), Is.False);
+        }
+    }
+
+    [Test]
     public void TestMultiGet()
     {
         using IContainer container = CreateContainer(new MemDb());
