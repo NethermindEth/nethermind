@@ -20,7 +20,7 @@
     const defineProperty = Object.defineProperty;
     const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
     const getPrototypeOf = Object.getPrototypeOf;
-    const setPrototypeOf = Object.setPrototypeOf;
+    const isEnumerable = Function.prototype.call.bind(Object.prototype.propertyIsEnumerable);
     const hasOwn = Object.hasOwn;
     const ownKeys = Reflect.ownKeys;
     const isArray = Array.isArray;
@@ -45,6 +45,7 @@
     const isProxy = Function.prototype.call.bind(WeakMap.prototype.has, proxyTargets);
     const proxyTarget = Function.prototype.call.bind(WeakMap.prototype.get, proxyTargets);
     const addProxy = Function.prototype.call.bind(WeakMap.prototype.set, proxyTargets);
+    const forgetProxy = Function.prototype.call.bind(WeakMap.prototype.delete, proxyTargets);
     const ProxyConstructor = Proxy;
     const revocable = Proxy.revocable;
     const ProxyWrapper = function Proxy(target, handler) {
@@ -57,7 +58,12 @@
         value: {
             revocable(target, handler) {
                 const result = revocable(target, handler);
-                addProxy(result.proxy, target);
+                const { proxy, revoke } = result;
+                addProxy(proxy, target);
+                result.revoke = () => {
+                    forgetProxy(proxy);
+                    revoke();
+                };
                 return result;
             }
         }.revocable,
@@ -105,8 +111,8 @@
         while (isProxy(value)) value = proxyTarget(value);
         if (isArray(value)) return value.length;
         if (isView(value)) return typedLength(value);
-        // Boxed strings always have an own length. Avoid throwing from String.valueOf for ordinary trace records.
-        if (!hasOwn(value, 'length')) return 0;
+        // A boxed string's length is always non-enumerable. Skip the throwing brand check for trace records.
+        if (!hasOwn(value, 'length') || isEnumerable(value, 'length')) return 0;
         const length = stringObjectLength(value);
         return length > 0 ? length : 0;
     }
@@ -117,8 +123,10 @@
 
     // Each built-in reads length once. Check that very read, without touching elements it may skip or
     // delaying writes that later getters can observe. A fresh target avoids proxy invariants on a non-configurable source length.
-    function checkedArrayLike(source, max, hideIterator = false) {
-        return new ProxyConstructor({}, {
+    function checkedArrayLike(source, max, checkIterator = false) {
+        // Array methods use IsArray to decide whether to consult the source's Symbol.species.
+        const target = !checkIterator && isArray(source) ? [] : {};
+        return new ProxyConstructor(target, {
             __proto__: null,
             get(_, key) {
                 if (key === 'length') {
@@ -126,7 +134,13 @@
                     check(length, max);
                     return length;
                 }
-                if (hideIterator && key === iteratorSymbol) return undefined;
+                if (checkIterator && key === iteratorSymbol) {
+                    // TypedArray.from must validate its constructor before looking up the iterator.
+                    const iterate = source[key];
+                    if (iterate === undefined || iterate === null) return undefined;
+                    if (typeof iterate !== 'function') throw new TypeErrorConstructor('Source is not iterable');
+                    return () => boundedValues(source, iterate);
+                }
                 return source[key];
             },
             has(_, key) { return key in source; },
@@ -168,6 +182,10 @@
     }
 
     function arrayMethod(max, passesReceiver) {
+        // V8 detects cyclic joins by receiver identity. Reuse the view, never the length it reads.
+        const views = new WeakMap();
+        const getView = Function.prototype.call.bind(WeakMap.prototype.get, views);
+        const setView = Function.prototype.call.bind(WeakMap.prototype.set, views);
         return function (original, self, args) {
             if (self === null || self === undefined) return apply(original, self, args);
             if (typeof self === 'string' || isPlainArray(self)) {
@@ -181,7 +199,11 @@
                 check(length, max);
                 return apply(original, self, args);
             }
-            const view = checkedArrayLike(target, max);
+            let view = getView(target);
+            if (view === undefined) {
+                view = checkedArrayLike(target, max);
+                setView(target, view);
+            }
             const callback = args[0];
             if (passesReceiver && typeof callback === 'function') {
                 args[0] = function (...values) {
@@ -307,17 +329,10 @@
     const generator = getPrototypeOf(boundedValues.prototype);
     boundedValues.prototype = { __proto__: null, next: generator.next, return: generator.return };
 
-    function checkedSource(source) {
-        const iterate = source[iteratorSymbol];
-        if (iterate === undefined || iterate === null) return checkedArrayLike(ObjectConstructor(source), maxLength, true);
-        if (typeof iterate !== 'function') throw new TypeErrorConstructor('Source is not iterable');
-        return { [iteratorSymbol]: () => boundedValues(source, iterate) };
-    }
-
     function from(original, self, args) {
         const source = args[0];
         if (source !== null && source !== undefined && (args[1] === undefined || typeof args[1] === 'function')) {
-            args[0] = checkedSource(source);
+            args[0] = checkedArrayLike(source, maxLength, true);
         }
         return apply(original, self, args);
     }
@@ -337,6 +352,22 @@
         return apply(original, self, args);
     });
 
+    const regExpPrototype = RegExp.prototype;
+    const regExpSource = getOwnPropertyDescriptor(regExpPrototype, 'source').get;
+
+    // IsRegExp falls back to the internal RegExp brand when Symbol.match is undefined.
+    function isRegExp(pattern) {
+        const match = pattern[matchSymbol];
+        if (match !== undefined) return !!match;
+        if (typeof pattern !== 'object' || pattern === regExpPrototype) return false;
+        try {
+            apply(regExpSource, pattern, []);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function stringReceiver(symbol) {
         return function (original, self, args) {
             if (typeof self === 'string') {
@@ -349,7 +380,7 @@
                 if (pattern !== null && pattern !== undefined) {
                     args[0] = {
                         __proto__: null,
-                        get [matchSymbol]() { return pattern[matchSymbol]; },
+                        get [matchSymbol]() { return isRegExp(pattern); },
                         get flags() { return pattern.flags; },
                         [toPrimitiveSymbol]() { return `${pattern}`; },
                         get [symbol]() {
@@ -376,7 +407,7 @@
 
     function stringArgument(original, self, args) {
         if (args.length > 0) {
-            args[0] = toString(args[0]);
+            args[0] = `${args[0]}`;
             check(args[0].length, maxLength);
         }
         return apply(original, self, args);
@@ -426,10 +457,12 @@
         return false;
     }
 
-    // True when a typed array built-in reads the object as a list of elements.
-    function isElementObject(value) {
-        return value !== null && (typeof value === 'object' || typeof value === 'function') &&
-            (isArray(value) || (apply(typedArrayTag, value, []) === undefined && !isBuffer(value)));
+    function isTypedArray(value) {
+        return isView(value) && apply(typedArrayTag, value, []) !== undefined;
+    }
+
+    function isObject(value) {
+        return value !== null && (typeof value === 'object' || typeof value === 'function');
     }
 
     function arrayLike(list) {
@@ -441,39 +474,37 @@
     const typedArrayConstructor = getPrototypeOf(Uint8Array);
     wrap(typedArrayConstructor, 'from', function (original, self, args) {
         const source = args[0];
-        return typeof source === 'string' || isElementObject(source)
-            ? from(original, self, args)
-            : apply(original, self, args);
+        return isTypedArray(source) ? apply(original, self, args) : from(original, self, args);
     });
     wrap(typedArrayPrototype, 'set', function (original, self, args) {
-        if (typeof args[0] === 'string' || isElementObject(args[0])) {
+        const source = args[0];
+        if (typeof source === 'string' || (isObject(source) && !isTypedArray(source))) {
             // An offset conversion can change the source before set reads its length.
             args[0] = args[1] === undefined || typeof args[1] === 'number'
-                ? arrayLike(args[0])
-                : checkedArrayLike(ObjectConstructor(args[0]), maxLength);
+                ? arrayLike(source)
+                : checkedArrayLike(ObjectConstructor(source), maxLength);
         }
         return apply(original, self, args);
     });
 
-    // A constructor cannot be wrapped in place, so each typed array constructor is replaced, prototype links included.
+    // A construct trap lets the native constructor read newTarget.prototype exactly once.
+    const typedArrayHandler = {
+        __proto__: null,
+        construct(target, args, newTarget) {
+            const source = args[0];
+            if (isObject(source) && !isTypedArray(source) && (isArray(source) || !isBuffer(source))) {
+                args[0] = checkedArrayLike(source, maxLength, true);
+            }
+            return construct(target, args, newTarget);
+        }
+    };
     const globalKeys = ownKeys(globalThis);
     for (let i = 0; i < globalKeys.length; i++) {
         const name = globalKeys[i];
         const descriptor = getOwnPropertyDescriptor(globalThis, name);
         const original = descriptor.value;
         if (typeof original !== 'function' || getPrototypeOf(original) !== typedArrayConstructor) continue;
-        const typed = {
-            [name]: function (...args) {
-                if (new.target === undefined) throw new TypeErrorConstructor('Constructor ' + name + " requires 'new'");
-                if (isElementObject(args[0])) args[0] = checkedSource(args[0]);
-                return construct(original, args, new.target);
-            }
-        }[name];
-        const keys = ownKeys(original);
-        for (let k = 0; k < keys.length; k++) {
-            if (keys[k] !== 'name') defineProperty(typed, keys[k], getOwnPropertyDescriptor(original, keys[k]));
-        }
-        setPrototypeOf(typed, typedArrayConstructor);
+        const typed = new ProxyConstructor(original, typedArrayHandler);
         defineProperty(original.prototype, 'constructor', { value: typed });
         descriptor.value = typed;
         defineProperty(globalThis, name, descriptor);
@@ -482,7 +513,7 @@
     function argumentList(index) {
         return function (original, self, args) {
             const list = args[index];
-            if (list !== null && (typeof list === 'object' || typeof list === 'function')) args[index] = arrayLike(list);
+            if (isObject(list)) args[index] = arrayLike(list);
             return apply(original, self, args);
         };
     }

@@ -121,6 +121,22 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         yield return new TestCaseData("(() => { const a = [1, 2]; return [...Uint8Array.from(a, (v, i) => { if (!i) a[1] = 9; return v; })]; })()", "[1,2]");
         yield return new TestCaseData("(() => { const a = { length: 2, 0: 1, 1: 2 }; return [...Uint8Array.from(a, (v, i) => { if (!i) a[1] = 9; return v; })]; })()", "[1,9]");
         yield return new TestCaseData("(() => { const t = new Uint8Array(2); t.set({ length: 2, 0: 7, get 1() { return t[0]; } }); return [...t]; })()", "[7,7]");
+        yield return new TestCaseData("(() => { const p = new Proxy([], {}); p.push(1, p, 3); return p.join(':'); })()", "\"1::3\"");
+        yield return new TestCaseData("(() => { const a = { get length() { return 1; }, toString() { return Array.prototype.join.call(this); } }; a[0] = a; return a.toString(); })()", "\"\"");
+        yield return new TestCaseData("(() => { class A extends Array {} const p = new Proxy(new A(1, 2), {}); return [p.slice() instanceof A, p.map(x => x) instanceof A, p.splice(0, 1) instanceof A]; })()", "[true,true,true]");
+        yield return new TestCaseData("(() => { const r = /b/; Object.defineProperty(r, Symbol.match, { value: undefined }); try { new String('abc').replaceAll(r, 'x'); } catch (e) { return e instanceof TypeError; } })()", "true");
+        yield return new TestCaseData("(() => { const r = /b/; r[Symbol.match] = undefined; try { new String('abc').matchAll(r); } catch (e) { return e instanceof TypeError; } })()", "true");
+        yield return new TestCaseData("(() => { const r = /b/; r[Symbol.match] = false; return new String('abc').replaceAll(r, 'x'); })()", "\"axc\"");
+        yield return new TestCaseData("(() => { const log = []; const a = { get [Symbol.iterator]() { log.push('iter'); }, length: 1 }; const C = new Proxy(Uint8Array, { get(t, k) { if (k === 'prototype') log.push('proto'); return t[k]; } }); Reflect.construct(Uint8Array, [a], C); return log; })()", "[\"iter\",\"proto\"]");
+        yield return new TestCaseData("(() => { const o = { length: 2, 0: 1, 1: 2 }; const t = new Uint8Array(2); t.set(o); return [...t]; })()", "[1,2]");
+        foreach (string method in new[] { "match", "matchAll", "replace", "split" })
+        {
+            yield return new TestCaseData($"(() => {{ try {{ /x/g[Symbol.{method}](Symbol('x')); }} catch (e) {{ return e instanceof TypeError; }} }})()", "true");
+        }
+        foreach (string receiver in new[] { "{}", "() => 0" })
+        {
+            yield return new TestCaseData($"(() => {{ const a = {{ get [Symbol.iterator]() {{ throw Error('unread'); }} }}; try {{ Uint8Array.from.call({receiver}, a); }} catch (e) {{ return e instanceof TypeError; }} }})()", "true");
+        }
         yield return new TestCaseData("Object.keys({ get length() { throw Error('unread'); } })", "[\"length\"]");
     }
 
@@ -131,6 +147,29 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         dynamic tracer = engine.CreateTracer("{result:function(){return " + expression + ";}}");
         object result = tracer.result();
         Assert.That(JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Javascript_revoked_proxy_releases_target()
+    {
+        using TracerRuntime runtime = new();
+        using V8ScriptEngine engine = runtime.CreateScriptEngine(V8ScriptEngineFlags.None);
+        using ScriptObject install = (ScriptObject)engine.Evaluate(runtime.CollectionLimits);
+        install.Invoke(false, Engine.DefaultMaxCollectionLength, Engine.DefaultMaxJsonParseLength);
+        engine.Execute("""
+            const retained = (() => {
+                const target = {};
+                const { proxy, revoke } = Proxy.revocable(target, {});
+                const weak = new WeakRef(target);
+                revoke();
+                revoke();
+                return { proxy, weak };
+            })();
+            """);
+
+        engine.CollectGarbage(true);
+
+        Assert.That(engine.Evaluate("retained.weak.deref() === undefined"), Is.True);
     }
 
     private static readonly string[] OverLimitExpressions =
