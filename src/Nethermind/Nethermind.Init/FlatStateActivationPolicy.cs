@@ -32,17 +32,18 @@ public sealed class FlatStateActivationPolicy(
     ISyncConfig syncConfig,
     IInitConfig initConfig,
     IFileSystem fileSystem,
-    ILogManager logManager)
+    ILogManager logManager,
+    IFlatTreeSyncSupport flatTreeSyncSupport)
 {
     internal static readonly long LowMemoryLayoutThreshold = 16.GiB;
 
-    private readonly bool _result = Compute(flatDbConfig, hardwareInfo, flatDb, patriciaStateDb, syncConfig, initConfig, fileSystem, logManager.GetClassLogger<FlatStateActivationPolicy>());
+    private readonly bool _result = Compute(flatDbConfig, hardwareInfo, flatDb, patriciaStateDb, syncConfig, flatTreeSyncSupport, initConfig, fileSystem, logManager.GetClassLogger<FlatStateActivationPolicy>());
 
     public bool ShouldTurnOnFlatDb() => _result;
 
-    private static bool Compute(IFlatDbConfig flatDbConfig, IHardwareInfo hardwareInfo, Lazy<IColumnsDb<FlatDbColumns>> flatDb, Lazy<IDb> patriciaStateDb, ISyncConfig syncConfig, IInitConfig initConfig, IFileSystem fileSystem, ILogger logger)
+    private static bool Compute(IFlatDbConfig flatDbConfig, IHardwareInfo hardwareInfo, Lazy<IColumnsDb<FlatDbColumns>> flatDb, Lazy<IDb> patriciaStateDb, ISyncConfig syncConfig, IFlatTreeSyncSupport flatTreeSyncSupport, IInitConfig initConfig, IFileSystem fileSystem, ILogger logger)
     {
-        bool activateFlat = DecideBackend(flatDbConfig, flatDb, patriciaStateDb, syncConfig, initConfig, fileSystem, logger);
+        bool activateFlat = DecideBackend(flatDbConfig, flatDb, patriciaStateDb, syncConfig, flatTreeSyncSupport, initConfig, fileSystem, logger);
         if (activateFlat) AdviseLayoutForMemory(flatDbConfig, hardwareInfo, logger);
         return activateFlat;
     }
@@ -60,7 +61,7 @@ public sealed class FlatStateActivationPolicy(
             $"Set '--FlatDb.Layout {nameof(FlatLayout.FlatInTrie)}' to switch (requires a fresh flat DB sync).");
     }
 
-    private static bool DecideBackend(IFlatDbConfig flatDbConfig, Lazy<IColumnsDb<FlatDbColumns>> flatDb, Lazy<IDb> patriciaStateDb, ISyncConfig syncConfig, IInitConfig initConfig, IFileSystem fileSystem, ILogger logger)
+    private static bool DecideBackend(IFlatDbConfig flatDbConfig, Lazy<IColumnsDb<FlatDbColumns>> flatDb, Lazy<IDb> patriciaStateDb, ISyncConfig syncConfig, IFlatTreeSyncSupport flatTreeSyncSupport, IInitConfig initConfig, IFileSystem fileSystem, ILogger logger)
     {
         if (!flatDbConfig.Enabled)
         {
@@ -169,6 +170,7 @@ public sealed class FlatStateActivationPolicy(
         if (activateFlat
             && syncConfig.FastSync
             && !syncConfig.SnapSync
+            && !flatTreeSyncSupport.AllowsTreeSync
             && !migrating
             && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ??= HasAnyKey(patriciaStateDb.Value))))
         {

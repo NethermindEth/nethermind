@@ -45,7 +45,8 @@ public class FlatStateActivationPolicyTests
         FastSync = 128,
         SnapSync = 256,
         MigrateFromPruningTrieState = 512,
-        Migrating = 1024
+        Migrating = 1024,
+        TreeSyncAllowed = 2048
     }
 
     public enum RepairOutcome
@@ -214,6 +215,18 @@ public class FlatStateActivationPolicyTests
         }
     }
 
+    [TestCase(Flags.None, Description = "Fresh node")]
+    [TestCase(Flags.ImportFromPruningTrieState, Description = "Import flag set, but patricia is empty")]
+    [TestCase(Flags.WipedForSync | Flags.PatriciaHasData, Description = "Resync in progress, with nodes staged on the trie store")]
+    [TestCase(Flags.Repaired | Flags.FlatHasData, Description = "Repaired flat")]
+    [TestCase(Flags.FlatHasData | Flags.WipedForSync, Description = "Interrupted wipe")]
+    public void Fast_sync_without_snap_runs_on_flat_when_a_plugin_allows_its_tree_sync(Flags flags)
+    {
+        PolicySetup setup = CreateSetup(flags | Flags.Enabled | Flags.FastSync | Flags.TreeSyncAllowed, FlatLayout.Flat, 32.GiB, LimboLogs.Instance);
+
+        Assert.That(setup.Policy.ShouldTurnOnFlatDb(), Is.True);
+    }
+
     [Test]
     public void Ignored_repair_that_dropped_the_state_pointer_is_not_offered_disabling_flat()
     {
@@ -376,9 +389,15 @@ public class FlatStateActivationPolicyTests
             syncConfig,
             initConfig,
             fileSystem,
-            logManager);
+            logManager,
+            flags.HasFlag(Flags.TreeSyncAllowed) ? new AllowedFlatTreeSync() : NoFlatTreeSyncSupport.Instance);
 
         return new PolicySetup(policy, flatDb);
+    }
+
+    private sealed class AllowedFlatTreeSync : IFlatTreeSyncSupport
+    {
+        public bool AllowsTreeSync => true;
     }
 
 
