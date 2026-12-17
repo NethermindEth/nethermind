@@ -236,9 +236,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             if (footprints is not null)
             {
                 blockState.Footprints = footprints;
-                // Where the caches carried over, a worker leaves a transaction to its mempool run as far as it is seeded
-                // when the worker takes it; a run that stores a footprint first keeps it.
-                blockState.SkipsSeeded = seeds && speculativelyWarmed is not null;
+                // Where the caches carried over, a worker leaves a transaction to its mempool run as far as it is seeded, or
+                // the seeding will store it, when the worker takes it; a run that stores a footprint first keeps it.
+                blockState.SeededFrom = seeds && speculativelyWarmed is not null ? recorded : null;
                 Volatile.Write(ref _footprints, footprints);
             }
             // A block access list already enumerates the block's reads; discovery adds nothing.
@@ -1660,7 +1660,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         Block block,
         int maxWorkers,
         ISet<Hash256>? speculativelyWarmed,
-        BlockFootprints? seeded,
+        SeededRuns? seeded,
         int mainThreadTxIndex,
         ulong[] unclaimed,
         int wordCount,
@@ -1774,7 +1774,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 foreach ((int Index, Transaction Tx) item in group.AsSpan())
                 {
                     if ((item.Tx.Hash is Hash256 hash && speculativelyWarmed?.Contains(hash) == true)
-                        || (seeded is not null && seeded.Get(item.Index) is not null))
+                        || (seeded is not null && seeded.Covers(item.Index, item.Tx)))
                     {
                         // Already warmed speculatively or seeded — a singleton job for it would do no work.
                         continue;
@@ -1908,14 +1908,20 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return true;
     }
 
-    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded)
+    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, SeededRuns seeded)
     {
-        foreach ((int index, Transaction _) in group.AsSpan())
+        foreach ((int index, Transaction tx) in group.AsSpan())
         {
-            if (seeded.Get(index) is null) return false;
+            if (!seeded.Covers(index, tx)) return false;
         }
 
         return true;
+    }
+
+    /// <summary>The mempool runs a block's transactions are left to: those seeded, and those the seeding stores when it gets there.</summary>
+    private sealed class SeededRuns(BlockFootprints footprints, MempoolFootprints recorded, BlockHeader header, IReleaseSpec spec)
+    {
+        public bool Covers(int index, Transaction tx) => footprints.Get(index) is not null || recorded.Seeds(tx, header, spec);
     }
 
     private static void WarmupSingleTransaction(
@@ -2676,10 +2682,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         public BlockFootprints? Footprints { get; set; }
 
         /// <summary>
-        /// Whether a transaction a mempool run is seeded for by the time a worker takes it is left to that run: a job
-        /// whose every transaction is, and such a late transaction.
+        /// The mempool runs a transaction is left to where one is seeded for it, or the seeding will store one, by the time a
+        /// worker takes it: a job whose every transaction is, and such a late transaction.
         /// </summary>
-        public bool SkipsSeeded { get; set; }
+        public MempoolFootprints? SeededFrom { get; set; }
 
         /// <summary>The address warmer whose sender and recipient fan-out waits for the transaction workers to be queued.</summary>
         public AddressWarmer? FanOutAfterWorkers { get; set; }
@@ -2791,8 +2797,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private int _maxDegree;
         private Transaction[] _txs = [];
         private ISet<Hash256>? _speculativelyWarmed;
-        // Where a transaction found with a footprint before it was warmed was seeded one; null when those are warmed.
-        private BlockFootprints? _seeded;
+        // The mempool runs a transaction is left to; null when those are warmed.
+        private SeededRuns? _seeded;
         // Pre-sized to _txCount at Load so late waves append in place without resizing under concurrent readers.
         private WarmupJob[] _jobs = [];
         // Bit i is 1 while transaction i is unclaimed, 0 once claimed by Load or a late wave regroup.
@@ -2841,7 +2847,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             Degree = maxDegree > 0 ? maxDegree : PreWarmer._concurrencyLevel;
             _txs = blockState.Block.Transactions;
             _speculativelyWarmed = blockState.SpeculativelyWarmed;
-            _seeded = blockState.SkipsSeeded ? blockState.Footprints : null;
+            _seeded = blockState.SeededFrom is { } runs ? new SeededRuns(blockState.Footprints!, runs, blockState.Block.Header, blockState.Spec) : null;
             _txCount = txCount;
             _wordCount = UnclaimedWordCount(txCount);
             _jobs = ArrayPool<WarmupJob>.Shared.Rent(txCount);
@@ -2857,7 +2863,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 blockState.Block,
                 maxDegree,
                 _speculativelyWarmed,
-                seeded: null,
+                _seeded,
                 PreWarmer.MainThreadTxIndex,
                 _unclaimed,
                 _wordCount,

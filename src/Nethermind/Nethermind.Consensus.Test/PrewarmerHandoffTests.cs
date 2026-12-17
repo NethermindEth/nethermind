@@ -2410,6 +2410,45 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         }
     }
 
+    [Test]
+    public void A_transaction_the_seeding_has_not_reached_yet_is_left_to_its_run()
+    {
+        // Decoded as a payload is, with no sender yet: no worker takes it, and its hash, computed under its own lock on the
+        // first read, holds the seeding at it.
+        Transaction held = TxsDecoder.DecodeTxs([Rlp.Encode(Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei), RlpBehaviors.SkipTypedWrapping)],
+            skipErrors: false).Transactions[0];
+        Transaction recorded = Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 1.Wei);
+        Block block = BuildBlock(held, recorded, Unrelated());
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(BuildBlock(recorded), null), () => PreWarmer.SpeculativeMarkerPublished);
+
+        using ManualResetEventSlim locked = new(initialState: false);
+        using ManualResetEventSlim workersReturned = new(initialState: false);
+        Task holding = Task.Run(() =>
+        {
+            lock (held)
+            {
+                locked.Set();
+                workersReturned.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
+        locked.Wait();
+        TransactionFootprint? beforeSeeding = null;
+        PreWarmer.BeforeSeedingJoin = () =>
+        {
+            beforeSeeding = PreWarmer.Footprints?.Get(1);
+            workersReturned.Set();
+        };
+        RunPreWarmCaches(PreWarmer, block);
+        PreWarmer.BeforeSeedingJoin = null;
+        holding.GetAwaiter().GetResult();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beforeSeeding, Is.Null, "a worker warmed a transaction the seeding stores a run for");
+            Assert.That(PreWarmer.Footprints?.Get(1)?.FromMempool, Is.True);
+        }
+    }
+
     /// <summary>
     /// A mempool run is adopted by the block's transaction of the same hash, which runs as the account its signature
     /// recovers; a run the pool made as another sender is executed instead of replayed.
@@ -2645,7 +2684,9 @@ public class MempoolFootprintsTests
 
         recorded.Record(footprint, predicted, Osaka.Instance);
         BlockFootprints footprints = new(block);
-        int seeded = recorded.SeedWhereEmpty(block, difference == Difference.Spec ? Prague.Instance : Osaka.Instance, footprints, CancellationToken.None);
+        IReleaseSpec spec = difference == Difference.Spec ? Prague.Instance : Osaka.Instance;
+        bool seeds = recorded.Seeds(tx, block.Header, spec);
+        int seeded = recorded.SeedWhereEmpty(block, spec, footprints, CancellationToken.None);
 
         bool holds = difference is Difference.None or Difference.TimestampUnread or Difference.GasLimitUnread or Difference.RecordedAgainWhenFull;
         TransactionFootprint? stored = footprints.Get(0);
@@ -2653,6 +2694,7 @@ public class MempoolFootprintsTests
         {
             Assert.That(stored is not null, Is.EqualTo(holds));
             Assert.That(seeded, Is.EqualTo(holds ? 1 : 0));
+            Assert.That(seeds, Is.EqualTo(holds), "a worker leaves a transaction to the seeding only where it stores a run");
         }
 
         if (stored is null) return;

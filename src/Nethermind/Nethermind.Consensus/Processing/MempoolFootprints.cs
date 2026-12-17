@@ -88,11 +88,19 @@ internal sealed class MempoolFootprints(BlockHeader head)
             && (coinbase = header.GasBeneficiary) is not null;
     }
 
+    /// <summary>
+    /// Whether <see cref="SeedWhereEmpty"/> stores a footprint for <paramref name="tx"/> in the block <paramref name="header"/>
+    /// heads, where none is stored before it gets there.
+    /// </summary>
+    public bool Seeds(Transaction tx, BlockHeader header, IReleaseSpec spec) =>
+        HoldsFor(header, out Address? coinbase) && tx.Hash is { } hash && _entries.TryGetValue(hash, out Entry entry)
+        && Holds(in entry, header, spec, coinbase);
+
+    private bool Holds(in Entry entry, BlockHeader header, IReleaseSpec spec, Address coinbase) =>
+        RanOnBlockContext(in entry, header, spec) && !DependsOnCoinbase(entry.Footprint, coinbase) && PaysOneFee(entry.Footprint, coinbase);
+
     private TransactionFootprint? ForBlock(in Entry entry, Transaction tx, BlockHeader header, IReleaseSpec spec, Address coinbase) =>
-        RanOnBlockContext(in entry, header, spec) && !DependsOnCoinbase(entry.Footprint, coinbase)
-            && WithFeeMoved(entry.Footprint, coinbase) is { } effects
-            ? entry.Footprint.For(tx, effects)
-            : null;
+        Holds(in entry, header, spec, coinbase) ? entry.Footprint.For(tx, WithFeeMoved(entry.Footprint, coinbase)) : null;
 
     /// <summary>Whether the run ran on <paramref name="spec"/> and every block context field it depends on is the same in <paramref name="header"/>.</summary>
     /// <remarks>A run that ran out of gas is refused too: it may have been charged for which account the coinbase is.</remarks>
@@ -126,25 +134,34 @@ internal sealed class MempoolFootprints(BlockHeader head)
         return false;
     }
 
-    /// <summary>The run's effects with its fee paid to <paramref name="coinbase"/> instead of <see cref="Coinbase"/>.</summary>
-    /// <returns><see langword="null"/> when the run changed <paramref name="coinbase"/>, or changed <see cref="Coinbase"/> other than by paying exactly one fee.</returns>
+    /// <summary>Whether the run left <paramref name="coinbase"/> unchanged and changed <see cref="Coinbase"/> only by paying exactly one fee.</summary>
     /// <remarks>The fee is the one change to the predicted coinbase: credited whether or not the account exists.</remarks>
-    private StateEffect[]? WithFeeMoved(TransactionFootprint footprint, Address coinbase)
+    private bool PaysOneFee(TransactionFootprint footprint, Address coinbase)
+    {
+        int fees = 0;
+        foreach (ref readonly StateEffect effect in footprint.Effects)
+        {
+            Address address = effect.Address;
+            if (address == coinbase) return false;
+            if (address != Coinbase) continue;
+            if (effect.Kind != EffectKind.AddToBalanceAndCreateIfNotExists) return false;
+            fees++;
+        }
+
+        return fees == 1;
+    }
+
+    /// <summary>The effects of a run that <see cref="PaysOneFee"/>, with its fee paid to <paramref name="coinbase"/> instead of <see cref="Coinbase"/>.</summary>
+    private StateEffect[] WithFeeMoved(TransactionFootprint footprint, Address coinbase)
     {
         StateEffect[] effects = footprint.Effects.ToArray();
-        int fees = 0;
         for (int i = 0; i < effects.Length; i++)
         {
             ref StateEffect effect = ref effects[i];
-            Address address = effect.Address;
-            if (address == coinbase) return null;
-            if (address != Coinbase) continue;
-            if (effect.Kind != EffectKind.AddToBalanceAndCreateIfNotExists) return null;
-            fees++;
-            effect.Cell = new StorageCell(coinbase, effect.Cell.Index);
+            if (effect.Address == Coinbase) effect.Cell = new StorageCell(coinbase, effect.Cell.Index);
         }
 
-        return fees == 1 ? effects : null;
+        return effects;
     }
 
     private readonly record struct Entry(TransactionFootprint Footprint, BlockHeader Header, IReleaseSpec Spec);
