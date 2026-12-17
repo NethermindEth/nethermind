@@ -108,6 +108,7 @@ namespace Nethermind.Blockchain
             [SkipLocalsInit]
             set
             {
+                using Lock.Scope _ = _lowestInsertedBeaconHeaderLock.EnterScope();
                 _lowestInsertedBeaconHeader = value;
                 Span<byte> buffer = stackalloc byte[Rlp.LengthOfKeccakRlp];
                 _metadataDb.PutSpan(MetadataDbKeys.LowestInsertedBeaconHeaderHash, Rlp.Encode(value?.Hash ?? value?.CalculateHash(), buffer));

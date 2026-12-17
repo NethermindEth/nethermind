@@ -5664,6 +5664,46 @@ public class BlockTreeTests
         Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header5));
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task LowestInsertedBeaconHeader_ConcurrentUpdates_KeepMemoryAndMetadataEqual()
+    {
+        using ManualResetEventSlim writePaused = new();
+        using ManualResetEventSlim releaseWrite = new();
+        PausingMetadataDb metadataDb = new(writePaused, releaseWrite);
+        BlockTree tree = Build.A.BlockTree().WithMetadataDb(metadataDb).OfChainLength(5).TestObject;
+        BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
+        BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
+
+        metadataDb.PauseNextWrite = true;
+        Task first = Task.Run(() => tree.LowestInsertedBeaconHeader = header6);
+        Assert.That(writePaused.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Task second = Task.Run(() => tree.LowestInsertedBeaconHeader = header5);
+        await Task.WhenAny(second, Task.Delay(200));
+        releaseWrite.Set();
+        await Task.WhenAll(first, second);
+
+        Assert.That(metadataDb.Get(MetadataDbKeys.LowestInsertedBeaconHeaderHash),
+            Is.EqualTo(Rlp.Encode(tree.LowestInsertedBeaconHeader!.Hash)));
+    }
+
+    /// <summary>A metadata db that can pause one write without holding a lock of its own.</summary>
+    private sealed class PausingMetadataDb(ManualResetEventSlim writePaused, ManualResetEventSlim releaseWrite) : MemDb
+    {
+        public volatile bool PauseNextWrite;
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (PauseNextWrite)
+            {
+                PauseNextWrite = false;
+                writePaused.Set();
+                releaseWrite.Wait(TimeSpan.FromSeconds(10));
+            }
+
+            base.Set(key, value, flags);
+        }
+    }
+
     [Test]
     public void RecalculateTreeLevels_WhenBeaconHeaderParentIsUnknown_KeepsPointer()
     {
