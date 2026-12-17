@@ -253,6 +253,27 @@ public static class BaseTriePersistence
             }
         }
 
+        /// <summary>Deletes the storage trie node at <paramref name="path"/> when the pre-batch snapshot holds one, so no tombstone is written for an absent key.</summary>
+        /// <returns>Whether a stored node was deleted.</returns>
+        [SkipLocalsInit]
+        public bool DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
+        {
+            if (path.Length <= ShortenedPathThreshold)
+            {
+                ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
+                if (!storageNodesSnap.KeyExists(key)) return false;
+                storageNodes.Set(key, null, flags);
+            }
+            else
+            {
+                ReadOnlySpan<byte> key = EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path);
+                if (!fallbackNodesSnap.KeyExists(key)) return false;
+                fallbackNodes.Set(key, null, flags);
+            }
+
+            return true;
+        }
+
         /// <inheritdoc cref="IPersistence.IWriteBatch.DeleteStateTrieNodeRange"/>
         [SkipLocalsInit]
         public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to)

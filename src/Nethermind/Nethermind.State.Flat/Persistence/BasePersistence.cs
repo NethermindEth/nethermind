@@ -1056,8 +1056,15 @@ public static class BasePersistence
             LoadStorage(address, path, hash, flags, action, arg);
 
         /// <summary>Loads a storage node, rebuilding a leaf from flat storage instead of using a stored copy.</summary>
+        /// <remarks>
+        /// With an expected hash, a node whose subtree is a bucket is rebuilt from flat storage too, see <see cref="StorageTrieBuckets"/>.
+        /// Without one, as in sync and verification, only a single-slot leaf is rebuilt, since flat storage that is still
+        /// being filled could make a wrong bucket look valid.
+        /// </remarks>
         private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
+            if (hash is { } expected) return LoadStorageVerified(address, path, expected, flags, action, arg);
+
             bool leaf = false;
             bool found = _trieReader.TryLoadStorageRlp(address, path, flags, ForwardNonLeaf<TArg>.Action, new ForwardNonLeaf<TArg>(action, arg, ref leaf));
             if (found && !leaf)
@@ -1071,6 +1078,59 @@ public static class BasePersistence
 
             StorageLeafElision.RecordHashMismatchFallback();
             return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+        }
+
+        [SkipLocalsInit]
+        private bool LoadStorageVerified<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            if (StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, hash, action, arg)) return true;
+
+            Span<byte> stored = stackalloc byte[StorageTrieBuckets.MaxNodeLength];
+            int storedLength = 0;
+            long start = Stopwatch.GetTimestamp();
+            bool found = _trieReader.TryLoadStorageRlp(address, path, flags, CopyStored.Action, new CopyStored(stored, ref storedLength));
+            long getTicks = Stopwatch.GetTimestamp() - start;
+            if (found && storedLength < 0) return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+
+            ReadOnlySpan<byte> storedRlp = stored[..storedLength];
+            StorageTrieBuckets.StoredKind kind = !found ? StorageTrieBuckets.StoredKind.Missing
+                : StorageLeafElision.IsLeaf(storedRlp) ? StorageTrieBuckets.StoredKind.Leaf
+                : StorageTrieBuckets.StoredKind.NonLeaf;
+
+            // A stored non-leaf node is used as it is unless it would be a bucket on an elided database, or it is a
+            // node a bucket replaced that is still left at its path.
+            if (kind == StorageTrieBuckets.StoredKind.NonLeaf && !StorageTrieBuckets.EmulateElided && ValueKeccak.Compute(storedRlp) == hash)
+            {
+                StorageLeafElision.RecordNonLeaf();
+                action(storedRlp, arg);
+                return true;
+            }
+
+            if (StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, hash, kind, getTicks, action, arg)) return true;
+            if (!found) return false;
+
+            action(storedRlp, arg);
+            return true;
+        }
+
+        private readonly long _bucketReaderId = StorageTrieBuckets.NextReaderId();
+
+        private ref struct CopyStored(Span<byte> buffer, ref int length)
+        {
+            public static readonly ReadOnlySpanAction<byte, CopyStored> Action = static (rlp, copy) =>
+            {
+                if (rlp.Length > copy._buffer.Length)
+                {
+                    copy._length = -1;
+                    return;
+                }
+
+                rlp.CopyTo(copy._buffer);
+                copy._length = rlp.Length;
+            };
+
+            private readonly Span<byte> _buffer = buffer;
+            private ref int _length = ref length;
         }
 
         private ref struct ForwardNonLeaf<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool leaf) where TArg : allows ref struct

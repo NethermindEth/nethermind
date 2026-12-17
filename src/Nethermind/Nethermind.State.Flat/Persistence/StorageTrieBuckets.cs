@@ -1,0 +1,499 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
+using Nethermind.State.Flat.Migration;
+using Nethermind.Trie;
+using Nethermind.Trie.NodeBuffer;
+
+namespace Nethermind.State.Flat.Persistence;
+
+/// <summary>
+/// Prototype: the bottom of every storage trie is not persisted. A node whose subtree holds at most
+/// <see cref="MaxSlots"/> slots, a bucket, is rebuilt from one range read of flat storage under its path.
+/// </summary>
+/// <remarks>
+/// A bucket's slots are exactly the flat slots whose hashed keys start with the node's path, so the mini trie built from
+/// them is the node's subtree. A read with an expected hash accepts the rebuilt node only when it hashes to it. The last
+/// bucket a thread read is kept, so the nodes below a bucket root are rebuilt without another seek.
+/// <para>
+/// On a database that still holds every node, <see cref="EmulateElided"/> treats a stored node as absent when its
+/// subtree is a bucket, at the price of one extra seek for every stored node that is not.
+/// </para>
+/// </remarks>
+public static class StorageTrieBuckets
+{
+    public const int MaxSlots = 16;
+
+    /// <summary>Longest RLP of a storage trie node: a branch of sixteen hashes.</summary>
+    internal const int MaxNodeLength = 1024;
+
+    private const int KeyNibbles = 64;
+    private const long LogEvery = 5_000;
+
+    /// <summary>Whether a hashed read of a stored non-leaf node also checks if the node would be elided, as on a bucketed database.</summary>
+    public static readonly bool EmulateElided = Environment.GetEnvironmentVariable("NETHERMIND_TRIE_BUCKETS_EMULATE") != "0";
+
+    private static long _nextReaderId;
+    private static long _events;
+
+    // Read side.
+    private static long _rebuiltMissing, _rebuiltLeaf, _rebuiltStored, _cacheHits, _cacheMisses, _hashMismatch;
+    private static long _notBucket, _notBucketStored, _empty, _seeks, _seekTicks, _notBucketSeekTicks, _wastedGetTicks, _bucketSlots, _bucketRoots;
+
+    // Write side.
+    private static long _writeRoots, _writeInherited, _writeKept, _writeElidedBytes, _writeKeptBytes, _writeDeleted, _writeSeeks, _writeSeekTicks, _batches;
+
+    [ThreadStatic] private static Bucket? _lastBucket;
+
+    internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
+
+    /// <summary>A flat slot: its hashed key and its value's minimal big-endian bytes.</summary>
+    internal struct Slot
+    {
+        public ValueHash256 Key;
+        public ValueHash256 Value;
+        public byte Length;
+    }
+
+    /// <summary>The slots of the last bucket root a thread rebuilt, with the reader whose snapshot they came from.</summary>
+    private sealed class Bucket
+    {
+        public long ReaderId;
+        public ValueHash256 Address;
+        public TreePath Root;
+        public int Count;
+        public readonly Slot[] Slots = new Slot[MaxSlots];
+    }
+
+    public enum StoredKind : byte { Missing, Leaf, NonLeaf }
+
+    /// <summary>Rebuilds the node at <paramref name="path"/> from the last bucket this thread read, without I/O.</summary>
+    /// <returns>Whether that bucket covers the path and the rebuilt node hashes to <paramref name="hash"/>.</returns>
+    [SkipLocalsInit]
+    public static bool TryRebuildCached<TArg>(long readerId, in ValueHash256 address, in TreePath path, in ValueHash256 hash,
+        ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+    {
+        Bucket? bucket = _lastBucket;
+        if (bucket is null || bucket.ReaderId != readerId || bucket.Address != address || path.Length < bucket.Root.Length
+            || path.Truncate(bucket.Root.Length) != bucket.Root) return false;
+
+        ReadOnlySpan<Slot> slots = bucket.Slots.AsSpan(0, bucket.Count);
+        int start = 0;
+        while (start < slots.Length && !HasPrefix(slots[start].Key, path)) start++;
+        int end = start;
+        while (end < slots.Length && HasPrefix(slots[end].Key, path)) end++;
+        if (end == start)
+        {
+            Interlocked.Increment(ref _cacheMisses);
+            return false;
+        }
+
+        Span<byte> rlp = stackalloc byte[MaxNodeLength];
+        int length = WriteNode(slots[start..end], path.Length, rlp);
+        if (ValueKeccak.Compute(rlp[..length]) != hash)
+        {
+            Interlocked.Increment(ref _cacheMisses);
+            return false;
+        }
+
+        Interlocked.Increment(ref _cacheHits);
+        MaybeLog();
+        action(rlp[..length], arg);
+        return true;
+    }
+
+    /// <summary>Rebuilds the node at <paramref name="path"/> from the flat slots under it when they are a bucket.</summary>
+    /// <param name="stored">What the database held at the path; counted, and a bucket root found in place of a stored non-leaf node is the emulated case.</param>
+    /// <param name="getTicks">The time the read of the stored node took, which a bucketed database would not spend on a stored non-leaf bucket.</param>
+    /// <returns>Whether one to <see cref="MaxSlots"/> slots are under the path and the rebuilt node hashes to <paramref name="hash"/>.</returns>
+    [SkipLocalsInit]
+    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, in ValueHash256 hash,
+        StoredKind stored, long getTicks, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+    {
+        Bucket bucket = _lastBucket ??= new Bucket();
+        bucket.ReaderId = 0;
+
+        long start = Stopwatch.GetTimestamp();
+        int count = Collect(reader, address, path, bucket.Slots);
+        long seekTicks = Stopwatch.GetTimestamp() - start;
+        Interlocked.Increment(ref _seeks);
+        Interlocked.Add(ref _seekTicks, seekTicks);
+
+        if (count is 0 or > MaxSlots)
+        {
+            Interlocked.Increment(ref count == 0 ? ref _empty : ref _notBucket);
+            if (stored == StoredKind.NonLeaf)
+            {
+                Interlocked.Increment(ref _notBucketStored);
+                Interlocked.Add(ref _notBucketSeekTicks, seekTicks);
+            }
+
+            MaybeLog();
+            return false;
+        }
+
+        Span<byte> rlp = stackalloc byte[MaxNodeLength];
+        int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
+        if (ValueKeccak.Compute(rlp[..length]) != hash)
+        {
+            Interlocked.Increment(ref _hashMismatch);
+            MaybeLog();
+            return false;
+        }
+
+        bucket.ReaderId = readerId;
+        bucket.Address = address;
+        bucket.Root = path;
+        bucket.Count = count;
+
+        switch (stored)
+        {
+            case StoredKind.Missing: Interlocked.Increment(ref _rebuiltMissing); break;
+            case StoredKind.Leaf: Interlocked.Increment(ref _rebuiltLeaf); break;
+            default:
+                Interlocked.Increment(ref _rebuiltStored);
+                Interlocked.Add(ref _wastedGetTicks, getTicks);
+                break;
+        }
+
+        if (count > 1)
+        {
+            Interlocked.Increment(ref _bucketRoots);
+            Interlocked.Add(ref _bucketSlots, count);
+        }
+
+        MaybeLog();
+        action(rlp[..length], arg);
+        return true;
+    }
+
+    /// <summary>Reads up to <see cref="MaxSlots"/> + 1 slots under <paramref name="path"/> into <paramref name="slots"/>.</summary>
+    /// <returns>The slots read; more than <see cref="MaxSlots"/> means the subtree is not a bucket, and only the first are kept.</returns>
+    private static int Collect(IPersistence.IPersistenceReader reader, in ValueHash256 address, in TreePath path, Slot[] slots)
+    {
+        int count = 0;
+        using IPersistence.IFlatIterator iterator = reader.CreateStorageIterator(address, path.ToLowerBoundPath(), path.ToUpperBoundPath());
+        while (iterator.MoveNext())
+        {
+            if (count == MaxSlots) return MaxSlots + 1;
+            ReadOnlySpan<byte> value = iterator.CurrentValue;
+            if (value.IsEmpty || value.Length > ValueHash256.MemorySize) return 0;
+
+            ref Slot slot = ref slots[count++];
+            slot.Key = iterator.CurrentKey;
+            slot.Length = (byte)value.Length;
+            value.CopyTo(slot.Value.BytesAsSpan);
+        }
+
+        return count;
+    }
+
+    private static bool HasPrefix(in ValueHash256 key, in TreePath path)
+    {
+        for (int i = 0; i < path.Length; i++)
+        {
+            if (Nibble(key, i) != path[i]) return false;
+        }
+
+        return true;
+    }
+
+    private static int Nibble(in ValueHash256 key, int index)
+    {
+        byte b = key.Bytes[index >> 1];
+        return (index & 1) == 0 ? b >> 4 : b & 0x0F;
+    }
+
+    /// <summary>Writes the RLP of the node at nibble <paramref name="depth"/> whose subtree holds exactly <paramref name="slots"/>.</summary>
+    /// <param name="slots">One or more slots in ascending key order, all sharing the first <paramref name="depth"/> nibbles.</param>
+    [SkipLocalsInit]
+    internal static int WriteNode(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination)
+    {
+        ref readonly Slot first = ref slots[0];
+        Span<byte> nibbles = stackalloc byte[KeyNibbles];
+        if (slots.Length == 1)
+        {
+            int remainder = KeyNibbles - depth;
+            for (int i = 0; i < remainder; i++) nibbles[i] = (byte)Nibble(first.Key, depth + i);
+
+            Span<byte> valueItem = stackalloc byte[ValueHash256.MemorySize + 1];
+            int valueItemLength = Rlp.Encode(first.Value.Bytes[..first.Length], valueItem);
+            return NodeRlp.WriteLeaf(nibbles[..remainder], valueItem[..valueItemLength], destination);
+        }
+
+        ref readonly Slot last = ref slots[^1];
+        int common = 0;
+        while (Nibble(first.Key, depth + common) == Nibble(last.Key, depth + common)) common++;
+
+        if (common > 0)
+        {
+            for (int i = 0; i < common; i++) nibbles[i] = (byte)Nibble(first.Key, depth + i);
+            ChildRef child = ChildOf(slots, depth + common);
+            return NodeRlp.WriteExtension(nibbles[..common], child, destination);
+        }
+
+        Span<ChildRef> children = stackalloc ChildRef[16];
+        children.Clear();
+        int start = 0;
+        while (start < slots.Length)
+        {
+            int nibble = Nibble(slots[start].Key, depth);
+            int end = start + 1;
+            while (end < slots.Length && Nibble(slots[end].Key, depth) == nibble) end++;
+            children[nibble] = ChildOf(slots[start..end], depth + 1);
+            start = end;
+        }
+
+        return NodeRlp.WriteBranch(children, destination);
+    }
+
+    [SkipLocalsInit]
+    private static ChildRef ChildOf(ReadOnlySpan<Slot> slots, int depth)
+    {
+        Span<byte> rlp = stackalloc byte[MaxNodeLength];
+        int length = WriteNode(slots, depth, rlp);
+        return length < ValueHash256.MemorySize
+            ? ChildRef.ForInline(rlp[..length])
+            : ChildRef.ForHash(ValueKeccak.Compute(rlp[..length]), 0);
+    }
+
+    private static void MaybeLog()
+    {
+        if (Interlocked.Increment(ref _events) % LogEvery != 0) return;
+        Console.WriteLine(
+            $"TrieBuckets read rebuiltMissing={Volatile.Read(ref _rebuiltMissing)} rebuiltLeaf={Volatile.Read(ref _rebuiltLeaf)} rebuiltStored={Volatile.Read(ref _rebuiltStored)} " +
+            $"cacheHits={Volatile.Read(ref _cacheHits)} cacheMisses={Volatile.Read(ref _cacheMisses)} hashMismatch={Volatile.Read(ref _hashMismatch)} " +
+            $"notBucket={Volatile.Read(ref _notBucket)} notBucketStored={Volatile.Read(ref _notBucketStored)} empty={Volatile.Read(ref _empty)} " +
+            $"bucketRoots={Volatile.Read(ref _bucketRoots)} bucketSlots={Volatile.Read(ref _bucketSlots)} seeks={Volatile.Read(ref _seeks)} " +
+            $"seekMs={Ms(Volatile.Read(ref _seekTicks)):F0} notBucketSeekMs={Ms(Volatile.Read(ref _notBucketSeekTicks)):F0} wastedGetMs={Ms(Volatile.Read(ref _wastedGetTicks)):F0}");
+    }
+
+    private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+
+    /// <summary>
+    /// Wraps a block persistence batch so it deletes, instead of writing, every storage trie node whose subtree in the
+    /// batch's post-state holds at most <see cref="MaxSlots"/> slots.
+    /// </summary>
+    /// <remarks>
+    /// The post-state count is the pre-batch flat storage under the node's path, merged with the slots this batch writes,
+    /// which come before its trie nodes. Nodes come in pre-order per account, so once a node is a bucket its subtree is
+    /// elided without another seek. A node is deleted only when the pre-batch snapshot holds it, so no tombstone is
+    /// written for a key that was never there. Range deletes other than a self-destruct disable elision for the batch.
+    /// </remarks>
+    internal sealed class WriteBatch(IPersistence.IWriteBatch inner, BaseFlatPersistence.Reader preState, BaseTriePersistence.WriteBatch trie) : IPersistence.IWriteBatch
+    {
+        private readonly Dictionary<ValueHash256, AccountChanges> _changes = [];
+        private bool _disabled;
+        private bool _inBucket;
+        private ValueHash256 _bucketAddress;
+        private TreePath _bucketRoot;
+
+        private long _roots, _inherited, _kept, _elidedBytes, _keptBytes, _deleted, _seeks, _seekTicks;
+
+        private sealed class AccountChanges
+        {
+            public readonly Dictionary<ValueHash256, bool> Slots = [];
+            public bool Cleared;
+            public ValueHash256[]? SortedKeys;
+            public bool[]? SortedLive;
+
+            public void Set(in ValueHash256 slot, bool live)
+            {
+                Slots[slot] = live;
+                SortedKeys = null;
+            }
+
+            public void Sort()
+            {
+                if (SortedKeys is not null) return;
+                SortedKeys = new ValueHash256[Slots.Count];
+                Slots.Keys.CopyTo(SortedKeys, 0);
+                Array.Sort(SortedKeys, static (a, b) => a.CompareTo(b));
+                SortedLive = new bool[SortedKeys.Length];
+                for (int i = 0; i < SortedKeys.Length; i++) SortedLive[i] = Slots[SortedKeys[i]];
+            }
+        }
+
+        private AccountChanges Changes(in ValueHash256 address)
+        {
+            if (!_changes.TryGetValue(address, out AccountChanges? changes)) _changes[address] = changes = new AccountChanges();
+            return changes;
+        }
+
+        public void SelfDestruct(Address addr)
+        {
+            inner.SelfDestruct(addr);
+            AccountChanges changes = Changes(addr.ToAccountPath);
+            changes.Slots.Clear();
+            changes.SortedKeys = null;
+            changes.Cleared = true;
+        }
+
+        public void SetAccount(Address addr, Account? account) => inner.SetAccount(addr, account);
+
+        public void SetSlimAccount(Address addr, scoped ReadOnlySpan<byte> slimRlp) => inner.SetSlimAccount(addr, slimRlp);
+
+        public void SetStorage(Address addr, in UInt256 slot, in UInt256? value)
+        {
+            inner.SetStorage(addr, slot, value);
+            ValueHash256 slotHash = ValueKeccak.Zero;
+            StorageTree.ComputeKeyWithLookup(slot, ref slotHash);
+            Changes(addr.ToAccountPath).Set(slotHash, value is { IsZero: false });
+        }
+
+        public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp) => inner.SetStateTrieNode(path, rlp);
+
+        public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
+        {
+            if (_disabled || rlp.IsEmpty || StorageLeafElision.IsLeaf(rlp))
+            {
+                inner.SetStorageTrieNode(address, path, rlp);
+                return;
+            }
+
+            if (_inBucket && _bucketAddress == address && path.Length > _bucketRoot.Length && path.Truncate(_bucketRoot.Length) == _bucketRoot)
+            {
+                _inherited++;
+                Elide(address, path, rlp.Length);
+                return;
+            }
+
+            _inBucket = false;
+            int count = CountPostState(address, path);
+            if (count is >= 2 and <= MaxSlots)
+            {
+                _inBucket = true;
+                _bucketAddress = address;
+                _bucketRoot = path;
+                _roots++;
+                Elide(address, path, rlp.Length);
+                return;
+            }
+
+            _kept++;
+            _keptBytes += rlp.Length;
+            inner.SetStorageTrieNode(address, path, rlp);
+        }
+
+        private void Elide(in ValueHash256 address, in TreePath path, int length)
+        {
+            _elidedBytes += length;
+            if (trie.DeleteStorageTrieNodeIfStored(address, path)) _deleted++;
+        }
+
+        /// <summary>Counts the post-state slots under <paramref name="path"/>, stopping past <see cref="MaxSlots"/>.</summary>
+        private int CountPostState(in ValueHash256 address, in TreePath path)
+        {
+            ValueHash256 lower = path.ToLowerBoundPath();
+            ValueHash256 upper = path.ToUpperBoundPath();
+            _changes.TryGetValue(address, out AccountChanges? changes);
+
+            int count = 0;
+            if (changes is not null)
+            {
+                changes.Sort();
+                ValueHash256[] keys = changes.SortedKeys!;
+                int lo = 0, hi = keys.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >>> 1;
+                    if (keys[mid].CompareTo(lower) < 0) lo = mid + 1;
+                    else hi = mid;
+                }
+
+                for (int i = lo; i < keys.Length && keys[i].CompareTo(upper) <= 0; i++)
+                {
+                    if (changes.SortedLive![i] && ++count > MaxSlots) return count;
+                }
+
+                if (changes.Cleared) return count;
+            }
+
+            long start = Stopwatch.GetTimestamp();
+            _seeks++;
+            using (IPersistence.IFlatIterator iterator = preState.CreateStorageIterator(address, lower, upper))
+            {
+                while (iterator.MoveNext())
+                {
+                    if (changes is not null && changes.Slots.ContainsKey(iterator.CurrentKey)) continue;
+                    if (++count > MaxSlots) break;
+                }
+            }
+
+            _seekTicks += Stopwatch.GetTimestamp() - start;
+            return count;
+        }
+
+        public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue)
+        {
+            _disabled = true;
+            inner.SetStorageRawEncoded(addrHash, slotHash, rlpValue);
+        }
+
+        public void SetAccountRaw(in ValueHash256 addrHash, in AccountStruct account) => inner.SetAccountRaw(addrHash, account);
+
+        public void DeleteAccountRange(in ValueHash256 fromPath, in ValueHash256 toPath) => inner.DeleteAccountRange(fromPath, toPath);
+
+        public void DeleteStorageRange(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath)
+        {
+            _disabled = true;
+            inner.DeleteStorageRange(addressHash, fromPath, toPath);
+        }
+
+        public void SelfDestructRange(in ValueHash256 fromPath, in ValueHash256 toPath, in ValueHash256? keptAccount)
+        {
+            _disabled = true;
+            inner.SelfDestructRange(fromPath, toPath, keptAccount);
+        }
+
+        public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to) => inner.DeleteStateTrieNodeRange(from, to);
+
+        public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to)
+        {
+            _disabled = true;
+            inner.DeleteStorageTrieNodeRange(addressHash, from, to);
+        }
+
+        public void SetMigrationCursor(in MigrationCursor? cursor)
+        {
+            _disabled = true;
+            inner.SetMigrationCursor(cursor);
+        }
+
+        public void Abort() => inner.Abort();
+
+        public void Dispose()
+        {
+            Interlocked.Add(ref _writeRoots, _roots);
+            Interlocked.Add(ref _writeInherited, _inherited);
+            Interlocked.Add(ref _writeKept, _kept);
+            Interlocked.Add(ref _writeElidedBytes, _elidedBytes);
+            Interlocked.Add(ref _writeKeptBytes, _keptBytes);
+            Interlocked.Add(ref _writeDeleted, _deleted);
+            Interlocked.Add(ref _writeSeeks, _seeks);
+            Interlocked.Add(ref _writeSeekTicks, _seekTicks);
+            Interlocked.Increment(ref _batches);
+            if (_roots + _inherited + _kept > 0)
+            {
+                Console.WriteLine(
+                    $"TrieBuckets write batch roots={_roots} inherited={_inherited} kept={_kept} elidedBytes={_elidedBytes} keptBytes={_keptBytes} deleted={_deleted} " +
+                    $"seeks={_seeks} seekMs={Ms(_seekTicks):F1} | total batches={Volatile.Read(ref _batches)} roots={Volatile.Read(ref _writeRoots)} " +
+                    $"inherited={Volatile.Read(ref _writeInherited)} kept={Volatile.Read(ref _writeKept)} elidedBytes={Volatile.Read(ref _writeElidedBytes)} " +
+                    $"keptBytes={Volatile.Read(ref _writeKeptBytes)} deleted={Volatile.Read(ref _writeDeleted)} seeks={Volatile.Read(ref _writeSeeks)} " +
+                    $"seekMs={Ms(Volatile.Read(ref _writeSeekTicks)):F0}");
+            }
+
+            inner.Dispose();
+        }
+    }
+}
