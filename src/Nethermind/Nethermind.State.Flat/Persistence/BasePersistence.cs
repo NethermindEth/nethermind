@@ -954,7 +954,7 @@ public static class BasePersistence
         TTrieReader trieReader,
         StateId currentState,
         IDisposable disposer)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader, IStoredTrieNodeReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
     {
@@ -1122,6 +1122,20 @@ public static class BasePersistence
         }
 
         private readonly long _bucketReaderId = StorageTrieBuckets.NextReaderId();
+
+        public int CopyStoredStateNode(in TreePath path, Span<byte> buffer)
+        {
+            int length = 0;
+            bool found = _trieReader.TryLoadStateRlp(path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
+            return !found ? IStoredTrieNodeReader.NotStored : length < 0 ? IStoredTrieNodeReader.TooLong : length;
+        }
+
+        public int CopyStoredStorageNode(in ValueHash256 address, in TreePath path, Span<byte> buffer)
+        {
+            int length = 0;
+            bool found = _trieReader.TryLoadStorageRlp(address, path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
+            return !found ? IStoredTrieNodeReader.NotStored : length < 0 ? IStoredTrieNodeReader.TooLong : length;
+        }
 
         private ref struct CopyStored(Span<byte> buffer, ref int length)
         {

@@ -25,7 +25,7 @@ namespace Nethermind.State.Flat;
 /// - Hashed mode: Single-pass co-iteration (flat and trie share same sort order)
 /// - Preimage mode: Flat re-sorted by hash on disk, then co-iterated like hashed mode
 /// </summary>
-public class FlatTrieVerifier
+public partial class FlatTrieVerifier
 {
     // Deep enough that account partitions keep enqueuing while workers are stuck on large contracts.
     private const int StorageChannelCapacity = 1024;
@@ -121,11 +121,14 @@ public class FlatTrieVerifier
 
         // FullScan on the bundle only: trie nodes are read through its persistence reader. `reader` just
         // serves metadata and range iterators, which never take the readahead path, so it stays flagless
-        // on the shared cached reader. The run therefore pins two snapshots: that one and the bundle's.
+        // on the shared cached reader. The run therefore pins three snapshots: that one, the bundle's, and the one
+        // the tries are rebuilt from.
         using ReadOnlySnapshotBundle bundle = _flatDbManager.GatherReadOnlySnapshotBundle(stateId, ReaderFlags.FullScan);
         ReadOnlyStateTrieStoreAdapter trieStore = new(bundle);
+        using IPersistence.IPersistenceReader scanReader = _persistence.CreateReader(ReaderFlags.FullScan);
 
-        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false);
+        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false,
+            scanReader.CurrentState == stateId ? scanReader : null);
     }
 
     /// <summary>Verifies the trie physically written by sync against the requested state root.</summary>
@@ -148,7 +151,7 @@ public class FlatTrieVerifier
         if (!PersistedRootMatches(reader, stateRoot)) return false;
 
         using IPersistence.IPersistenceReader trieReader = _persistence.CreateReader(ReaderFlags.Sync | ReaderFlags.FullScan);
-        return VerifyCore(reader, new PersistenceReaderTrieStore(trieReader, null), stateRoot, cancellationToken, verifyCode: true);
+        return VerifyCore(reader, new PersistenceReaderTrieStore(trieReader, null), stateRoot, cancellationToken, verifyCode: true, trieReader);
     }
 
     /// <summary>Whether the physically stored state trie is compatible with <paramref name="stateRoot"/>.</summary>
@@ -167,14 +170,18 @@ public class FlatTrieVerifier
         return VerifyCore(reader, trieStore, stateRoot, cancellationToken, verifyCode: false);
     }
 
+    /// <param name="nodeReader">A reader of the same state whose trie columns can be read as stored; given, the state is
+    /// verified by <see cref="TryVerifyStreaming"/> when its layout allows.</param>
     private bool VerifyCore(
         IPersistence.IPersistenceReader reader,
         IScopedTrieStore trieStore,
         Hash256 stateRoot,
         CancellationToken cancellationToken,
-        bool verifyCode)
+        bool verifyCode,
+        IPersistence.IPersistenceReader? nodeReader = null)
     {
         ResetCounters(verifyCode);
+        if (nodeReader is not null && TryVerifyStreaming(reader, nodeReader, stateRoot, cancellationToken)) return ReportResult();
 
         using CancellationTokenSource verificationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         CancellationToken verificationToken = verificationCancellation.Token;
@@ -244,6 +251,11 @@ public class FlatTrieVerifier
 
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
 
+        return ReportResult();
+    }
+
+    private bool ReportResult()
+    {
         VerificationStats stats = Stats;
         if (stats.HashMismatches > 0)
         {
@@ -324,11 +336,12 @@ public class FlatTrieVerifier
     /// <summary>
     /// Hashed mode: Parallelized single-pass co-iteration across partitions.
     /// </summary>
+    /// <param name="storageWriter">Where the storage of matched accounts is queued; null verifies the accounts alone.</param>
     private void VerifyHashedMode(
         IPersistence.IPersistenceReader reader,
         IScopedTrieStore trieStore,
         Hash256 stateRoot,
-        ChannelWriter<StorageVerificationJob> storageWriter,
+        ChannelWriter<StorageVerificationJob>? storageWriter,
         VisitorProgressTracker progressTracker,
         CancellationToken cancellationToken)
     {
@@ -349,7 +362,7 @@ public class FlatTrieVerifier
         IPersistence.IPersistenceReader reader,
         IScopedTrieStore trieStore,
         Hash256 stateRoot,
-        ChannelWriter<StorageVerificationJob> storageWriter,
+        ChannelWriter<StorageVerificationJob>? storageWriter,
         VisitorProgressTracker progressTracker,
         CancellationToken cancellationToken)
     {
@@ -568,7 +581,7 @@ public class FlatTrieVerifier
         in TreePath triePath,
         bool isPreimageMode,
         IScopedTrieStore trieStore,
-        ChannelWriter<StorageVerificationJob> storageWriter,
+        ChannelWriter<StorageVerificationJob>? storageWriter,
         CancellationToken cancellationToken)
     {
         ReadOnlySpan<byte> trieAccountRlp = trieLeaf.Value.AsSpan();
@@ -585,7 +598,7 @@ public class FlatTrieVerifier
             if (_logger.IsWarn) _logger.Warn($"Mismatched account. Path: {triePath}. Flat: {flatAccount}, Trie: {trieAccount}");
         }
 
-        if (trieAccount is not null)
+        if (trieAccount is not null && storageWriter is not null)
         {
             VerifyCode(trieAccount, cancellationToken);
             Hash256 fullPath = triePath.Path.ToCommitment();
@@ -597,17 +610,20 @@ public class FlatTrieVerifier
     private void VerifyCode(Account account, CancellationToken cancellationToken)
     {
         if (!_verifyCode || !account.HasCode) return;
+        if (!IsCodeValid(account.CodeHash.ValueHash256, cancellationToken)) Interlocked.Increment(ref _missingCode);
+    }
 
+    /// <summary>Whether the code database holds code hashing to <paramref name="codeHash"/>; a failure is logged.</summary>
+    private bool IsCodeValid(in ValueHash256 codeHash, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
-        ValueHash256 codeHash = account.CodeHash.ValueHash256;
-        if (_verifiedCodeHashes is { } verifiedCodeHashes && verifiedCodeHashes.TryGet(codeHash, out _)) return;
+        if (_verifiedCodeHashes is { } verifiedCodeHashes && verifiedCodeHashes.TryGet(codeHash, out _)) return true;
 
         if (_codeDb is null)
         {
-            Interlocked.Increment(ref _missingCode);
             if (_logger.IsWarn) _logger.Warn($"Code verification failed. Code database is unavailable. Expected: {codeHash}");
-            return;
+            return false;
         }
 
         bool codeMissing;
@@ -632,16 +648,16 @@ public class FlatTrieVerifier
         cancellationToken.ThrowIfCancellationRequested();
         if (codeMissing || actualCodeHash != codeHash)
         {
-            Interlocked.Increment(ref _missingCode);
             if (_logger.IsWarn)
             {
                 string actual = codeMissing ? "missing" : actualCodeHash.ToString();
                 _logger.Warn($"Code verification failed. Expected: {codeHash}, Actual: {actual}");
             }
-            return;
+            return false;
         }
 
         _verifiedCodeHashes!.Set(codeHash, codeLength);
+        return true;
     }
 
     private async Task ProcessStorageQueue(
