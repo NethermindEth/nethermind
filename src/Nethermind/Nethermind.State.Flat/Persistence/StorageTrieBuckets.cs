@@ -180,18 +180,26 @@ public sealed class StorageTrieBuckets
         Bucket bucket = _lastBucket ??= new Bucket();
         bucket.ReaderId = 0;
 
+        BucketProbe.Add(BucketProbe.RebuildAttempts, 1);
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
         int count = Collect(reader, address, path, bucket.Slots.AsSpan(0, MaxSlots));
-        if (count == 0) return false;
+        BucketProbe.Add(BucketProbe.SeekTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
+        BucketProbe.Add(BucketProbe.Slots, Math.Min(count, MaxSlots + 1));
+        if (count == 0) { BucketProbe.Add(BucketProbe.MissNoBucket, 1); return false; }
         if (count > MaxSlots)
         {
+            BucketProbe.Add(BucketProbe.MissNoBucket, 1);
             MarkNotBucket(address, path);
             return false;
         }
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
+        start = System.Diagnostics.Stopwatch.GetTimestamp();
         int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
+        BucketProbe.Add(BucketProbe.WriteNodeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
         if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected) return false;
 
+        BucketProbe.Add(BucketProbe.RebuildOk, 1);
         bucket.ReaderId = readerId;
         bucket.Address = address;
         bucket.Root = path;
@@ -423,7 +431,13 @@ public sealed class StorageTrieBuckets
 
             _inBucket = false;
             int count = KnownCount(address, path);
-            if (count < 0) count = CountPostState(address, path);
+            if (count < 0)
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                count = CountPostState(address, path);
+                BucketProbe.Write(true, System.Diagnostics.Stopwatch.GetTimestamp() - start);
+            }
+            else BucketProbe.Write(false, 0);
             buckets.SetCount(address, path, bucket: count <= buckets.MaxSlots, count, _batch);
 
             if (count >= 2 && count <= buckets.MaxSlots)

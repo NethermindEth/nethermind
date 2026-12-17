@@ -1033,16 +1033,32 @@ public static class BasePersistence
         {
             if (storageBuckets is null) return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
 
-            // The last bucket this reader rebuilt covers the nodes below its root without I/O.
-            if (hash is not null && StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, hash, action, arg)) return true;
-
-            if (_trieReader.TryLoadStorageRlp(address, path, flags, action, arg))
+            long start = Stopwatch.GetTimestamp();
+            BucketProbe.Add(BucketProbe.Loads, 1);
+            try
             {
-                storageBuckets.MarkReadNotBucket(address, path);
-                return true;
-            }
+                // The last bucket this reader rebuilt covers the nodes below its root without I/O.
+                if (hash is not null && StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, hash, action, arg))
+                {
+                    BucketProbe.Add(BucketProbe.CacheHits, 1);
+                    return true;
+                }
 
-            return storageBuckets.TryRebuild(this, _bucketReaderId, address, path, hash, action, arg);
+                if (_trieReader.TryLoadStorageRlp(address, path, flags, action, arg))
+                {
+                    BucketProbe.Add(BucketProbe.StoredHits, 1);
+                    storageBuckets.MarkReadNotBucket(address, path);
+                    return true;
+                }
+
+                return storageBuckets.TryRebuild(this, _bucketReaderId, address, path, hash, action, arg);
+            }
+            finally
+            {
+                long ticks = Stopwatch.GetTimestamp() - start;
+                BucketProbe.Add(BucketProbe.LoadTicks, ticks);
+                BucketProbe.Max(BucketProbe.MaxLoadTicks, ticks);
+            }
         }
 
         private readonly long _bucketReaderId = storageBuckets is null ? 0 : StorageTrieBuckets.NextReaderId();

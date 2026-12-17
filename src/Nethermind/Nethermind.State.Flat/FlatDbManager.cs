@@ -426,6 +426,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         StateId endBlock = snapshot.To;
 
         if (_logger.IsTrace) _logger.Trace($"Registering {startingBlock.BlockNumber} to {endBlock.BlockNumber}");
+        if (_trieLayout is { ElidedStorageSlots: > 0 } && _logger.IsInfo) _logger.Info($"BucketProbe block={endBlock.BlockNumber} {BucketProbe.Snapshot()}");
         StateId persistedStateId = _persistenceManager.GetCurrentPersistedStateId();
         // PreGenesis (nothing persisted) carries the ulong.MaxValue sentinel, so a raw `<=` would reject
         // every snapshot; only reject when there genuinely is a persisted state at or above this block.

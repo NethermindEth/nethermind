@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
+using Nethermind.State.Flat.Persistence;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -42,12 +43,14 @@ internal static class BufferWarmUp
     {
         if (root.Hash == ValueKeccak.EmptyTreeHash) return;
         byte[]? records = null;
+        BucketProbe.InWarmUp = true;
         try
         {
             WarmPath(buffer, warmed, reader, address, root, key, forDelete, leafValue, ref records);
         }
         finally
         {
+            BucketProbe.InWarmUp = false;
             if (records is not null) SafeArrayPool<byte>.Shared.Return(records);
         }
     }
