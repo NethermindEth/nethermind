@@ -1581,6 +1581,7 @@ namespace Nethermind.Evm.TransactionProcessing
             byte statusCode = StatusCode.Failure;
 
             Snapshot snapshot = WorldState.TakeSnapshot();
+            EvmExceptionType deployException = EvmExceptionType.None;
             ulong floorGasLong = TGasPolicy.GetRemainingGas(gas.FloorGas);
 
             bool createdTargetAlive = tx.IsContractCreation && !WorldState.IsDeadAccount(env.ExecutingAccount);
@@ -1680,7 +1681,7 @@ namespace Nethermind.Evm.TransactionProcessing
                                 };
                             }
                         }
-                        else if (!DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable))
+                        else if (!DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out deployException))
                         {
                             goto FailContractCreate;
                         }
@@ -1709,9 +1710,6 @@ namespace Nethermind.Evm.TransactionProcessing
             if (Logger.IsTrace) Logger.Trace("Restoring state from before transaction");
             // Surface the deployment failure to RPC while keeping Error null — IsError must stay
             // false because Refund and CalculateSpentGasAndRefund branch on it for gas accounting.
-            EvmExceptionType deployException = CodeDepositHandler.CodeIsInvalid(spec, substate.Output)
-                ? EvmExceptionType.InvalidCode
-                : EvmExceptionType.OutOfGas;
             bool shouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch;
             substate = new(substate.Output, substate.Refund, substate.DestroyList, substate.Logs,
                 shouldRevert: false, isTracerConnected: false, evmExceptionType: deployException, logger: Logger)
@@ -1943,25 +1941,30 @@ namespace Nethermind.Evm.TransactionProcessing
             return new GasConsumed(spentGas, spentGas, blockGas, (ulong)blockStateGas, spentGas, gasRefund);
         }
 
-        protected bool DeployContract(IReleaseSpec spec, Address codeOwner, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas)
+        protected bool DeployContract(IReleaseSpec spec, Address codeOwner, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas, out EvmExceptionType failure)
         {
+            failure = EvmExceptionType.None;
             byte[] code = substate.Output.AsReadOnlyArray();
             bool hasDepositedIndicator = SpecFlags.Eip7851(spec) && WorldState.GetCodeHash(codeOwner) != ValueKeccak.OfAnEmptyString;
             if (hasDepositedIndicator)
             {
                 if (code.Length != 0)
+                {
+                    failure = EvmExceptionType.InvalidCode;
                     return false;
+                }
 
                 code = WorldState.GetCode(codeOwner).ToArray();
             }
 
-            if (!CodeDepositHandler.CalculateCost(spec, code.Length, in unspentGas, out ulong executionDepositCost, out long stateDepositCost))
-                return false;
+            bool invalidCode = !hasDepositedIndicator && CodeDepositHandler.CodeIsInvalid(spec, code);
+            if (CodeDepositHandler.CalculateCost(spec, code.Length, in unspentGas, out ulong executionDepositCost, out long stateDepositCost)
+                && !invalidCode
+                && TryChargeCodeDeposit(spec, codeOwner, in accessedItems, ref unspentGas, executionDepositCost, stateDepositCost, code))
+                return true;
 
-            if (!hasDepositedIndicator && CodeDepositHandler.CodeIsInvalid(spec, code))
-                return false;
-
-            return TryChargeCodeDeposit(spec, codeOwner, in accessedItems, ref unspentGas, executionDepositCost, stateDepositCost, code);
+            failure = invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas;
+            return false;
         }
 
         private bool TryChargeCodeDeposit(

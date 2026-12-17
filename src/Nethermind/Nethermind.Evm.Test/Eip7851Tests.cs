@@ -212,6 +212,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
             _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
             created = ContractAddress.From(tx.SenderAddress!, 0);
             Assert.That(tracer.StatusCode, Is.EqualTo(returnsCode ? StatusCode.Failure : StatusCode.Success), tracer.Error);
+            if (returnsCode) Assert.That(tracer.Error, Is.EqualTo(nameof(EvmExceptionType.InvalidCode)));
         }
         else
         {
@@ -365,6 +366,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Failure), receiptTracer.Error);
+            Assert.That(receiptTracer.Error, Is.EqualTo(nameof(EvmExceptionType.InvalidCode)), "receipt error");
             AssertCode(ContractAddress.From(tx.SenderAddress!, 0), []);
             Assert.That(creation.Error, Is.Not.Null, "error");
             Assert.That(creation.Result, Is.Null, "result");
