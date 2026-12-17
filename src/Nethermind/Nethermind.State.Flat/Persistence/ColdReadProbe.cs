@@ -59,6 +59,10 @@ public static class ColdReadProbe
         }
     }
 
+    private static long _hintedHits, _hintedMisses;
+    public static void HintedLeafHit() => Interlocked.Increment(ref _hintedHits);
+    public static void HintedLeafMiss() => Interlocked.Increment(ref _hintedMisses);
+
     public static long Start() => Stopwatch.GetTimestamp();
 
     public static void Record(int kind, ulong keyHash, long start, bool found, bool processingThread)
@@ -120,7 +124,7 @@ public static class ColdReadProbe
             _otherReads = new ConcurrentDictionary<ulong, long>();
         }
 
-        Console.WriteLine($"ColdProbe2 window {label}: {Format(window)}");
+        Console.WriteLine($"ColdProbe2 window {label}: {Format(window)} hintedLeaf hit={Interlocked.Exchange(ref _hintedHits, 0)} miss={Interlocked.Exchange(ref _hintedMisses, 0)}");
         if (_windows % 10 == 0)
         {
             lock (_lock) Console.WriteLine($"ColdProbe2 TOTAL windows={_windows}: {Format(_total)}");
