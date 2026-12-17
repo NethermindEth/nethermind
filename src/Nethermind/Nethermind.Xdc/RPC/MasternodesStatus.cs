@@ -15,6 +15,12 @@ public class MasternodesStatus
     public Address[]? Masternodes { get; set; }
     public int PenaltyLen { get; set; }
     public Address[]? Penalty { get; set; }
+
+    /// <summary>Set only once the per-role reward tiers are active; absent otherwise.</summary>
+    public int? ProtectorLen { get; set; }
+    public Address[]? Protectornodes { get; set; }
+    public int? ObserverLen { get; set; }
+    public Address[]? Observernodes { get; set; }
     public int StandbynodesLen { get; set; }
     public Address[]? Standbynodes { get; set; }
 }

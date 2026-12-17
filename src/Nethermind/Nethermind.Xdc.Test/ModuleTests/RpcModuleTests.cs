@@ -3,19 +3,23 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Test;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.RPC;
 using Nethermind.Xdc.Spec;
@@ -96,8 +100,39 @@ public class RpcModuleTests
         {
             Assert.That(result.Number, Is.EqualTo((ulong)snapshotNumber));
             Assert.That(result.Hash, Is.EqualTo(TestItem.KeccakA));
-            Assert.That(result.Signers, Is.EquivalentTo(new[] { TestItem.AddressA }));
+            Assert.That(result.Signers.Keys, Is.EquivalentTo(new[] { TestItem.AddressA }));
         }
+    }
+
+    /// <remarks>The reference client's signers are a <c>map[common.Address]struct{}</c>, a JSON object rather than an array.</remarks>
+    [Test]
+    public void BuildRpcSnapshot_ShouldSerializeSignersAsObjectKeyedByAddress()
+    {
+        Snapshot snapshot = new(1, TestItem.KeccakA, [TestItem.AddressA, TestItem.AddressB]);
+
+        using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(snapshot.BuildRpcSnapshot()));
+        JsonElement signers = json.RootElement.GetProperty("signers");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signers.ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(signers.GetProperty(TestItem.AddressA.ToString()).ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(signers.GetProperty(TestItem.AddressB.ToString()).EnumerateObject(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void BlockInfoByEpochNum_ShouldSerializeReferenceClientFieldNames()
+    {
+        _epochSwitchManager.GetBlockByEpochNumber(5).Returns(new BlockRoundInfo(TestItem.KeccakA, 100, 500));
+        _epochSwitchManager.GetBlockByEpochNumber(6).Returns(new BlockRoundInfo(TestItem.KeccakB, 120, 600));
+
+        ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_getBlockInfoByV2EpochNum(5);
+
+        using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(result.Data));
+        Assert.That(
+            json.RootElement.EnumerateObject().Select(static property => property.Name),
+            Is.EquivalentTo(new[] { "hash", "round", "firstBlock", "lastBlock", "consensusVersion" }));
     }
 
     [Test]
@@ -260,7 +295,7 @@ public class RpcModuleTests
         _epochSwitchManager.GetBlockByEpochNumber(epochNumber).Returns(new BlockRoundInfo(TestItem.KeccakA, 100, 500));
 
         using JsonDocument response = await SendUnderStrictHexFormat(method, epochJson);
-        Assert.That(response.RootElement.GetProperty("result").GetProperty("epochFirstBlockNumber").GetString(), Is.EqualTo("0x1f4"));
+        Assert.That(response.RootElement.GetProperty("result").GetProperty("firstBlock").GetString(), Is.EqualTo("0x1f4"));
     }
 
     [Test]
@@ -652,6 +687,55 @@ public class RpcModuleTests
         }
     }
 
+    /// <remarks>
+    /// Once the per-role reward tiers are active the stake-descending standby pool splits into protectors, observers
+    /// and the remaining standby nodes; before that the protector and observer fields are absent.
+    /// </remarks>
+    [Test]
+    public void GetMasternodesByNumber_ShouldSplitStandbyPool_OnlyWhenRewardTiersAreActive([Values] bool tiersActive)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithNumber(100)
+            .WithExtraConsensusData(new ExtraFieldsV2(50, Build.A.QuorumCertificate().TestObject))
+            .TestObject;
+        _blockTree.Head.Returns(Build.A.Block.WithHeader(header).TestObject);
+
+        IXdcReleaseSpec spec = XdcTestHelper.CreateXdcReleaseSpec(switchEpoch: 5, epochLength: 10);
+        spec.V2Configs = [new V2ConfigParams { SwitchRound = 0, MaxMasternodes = 108, MaxProtectorNodes = 2, MaxObserverNodes = 1 }];
+        spec.IsTipUpgradeRewardEnabled = tiersActive;
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+
+        Address[] standbyPool = [TestItem.AddressC, TestItem.AddressD, TestItem.AddressE, TestItem.AddressF];
+        _epochSwitchManager.GetEpochSwitchInfo(header).Returns(new EpochSwitchInfo(
+            [TestItem.AddressA], standbyPool, [TestItem.AddressB], new BlockRoundInfo(header.Hash!, 50, 100)));
+
+        ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Latest);
+
+        using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(result.Data));
+        using (Assert.EnterMultipleScope())
+        {
+            if (tiersActive)
+            {
+                Assert.That(result.Data!.Protectornodes, Is.EqualTo(new[] { TestItem.AddressC, TestItem.AddressD }));
+                Assert.That(result.Data.ProtectorLen, Is.EqualTo(2));
+                Assert.That(result.Data.Observernodes, Is.EqualTo(new[] { TestItem.AddressE }));
+                Assert.That(result.Data.ObserverLen, Is.EqualTo(1));
+                Assert.That(result.Data.Standbynodes, Is.EqualTo(new[] { TestItem.AddressF }));
+                Assert.That(result.Data.StandbynodesLen, Is.EqualTo(1));
+            }
+            else
+            {
+                Assert.That(result.Data!.Standbynodes, Is.EqualTo(standbyPool));
+                Assert.That(result.Data.StandbynodesLen, Is.EqualTo(standbyPool.Length));
+            }
+
+            foreach (string tierField in new[] { "protectorLen", "protectornodes", "observerLen", "observernodes" })
+            {
+                Assert.That(json.RootElement.TryGetProperty(tierField, out _), Is.EqualTo(tiersActive), tierField);
+            }
+        }
+    }
+
     [Test]
     public void GetMasternodesByNumber_ShouldResolveFinalizedBlock_FromTheCommittedTip()
     {
@@ -834,6 +918,40 @@ public class RpcModuleTests
             blockNumber is null ? BlockParameter.Latest : new BlockParameter(headers[blockNumber.Value].Hash!));
 
         AssertCommitted(result, expectedCommitted);
+    }
+
+    /// <remarks>The reference client reports the miner as <c>Coinbase.Hash()</c>: the address left-padded to 32 bytes.</remarks>
+    [Test]
+    public void GetV2BlockByNumber_ShouldReportMinerAsLeftPaddedHash()
+    {
+        Address miner = ArrangeChainWithFinalizedTip()[HeadBlockNumber].Beneficiary!;
+
+        ResultWrapper<V2BlockInfo> result = _rpcModule.XDPoS_getV2BlockByNumber(BlockParameter.Latest);
+
+        Assert.That(result.Data?.Miner, Is.EqualTo(new Hash256(Bytes.Concat(new byte[12], miner.Bytes))));
+    }
+
+    [TestCase("xdc.json", "0x8c0faeb5C6bEd2129b8674F262Fd45c4e9468bee", "0xDE34dD0f536170993E8CFF639DdFfCF1A85D3E53", "0x16c63b79f9C8784168103C0b74E6A59EC2de4a02", "0x7d761afd7ff65a79e4173897594a194e3c506e57")]
+    [TestCase("xdc-testnet.json", "0x0E2C88753131CE01c7551B726b28BFD04e44003F", "0x14B2Bf043b9c31827A472CE4F94294fE9a6277e0", "0xA1996F69f47ba14Cb7f661010A7C31974277958c", "0x28d7fC2Cf5c18203aaCD7459EFC6Af0643C97bE8")]
+    public void NetworkInformation_ShouldReportRegistrationContracts_FromChainSpec(
+        string chainSpecFile, string xdczAddress, string xdcxListingAddress, string relayerRegistrationAddress, string lendingAddress)
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance)
+            .LoadEmbeddedOrFromFile($"chainspec/{chainSpecFile}");
+        XdcChainSpecEngineParameters engineParameters =
+            chainSpec.EngineChainSpecParametersProvider.GetChainSpecParameters<XdcChainSpecEngineParameters>();
+        _specProvider = new XdcChainSpecBasedSpecProvider(chainSpec, engineParameters, LimboLogs.Instance);
+
+        NetworkInformation info = CreateRpcModule(new XdcHeaderDecoder()).XDPoS_networkInformation().Data;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.XDCValidatorAddress, Is.EqualTo(new Address("0x0000000000000000000000000000000000000088")));
+            Assert.That(info.XDCZAddress, Is.EqualTo(new Address(xdczAddress)));
+            Assert.That(info.XDCXListingAddress, Is.EqualTo(new Address(xdcxListingAddress)));
+            Assert.That(info.RelayerRegistrationAddress, Is.EqualTo(new Address(relayerRegistrationAddress)));
+            Assert.That(info.LendingAddress, Is.EqualTo(new Address(lendingAddress)));
+        }
     }
 
     [Test]
