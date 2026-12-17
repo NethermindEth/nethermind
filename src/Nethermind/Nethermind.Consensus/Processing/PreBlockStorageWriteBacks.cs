@@ -25,14 +25,16 @@ namespace Nethermind.Consensus.Processing;
 /// makes. A slot the creating transaction writes back to its pre-block value has no change in the list, so a later
 /// reader cannot tell it from a wiped slot. Such a reader waits until the candidate transaction completes, then reads
 /// what it published. A creation that the same transaction destroys nets its nonce change away, so the list does not
-/// show it: before the candidate reads the slot, it waits for each earlier transaction that can create. The candidate
-/// and those transactions run first, in index order, so the transaction a reader waits for is always running or done.
+/// show it: before the candidate reads the slot, it waits for each earlier transaction that can create. A zero credit
+/// that EIP-161 turns into a removal of an empty candidate shows no change either, so before such a candidate it waits
+/// for every earlier transaction. The candidate and those transactions run first, in index order, so the transaction a
+/// reader waits for is always running or done.
 /// </remarks>
 internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, IDisposable
 {
     private readonly Dictionary<AddressAsKey, Creation> _creations;
     private readonly Dictionary<uint, Creation> _byIndex;
-    /// <summary>By block access index: the candidates and the earlier transactions that can create.</summary>
+    /// <summary>By block access index: the candidates and the earlier transactions that can remove their storage.</summary>
     private readonly bool[] _runsFirst;
     private readonly int _runsFirstCount;
     private readonly Block _block;
@@ -76,8 +78,9 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
     /// <remarks>
     /// Most nonce changes belong to senders, which hold no storage, and factories, whose parent nonce is not zero. The
     /// block access list filters out the senders, so only an account with a nonce change and storage access reads the
-    /// parent. A creation on an account with code fails, so such an account is never a candidate. Workers claim the
-    /// order front to back, so a reader never waits for a transaction no worker has claimed.
+    /// parent. A creation on an account with code fails, so such an account is never a candidate. Before its nonce
+    /// changes, a candidate can only gain balance, so only one with a zero parent balance is empty for an earlier zero
+    /// credit. Workers claim the order front to back, so a reader never waits for a transaction no worker has claimed.
     /// </remarks>
     public static PreBlockStorageWriteBacks? TryCreate(
         Block block,
@@ -92,6 +95,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         Dictionary<AddressAsKey, Creation>? creations = null;
         Dictionary<uint, Creation>? byIndex = null;
         uint lastCreation = 0;
+        uint lastEmpty = 0;
         uint lastTxIndex = (uint)block.Transactions.Length;
         foreach (ReadOnlyAccountChanges account in block.BlockAccessList!.AccountChanges)
         {
@@ -107,11 +111,13 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
             creation.Next = first;
             first = creation;
             lastCreation = Math.Max(lastCreation, index);
+            if (parent.Balance.IsZero) lastEmpty = Math.Max(lastEmpty, index);
         }
 
         if (creations is null) return null;
 
         bool[] runsFirst = FindTransactionsThatCanCreate(block, lastCreation);
+        for (uint index = 1; index < lastEmpty; index++) runsFirst[index] = true;
         int runsFirstCount = 0;
         foreach (uint index in byIndex!.Keys) runsFirst[index] = true;
         foreach (bool first in runsFirst) runsFirstCount += first ? 1 : 0;
@@ -176,7 +182,7 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         {
             foreach (Creation later in _creations.Values)
             {
-                if (later.Index > index && slice.GetAccountChanges(later.Address)?.PreBlockStorageWipe == PreBlockStorageWipe.Created)
+                if (later.Index > index && RemovesPreBlockStorage(slice.GetAccountChanges(later.Address)))
                     later.WipedEarlier = true;
             }
         }
@@ -188,6 +194,9 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
             if (slice.GetAccountChanges(creation.Address) is not { PreBlockStorageWipe: PreBlockStorageWipe.Created } changes) continue;
 
             creation.Wiped = true;
+            // A creation that its transaction destroys keeps no storage, and the destruction drops its nonce change.
+            if (changes.NonceChange is null) continue;
+
             foreach (UInt256 key in changes.StorageReads)
             {
                 if (changes.TryGetPreTxStorage(in key, out UInt256 value) && !value.IsZero)
@@ -202,22 +211,52 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         value = default;
         if (!_creations.TryGetValue(cell.Address, out Creation? creation) || creation.Index > readerIndex) return false;
 
-        if (creation.Index == readerIndex)
-        {
-            for (uint index = 1; index < readerIndex; index++)
-            {
-                if (RunsFirst(index)) WaitFor((int)index - 1);
-            }
+        WaitForEarlierTransactions(creation);
+        if (creation.Index == readerIndex) return creation.WipedEarlier;
 
-            return creation.WipedEarlier;
+        if (!creation.Completed)
+        {
+            WaitFor((int)creation.Index - 1);
+            creation.Completed = true;
         }
 
-        WaitFor((int)creation.Index - 1);
-        if (!creation.Wiped) return false;
+        if (!creation.Wiped) return creation.WipedEarlier;
 
         creation.WriteBacks?.TryGetValue(cell.Index, out value);
         return true;
     }
+
+    /// <inheritdoc/>
+    public bool IsRemovedBefore(Address address, uint readerIndex)
+    {
+        if (!_creations.TryGetValue(address, out Creation? creation) || creation.Index != readerIndex) return false;
+
+        WaitForEarlierTransactions(creation);
+        return creation.WipedEarlier;
+    }
+
+    private void WaitForEarlierTransactions(Creation creation)
+    {
+        if (creation.EarlierCompleted) return;
+
+        for (uint index = 1; index < creation.Index; index++)
+        {
+            if (RunsFirst(index)) WaitFor((int)index - 1);
+        }
+
+        creation.EarlierCompleted = true;
+    }
+
+    /// <remarks>
+    /// A touch removes the account only if the transaction left it empty: it holds storage with a zero nonce, so it can
+    /// only gain balance, and any change means it survived.
+    /// </remarks>
+    private static bool RemovesPreBlockStorage(AccountChangesAtIndex? changes) => changes?.PreBlockStorageWipe switch
+    {
+        PreBlockStorageWipe.Created => true,
+        PreBlockStorageWipe.Touched => changes is { BalanceChange: null, NonceChange: null, CodeChange: null },
+        _ => false,
+    };
 
     /// <summary>Stops the readers still waiting, for a worker that fails outside the block's own rejection.</summary>
     public void Abort() => _abort.Cancel();
@@ -256,8 +295,12 @@ internal sealed class PreBlockStorageWriteBacks : IPreBlockStorageWriteBacks, ID
         /// <summary>The next creation by the same transaction.</summary>
         public Creation? Next;
         public bool Wiped;
-        /// <summary>Whether an earlier transaction created over the account and destroyed it.</summary>
+        /// <summary>Whether an earlier transaction removed the account's storage, by a creation it destroyed or by a touch.</summary>
         public bool WipedEarlier;
+        /// <summary>Set once a reader has waited for every earlier transaction that runs first, so later reads skip the scan.</summary>
+        public volatile bool EarlierCompleted;
+        /// <summary>Set once a reader has waited for this transaction.</summary>
+        public volatile bool Completed;
         public Dictionary<UInt256, UInt256>? WriteBacks;
     }
 }

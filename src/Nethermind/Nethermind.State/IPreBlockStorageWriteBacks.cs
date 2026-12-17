@@ -20,6 +20,12 @@ internal interface IPreBlockStorageWriteBacks
     /// <param name="cell">The slot read.</param>
     /// <param name="readerIndex">The block access index of the reading transaction.</param>
     /// <param name="value">The slot's write-back, or zero for a wiped slot.</param>
-    /// <returns>Whether a creation at an earlier index wiped the storage; if not, the slot keeps its pre-block value.</returns>
+    /// <returns>Whether an earlier index removed the storage; if not, the slot keeps its pre-block value.</returns>
     bool TryResolve(in StorageCell cell, uint readerIndex, out UInt256 value);
+
+    /// <summary>
+    /// Whether an earlier index removed <paramref name="address"/>, for the transaction at <paramref name="readerIndex"/>
+    /// that changes the empty account first.
+    /// </summary>
+    bool IsRemovedBefore(Address address, uint readerIndex);
 }

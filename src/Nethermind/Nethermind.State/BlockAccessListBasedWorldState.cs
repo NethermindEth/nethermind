@@ -443,7 +443,8 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     /// <remarks>
     /// Such an account physically exists, as it does for sequential execution, so a zero-value call reaches it and its
     /// EIP-161 removal is recorded. A removal by an earlier transaction of the block leaves no trace in the block access
-    /// list, so a later transaction still sees the account.
+    /// list, so a later transaction still sees the account, unless it is the first to change the account, which
+    /// <see cref="PreBlockStorageWriteBacks"/> resolves.
     /// </remarks>
     private bool IsUnchangedEmptyWithStorage(Address address)
     {
@@ -455,9 +456,10 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             return false;
         }
 
-        return _parentWorldState is { } parent
+        bool emptyWithStorage = _parentWorldState is { } parent
             ? ReadParentAccount(parent, address) is { IsEmpty: true, HasStorage: true }
             : _parentReader!.TryGetAccount(address, out AccountStruct account) && account is { IsEmpty: true, HasStorage: true };
+        return emptyWithStorage && PreBlockStorageWriteBacks?.IsRemovedBefore(address, _blockAccessIndex) is not true;
     }
 
     public override bool IsContract(Address address)

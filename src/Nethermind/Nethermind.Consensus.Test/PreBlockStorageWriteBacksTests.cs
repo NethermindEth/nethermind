@@ -84,6 +84,34 @@ public class PreBlockStorageWriteBacksTests
         }
     }
 
+    [Test]
+    public void An_empty_candidate_waits_for_every_earlier_transaction_and_sees_its_touch_removal([Values] bool removed)
+    {
+        Block block = BuildBlock(withCreation: true);
+        GasValidationResultSlot[] gasResults = NewSlots();
+        int[] order = [2, 0, 1];
+        using PreBlockStorageWriteBacks writeBacks = Create(block, gasResults, order: order, createdBalance: 0);
+
+        Task<(bool, UInt256)> candidate = Task.Run(() => Resolve(writeBacks, WrittenBack, CreationIndex));
+        Assert.That(candidate.Wait(TimeSpan.FromMilliseconds(100)), Is.False, "The candidate must wait for the earlier transaction.");
+
+        BlockAccessListAtIndex earlier = new() { Index = CreationIndex - 1 };
+        earlier.RecordPreBlockStorageWipe(Created, PreBlockStorageWipe.Touched);
+        if (!removed) earlier.AddBalanceChange(Created, UInt256.Zero, UInt256.One);
+        writeBacks.Publish(CreationIndex - 1, earlier);
+        gasResults[CreationIndex - 2].TrySetResult(new GasValidationResult(0, 0, null));
+        writeBacks.Publish(CreationIndex, new BlockAccessListAtIndex { Index = CreationIndex });
+        gasResults[CreationIndex - 1].TrySetResult(new GasValidationResult(0, 0, null));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(order, Is.EqualTo(new[] { 0, 1, 2 }));
+            Assert.That(candidate.Wait(TimeSpan.FromSeconds(10)) ? candidate.Result : (!removed, PreBlockValue), Is.EqualTo((removed, UInt256.Zero)));
+            Assert.That(writeBacks.IsRemovedBefore(Created, CreationIndex), Is.EqualTo(removed));
+            Assert.That(Resolve(writeBacks, Wiped), Is.EqualTo((removed, UInt256.Zero)));
+        }
+    }
+
     public enum CreationOutcome { Fails, Crashes, BlockRejected, ProcessingCancelled }
 
     [Test]
@@ -113,12 +141,12 @@ public class PreBlockStorageWriteBacksTests
     }
 
     private static PreBlockStorageWriteBacks Create(Block block, GasValidationResultSlot[] gasResults, int[] order = null,
-        bool createdHasCode = false, CancellationToken rejection = default, CancellationToken cancellation = default)
+        bool createdHasCode = false, CancellationToken rejection = default, CancellationToken cancellation = default, ulong createdBalance = 1)
     {
         IWorldState parent = Substitute.For<IWorldState>();
         parent.TryGetAccount(Created, out Arg.Any<AccountStruct>()).Returns(call =>
         {
-            call[1] = new AccountStruct(0, 0, Keccak.Zero.ValueHash256, createdHasCode ? Keccak.Zero.ValueHash256 : Keccak.OfAnEmptyString.ValueHash256);
+            call[1] = new AccountStruct(0, createdBalance, Keccak.Zero.ValueHash256, createdHasCode ? Keccak.Zero.ValueHash256 : Keccak.OfAnEmptyString.ValueHash256);
             return true;
         });
         parent.TryGetAccount(Factory, out Arg.Any<AccountStruct>()).Returns(call =>
@@ -142,11 +170,12 @@ public class PreBlockStorageWriteBacksTests
 
     private static GasValidationResultSlot[] NewSlots() => [new(), new(), new()];
 
-    /// <summary>A candidate slice that writes one slot back to its pre-block value, after a creation wipe if <paramref name="wiped"/>.</summary>
+    /// <summary>A candidate slice that changes the nonce and writes one slot back to its pre-block value, after a creation wipe if <paramref name="wiped"/>.</summary>
     private static BlockAccessListAtIndex CreationSlice(bool wiped)
     {
         BlockAccessListAtIndex slice = new() { Index = CreationIndex };
         if (wiped) slice.RecordPreBlockStorageWipe(Created, PreBlockStorageWipe.Created);
+        slice.AddNonceChange(Created, 0, 1);
         slice.RecordReadAndGet(Created).SeedPreTxStorage(in WrittenBack, in PreBlockValue);
         slice.AddStorageChange(Created, in WrittenBack, UInt256.Zero, 7);
         slice.AddStorageChange(Created, in WrittenBack, 7, PreBlockValue);

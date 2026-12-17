@@ -4,7 +4,6 @@
 using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
-using Nethermind.Core.Crypto;
 using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Processing;
@@ -56,10 +55,13 @@ public partial class BlockAccessListManager
     /// <remarks>
     /// After the wipe, every write seeds the slot's prestate with its pre-block value, so a written slot without a change
     /// ends the transaction with that value. A slot that was only read, or whose writes were reverted, has no prestate
-    /// and stays wiped.
+    /// and stays wiped. A creation that its transaction destroys keeps no storage: its writes become reads that keep
+    /// their prestate, and only the destruction drops its nonce change.
     /// </remarks>
     private void CollectWriteBacks(AccountChangesAtIndex account, uint index)
     {
+        if (account.NonceChange is null) return;
+
         foreach (UInt256 key in account.StorageReads)
         {
             if (account.TryGetPreTxStorage(in key, out UInt256 value) && !value.IsZero)
@@ -95,7 +97,7 @@ public partial class BlockAccessListManager
         {
             Address address = key;
             ReadOnlyAccountChanges? changes = block.BlockAccessList!.GetAccountChanges(address);
-            if (changes is null || EndsEmpty(changes))
+            if (changes is null || stateProvider.IsDeadAccount(address))
             {
                 if (stateProvider.AccountExists(address)) stateProvider.DeleteAccount(address);
                 continue;
@@ -121,10 +123,4 @@ public partial class BlockAccessListManager
         => (changes.TryGetLastBalanceChangeBefore(index + 1, out BalanceChange balance) && balance.Index == index)
             || (changes.TryGetLastNonceChangeBefore(index + 1, out NonceChange nonce) && nonce.Index == index)
             || (changes.TryGetLastCodeChangeBefore(index + 1, out CodeChange code) && code.Index == index);
-
-    /// <remarks>The account was empty before the block, so a field the list never changes stays empty.</remarks>
-    private static bool EndsEmpty(ReadOnlyAccountChanges changes)
-        => (!changes.TryGetLastBalanceChangeBefore(uint.MaxValue, out BalanceChange balance) || balance.Value.IsZero)
-            && (!changes.TryGetLastNonceChangeBefore(uint.MaxValue, out NonceChange nonce) || nonce.Value == 0)
-            && (!changes.TryGetLastCodeChangeBefore(uint.MaxValue, out CodeChange code) || code.CodeHash == Keccak.OfAnEmptyString.ValueHash256);
 }
