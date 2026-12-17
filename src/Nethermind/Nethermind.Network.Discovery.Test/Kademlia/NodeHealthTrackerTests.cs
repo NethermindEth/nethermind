@@ -229,6 +229,23 @@ public class NodeHealthTrackerTests
     }
 
     [Test]
+    public void OnRequestFailed_ShouldIgnoreFailureForLinkLocalEndpointOnAnotherScope()
+    {
+        IPEndPoint retainedEndpoint = new(IPAddress.Parse("fe80::2%3"), 30304);
+        Node retained = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, retainedEndpoint);
+        Node otherScope = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, new IPEndPoint(IPAddress.Parse("fe80::2%4"), 30304));
+        ValueHash256 retainedHash = retained.Id.Hash.ValueHash256;
+        (NodeHealthTracker<PublicKey, Node, ValueHash256> tracker, KBucketTree<Node, ValueHash256> routing) =
+            CreateNodeTracker(failureThreshold: 1);
+        routing.TryAddOrRefresh(retainedHash, retained, out _);
+
+        tracker.OnRequestFailed(otherScope);
+        tracker.OnRequestFailed(otherScope);
+
+        Assert.That(routing.TryGet(retainedHash, out _), Is.True);
+    }
+
+    [Test]
     public void OnRequestFailed_ShouldEvictRetainedNode_WhenFailureIsAtItsEndpoint()
     {
         IPEndPoint retainedEndpoint = new(IPAddress.Parse("192.0.2.11"), 30304);

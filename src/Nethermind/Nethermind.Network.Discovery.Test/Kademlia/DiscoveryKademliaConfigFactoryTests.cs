@@ -101,10 +101,10 @@ public class DiscoveryKademliaConfigFactoryTests
     }
 
     [Test]
-    public void Create_ShouldPreserveKnownTcpEndpoint_WhenSameLinkLocalEndpointDiffersOnlyByScope()
+    public void Create_ShouldPreserveKnownTcpEndpoint_WhenSameLinkLocalEndpointHasSameScope()
     {
         Node currentNode = new(TestItem.PublicKeyA, "192.0.2.10", 30304, true);
-        Node existing = new(TestItem.PublicKeyB, new IPEndPoint(IPAddress.Parse("fe80::2"), 30303), 30304)
+        Node existing = new(TestItem.PublicKeyB, new IPEndPoint(IPAddress.Parse("fe80::2%3"), 30303), 30304)
         {
             ValidatedProtocol = true
         };
@@ -117,6 +117,30 @@ public class DiscoveryKademliaConfigFactoryTests
         {
             Assert.That(merged.Port, Is.EqualTo(30303));
             Assert.That(merged.ValidatedProtocol, Is.True);
+        }
+    }
+
+    [Test]
+    public void Create_ShouldNotMergeLinkLocalEndpoints_WhenScopesDiffer()
+    {
+        IPAddress existingAddress = IPAddress.Parse("fe80::2%3");
+        IPAddress incomingAddress = IPAddress.Parse("fe80::2%4");
+        Node currentNode = new(TestItem.PublicKeyA, "192.0.2.10", 30304, true);
+        Node existing = new(TestItem.PublicKeyB, new IPEndPoint(existingAddress, 30303), 30304)
+        {
+            ValidatedProtocol = true
+        };
+        Node incoming = Node.FromDiscoveryEndpoint(TestItem.PublicKeyB, new IPEndPoint(incomingAddress, 30304));
+        KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(currentNode, [], new DiscoveryConfig());
+
+        Node merged = config.MergeOnRefresh!(incoming, existing);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(config.IsSameEndpoint(existing, existing), Is.True);
+            Assert.That(config.IsSameEndpoint(existing, incoming), Is.False);
+            Assert.That(merged.Port, Is.Zero);
+            Assert.That(merged.ValidatedProtocol, Is.Null);
         }
     }
 

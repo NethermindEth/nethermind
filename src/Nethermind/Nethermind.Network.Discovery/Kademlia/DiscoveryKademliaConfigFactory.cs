@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Net;
 using Nethermind.Kademlia;
 using Nethermind.Stats.Model;
 
@@ -46,9 +45,5 @@ internal static class DiscoveryKademliaConfigFactory
         };
 
     private static bool SameDiscoveryEndpoint(Node first, Node second)
-    {
-        IPEndPoint left = first.DiscoveryAddress;
-        IPEndPoint right = second.DiscoveryAddress;
-        return left.Port == right.Port && KademliaAdapterBase.HasSameAddressBytes(left.Address, right.Address);
-    }
+        => first.DiscoveryAddress.Equals(second.DiscoveryAddress);
 }
