@@ -117,7 +117,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.JoinTopic(GossipTopics.SyncCommitteeTopicNames[0]);
+        JoinSyncSubnets(node, 0);
         SyncCommitteeMessage everySubnet = SyncMessage(state, 0, HeadSlot, HeadRoot);
         SyncCommitteeMessage submitted = SyncMessage(state, 2, HeadSlot, HeadRoot);
         switch (flaw)
@@ -190,7 +190,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        for (int joinedSubnet = 0; joinedSubnet <= 2; joinedSubnet++) node.Gossip.JoinTopic(GossipTopics.SyncCommitteeTopicNames[joinedSubnet]);
+        JoinSyncSubnets(node, 0, 1, 2);
         // Validator 2 is in subcommittee 0 only, validator 0 in every one.
         SyncCommitteeMessage message = SyncMessage(state, 2, HeadSlot, HeadRoot);
         ulong subnet = 0;
@@ -237,7 +237,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        if (flaw != ContributionFlaw.UnjoinedTopic) node.Gossip.JoinTopic(GossipTopics.SyncCommitteeContributionAndProof);
+        if (flaw != ContributionFlaw.UnjoinedTopic) JoinSyncSubnets(node, 0);
         (int[] aggregators, int nonMemberAggregator, int nonAggregator) = SubcommitteeZeroSelection.Value;
         SyncCommitteeContribution contribution = Contribution(state, 0, 2);
         int aggregator = flaw switch { ContributionFlaw.NotAggregator => nonAggregator, ContributionFlaw.NotInSubcommittee => nonMemberAggregator, _ => aggregators[0] };
@@ -280,7 +280,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.JoinTopic(GossipTopics.SyncCommitteeContributionAndProof);
+        JoinSyncSubnets(node, 0);
         int[] aggregators = SubcommitteeZeroSelection.Value.Aggregators;
         SignedContributionAndProof accepted = Signed(state, aggregators[0], Contribution(state, 0, 2));
         SignedContributionAndProof sameAggregator = Signed(state, aggregators[0], Contribution(state, 0, 3));
@@ -384,6 +384,12 @@ public class SyncCommitteeApiTests
         node.SyncSubnets.Update(stillWanted ? HeadEpoch : HeadEpoch + 1);
 
         Assert.That(names.Select(name => IsJoined(node, digest, name)), Is.All.EqualTo(stillWanted));
+    }
+
+    private static void JoinSyncSubnets(ValidatorNode node, params ulong[] subnets)
+    {
+        foreach (ulong subnet in subnets) node.SyncSubnets.Add(subnet, HeadEpoch + 1);
+        node.SyncSubnets.Update(HeadEpoch);
     }
 
     private static byte[]? Encoded(SyncCommitteeContribution? contribution) => contribution is null ? null : SyncCommitteeContribution.Encode(contribution);

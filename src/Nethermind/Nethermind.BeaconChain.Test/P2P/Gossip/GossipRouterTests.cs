@@ -24,6 +24,7 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
+using NSubstitute;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -466,6 +467,28 @@ public partial class GossipRouterTests
         }
 
         bool[] Subscribed() => [.. fuluDigests.SelectMany(digest => names.Select(name => topics.TryGetValue(GossipTopics.Topic(digest, name), out FakeTopic? topic) && topic.IsSubscribed))];
+    }
+
+    [Test]
+    public void Topic_handler_gets_the_messages_of_its_topic_while_it_is_joined_and_not_those_of_a_Gloas_digest([Values] bool gloasTopic)
+    {
+        const string name = "handled_topic";
+        IGossipTopicHandler<string> handler = Substitute.For<IGossipTopicHandler<string>>();
+        handler.MaxSize.Returns(1);
+        handler.Decode(Arg.Any<byte[]>()).Returns(static call => $"message {call.Arg<byte[]>()[0]}");
+        handler.Check(Arg.Any<string>()).Returns((MessageValidity.Accepted, default(GossipDropReason)));
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Sepolia, new SlotClock(BeaconChainSpec.Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))));
+
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([0]));
+        router.JoinTopic(name, handler);
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([1]));
+        router.LeaveTopic(name);
+        router.Handle(name, gloasTopic, Snappy.CompressToArray([2]));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(handler.ReceivedCalls().Where(static call => call.GetMethodInfo().Name == nameof(handler.Check)).Select(static call => call.GetArguments()[0]),
+            Is.EqualTo(gloasTopic ? Array.Empty<string>() : ["message 1"]));
+        Assert.That(router.GetDropCount(GossipDropReason.UnjoinedSubnet), Is.EqualTo(gloasTopic ? 3 : 2));
     }
 
     public enum EnvelopeCase

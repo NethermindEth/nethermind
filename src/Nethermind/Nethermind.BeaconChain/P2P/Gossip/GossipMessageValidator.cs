@@ -48,7 +48,7 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
 
     /// <summary>Whether a message on <paramref name="topic"/> is validated off the router's monitor: one on a topic this node handles under a digest in effect.</summary>
     /// <remarks>A message on any other topic is dropped by <see cref="Validate"/> without decoding, which may run under the monitor.</remarks>
-    internal bool IsDeferred(string topic) => Route(topic, out _, out _, out _, out _) is null;
+    internal bool IsDeferred(string topic) => Route(topic, out _, out _, out _) is null;
     /// <summary>Whether <paramref name="topic"/> is a <c>data_column_sidecar_{subnet_id}</c> topic.</summary>
     internal static bool IsColumn(string topic) => GossipTopics.TryParse(topic, out _, out string? name) && GossipTopics.TryParseDataColumnSidecarTopicName(name!, out _);
 
@@ -112,26 +112,26 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
         }
         Metrics.BeaconChainGossipReceivedByTopic.Increment(subnetLabel ?? new StringLabel(label));
 
-        if (Route(message.Topic, out string? topicName, out bool gloas, out bool column, out ulong subnetId) is { } drop)
+        if (Route(message.Topic, out bool gloas, out bool column, out ulong subnetId) is { } drop)
         {
             return Drop(label, GossipDropReason.UnknownTopic, drop);
         }
 
         return column
             ? columns.Handle(subnetId, gloas, message.Data.Span, verdict, source)
-            : gossip.Handle(topicName!, gloas, message.Data.Span, verdict, source);
+            : gossip.Handle(label, gloas, message.Data.Span, verdict, source);
     }
 
     /// <summary>Finds the router and fork of a message on <paramref name="topic"/>.</summary>
     /// <returns><c>null</c> when this node handles the topic; otherwise the verdict for a message on it.</returns>
-    private MessageValidity? Route(string topic, out string? name, out bool gloas, out bool column, out ulong subnetId)
+    private MessageValidity? Route(string topic, out bool gloas, out bool column, out ulong subnetId)
     {
         gloas = false;
         column = false;
         subnetId = 0;
 
         // phase0 p2p: MUST reject messages with an unknown topic.
-        if (!GossipTopics.TryParse(topic, out ForkDigest digest, out name) || !GossipTopics.IsEth2TopicName(name!))
+        if (!GossipTopics.TryParse(topic, out ForkDigest digest, out string? name) || !GossipTopics.IsEth2TopicName(name!))
         {
             return MessageValidity.Rejected;
         }

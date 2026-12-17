@@ -82,7 +82,6 @@ internal static class BeaconTestServices
         return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
-            new SyncCommitteeValidator(spec, clock, new HeadSnapshotHolder(), new SyncCommitteePool(clock)),
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
     }
 
@@ -121,7 +120,7 @@ internal static class BeaconTestServices
             columnBackfill ?? new ColumnBackfill(store, columnPool, rangeSync, peerManager, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(discovery), logManager),
             new ForkChoiceSnapshotHolder(),
             new AttestationSubnets(spec, gossipRouter, metadata, discovery, headSnapshots, new CommitteeCacheLru(), logManager),
-            new SyncCommitteeSubnets(gossipRouter, metadata, discovery, logManager));
+            new SyncCommitteeSubnets(gossipRouter, new SyncCommitteeValidator(spec, slotClock, headSnapshots, new SyncCommitteePool(slotClock)), metadata, discovery, logManager));
     }
 }
 

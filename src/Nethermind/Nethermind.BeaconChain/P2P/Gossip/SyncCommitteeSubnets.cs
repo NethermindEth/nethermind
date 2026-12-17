@@ -22,7 +22,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// </para>
 /// <para>Thread safety: every member may be called from any thread and concurrently.</para>
 /// </remarks>
-public sealed class SyncCommitteeSubnets(IGossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, ILogManager logManager)
+public sealed class SyncCommitteeSubnets(IGossipRouter gossip, SyncCommitteeValidator validator, LocalMetadataSource metadata, BeaconDiscovery discovery, ILogManager logManager)
 {
     private readonly ILogger _logger = logManager.GetClassLogger<SyncCommitteeSubnets>();
     private readonly Lock _lock = new();
@@ -54,10 +54,10 @@ public sealed class SyncCommitteeSubnets(IGossipRouter gossip, LocalMetadataSour
             _joined = null;
             for (ulong subnet = 0; subnet < SyncCommitteeContribution.SubnetCount; subnet++)
             {
-                SetJoined(GossipTopics.SyncCommitteeTopicNames[subnet], _untilEpochs[subnet] > currentEpoch);
+                SetJoined(GossipTopics.SyncCommitteeTopicNames[subnet], _untilEpochs[subnet] > currentEpoch, new SyncCommitteeMessageHandler(validator, subnet));
             }
 
-            SetJoined(GossipTopics.SyncCommitteeContributionAndProof, !wanted.IsEmpty);
+            SetJoined(GossipTopics.SyncCommitteeContributionAndProof, !wanted.IsEmpty, new SyncCommitteeContributionHandler(validator));
             metadata.SetSyncnets(wanted);
             discovery.UpdateLocalSyncnets(wanted);
             _joined = wanted;
@@ -65,9 +65,9 @@ public sealed class SyncCommitteeSubnets(IGossipRouter gossip, LocalMetadataSour
         }
     }
 
-    private void SetJoined(string topicName, bool join)
+    private void SetJoined<T>(string topicName, bool join, IGossipTopicHandler<T> handler) where T : class
     {
-        if (join) gossip.JoinTopic(topicName);
+        if (join) gossip.JoinTopic(topicName, handler);
         else gossip.LeaveTopic(topicName);
     }
 }

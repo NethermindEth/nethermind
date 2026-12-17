@@ -67,13 +67,13 @@ public enum GossipDropReason
     /// <summary>A payload attestation from a peer that sent a vote for its slot that fork choice rejected.</summary>
     PayloadAttestationPeerRejected,
 
-    /// <summary>An attestation, sync committee message or contribution whose signature does not verify.</summary>
+    /// <summary>A vote whose signature does not verify.</summary>
     InvalidSignature,
 
     /// <summary>A vote the published head cannot check, as before its state is captured or for an epoch outside its shuffling lookahead.</summary>
     Unverifiable,
 
-    /// <summary>An attestation, sync committee message or contribution on a topic this node has not joined.</summary>
+    /// <summary>A message on a topic joined on demand that this node has not joined.</summary>
     UnjoinedSubnet,
 }
 
@@ -89,8 +89,8 @@ public enum GossipDropReason
 /// signatures need the head state and run in the import pipeline consuming these events.
 /// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
 /// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
-/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>. So are sync
-/// committee messages and contributions, by <see cref="SyncCommitteeValidator"/>, which raises no event: nothing past the pool consumes them.
+/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>. So is a
+/// message on a topic joined with an <see cref="IGossipTopicHandler{T}"/>, which consumes it, so it raises no event.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
 /// <param name="status">Where the finalized checkpoint is read from.</param>
@@ -100,12 +100,8 @@ public enum GossipDropReason
 /// before its data and execution payload are.
 /// </param>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
-/// <param name="syncCommittee">
-/// Checks every <c>sync_committee_{subnet_id}</c> and <c>sync_committee_contribution_and_proof</c> rule of a message on a joined topic, so it
-/// is accepted or refused here.
-/// </param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
-    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations, SyncCommitteeValidator syncCommittee,
+    FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
     // Lazy because the P2P host is built from this router.
     Lazy<IBeaconP2P> p2p) : IGossipRouter
 {
@@ -121,13 +117,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
     private const int SingleAttestationSize = 240;
-
-    // Fixed-size SSZ: slot (8), beacon_block_root (32), validator_index (8) and the BLS signature (96).
-    private const int SyncCommitteeMessageSize = 144;
-
-    // Fixed-size SSZ: aggregator_index (8), the contribution's slot, beacon_block_root, subcommittee_index and aggregation_bits, and three BLS signatures.
-    private const int SignedContributionAndProofSize = 8 + 8 + 32 + 8 + SyncCommitteeContribution.SubcommitteeSize / 8 + 3 * BlsSignature.Length;
-
 
     internal const int SeenCacheSize = 2048;
     private const int SeenProposalCacheSize = 1024;
@@ -184,7 +173,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
     private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
-    private readonly LruKeyCache<ValueHash256> _seenSyncCommitteeMessages = new(SeenCacheSize, "beacon gossip seen sync committee messages");
+    private readonly LruKeyCache<ValueHash256> _seenHandledMessages = new(SeenCacheSize, "beacon gossip seen messages of topics with a handler");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
@@ -194,6 +183,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
+
+    // What handles each topic joined with a handler, by name; written under _subscriptionLock, read on the network thread.
+    private readonly ConcurrentDictionary<string, TopicHandler> _topicHandlers = new();
+
+    private delegate MessageValidity TopicHandler(ReadOnlySpan<byte> message, GossipVerdict verdict);
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -499,10 +493,30 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <inheritdoc/>
+    public void JoinTopic<T>(string name, IGossipTopicHandler<T> handler) where T : class
+    {
+        lock (_subscriptionLock)
+        {
+            // Before the topic is subscribed, so its first message finds the handler.
+            _topicHandlers[name] = (message, verdict) => Handle(name, message, verdict, handler.Decode,
+                value =>
+                {
+                    (MessageValidity validity, GossipDropReason reason) = handler.Check(value);
+                    return Checked(validity, reason);
+                },
+                static (_, _) => { },
+                handler.MaxSize,
+                _seenHandledMessages);
+            JoinTopic(name);
+        }
+    }
+
+    /// <inheritdoc/>
     public void LeaveTopic(string name)
     {
         lock (_subscriptionLock)
         {
+            _topicHandlers.TryRemove(name, out _);
             _joinedNames.TryRemove(name, out _);
             foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
             {
@@ -548,10 +562,9 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         GossipTopics.AttesterSlashing => gloasTopic ? HandleGloasAttesterSlashing(message, verdict) : HandleFuluAttesterSlashing(message, verdict),
         GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
-        GossipTopics.SyncCommitteeContributionAndProof => HandleContributionAndProof(gloasTopic, message, verdict),
         _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
-        _ when GossipTopics.TryParseSyncCommitteeTopicName(name, out ulong subnet) && subnet < SyncCommitteeContribution.SubnetCount => HandleSyncCommitteeMessage(subnet, gloasTopic, message, verdict),
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
+        _ when !gloasTopic && _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict),
+        _ => Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored),
     };
 
     // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
@@ -653,41 +666,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             SingleAttestationSize,
             _seenAttestationMessages);
     }
-
-    // Every rule runs in SyncCommitteeValidator, so a message is accepted or refused here; nothing consumes it past the pool.
-    private MessageValidity HandleSyncCommitteeMessage(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
-    {
-        string name = GossipTopics.SyncCommitteeTopicNames[subnet];
-        if (gloasTopic || !IsTopicJoined(name))
-        {
-            return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
-        }
-
-        return Handle(name, message, verdict,
-            static payload => { SyncCommitteeMessage.Decode(payload, out SyncCommitteeMessage syncCommitteeMessage); return syncCommitteeMessage; },
-            syncCommitteeMessage => Checked(syncCommittee.CheckMessage(syncCommitteeMessage, subnet)),
-            static (_, _) => { },
-            SyncCommitteeMessageSize,
-            _seenSyncCommitteeMessages);
-    }
-
-    // As for sync committee messages; the topic is joined with the sync committee subnets (SyncCommitteeSubnets).
-    private MessageValidity HandleContributionAndProof(bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
-    {
-        if (gloasTopic || !IsTopicJoined(GossipTopics.SyncCommitteeContributionAndProof))
-        {
-            return Drop(GossipTopics.SyncCommitteeContributionAndProof, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
-        }
-
-        return Handle(GossipTopics.SyncCommitteeContributionAndProof, message, verdict,
-            static payload => { SignedContributionAndProof.Decode(payload, out SignedContributionAndProof contribution); return contribution; },
-            contribution => Checked(syncCommittee.CheckContribution(contribution)),
-            static (_, _) => { },
-            SignedContributionAndProofSize,
-            _seenSyncCommitteeMessages);
-    }
-
-    private static Verdict Checked(SyncCommitteeCheck check) => Checked(check.Validity, check.Reason);
 
     // The verdict of a message whose every rule ran on the network thread.
     private static Verdict Checked(MessageValidity validity, GossipDropReason reason) => validity switch
