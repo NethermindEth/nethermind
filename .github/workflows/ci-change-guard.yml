@@ -13,6 +13,8 @@ jobs:
   plan:
     name: Plan CI change guard
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
     outputs:
       commits: ${{ steps.commits.outputs.commits }}
     steps:
@@ -26,16 +28,23 @@ jobs:
           script: |
             // The previous head comes from the PR-controlled trigger, which is harmless: only open PRs whose live head matches it are evaluated.
             const previousSha = /([0-9a-f]{40})$/.exec(process.env.TRIGGER_TITLE ?? '')?.[1];
-            core.setOutput('commits', JSON.stringify([...new Set([process.env.HEAD_SHA, previousSha].filter(Boolean))]));
+            const shas = new Set([process.env.HEAD_SHA, previousSha].filter(Boolean));
+            const openPrs = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
+            const commits = [...shas]
+              .map(sha => ({ sha, prs: openPrs.filter(p => p.head.sha === sha).map(p => p.number) }))
+              .filter(c => c.prs.length > 0);
+            core.info(JSON.stringify(commits));
+            core.setOutput('commits', JSON.stringify(commits));
 
   guard:
     name: Evaluate CI change guard
     needs: plan
+    if: needs.plan.outputs.commits != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        sha: ${{ fromJSON(needs.plan.outputs.commits) }}
+        include: ${{ fromJSON(needs.plan.outputs.commits) }}
     # Each run evaluates the live PR state, so serializing per evaluated commit lets the latest evaluation set its final status.
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sha }}
@@ -48,11 +57,13 @@ jobs:
         uses: actions/github-script@v8
         env:
           SHA: ${{ matrix.sha }}
+          PRS: ${{ toJSON(matrix.prs) }}
         with:
           script: |
             const statusContext = 'CI change guard';
             const guardedPrefixes = ['.github/', 'scripts/', '.agents/'];
             const { owner, repo } = context.repo;
+            const defaultBranch = context.payload.repository.default_branch;
             const target_url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
 
             const setStatus = (sha, state, description) => github.rest.repos.createCommitStatus({
@@ -65,7 +76,7 @@ jobs:
             async function evaluate(issue_number, headSha) {
               const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
               // The file, commit and review lists describe the live head, so they only prove anything about headSha while it is still the head.
-              if (pr.head.sha !== headSha) return headMoved;
+              if (pr.state !== 'open' || pr.head.sha !== headSha) return headMoved;
 
               const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: issue_number, per_page: 100 });
               // The files API stops at 3000 entries; an incomplete list cannot prove the PR leaves CI definitions alone.
@@ -73,11 +84,24 @@ jobs:
                 return `#${issue_number}: only ${files.length} of ${pr.changed_files} changed files could be listed; split the PR.`;
               }
 
-              const guarded = files
-                .flatMap(f => [f.filename, f.previous_filename].filter(Boolean))
-                .filter(name => guardedPrefixes.some(prefix => name.startsWith(prefix)));
+              const changed = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+              let comparisonTruncated = false;
+              // A PR into another branch can carry CI changes its base already holds, which would otherwise pass the shared commit status.
+              if (pr.base.ref !== defaultBranch) {
+                const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+                  owner, repo, basehead: `${defaultBranch}...${headSha}`, per_page: 1,
+                });
+                // The compare API lists at most 300 files, so a longer list cannot prove the commit leaves CI definitions alone.
+                const compared = comparison.files ?? [];
+                comparisonTruncated = compared.length >= 300;
+                changed.push(...compared.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
+              }
 
-              if (guarded.length === 0) {
+              const guarded = changed.filter(name => guardedPrefixes.some(prefix => name.startsWith(prefix)));
+
+              if (comparisonTruncated) {
+                core.info(`#${issue_number}: at least 300 files differ from ${defaultBranch}, so CI definition changes cannot be ruled out`);
+              } else if (guarded.length === 0) {
                 core.info(`#${issue_number}: no CI definition changes`);
                 return null;
               }
@@ -136,8 +160,8 @@ jobs:
                 .map(([login]) => login);
 
               if (approvers.length === 0) {
-                return `#${issue_number} changes CI definitions and needs an approving review of ${headSha.slice(0, 7)} from a /.github code owner ` +
-                  `who did not author or commit to it (${[...ciOwners].join(', ')}).`;
+                core.info(`#${issue_number}: eligible approvers are ${[...ciOwners].filter(o => !contributors.has(o)).join(', ')}`);
+                return `#${issue_number} changes CI definitions and needs an approval of ${headSha.slice(0, 7)} from a /.github code owner who did not contribute to it.`;
               }
 
               core.info(`#${issue_number}: CI definition changes approved by ${approvers.join(', ')}`);
@@ -145,10 +169,12 @@ jobs:
             }
 
             // The status belongs to the commit, so every open PR whose head is that commit must pass, whatever branch it comes from.
-            async function checkCommit(sha) {
+            async function checkCommit(sha, plannedPrs) {
               for (let attempt = 1; attempt <= 3; attempt++) {
-                const openPrs = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
-                const prs = openPrs.filter(p => p.head.sha === sha);
+                const prs = attempt === 1
+                  ? plannedPrs
+                  : (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 }))
+                    .filter(p => p.head.sha === sha).map(p => p.number);
                 if (prs.length === 0) {
                   core.info(`No open PR with head ${sha}; nothing to check.`);
                   return;
@@ -158,25 +184,25 @@ jobs:
 
                 const failures = [];
                 let moved = false;
-                for (const pr of prs) {
-                  let failure = await evaluate(pr.number, sha);
-                  const { data: current } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
-                  if (current.head.sha !== sha) failure = headMoved;
+                for (const number of prs) {
+                  let failure = await evaluate(number, sha);
+                  const { data: current } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+                  if (current.state !== 'open' || current.head.sha !== sha) failure = headMoved;
                   if (failure === headMoved) {
-                    core.info(`#${pr.number} moved past ${sha} during the check; its new head is checked separately.`);
+                    core.info(`#${number} moved past ${sha} or closed during the check; its new head is checked separately.`);
                     moved = true;
                   } else if (failure) {
                     failures.push(failure);
                   }
                 }
                 if (failures.length > 0) {
-                  await setStatus(sha, 'failure', failures.length === 1 && failures[0].length <= 140
+                  await setStatus(sha, 'failure', failures.length === 1
                     ? failures[0]
-                    : 'CI definition changes lack a valid approval; see the run log');
+                    : `${failures.length} PRs on this commit lack a valid CI change approval; see the run log`);
                   core.setFailed(failures.join('\n'));
                   return;
                 }
-                // Success must cover exactly the PRs that still have this head, so re-list them after a move.
+                // Success must cover exactly the PRs that still have this head, so re-list them after a move or close.
                 if (!moved) {
                   await setStatus(sha, 'success', 'No unapproved CI definition changes');
                   return;
@@ -187,7 +213,7 @@ jobs:
 
             const sha = process.env.SHA;
             try {
-              await checkCommit(sha);
+              await checkCommit(sha, JSON.parse(process.env.PRS));
             } catch (e) {
               await setStatus(sha, 'error', `Check errored: ${e.message}`);
               throw e;
