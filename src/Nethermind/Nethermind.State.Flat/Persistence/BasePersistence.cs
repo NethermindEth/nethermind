@@ -987,7 +987,7 @@ public static class BasePersistence
         public byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags)
         {
             byte[]? rlp = null;
-            _trieReader.TryLoadStorageRlp(address, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            LoadStorage(address, path, null, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
             return rlp;
         }
 
@@ -995,13 +995,44 @@ public static class BasePersistence
             _trieReader.TryLoadStateRlp(path, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address.ValueHash256, path, flags, action, arg);
+            LoadStorage(address.ValueHash256, path, null, flags, action, arg);
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _trieReader.TryLoadStateRlp(path, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+            LoadStorage(address, path, hash, flags, action, arg);
+
+        /// <summary>Loads a storage node, rebuilding a leaf from flat storage instead of using a stored copy.</summary>
+        private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            bool leaf = false;
+            bool found = _trieReader.TryLoadStorageRlp(address, path, flags, ForwardNonLeaf<TArg>.Action, new ForwardNonLeaf<TArg>(action, arg, ref leaf));
+            if (found && !leaf)
+            {
+                StorageLeafElision.RecordNonLeaf();
+                return true;
+            }
+
+            if (StorageLeafElision.TryRebuild(this, address, path, hash, found, action, arg)) return true;
+            if (!found) return false;
+
+            StorageLeafElision.RecordHashMismatchFallback();
+            return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+        }
+
+        private ref struct ForwardNonLeaf<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool leaf) where TArg : allows ref struct
+        {
+            public static readonly ReadOnlySpanAction<byte, ForwardNonLeaf<TArg>> Action = static (rlp, forward) =>
+            {
+                if (StorageLeafElision.IsLeaf(rlp)) forward._leaf = true;
+                else forward._action(rlp, forward._arg);
+            };
+
+            private readonly ReadOnlySpanAction<byte, TArg> _action = action;
+            private readonly TArg _arg = arg;
+            private ref bool _leaf = ref leaf;
+        }
 
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) =>
             _flatReader.GetAccountRaw(addrHash);

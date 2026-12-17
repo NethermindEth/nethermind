@@ -1,0 +1,130 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers;
+using System.Diagnostics;
+using System.Threading;
+using Nethermind.Core.Crypto;
+using Nethermind.Serialization.Rlp;
+using Nethermind.Trie;
+using Nethermind.Trie.NodeBuffer;
+
+namespace Nethermind.State.Flat.Persistence;
+
+/// <summary>
+/// Prototype: storage-trie leaves are not persisted; a leaf is rebuilt from the only flat slot under its path.
+/// </summary>
+/// <remarks>
+/// A node at a path whose flat key range holds exactly one slot is that slot's leaf, so the flat column already holds
+/// everything the leaf encodes. A leaf still stored by an older database is ignored, so reads behave as on an elided one.
+/// </remarks>
+public static class StorageLeafElision
+{
+    private const int MaxKeyNibbles = 64;
+    private const int MaxLeafLength = 2 + (1 + 33) + (1 + 33);
+    private const long LogEvery = 200_000;
+
+    private static long _storedLeaves, _missing, _rebuilt, _hashMismatch, _notSingle, _nonLeaves, _seekTicks, _events;
+
+    /// <summary>Whether <paramref name="rlp"/> is a two-item list whose first item is a leaf's hex-prefix path.</summary>
+    public static bool IsLeaf(ReadOnlySpan<byte> rlp)
+    {
+        if (rlp.IsEmpty || rlp[0] < 0xc0) return false;
+        int pos = rlp[0] <= 0xf7 ? 1 : 1 + (rlp[0] - 0xf7);
+        if (pos >= rlp.Length) return false;
+
+        byte first = rlp[pos];
+        int pathStart, pathLength;
+        if (first < 0x80) { pathStart = pos; pathLength = 1; }
+        else if (first <= 0xb7) { pathStart = pos + 1; pathLength = first - 0x80; }
+        else return false;
+
+        if (pathLength == 0 || pathStart >= rlp.Length || (rlp[pathStart] >> 4) < 2) return false;
+        int next = pathStart + pathLength;
+        if (first < 0x80) next = pos + 1;
+        if (next >= rlp.Length) return false;
+
+        byte second = rlp[next];
+        int secondEnd = second switch
+        {
+            < 0x80 => next + 1,
+            <= 0xb7 => next + 1 + (second - 0x80),
+            _ => int.MaxValue,
+        };
+        return secondEnd == rlp.Length;
+    }
+
+    internal static void RecordNonLeaf() => Interlocked.Increment(ref _nonLeaves);
+
+    /// <summary>Rebuilds the leaf at <paramref name="path"/> from flat storage and passes it to <paramref name="action"/>.</summary>
+    /// <param name="hash">The node's expected hash, or <c>null</c> when the caller does not know it.</param>
+    /// <param name="wasStored">Whether the database still held the leaf; counted only.</param>
+    /// <returns>Whether exactly one slot is under the path and, when <paramref name="hash"/> is given, the rebuilt leaf hashes to it.</returns>
+    [System.Runtime.CompilerServices.SkipLocalsInit]
+    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, in ValueHash256 address, in TreePath path, ValueHash256? hash, bool wasStored,
+        ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+    {
+        Interlocked.Increment(ref wasStored ? ref _storedLeaves : ref _missing);
+        long start = Stopwatch.GetTimestamp();
+        int count = 0;
+        ValueHash256 key = default;
+        Span<byte> value = stackalloc byte[32];
+        int valueLength = 0;
+        using (IPersistence.IFlatIterator iterator = reader.CreateStorageIterator(address, path.ToLowerBoundPath(), path.ToUpperBoundPath()))
+        {
+            while (iterator.MoveNext())
+            {
+                if (++count > 1) break;
+                key = iterator.CurrentKey;
+                ReadOnlySpan<byte> current = iterator.CurrentValue;
+                valueLength = Math.Min(current.Length, 32);
+                current[..valueLength].CopyTo(value);
+            }
+        }
+
+        Interlocked.Add(ref _seekTicks, Stopwatch.GetTimestamp() - start);
+        if (count != 1 || valueLength == 0)
+        {
+            Interlocked.Increment(ref _notSingle);
+            MaybeLog();
+            return false;
+        }
+
+        int remainder = MaxKeyNibbles - path.Length;
+        Span<byte> nibbles = stackalloc byte[MaxKeyNibbles];
+        ReadOnlySpan<byte> keyBytes = key.Bytes;
+        for (int i = 0; i < remainder; i++)
+        {
+            int nibble = path.Length + i;
+            nibbles[i] = (byte)((nibble & 1) == 0 ? keyBytes[nibble >> 1] >> 4 : keyBytes[nibble >> 1] & 0x0F);
+        }
+
+        Span<byte> valueItem = stackalloc byte[33];
+        int valueItemLength = Rlp.Encode(value[..valueLength], valueItem);
+        Span<byte> rlp = stackalloc byte[MaxLeafLength];
+        int length = NodeRlp.WriteLeaf(nibbles[..remainder], valueItem[..valueItemLength], rlp);
+        if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected)
+        {
+            Interlocked.Increment(ref _hashMismatch);
+            MaybeLog();
+            return false;
+        }
+
+        Interlocked.Increment(ref _rebuilt);
+        MaybeLog();
+        action(rlp[..length], arg);
+        return true;
+    }
+
+    internal static void RecordHashMismatchFallback() => Interlocked.Increment(ref _hashMismatch);
+
+    private static void MaybeLog()
+    {
+        if (Interlocked.Increment(ref _events) % LogEvery != 0) return;
+        Console.WriteLine(
+            $"LeafElision storedLeaves={Volatile.Read(ref _storedLeaves)} missing={Volatile.Read(ref _missing)} rebuilt={Volatile.Read(ref _rebuilt)} " +
+            $"hashMismatch={Volatile.Read(ref _hashMismatch)} notSingle={Volatile.Read(ref _notSingle)} nonLeaves={Volatile.Read(ref _nonLeaves)} " +
+            $"seekMs={Volatile.Read(ref _seekTicks) * 1000.0 / Stopwatch.Frequency:F0}");
+    }
+}
