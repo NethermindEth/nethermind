@@ -9,14 +9,36 @@ on:
 
 permissions: {}
 
-# Each run evaluates the live PR state, so serializing per head lets the latest evaluation set the final status.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha }}
-
 jobs:
+  plan:
+    name: Plan CI change guard
+    runs-on: ubuntu-latest
+    outputs:
+      commits: ${{ steps.commits.outputs.commits }}
+    steps:
+      - name: List commits to evaluate
+        id: commits
+        uses: actions/github-script@v8
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          TRIGGER_TITLE: ${{ github.event.workflow_run.display_title }}
+        with:
+          script: |
+            // The previous head comes from the PR-controlled trigger, which is harmless: only open PRs whose live head matches it are evaluated.
+            const previousSha = /([0-9a-f]{40})$/.exec(process.env.TRIGGER_TITLE ?? '')?.[1];
+            core.setOutput('commits', JSON.stringify([...new Set([process.env.HEAD_SHA, previousSha].filter(Boolean))]));
+
   guard:
     name: Evaluate CI change guard
+    needs: plan
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: ${{ fromJSON(needs.plan.outputs.commits) }}
+    # Each run evaluates the live PR state, so serializing per evaluated commit lets the latest evaluation set its final status.
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.sha }}
     permissions:
       contents: read
       pull-requests: read
@@ -25,8 +47,7 @@ jobs:
       - name: Require CI owner approval for CI definition changes
         uses: actions/github-script@v8
         env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          TRIGGER_TITLE: ${{ github.event.workflow_run.display_title }}
+          SHA: ${{ matrix.sha }}
         with:
           script: |
             const statusContext = 'CI change guard';
@@ -164,13 +185,10 @@ jobs:
               core.info(`PRs kept moving off ${sha}; leaving its status pending.`);
             }
 
-            // The previous head comes from the PR-controlled trigger, which is harmless: only open PRs whose live head matches it are evaluated.
-            const previousSha = /([0-9a-f]{40})$/.exec(process.env.TRIGGER_TITLE ?? '')?.[1];
-            for (const sha of new Set([process.env.HEAD_SHA, previousSha].filter(Boolean))) {
-              try {
-                await checkCommit(sha);
-              } catch (e) {
-                await setStatus(sha, 'error', `Check errored: ${e.message}`);
-                throw e;
-              }
+            const sha = process.env.SHA;
+            try {
+              await checkCommit(sha);
+            } catch (e) {
+              await setStatus(sha, 'error', `Check errored: ${e.message}`);
+              throw e;
             }
