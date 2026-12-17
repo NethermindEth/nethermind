@@ -1057,9 +1057,9 @@ public static class BasePersistence
 
         /// <summary>Loads a storage node, rebuilding a leaf from flat storage instead of using a stored copy.</summary>
         /// <remarks>
-        /// With an expected hash, a node whose subtree is a bucket is rebuilt from flat storage too, see <see cref="StorageTrieBuckets"/>.
-        /// Without one, as in sync and verification, only a single-slot leaf is rebuilt, since flat storage that is still
-        /// being filled could make a wrong bucket look valid.
+        /// A stored non-leaf node is used as it is.
+        /// A missing node whose subtree is a bucket is rebuilt from flat storage too, see <see cref="StorageTrieBuckets"/>. Without
+        /// an expected hash, as in sync and verification, the rebuild is returned unchecked, as a rebuilt leaf is.
         /// </remarks>
         private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
@@ -1073,7 +1073,9 @@ public static class BasePersistence
                 return true;
             }
 
-            if (StorageLeafElision.TryRebuild(this, address, path, hash, found, action, arg)) return true;
+            if (StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, null, action, arg)) return true;
+            if (StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, null,
+                found ? StorageTrieBuckets.StoredKind.Leaf : StorageTrieBuckets.StoredKind.Missing, 0, action, arg)) return true;
             if (!found) return false;
 
             StorageLeafElision.RecordHashMismatchFallback();

@@ -41,7 +41,8 @@ public static class StorageTrieBuckets
     private const long LogEvery = 5_000;
 
     /// <summary>Whether a hashed read of a stored non-leaf node also checks if the node would be elided, as on a bucketed database.</summary>
-    public static readonly bool EmulateElided = Environment.GetEnvironmentVariable("NETHERMIND_TRIE_BUCKETS_EMULATE") != "0";
+    /// <remarks>Flip to true only to measure bucket reads on a database that still stores every node; a real bucketed database runs with false.</remarks>
+    internal static readonly bool EmulateElided = false;
 
     private static long _nextReaderId;
     private static long _events;
@@ -57,38 +58,49 @@ public static class StorageTrieBuckets
 
     [ThreadStatic] private static Bucket? _lastBucket;
 
-    // A lossy set of storage nodes seen with more than MaxSlots slots: 2^26 bits, 8 MiB. A false or outdated hit only
+    // A lossy cache of storage nodes seen with more than MaxSlots slots: 2^23 32-bit tags, 32 MiB. A colliding insert
+    // evicts, which only costs a seek, and a hit needs a full tag match, so a wrong hit is about one in 2^32. A hit only
     // keeps a stored node in use or on disk, which is always correct; it never makes a node be rebuilt or deleted.
-    private const int NotBucketBitsLog2 = 26;
-    private static readonly long[] _notBucketBits = new long[1 << (NotBucketBitsLog2 - 6)];
+    private const int NotBucketTableLog2 = 23;
+    private static readonly uint[] _notBucketTags = new uint[1 << NotBucketTableLog2];
 
     internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
 
     /// <summary>Whether the node at <paramref name="path"/> was seen not to be a bucket, so a bucketed database would hold it.</summary>
     internal static bool IsKnownNotBucket(in ValueHash256 address, in TreePath path)
     {
-        ulong bit = NotBucketBit(address, path);
-        return (Volatile.Read(ref _notBucketBits[bit >> 6]) & (1L << (int)(bit & 63))) != 0;
+        (int index, uint tag) = NotBucketSlot(address, path);
+        return Volatile.Read(ref _notBucketTags[index]) == tag;
     }
 
     internal static void MarkNotBucket(in ValueHash256 address, in TreePath path)
     {
-        ulong bit = NotBucketBit(address, path);
-        Interlocked.Or(ref _notBucketBits[bit >> 6], 1L << (int)(bit & 63));
+        (int index, uint tag) = NotBucketSlot(address, path);
+        Volatile.Write(ref _notBucketTags[index], tag);
     }
+
+    /// <summary>Forgets that the node at <paramref name="path"/> is not a bucket, once it is seen to be one.</summary>
+    internal static void ForgetNotBucket(in ValueHash256 address, in TreePath path)
+    {
+        (int index, uint tag) = NotBucketSlot(address, path);
+        Interlocked.CompareExchange(ref _notBucketTags[index], 0, tag);
+    }
+
+    /// <summary>Forgets every node seen not to be a bucket, as a new database needs.</summary>
+    internal static void ResetNotBucketCache() => Array.Clear(_notBucketTags);
 
     internal static void RecordKnownNotBucketRead() => Interlocked.Increment(ref _knownNotBucketReads);
 
-    private static ulong NotBucketBit(in ValueHash256 address, in TreePath path)
+    private static (int Index, uint Tag) NotBucketSlot(in ValueHash256 address, in TreePath path)
     {
         ReadOnlySpan<ulong> a = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(address.Bytes);
         ReadOnlySpan<ulong> p = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(path.Path.Bytes);
-        ulong h = a[0] ^ (a[1] * 0x9E3779B97F4A7C15UL) ^ (p[0] * 0xC2B2AE3D27D4EB4FUL) ^ (p[1] * 0x165667B19E3779F9UL)
+        ulong h = a[0] ^ (a[1] * 0x9E3779B97F4A7C15UL) ^ ((a[2] & 0xFFFFFFFFUL) * 0x94D049BB133111EBUL) ^ (p[0] * 0xC2B2AE3D27D4EB4FUL) ^ (p[1] * 0x165667B19E3779F9UL)
             ^ (p[2] * 0xD6E8FEB86659FD93UL) ^ (p[3] * 0xFF51AFD7ED558CCDUL) ^ (ulong)path.Length;
         h ^= h >> 33;
         h *= 0xC4CEB9FE1A85EC53UL;
         h ^= h >> 33;
-        return h >> (64 - NotBucketBitsLog2);
+        return ((int)(h >> (64 - NotBucketTableLog2)), (uint)h | 1);
     }
 
     /// <summary>A flat slot: its hashed key and its value's minimal big-endian bytes.</summary>
@@ -112,9 +124,10 @@ public static class StorageTrieBuckets
     public enum StoredKind : byte { Missing, Leaf, NonLeaf }
 
     /// <summary>Rebuilds the node at <paramref name="path"/> from the last bucket this thread read, without I/O.</summary>
-    /// <returns>Whether that bucket covers the path and the rebuilt node hashes to <paramref name="hash"/>.</returns>
+    /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
+    /// <returns>Whether that bucket covers the path and, when <paramref name="hash"/> is given, the rebuilt node hashes to it.</returns>
     [SkipLocalsInit]
-    public static bool TryRebuildCached<TArg>(long readerId, in ValueHash256 address, in TreePath path, in ValueHash256 hash,
+    public static bool TryRebuildCached<TArg>(long readerId, in ValueHash256 address, in TreePath path, ValueHash256? hash,
         ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
     {
         Bucket? bucket = _lastBucket;
@@ -134,7 +147,7 @@ public static class StorageTrieBuckets
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
         int length = WriteNode(slots[start..end], path.Length, rlp);
-        if (ValueKeccak.Compute(rlp[..length]) != hash)
+        if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected)
         {
             Interlocked.Increment(ref _cacheMisses);
             return false;
@@ -149,9 +162,10 @@ public static class StorageTrieBuckets
     /// <summary>Rebuilds the node at <paramref name="path"/> from the flat slots under it when they are a bucket.</summary>
     /// <param name="stored">What the database held at the path; counted, and a bucket root found in place of a stored non-leaf node is the emulated case.</param>
     /// <param name="getTicks">The time the read of the stored node took, which a bucketed database would not spend on a stored non-leaf bucket.</param>
-    /// <returns>Whether one to <see cref="MaxSlots"/> slots are under the path and the rebuilt node hashes to <paramref name="hash"/>.</returns>
+    /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
+    /// <returns>Whether one to <see cref="MaxSlots"/> slots are under the path and, when <paramref name="hash"/> is given, the rebuilt node hashes to it.</returns>
     [SkipLocalsInit]
-    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, in ValueHash256 hash,
+    public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, ValueHash256? hash,
         StoredKind stored, long getTicks, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
     {
         Bucket bucket = _lastBucket ??= new Bucket();
@@ -179,7 +193,7 @@ public static class StorageTrieBuckets
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
         int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
-        if (ValueKeccak.Compute(rlp[..length]) != hash)
+        if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected)
         {
             Interlocked.Increment(ref _hashMismatch);
             MaybeLog();
@@ -357,6 +371,34 @@ public static class StorageTrieBuckets
                 SortedLive = new bool[SortedKeys.Length];
                 for (int i = 0; i < SortedKeys.Length; i++) SortedLive[i] = Slots[SortedKeys[i]];
             }
+
+            /// <summary>The index of the first sorted key at or above <paramref name="lower"/>.</summary>
+            public int LowerBound(in ValueHash256 lower)
+            {
+                Sort();
+                ValueHash256[] keys = SortedKeys!;
+                int lo = 0, hi = keys.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >>> 1;
+                    if (keys[mid].CompareTo(lower) < 0) lo = mid + 1;
+                    else hi = mid;
+                }
+
+                return lo;
+            }
+
+            /// <summary>Whether this batch empties a slot within the range, the only way a subtree can shrink.</summary>
+            public bool ShrinksWithin(in ValueHash256 lower, in ValueHash256 upper)
+            {
+                if (Cleared) return true;
+                for (int i = LowerBound(lower); i < SortedKeys!.Length && SortedKeys[i].CompareTo(upper) <= 0; i++)
+                {
+                    if (!SortedLive![i]) return true;
+                }
+
+                return false;
+            }
         }
 
         private AccountChanges Changes(in ValueHash256 address)
@@ -404,8 +446,9 @@ public static class StorageTrieBuckets
             }
 
             _inBucket = false;
+            // A node known to hold more than a bucket stays so unless this batch empties a slot under it.
             int count;
-            if (IsKnownNotBucket(address, path))
+            if (IsKnownNotBucket(address, path) && !ShrinksWithin(address, path))
             {
                 _known++;
                 count = MaxSlots + 1;
@@ -414,6 +457,7 @@ public static class StorageTrieBuckets
             {
                 count = CountPostState(address, path);
                 if (count > MaxSlots) MarkNotBucket(address, path);
+                else ForgetNotBucket(address, path);
             }
 
             if (count is >= 2 and <= MaxSlots)
@@ -438,6 +482,9 @@ public static class StorageTrieBuckets
         }
 
         /// <summary>Counts the post-state slots under <paramref name="path"/>, stopping past <see cref="MaxSlots"/>.</summary>
+        private bool ShrinksWithin(in ValueHash256 address, in TreePath path) =>
+            _changes.TryGetValue(address, out AccountChanges? changes) && changes.ShrinksWithin(path.ToLowerBoundPath(), path.ToUpperBoundPath());
+
         private int CountPostState(in ValueHash256 address, in TreePath path)
         {
             ValueHash256 lower = path.ToLowerBoundPath();
@@ -447,17 +494,9 @@ public static class StorageTrieBuckets
             int count = 0;
             if (changes is not null)
             {
-                changes.Sort();
+                int first = changes.LowerBound(lower);
                 ValueHash256[] keys = changes.SortedKeys!;
-                int lo = 0, hi = keys.Length;
-                while (lo < hi)
-                {
-                    int mid = (lo + hi) >>> 1;
-                    if (keys[mid].CompareTo(lower) < 0) lo = mid + 1;
-                    else hi = mid;
-                }
-
-                for (int i = lo; i < keys.Length && keys[i].CompareTo(upper) <= 0; i++)
+                for (int i = first; i < keys.Length && keys[i].CompareTo(upper) <= 0; i++)
                 {
                     if (changes.SortedLive![i] && ++count > MaxSlots) return count;
                 }
