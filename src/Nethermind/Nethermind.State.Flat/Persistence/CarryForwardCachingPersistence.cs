@@ -190,6 +190,7 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
     /// </param>
     private void OnClosed(in StateId to, bool aborted, HashSet<Address>? writtenAccounts, HashSet<(Address, UInt256)>? writtenSlots, bool clearAll)
     {
+        ColdReadProbe.LogAndReset(to.BlockNumber.ToString());
         using (_lock.EnterScope())
         {
             _generation++;
@@ -275,7 +276,10 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
             }
 
             if (current && _recordDetailedMetrics) Metrics.IncrementCarryForwardAccountMisses();
+            long probeStart = ColdReadProbe.Start();
             Account? account = inner.GetAccount(address);
+            ColdReadProbe.Record(ColdReadProbe.KindAccount, CarryForwardSlotTable.Hash(address, UInt256.MaxValue) ^ 1, probeStart, account is not null,
+                Nethermind.Core.Threading.ProcessingThread.IsBlockProcessingThread);
             if (current) parent.TryCacheAccount(address, account, generation);
             return account;
         }
@@ -298,7 +302,9 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
             }
 
             if (current && _recordDetailedMetrics) Metrics.IncrementCarryForwardSlotMisses();
+            long probeStart = ColdReadProbe.Start();
             bool found = inner.TryGetSlot(address, slot, ref outValue);
+            ColdReadProbe.Record(ColdReadProbe.KindSlot, hash, probeStart, found, Nethermind.Core.Threading.ProcessingThread.IsBlockProcessingThread);
             if (current) parent.TryCacheSlot(hash, address, slot, found, outValue, generation);
             return found;
         }
