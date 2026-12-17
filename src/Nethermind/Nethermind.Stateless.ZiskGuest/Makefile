@@ -8,6 +8,7 @@ BIN_DIR := /nethermind/bin
 SRC_DIR := /nethermind/src
 
 GUEST_LIBC := zisk
+GUEST_OBJECTS := merkle.o
 # The runtime package of ZisK; build.mk gives its .nupkg to bflat.
 GUEST_PACKAGE := Nethermind.ZiskOS.Runtime
 

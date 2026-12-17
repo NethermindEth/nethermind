@@ -142,6 +142,46 @@ public sealed class LegacyTxDecoder(Func<Transaction>? transactionFactory = null
         return content.Length <= 32;
     }
 
+    /// <summary>
+    /// Whether <paramref name="encoded"/> is a legacy transaction whose items are all canonical and whose <c>v</c> is too
+    /// wide for a <see cref="ulong"/>, so that it fails to decode for its <c>v</c> alone.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="TryGetWideVError"/>, which names the error of any transaction that ends in such a <c>v</c>, this
+    /// applies the canonical checks of a full decode to every item, and to <c>r</c> and <c>s</c> those of
+    /// <see cref="SignatureBuilder"/>.
+    /// </remarks>
+    /// <param name="encoded">The transaction sequence, as the transaction trie stores it.</param>
+    internal static bool IsCanonicalWithVTooWide(Memory<byte> encoded)
+    {
+        Transaction fields = TxDecoder.TxObjectPool.Get();
+        try
+        {
+            RlpReader reader = new(encoded.Span);
+            RlpReader items = reader.EnterSequence<OnFlag>(out int itemLength);
+            DecodeLegacyFields<OnFlag>(fields, ref items, encoded, hasMaxFeePerGas: false);
+            if (items.DecodeUInt256<OnFlag>() <= ulong.MaxValue
+                || !IsSignatureScalar(items.ReadIntegerBytes<OnFlag>())
+                || !IsSignatureScalar(items.ReadIntegerBytes<OnFlag>()))
+            {
+                return false;
+            }
+
+            reader.ExitSequence(in items, itemLength);
+            return !reader.HasNext;
+        }
+        catch (RlpReaderException)
+        {
+            return false;
+        }
+        finally
+        {
+            TxDecoder.TxObjectPool.Return(fields);
+        }
+    }
+
+    private static bool IsSignatureScalar(ReadOnlySpan<byte> value) => value.Length is > 0 and <= Hash256.Size;
+
     private readonly struct Payload : ITxPayloadDecoder
     {
         public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)

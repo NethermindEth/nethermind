@@ -185,7 +185,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
                     TGasPolicy.FromULong(ulong.MaxValue), ExecutionType.TRANSACTION, env, accessTracker, state.TakeSnapshot());
                 vm.VmState = vmState;
                 vmState.InitializeStacks(txTracer, codeInfo.ExecutionCodeSpan, out EvmStack stack);
-                if (vm._useCallDestinations) stack.UseCallDestinations();
+                if (SpecFlags.UsesCallDestinations(vm._useCallDestinations)) stack.UseCallDestinations();
 
                 for (int stackItem = 0; stackItem < 20; stackItem++)
                     stack.PushOne<TTracingInst>();
@@ -211,8 +211,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         return new CodeInfo(code);
     }
 
-    private class WarmupBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider
+    private sealed class WarmupBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => true;
+
         public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number)
             => GetBlockhash(currentBlock, number, specProvider.GetSpec(currentBlock));
 

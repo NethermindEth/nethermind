@@ -47,7 +47,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     }
 
     public string[] AdditionalRpcUrls { get; set; } = [];
-    public ulong? GasCap { get; set; } = 100000000;
+    public ulong? GasCap { get; set; } = 200000000;
     public int ReportIntervalSeconds { get; set; } = 300;
     public bool BufferResponses { get; set; }
     public string CallsFilterFilePath { get; set; } = "Data/jsonrpc.filter";
@@ -60,6 +60,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public bool EnableLogsStreamMode { get; set; } = false;
     public long? MaxLogsResponseBodySize { get; set; } = null;
     public long MaxBufferedTraceLogSize { get; set; } = 256.MiB;
+    public bool EnableInlineJsTracers { get; set; }
     public int? DebugModuleConcurrentInstances { get; set; } = null;
     public int? TraceModuleConcurrentInstances { get; set; } = null;
     public int TraceBlockParallelism { get; set; } = 4;

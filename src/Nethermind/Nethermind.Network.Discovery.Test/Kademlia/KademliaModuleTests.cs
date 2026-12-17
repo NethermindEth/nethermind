@@ -229,10 +229,10 @@ public class KademliaModuleTests
     {
         public List<DiscoveryMsg> Sent { get; } = [];
 
-        public Task SendMsg(DiscoveryMsg discoveryMsg)
+        public async Task<bool> SendMsg(DiscoveryMsg discoveryMsg)
         {
             Sent.Add(discoveryMsg);
-            if (discoveryMsg is not PingMsg ping) return Task.CompletedTask;
+            if (discoveryMsg is not PingMsg ping) return true;
 
             // Serializing fills in the ping's MDC, which the bond handshake echoes back in the pong.
             serializer.SerializeToArray(ping);
@@ -245,7 +245,8 @@ public class KademliaModuleTests
             {
                 FarAddress = farAddress
             };
-            return adapter.OnIncomingMsg(pong);
+            await adapter.OnIncomingMsg(pong);
+            return true;
         }
     }
 }

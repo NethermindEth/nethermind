@@ -114,7 +114,7 @@ public class KademliaTests
             .PingForRefresh(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(async call =>
             {
-                pingStarted.SetResult();
+                pingStarted.TrySetResult();
                 return await pingSource.Task.WaitAsync(call.Arg<CancellationToken>());
             });
 

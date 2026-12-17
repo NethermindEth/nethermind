@@ -279,7 +279,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             ulong[]? transactionGasLimits;
             using (MemoryManager<byte>? blockRlp = SyncServer.FindBlockRlp(blockHash))
             {
-                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span);
+                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span, spec);
             }
 
             validationContexts.Add(new(header.GasUsed, header.GasLimit, transactionGasLimits,
@@ -310,11 +310,13 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
 
                     if (response.TxReceipts.Count == 0)
                     {
-                        if (response.LastBlockIncomplete || firstBlockReceiptIndex > 0)
+                        if (response.LastBlockIncomplete)
                         {
                             throw new SubprotocolException("Peer returned no progress for partial receipts");
                         }
 
+                        // A peer without the rest of a partially received block ends its response there,
+                        // so keep the complete blocks; callers treat the short tail as pending.
                         break;
                     }
 

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -24,6 +26,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
@@ -33,8 +36,15 @@ using Nethermind.State.Repositories;
 
 namespace Nethermind.Blockchain
 {
-    public partial class BlockTree : IBlockTree
+    public partial class BlockTree : IBlockTree, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockTree) && LookupDependenciesAreStackIndependent;
+
+        /// <summary>Whether the header store and chain-level repository that header lookups read declare <see cref="IStackIndependentBlockhashLookup"/>.</summary>
+        /// <remarks>A subclass that keeps the stock lookups declares through this, after its own exact-type check.</remarks>
+        protected bool LookupDependenciesAreStackIndependent =>
+            IStackIndependentBlockhashLookup.Declares(_headerStore) && IStackIndependentBlockhashLookup.Declares(_chainLevelInfoRepository);
+
         // there is not much logic in the addressing here
         internal static Hash256 DeletePointerAddressInDb = new(new BitArray(32 * 8, true).ToBytes());
         internal static Hash256 HeadAddressInDb = Keccak.Zero;
@@ -125,32 +135,31 @@ namespace Nethermind.Blockchain
         private readonly ulong _genesisBlockNumber;
 
         public BlockTree(
-            IBlockStore? blockStore,
-            IHeaderStore? headerDb,
-            [KeyFilter(DbNames.BlockInfos)] IDb? blockInfoDb,
-            [KeyFilter(DbNames.Metadata)] IDb? metadataDb,
-            IBadBlockStore? badBlockStore,
-            IBlockAccessListStore? balStore,
-            IChainLevelInfoRepository? chainLevelInfoRepository,
-            ISpecProvider? specProvider,
-            ISyncConfig? syncConfig,
-            IStateBoundary? stateBoundary,
-            ILogManager? logManager,
+            IBlockStore blockStore,
+            IHeaderStore headerDb,
+            [KeyFilter(DbNames.BlockInfos)] IDb blockInfoDb,
+            [KeyFilter(DbNames.Metadata)] IDb metadataDb,
+            IBadBlockStore badBlockStore,
+            IBlockAccessListStore balStore,
+            IChainLevelInfoRepository chainLevelInfoRepository,
+            ISpecProvider specProvider,
+            ISyncConfig syncConfig,
+            IStateBoundary stateBoundary,
+            ILogManager logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
         {
-            Logger = logManager?.GetClassLogger<BlockTree>() ?? throw new ArgumentNullException(nameof(logManager));
-            _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
-            _headerStore = headerDb ?? throw new ArgumentNullException(nameof(headerDb));
-            _blockInfoDb = blockInfoDb ?? throw new ArgumentNullException(nameof(blockInfoDb));
-            _metadataDb = metadataDb ?? throw new ArgumentNullException(nameof(metadataDb));
-            _badBlockStore = badBlockStore ?? throw new ArgumentNullException(nameof(badBlockStore));
-            _balStore = balStore ?? throw new ArgumentNullException(nameof(balStore));
-            SpecProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
-            _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
-            _chainLevelInfoRepository = chainLevelInfoRepository ??
-                                        throw new ArgumentNullException(nameof(chainLevelInfoRepository));
-            _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
+            Logger = logManager.GetClassLogger<BlockTree>();
+            _blockStore = blockStore;
+            _headerStore = headerDb;
+            _blockInfoDb = blockInfoDb;
+            _metadataDb = metadataDb;
+            _badBlockStore = badBlockStore;
+            _balStore = balStore;
+            SpecProvider = specProvider;
+            _syncConfig = syncConfig;
+            _chainLevelInfoRepository = chainLevelInfoRepository;
+            _stateBoundary = stateBoundary;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
@@ -182,7 +191,7 @@ namespace Nethermind.Blockchain
 
                 if (genesisBlockInfo.WasProcessed)
                 {
-                    BlockHeader genesisHeader = FindHeader(genesisBlockInfo.BlockHash, BlockTreeLookupOptions.None);
+                    BlockHeader? genesisHeader = FindHeader(genesisBlockInfo.BlockHash, BlockTreeLookupOptions.None);
                     Genesis = genesisHeader;
                     LoadStartBlock();
                     Head ??= FindBlock(genesisBlockInfo.BlockHash, BlockTreeLookupOptions.None);
@@ -275,7 +284,7 @@ namespace Nethermind.Blockchain
                 {
                     if (Logger.IsTrace)
                         Logger.Trace(
-                            $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header?.Number}");
+                            $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header.Number}");
                     LowestInsertedBeaconHeader = header;
                 }
             }
@@ -317,9 +326,9 @@ namespace Nethermind.Blockchain
             bool beaconInsert = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
             using ArrayPoolListRef<(ulong, BlockInfo)> blockInfos = new(headers.Count);
 
-            foreach (BlockHeader? header in headers)
+            foreach (BlockHeader header in headers)
             {
-                BlockInfo blockInfo = new(header.Hash, header.TotalDifficulty ?? 0);
+                BlockInfo blockInfo = new(RequireHash(header), header.TotalDifficulty ?? 0);
                 if (!beaconInsert)
                 {
                     if (header.Number > BestKnownNumber)
@@ -349,7 +358,7 @@ namespace Nethermind.Blockchain
                     {
                         if (Logger.IsTrace)
                             Logger.Trace(
-                                $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header?.Number}");
+                                $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header.Number}");
                         LowestInsertedBeaconHeader = header;
                     }
                 }
@@ -391,7 +400,7 @@ namespace Nethermind.Blockchain
             if (!CanInsertBlock(block.Header, insertBlockOptions)) return AddBlockResult.CannotAccept;
 
             _blockStore.Insert(block, writeFlags: blockWriteFlags);
-            _headerStore.InsertBlockNumber(block.Hash, block.Number);
+            _headerStore.InsertBlockNumber(RequireHash(block.Header), block.Number);
             _balStore.InsertFromBlock(block);
 
             InsertHeaderIfRequested(block.Header, insertBlockOptions, insertHeaderOptions);
@@ -557,7 +566,7 @@ namespace Nethermind.Blockchain
                 bool bestSuggestedImprovementSatisfied = BestSuggestedImprovementRequirementsSatisfied(header);
                 if (bestSuggestedImprovementSatisfied && !IsLighterPreMergeThanBestSuggestedHeader(header))
                 {
-                    if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, BestSuggestedBlock TD {BestSuggestedBody?.TotalDifficulty}, Block TD {block?.TotalDifficulty}, Head: {Head}, Head: {Head?.TotalDifficulty}, Block {block?.ToString(Block.Format.FullHashAndNumber)}");
+                    if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, BestSuggestedBlock TD {BestSuggestedBody?.TotalDifficulty}, Block TD {block.TotalDifficulty}, Head: {Head}, Head: {Head?.TotalDifficulty}, Block {block.ToString(Block.Format.FullHashAndNumber)}");
                     BestSuggestedHeader = block.Header;
 
                     if (block.IsPostMerge)
@@ -621,7 +630,7 @@ namespace Nethermind.Blockchain
 
         public BlockHeader? FindHeader(ulong number, BlockTreeLookupOptions options)
         {
-            Hash256 blockHash = GetBlockHashOnMainOrBestDifficultyHash(number);
+            Hash256? blockHash = GetBlockHashOnMainOrBestDifficultyHash(number);
             return blockHash is null ? null : FindHeader(blockHash, options, blockNumber: number);
         }
 
@@ -785,7 +794,7 @@ namespace Nethermind.Blockchain
 
             if ((totalDifficultyNeeded && header.TotalDifficulty is null) || requiresCanonical)
             {
-                (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(header.Number, header.Hash, true);
+                (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(header.Number, header.Hash, true);
                 if (level is null || blockInfo is null)
                 {
                     // TODO: this is here because storing block data is not transactional
@@ -830,7 +839,7 @@ namespace Nethermind.Blockchain
         /// </returns>
         public BlockInfo? FindCanonicalBlockInfo(ulong blockNumber)
         {
-            ChainLevelInfo level = LoadLevel(blockNumber);
+            ChainLevelInfo? level = LoadLevel(blockNumber);
             if (level is null)
             {
                 return null;
@@ -856,7 +865,7 @@ namespace Nethermind.Blockchain
             }
 
             BlockHeader? startHeader = blockHash is null ? null : FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            if (startHeader is null)
+            if (blockHash is null || startHeader is null)
             {
                 return new ArrayPoolList<BlockHeader>(numberOfBlocks, numberOfBlocks);
             }
@@ -883,7 +892,7 @@ namespace Nethermind.Blockchain
 
         private Hash256? GetBlockHashOnMainOrBestDifficultyHash(ulong blockNumber)
         {
-            ChainLevelInfo level = LoadLevel(blockNumber);
+            ChainLevelInfo? level = LoadLevel(blockNumber);
             if (level is null)
             {
                 return null;
@@ -905,7 +914,7 @@ namespace Nethermind.Blockchain
 
             // Pre-merge: the block with the highest total difficulty is canonical by PoW rule.
             UInt256 bestDifficultySoFar = UInt256.Zero;
-            Hash256 bestHash = null;
+            Hash256? bestHash = null;
             for (int i = 0; i < level.BlockInfos.Length; i++)
             {
                 BlockInfo current = level.BlockInfos[i];
@@ -921,7 +930,7 @@ namespace Nethermind.Blockchain
 
         public Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options)
         {
-            Hash256 hash = GetBlockHashOnMainOrBestDifficultyHash(blockNumber);
+            Hash256? hash = GetBlockHashOnMainOrBestDifficultyHash(blockNumber);
             return FindBlock(hash, options, blockNumber: blockNumber);
         }
 
@@ -1090,7 +1099,7 @@ namespace Nethermind.Blockchain
                     continue;
                 }
 
-                if (parentHashes.Contains(potentialChild.ParentHash))
+                if (potentialChild.ParentHash is not null && parentHashes.Contains(potentialChild.ParentHash))
                 {
                     childHashes.Add(potentialChildHash);
                 }
@@ -1140,7 +1149,7 @@ namespace Nethermind.Blockchain
                 }
 
                 ChainLevelInfo? level = LoadLevel(block.Number);
-                int? index = (level?.FindIndex(block.Hash)) ?? throw new InvalidOperationException($"Cannot mark unknown block {block.ToString(Block.Format.FullHashAndNumber)} as processed");
+                int? index = (level?.FindIndex(RequireHash(block.Header))) ?? throw new InvalidOperationException($"Cannot mark unknown block {block.ToString(Block.Format.FullHashAndNumber)} as processed");
                 BlockInfo info = level.BlockInfos[index.Value];
                 info.WasProcessed = true;
                 _chainLevelInfoRepository.PersistLevel(block.Number, level, batch);
@@ -1464,7 +1473,7 @@ namespace Nethermind.Blockchain
 
             if (SyncPivot.BlockNumber >= newPivotHeader.Number) return;
 
-            (ulong BlockNumber, Hash256 BlockHash) newSyncPivot = (newPivotHeader.Number, newPivotHeader.Hash);
+            (ulong BlockNumber, Hash256? BlockHash) newSyncPivot = (newPivotHeader.Number, newPivotHeader.Hash);
             SyncPivot = newSyncPivot;
         }
 
@@ -1475,23 +1484,7 @@ namespace Nethermind.Blockchain
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            for (ulong j = clearBeaconMainChainStartPoint; j > blockInfos[^1].BlockNumber;)
-            {
-                using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(j, blockInfos[^1].BlockNumber);
-                for (int k = 0; k < levels.Count; k++, j--)
-                {
-                    ChainLevelInfo? level = levels[k];
-                    if (level is not null)
-                    {
-                        for (int i = 0; i < level.BlockInfos.Length; ++i)
-                        {
-                            level.BlockInfos[i].Metadata &= ~BlockMetadata.BeaconMainChain;
-                        }
-
-                        _chainLevelInfoRepository.PersistLevel(j, level, batch);
-                    }
-                }
-            }
+            ClearBeaconLevelsAbove(blockInfos[^1].BlockNumber, clearBeaconMainChainStartPoint, batch);
 
             for (int start = 0; start < blockInfos.Count; start += LevelReadChunk)
             {
@@ -1527,6 +1520,95 @@ namespace Nethermind.Blockchain
             }
         }
 
+        private void ClearBeaconLevelsAbove(ulong head, ulong upperBound, BatchWrite batch)
+        {
+            while (head < upperBound)
+            {
+                ulong highest = head + Math.Min(LevelReadChunk, upperBound - head);
+                using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(highest, head);
+                bool found = false;
+                for (int k = levels.Count - 1; k >= 0; k--)
+                {
+                    head++;
+                    if (levels[k] is not { } level) continue;
+                    found = true;
+                    ClearBeaconMarker(head, level, batch);
+                }
+
+                if (found || upperBound - head <= LevelReadChunk) continue;
+
+                // An unknown count can mean point reads see more keys than local enumeration.
+                long estimate = _blockInfoDb.EstimatedCount;
+                if (estimate > 0 && upperBound - head > (ulong)estimate)
+                {
+                    ClearStoredBeaconLevels(head, upperBound, batch);
+                    return;
+                }
+            }
+        }
+
+        [SkipLocalsInit]
+        private void ClearStoredBeaconLevels(ulong head, ulong upperBound, BatchWrite batch)
+        {
+            if (_blockInfoDb is ISortedKeyValueStore sorted)
+            {
+                // Minimal big-endian keys sort numerically only within a single key width.
+                ReadOnlySpan<byte> first = (head + 1).ToBigEndianSpanWithoutLeadingZeros(out ulong firstBuffer);
+                ReadOnlySpan<byte> last = upperBound.ToBigEndianSpanWithoutLeadingZeros(out ulong lastBuffer);
+                Span<byte> exclusive = stackalloc byte[last.Length + 1];
+                last.CopyTo(exclusive);
+                exclusive[^1] = 0;
+                ReadOnlySpan<byte> endOfLevels = [255, 255, 255, 255, 255, 255, 255, 255, 0];
+                if (first.Length == last.Length)
+                {
+                    Scan(first, exclusive);
+                }
+                else if (last.Length == first.Length + 1 && first.SequenceCompareTo(last) > 0)
+                {
+                    // Wider keys wrap to the front of the sorted range. Visit only the two ends.
+                    Scan([1], exclusive);
+                    Scan(first, endOfLevels);
+                }
+                else
+                {
+                    Scan([1], endOfLevels);
+                }
+
+                void Scan(ReadOnlySpan<byte> start, ReadOnlySpan<byte> end)
+                {
+                    using ISortedView view = sorted.GetViewBetween(start, end, ReadFlags.HintCacheMiss);
+                    while (view.MoveNext()) Visit(view.CurrentKey);
+                }
+            }
+            else
+            {
+                foreach (byte[] key in _blockInfoDb.GetAllKeys()) Visit(key);
+            }
+
+            void Visit(ReadOnlySpan<byte> key)
+            {
+                if (key.Length is 0 or > sizeof(ulong) || key[0] == 0) return;
+                ulong number = key.ToULongFromBigEndianByteArrayWithoutLeadingZeros();
+                if (number > head && number <= upperBound && _chainLevelInfoRepository.LoadLevel(number) is { } stored)
+                {
+                    ClearBeaconMarker(number, stored, batch);
+                }
+            }
+        }
+
+        private void ClearBeaconMarker(ulong number, ChainLevelInfo level, BatchWrite batch)
+        {
+            bool changed = false;
+            foreach (BlockInfo info in level.BlockInfos)
+            {
+                if (!info.IsBeaconMainChain) continue;
+                info.Metadata &= ~BlockMetadata.BeaconMainChain;
+                changed = true;
+            }
+
+            if (changed) _chainLevelInfoRepository.PersistLevel(number, level, batch);
+        }
+
         /// <summary>
         /// Loads the levels from <paramref name="highest"/> down to above <paramref name="lowestExclusive"/>, at most
         /// <see cref="LevelReadChunk"/> of them, in that order.
@@ -1543,8 +1625,8 @@ namespace Nethermind.Blockchain
             return _chainLevelInfoRepository.MultiLoadLevel(levelNumbers);
         }
 
-        private (ulong BlockNumber, Hash256 BlockHash) _syncPivot;
-        public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+        private (ulong BlockNumber, Hash256? BlockHash) _syncPivot;
+        public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
         {
             get => _syncPivot;
             set
@@ -1664,7 +1746,7 @@ namespace Nethermind.Blockchain
                 return false;
             }
 
-            (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(number, blockHash, false);
+            (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(number, blockHash, false);
             if (level is null || blockInfo is null) return false;
             return !blockInfo.IsBeaconInfo;
         }
@@ -1676,7 +1758,7 @@ namespace Nethermind.Blockchain
                 return false;
             }
 
-            (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(number, blockHash, true);
+            (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(number, blockHash, true);
             if (level is null || blockInfo is null) return false;
             return blockInfo.IsBeaconInfo;
         }
@@ -1804,7 +1886,7 @@ namespace Nethermind.Blockchain
                 BestKnownNumber = number;
             }
 
-            ChainLevelInfo level = LoadLevel(number, false);
+            ChainLevelInfo? level = LoadLevel(number, false);
 
             if (level is not null)
             {
@@ -1883,9 +1965,12 @@ namespace Nethermind.Blockchain
 
         private (BlockInfo? Info, ChainLevelInfo? Level) LoadInfo(ulong number, Hash256 blockHash, bool forceLoad)
         {
-            ChainLevelInfo chainLevelInfo = LoadLevel(number, forceLoad);
+            ChainLevelInfo? chainLevelInfo = LoadLevel(number, forceLoad);
             return chainLevelInfo is null ? (null, null) : (chainLevelInfo.FindBlockInfo(blockHash), chainLevelInfo);
         }
+
+        private static Hash256 RequireHash(BlockHeader header) =>
+            header.Hash ?? throw new InvalidOperationException($"Block header {header.Number} does not have a known hash.");
 
         private ChainLevelInfo? LoadLevel(ulong number, bool forceLoad = true) =>
             number > Math.Max(BestKnownNumber, BestKnownBeaconNumber) && !forceLoad
@@ -1944,7 +2029,7 @@ namespace Nethermind.Blockchain
 
             if ((totalDifficultyNeeded && block.TotalDifficulty is null) || requiresCanonical)
             {
-                (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(block.Number, block.Hash, true);
+                (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(block.Number, blockHash, true);
                 if (level is null || blockInfo is null)
                 {
                     // TODO: this is here because storing block data is not transactional
@@ -1959,7 +2044,7 @@ namespace Nethermind.Blockchain
                     {
                         if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindBlock)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {block.ToString(Block.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
                         SetTotalDifficulty(block.Header);
-                        blockInfo = new BlockInfo(block.Hash, block.TotalDifficulty ?? UInt256.Zero);
+                        blockInfo = new BlockInfo(blockHash, block.TotalDifficulty ?? UInt256.Zero);
                         level = UpdateOrCreateLevel(block.Number, blockInfo, keepExistingMetadata: true);
                     }
                 }
@@ -2058,7 +2143,7 @@ namespace Nethermind.Blockchain
                 Stack<(BlockHeader Header, bool WasProcessed)> stack = new();
                 while (!current.IsGenesis && !current.IsNonZeroTotalDifficulty())
                 {
-                    (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(current.Number, current.Hash, true);
+                    (BlockInfo? blockInfo, ChainLevelInfo? level) = LoadInfo(current.Number, RequireHash(current), true);
                     if (level is null || blockInfo is null || blockInfo.TotalDifficulty == 0)
                     {
                         stack.Push((current, blockInfo?.WasProcessed ?? false));
@@ -2076,7 +2161,7 @@ namespace Nethermind.Blockchain
                 if (current.IsGenesis)
                 {
                     current.TotalDifficulty = current.Difficulty;
-                    BlockInfo blockInfo = new(current.Hash, current.Difficulty);
+                    BlockInfo blockInfo = new(RequireHash(current), current.Difficulty);
                     blockInfo.WasProcessed = true;
                     UpdateOrCreateLevel(current.Number, blockInfo, keepExistingMetadata: true);
                 }
@@ -2084,9 +2169,10 @@ namespace Nethermind.Blockchain
                 while (stack.TryPop(out (BlockHeader Header, bool WasProcessed) entry))
                 {
                     BlockHeader child = entry.Header;
-                    child.TotalDifficulty = current.TotalDifficulty + child.Difficulty;
+                    UInt256 totalDifficulty = (current.TotalDifficulty + child.Difficulty) ?? throw new InvalidOperationException($"Missing total difficulty on {current}");
+                    child.TotalDifficulty = totalDifficulty;
                     // The stored info differs only in total difficulty, which InsertBlockInfo needs to match to keep the processed flag.
-                    BlockInfo blockInfo = new(child.Hash, child.TotalDifficulty.Value) { WasProcessed = entry.WasProcessed };
+                    BlockInfo blockInfo = new(RequireHash(child), totalDifficulty) { WasProcessed = entry.WasProcessed };
                     UpdateOrCreateLevel(child.Number, blockInfo, keepExistingMetadata: true);
                     if (Logger.IsTrace)
                         Logger.Trace($"Calculated total difficulty for {child} is {child.TotalDifficulty}");
@@ -2283,7 +2369,7 @@ namespace Nethermind.Blockchain
             Interlocked.Decrement(ref _canAcceptNewBlocksCounter);
             if (CanAcceptNewBlocks)
             {
-                TaskCompletionSource tcs = Interlocked.Exchange(ref _taskCompletionSource, null);
+                TaskCompletionSource? tcs = Interlocked.Exchange(ref _taskCompletionSource, null);
                 tcs?.SetResult();
             }
         }

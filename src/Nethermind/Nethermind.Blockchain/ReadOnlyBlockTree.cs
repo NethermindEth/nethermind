@@ -10,14 +10,17 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Blockchain
 {
     /// <summary>
     /// Safe to be reused for all classes reading the same wrapped block tree.
     /// </summary>
-    public class ReadOnlyBlockTree(IBlockTree wrapped) : IReadOnlyBlockTree
+    public class ReadOnlyBlockTree(IBlockTree wrapped) : IReadOnlyBlockTree, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(ReadOnlyBlockTree) && IStackIndependentBlockhashLookup.Declares(_wrapped);
+
         private readonly IBlockTree _wrapped = wrapped;
 
         public ulong NetworkId => _wrapped.NetworkId;
@@ -79,8 +82,8 @@ namespace Nethermind.Blockchain
 
         public AddBlockResult SuggestHeader(BlockHeader header) => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(SuggestHeader)} calls");
 
-        public Hash256 HeadHash => _wrapped.HeadHash;
-        public Hash256 GenesisHash => _wrapped.GenesisHash;
+        public Hash256? HeadHash => _wrapped.HeadHash;
+        public Hash256? GenesisHash => _wrapped.GenesisHash;
         public Hash256 PendingHash => _wrapped.PendingHash;
         public Hash256 FinalizedHash => _wrapped.FinalizedHash;
         public Hash256 SafeHash => _wrapped.SafeHash;
@@ -126,7 +129,7 @@ namespace Nethermind.Blockchain
 
         public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => _wrapped.IsMainChain(blockHash, throwOnMissingHash);
 
-        public BlockHeader FindBestSuggestedHeader() => _wrapped.FindBestSuggestedHeader();
+        public BlockHeader? FindBestSuggestedHeader() => _wrapped.FindBestSuggestedHeader();
 
         public bool IsKnownBlock(ulong number, Hash256 blockHash) => _wrapped.IsKnownBlock(number, blockHash);
 
@@ -211,7 +214,7 @@ namespace Nethermind.Blockchain
         public bool IsBetterThanHead(BlockHeader? header) => _wrapped.IsBetterThanHead(header);
         public void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(UpdateBeaconMainChain)} calls");
         public void RecalculateTreeLevels() => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(RecalculateTreeLevels)} calls");
-        public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+        public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
         {
             get => _wrapped.SyncPivot;
             set { }

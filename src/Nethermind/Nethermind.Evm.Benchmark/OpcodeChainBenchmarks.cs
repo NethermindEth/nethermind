@@ -129,6 +129,7 @@ public class OpcodeChainBenchmarks
         using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(10_000_000), ExecutionType.TRANSACTION, environment,
             accessTracker, _state.TakeSnapshot());
+        state.MarkTopLevelStackEphemeral(_vm);
         TransactionSubstate result = _vm.ExecuteTransaction<OffFlag>(state, _state, _tracer);
         if (result.IsError || result.ShouldRevert)
             throw new InvalidOperationException($"Chain execution failed: {result.EvmExceptionType}");

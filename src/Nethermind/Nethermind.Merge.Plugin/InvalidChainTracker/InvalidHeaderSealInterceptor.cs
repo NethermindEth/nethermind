@@ -8,16 +8,19 @@ using Nethermind.Logging;
 
 namespace Nethermind.Merge.Plugin.InvalidChainTracker;
 
-public class InvalidHeaderSealInterceptor(ISealValidator baseValidator, IInvalidChainTracker invalidChainTracker, ILogManager logManager) : ISealValidator
+public class InvalidHeaderSealInterceptor(ISealValidator baseValidator, IInvalidChainTracker invalidChainTracker, ILogManager logManager) : ITimeDependentSealValidator
 {
     private readonly ISealValidator _baseValidator = baseValidator;
     private readonly IInvalidChainTracker _invalidChainTracker = invalidChainTracker;
     private readonly ILogger _logger = logManager.GetClassLogger<InvalidHeaderSealInterceptor>();
 
-    public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
+    public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) =>
+        ValidateParams(parent, header, isUncle, out _);
+
+    public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
     {
-        bool result = _baseValidator.ValidateParams(parent, header, isUncle);
-        if (!result)
+        bool result = _baseValidator.ValidateParams(parent, header, isUncle, out retryable);
+        if (!result && !retryable)
         {
             if (_logger.IsDebug) _logger.Debug($"Intercepted a header with bad seal param {header}");
             _invalidChainTracker.OnInvalidBlock(header.Hash!, header.ParentHash);

@@ -46,6 +46,7 @@ public class BeaconPivotTests
             Assert.That(pivot.PivotHash, Is.EqualTo(_blockTree.SyncPivot.BlockHash));
             Assert.That(pivot.PivotNumber, Is.EqualTo(_blockTree.SyncPivot.BlockNumber));
             Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(0));
+            Assert.That(pivot.PivotParentHash, Is.Null);
         }
     }
 
@@ -65,7 +66,22 @@ public class BeaconPivotTests
         {
             Assert.That(pivot.PivotHash, Is.EqualTo(pivotHeader.GetOrCalculateHash()));
             Assert.That(pivot.PivotNumber, Is.EqualTo(pivotHeader.Number));
+            Assert.That(pivot.PivotParentHash, Is.EqualTo(pivotHeader.ParentHash));
             Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(expectedPivotDestinationNumber));
+        }
+    }
+
+    [Test]
+    public void Beacon_pivot_ignores_a_header_numbered_as_genesis()
+    {
+        IBlockTree blockTree = Build.A.BlockTree().OfChainLength(3).TestObject;
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        BlockHeader header = Build.A.BlockHeader.WithNumber(0).WithParentHash(TestItem.KeccakA).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.DoesNotThrow(() => pivot.EnsurePivot(header));
+            Assert.That(pivot.BeaconPivotExists(), Is.False);
         }
     }
 

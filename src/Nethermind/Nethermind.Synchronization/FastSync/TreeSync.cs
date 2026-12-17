@@ -331,6 +331,8 @@ namespace Nethermind.Synchronization.FastSync
 
         public bool IsSyncRoundFinished()
         {
+            if (_stateSyncPivot.CheckForInvalidTarget() is not null) return true;
+
             if (_rootSaved == 1)
             {
                 if (_logger.IsInfo) _logger.Info("StateNode sync: falling asleep - root saved");
@@ -377,6 +379,15 @@ namespace Nethermind.Synchronization.FastSync
         }
 
         public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
+
+        public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
+
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => _store.PublishVerifiedRoot(pivotHeader);
+
+        public void ReleaseVerifiedRoot() => _store.ReleaseVerifiedRoot();
+
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            _store.VerifyState(pivotHeader, cancellationToken);
 
         public void ResetStateRoot() => ResetStateRoot(_blockNumber, _rootNode);
 

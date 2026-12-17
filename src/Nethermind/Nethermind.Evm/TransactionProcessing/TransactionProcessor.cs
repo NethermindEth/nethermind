@@ -73,8 +73,8 @@ namespace Nethermind.Evm.TransactionProcessing
 
         /// <summary>
         /// When set, skips the sender checks eth_simulateV1 exempts: the EIP-3607 sender-has-code check, letting a
-        /// state-overridden contract be the <c>from</c>, and EIP-8141 frame signature verification, keeping only
-        /// the structural signature checks. Must be set before execution: parallel EIP-7928 workers read it
+        /// state-overridden contract be the <c>from</c>, and the EIP-8141 requirement that proof claims hold, keeping
+        /// only the structural proof checks. Must be set before execution: parallel EIP-7928 workers read it
         /// without synchronisation, relying on the processor being fully configured before it is published.
         /// </summary>
         /// <remarks>
@@ -234,6 +234,8 @@ namespace Nethermind.Evm.TransactionProcessing
                 TransactionResult result = ExecuteCore(transaction, txTracer, options);
                 if (result.Error == TransactionResult.ErrorType.StateGasInvariantViolated)
                     WorldState.Restore(buildUpSnapshot);
+                else if (result && VirtualMachine.BlockExecutionContext.Spec.IsEip158Enabled)
+                    WorldState.RemoveEmptyAccounts(in buildUpSnapshot);
                 return result;
             }
 
@@ -416,9 +418,16 @@ namespace Nethermind.Evm.TransactionProcessing
             Address? recipient = tx.To;
             if (recipient is null || !IsSimpleTransferFastPathCandidate(tx)) return null;
 
-            preloadedCodeInfo = ResolveTopLevelCodeInfo(_codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out preloadedDelegationAddress);
+            preloadedCodeInfo = GetRecipientCodeInfo(_codeInfoRepository, recipient, spec, out preloadedDelegationAddress);
             return HasNoExecutableCode(preloadedCodeInfo, preloadedDelegationAddress) ? recipient : null;
         }
+
+        /// <summary>The code a transaction's message call to <paramref name="recipient"/> runs, before any delegation is followed.</summary>
+        /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts, whatever code its account holds.</remarks>
+        private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress) =>
+            ProtocolVerifiers.IsActive(recipient, spec)
+                ? ProtocolVerifiers.GetHaltingCode(recipient, WorldState, out delegationAddress)
+                : ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult ExecuteEvmTransaction(
@@ -1430,13 +1439,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (validate && tx.Nonce != nonce)
             {
                 if (Logger.IsTrace) TraceLogInvalidTx(tx, $"WRONG_TRANSACTION_NONCE: {tx.Nonce} (expected {nonce})");
-                // Geth core/state_transition.go ErrNonceTooHigh / ErrNonceTooLow.
-                string sender = tx.SenderAddress?.ToString(withEip55Checksum: true) ?? "unknown";
-                return tx.Nonce > nonce
-                    ? TransactionResult.ErrorType.TransactionNonceTooHigh.WithDetail(
-                        $"nonce too high: address {sender}, tx: {tx.Nonce} state: {nonce}")
-                    : TransactionResult.ErrorType.TransactionNonceTooLow.WithDetail(
-                        $"nonce too low: address {sender}, tx: {tx.Nonce} state: {nonce}");
+                return TransactionResult.NonceMismatch(tx, nonce);
             }
 
             if (nonce == ulong.MaxValue && IsNonStrictSimulation(opts))
@@ -1496,7 +1499,7 @@ namespace Nethermind.Evm.TransactionProcessing
                 }
                 else
                 {
-                    codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
+                    codeInfo = GetRecipientCodeInfo(codeInfoRepository, recipient, spec, out delegationAddress);
                 }
 
                 if (delegationAddress is not null)
@@ -1639,6 +1642,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     goto CompleteWithoutFrame;
                 }
 
+                state.MarkTopLevelStackEphemeral(VirtualMachine);
                 substate = !DispatchFlags.Tracing(TTracingInst.IsActive)
                     ? VirtualMachine.ExecuteTransaction(state, WorldState, tracer) // no GVM trick for ZK
                     : VirtualMachine.ExecuteTransaction<OnFlag>(state, WorldState, tracer);
@@ -2256,6 +2260,14 @@ namespace Nethermind.Evm.TransactionProcessing
 
         public static TransactionResult WithDetail(ErrorType errorType, string detail) => new(errorType, errorDescription: detail);
 
+        public static TransactionResult NonceMismatch(Transaction tx, ulong stateNonce)
+        {
+            string sender = tx.SenderAddress?.ToString(withEip55Checksum: true) ?? "unknown";
+            return tx.Nonce > stateNonce
+                ? new(ErrorType.TransactionNonceTooHigh, errorDescription: $"nonce too high: address {sender}, tx: {tx.Nonce} state: {stateNonce}")
+                : new(ErrorType.TransactionNonceTooLow, errorDescription: $"nonce too low: address {sender}, tx: {tx.Nonce} state: {stateNonce}");
+        }
+
         // A property rather than a static field: a struct holding a string cannot be preinitialized by ILC, so a
         // field would make every hot success return pay a class-constructor check in the zkVM guest.
         public static TransactionResult Ok => new();
@@ -2293,6 +2305,8 @@ namespace Nethermind.Evm.TransactionProcessing
             TransactionNonceTooLow,
             // A violated EIP-8037 state-gas accounting invariant (internal accounting bug, not the sender's fault).
             StateGasInvariantViolated,
+            GasLimitExceedsCap,
+            TipAboveFeeCap,
         }
     }
 
