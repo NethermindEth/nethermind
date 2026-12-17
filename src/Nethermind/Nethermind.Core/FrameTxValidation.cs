@@ -747,23 +747,9 @@ public static class FrameTxValidation
         Transaction transaction,
         IReleaseSpec spec,
         out ulong executionReservation,
-        out ulong stateReservation) =>
-        TryCalculateBlockGasReservations(transaction, spec, out executionReservation, out stateReservation, out _, out _, out _);
-
-    /// <inheritdoc cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
-    /// <param name="intrinsicGas">The intrinsic gas the reservations are taken from.</param>
-    /// <param name="frameExecutionGas">The sum of the frames' execution gas limits.</param>
-    /// <param name="maxGas">The <c>max_gas</c> of the same pricing.</param>
-    public static bool TryCalculateBlockGasReservations(
-        Transaction transaction,
-        IReleaseSpec spec,
-        out ulong executionReservation,
-        out ulong stateReservation,
-        out ulong intrinsicGas,
-        out ulong frameExecutionGas,
-        out ulong maxGas)
+        out ulong stateReservation)
     {
-        bool priced = CalculateBlockGasReservations(transaction, spec, out UInt128 execution, out stateReservation, out intrinsicGas, out frameExecutionGas, out maxGas);
+        bool priced = CalculateBlockGasReservations(transaction, spec, out UInt128 execution, out stateReservation);
         executionReservation = (ulong)UInt128.Min(execution, ulong.MaxValue);
         return priced;
     }
@@ -774,25 +760,22 @@ public static class FrameTxValidation
     /// <returns><c>false</c>, with 0, where <see cref="TryCalculateBlockGasReservations(Transaction, IReleaseSpec, out ulong, out ulong)"/>
     /// returns <c>false</c>.</returns>
     public static bool TryCalculateExecutionReservation(Transaction transaction, IReleaseSpec spec, out UInt128 executionReservation) =>
-        CalculateBlockGasReservations(transaction, spec, out executionReservation, out _, out _, out _, out _);
+        CalculateBlockGasReservations(transaction, spec, out executionReservation, out _);
 
     private static bool CalculateBlockGasReservations(
         Transaction transaction,
         IReleaseSpec spec,
         out UInt128 executionReservation,
-        out ulong stateReservation,
-        out ulong intrinsicGas,
-        out ulong frameExecution,
-        out ulong maxGas)
+        out ulong stateReservation)
     {
         executionReservation = 0;
         stateReservation = 0;
-        frameExecution = 0;
-        if (!TryCalculateGasBudget(transaction, spec, out intrinsicGas, out ulong floorGas, out maxGas))
+        if (!TryCalculateGasBudget(transaction, spec, out ulong intrinsicGas, out ulong floorGas, out _))
         {
             return false;
         }
 
+        ulong frameExecution = 0;
         foreach (TxFrame frame in transaction.Frames ?? [])
         {
             ulong nextExecution = frameExecution + frame.ExecutionGasLimit;
