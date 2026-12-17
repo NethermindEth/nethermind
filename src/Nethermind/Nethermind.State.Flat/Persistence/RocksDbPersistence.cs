@@ -175,7 +175,10 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         // Sync and import batches write flat ranges and nodes out of order, a migration leaves flat incomplete, and the
         // trie node log holds nodes the snapshot does not show, so none of them can tell a bucket on write.
         if (bypass || trieNodeLog is not NullTrieNodeLog || BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is not null)
+        {
+            StorageTrieBuckets.InvalidateBucketBounds();
             return writeBatch;
+        }
 
         return new StorageTrieBuckets.WriteBatch(
             writeBatch,

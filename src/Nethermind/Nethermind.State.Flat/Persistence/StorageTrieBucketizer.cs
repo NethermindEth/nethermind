@@ -72,6 +72,10 @@ public sealed class StorageTrieBucketizer(IColumnsDb<FlatDbColumns> db, IFlatDbC
         total.Add(ScanFullKeys(storage, fallbackNodes, cancellationToken));
         TimeSpan passTime = Stopwatch.GetElapsedTime(start);
 
+        // Reads during sync recorded stored bucket nodes as not buckets.
+        StorageTrieBuckets.ResetNotBucketCache();
+        StorageTrieBuckets.InvalidateBucketBounds();
+
         long compactStart = Stopwatch.GetTimestamp();
         storageNodes.Compact();
         fallbackNodes.Compact();

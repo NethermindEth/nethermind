@@ -1069,6 +1069,7 @@ public static class BasePersistence
             bool found = _trieReader.TryLoadStorageRlp(address, path, flags, ForwardNonLeaf<TArg>.Action, new ForwardNonLeaf<TArg>(action, arg, ref leaf));
             if (found && !leaf)
             {
+                StorageTrieBuckets.MarkReadNotBucket(address, path);
                 StorageLeafElision.RecordNonLeaf();
                 return true;
             }
@@ -1107,6 +1108,7 @@ public static class BasePersistence
             if (kind == StorageTrieBuckets.StoredKind.NonLeaf && (!StorageTrieBuckets.EmulateElided || knownNotBucket) && ValueKeccak.Compute(storedRlp) == hash)
             {
                 if (knownNotBucket) StorageTrieBuckets.RecordKnownNotBucketRead();
+                else StorageTrieBuckets.MarkReadNotBucket(address, path);
                 StorageLeafElision.RecordNonLeaf();
                 action(storedRlp, arg);
                 return true;

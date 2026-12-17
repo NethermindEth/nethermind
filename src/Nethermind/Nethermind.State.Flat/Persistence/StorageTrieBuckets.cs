@@ -58,12 +58,19 @@ public static class StorageTrieBuckets
 
     [ThreadStatic] private static Bucket? _lastBucket;
 
-    // A lossy cache of storage nodes seen with more than MaxSlots slots, each with a lower bound of its slot count:
-    // 2^22 entries of a 32-bit tag and the bound, 32 MiB. A colliding insert evicts, which only costs a seek, and a hit
-    // needs a full tag match, so a wrong hit is about one in 2^32. A hit only keeps a stored node in use or on disk,
-    // which is always correct; it never makes a node be rebuilt or deleted.
-    private const int NotBucketTableLog2 = 22;
-    private static readonly ulong[] _notBucketEntries = new ulong[1 << NotBucketTableLog2];
+    // A lossy cache of slot counts per storage node: 2^22 entries, 32 MiB, each a 32-bit tag, a kind bit, a 7-bit bound
+    // and the low 24 bits of the persistence batch that recorded it. A colliding insert evicts, which only costs a seek,
+    // and a hit needs a full tag match, so a wrong hit is about one in 2^32.
+    // - Not a bucket: a lower bound of the slots. Only deletions lower a count, and a bound left too high only keeps a
+    //   stored node in use or on disk, which is always correct. Reads record it too.
+    // - Bucket: an upper bound, exact when recorded. A count grows also while its node is absent, skipped by an
+    //   extension, and then nothing rewrites it, so the bound is used only by the batch right after the one that
+    //   recorded it, adding every slot that batch writes under the node.
+    private const int CountTableLog2 = 22;
+    private static readonly ulong[] _counts = new ulong[1 << CountTableLog2];
+    private const ulong BucketFlag = 1UL << 31;
+    private const int BatchBits = 24;
+    private static long _batchSequence;
 
     /// <summary>How far a count goes past a bucket, so the bound outlasts that many emptied slots before a recount.</summary>
     internal const int CountLimit = 4 * MaxSlots;
@@ -71,38 +78,53 @@ public static class StorageTrieBuckets
     internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
 
     /// <summary>Whether the node at <paramref name="path"/> was seen not to be a bucket, so a bucketed database would hold it.</summary>
-    internal static bool IsKnownNotBucket(in ValueHash256 address, in TreePath path) => TryGetSlotLowerBound(address, path, out _);
+    internal static bool IsKnownNotBucket(in ValueHash256 address, in TreePath path) =>
+        TryGetCount(address, path, out bool bucket, out _, out _) && !bucket;
 
-    /// <summary>The lower bound of the slots under the node at <paramref name="path"/> last recorded, when one is.</summary>
-    internal static bool TryGetSlotLowerBound(in ValueHash256 address, in TreePath path, out int slots)
+    private static bool TryGetCount(in ValueHash256 address, in TreePath path, out bool bucket, out int bound, out long batch)
     {
-        (int index, uint tag) = NotBucketSlot(address, path);
-        ulong entry = Volatile.Read(ref _notBucketEntries[index]);
-        slots = (int)(uint)entry;
+        (int index, uint tag) = CountSlot(address, path);
+        ulong entry = Volatile.Read(ref _counts[index]);
+        bucket = (entry & BucketFlag) != 0;
+        bound = (int)((entry >> BatchBits) & 0x7F);
+        batch = (long)(entry & ((1UL << BatchBits) - 1));
         return (uint)(entry >> 32) == tag;
     }
 
+    private static void SetCount(in ValueHash256 address, in TreePath path, bool bucket, int bound, long batch)
+    {
+        (int index, uint tag) = CountSlot(address, path);
+        Volatile.Write(ref _counts[index], ((ulong)tag << 32) | (bucket ? BucketFlag : 0) | ((ulong)Math.Min(bound, 0x7F) << BatchBits)
+            | ((ulong)batch & ((1UL << BatchBits) - 1)));
+    }
+
     /// <summary>Records that at least <paramref name="slots"/> slots, more than a bucket holds, are under the node at <paramref name="path"/>.</summary>
-    internal static void MarkNotBucket(in ValueHash256 address, in TreePath path, int slots = MaxSlots + 1)
+    internal static void MarkNotBucket(in ValueHash256 address, in TreePath path, int slots = MaxSlots + 1) =>
+        SetCount(address, path, bucket: false, slots, 0);
+
+    /// <summary>Records a not-bucket from a read, unless the node already has an entry, which is at least as recent.</summary>
+    internal static void MarkReadNotBucket(in ValueHash256 address, in TreePath path)
     {
-        (int index, uint tag) = NotBucketSlot(address, path);
-        Volatile.Write(ref _notBucketEntries[index], ((ulong)tag << 32) | (uint)slots);
+        if (!TryGetCount(address, path, out _, out _, out _)) MarkNotBucket(address, path);
     }
 
-    /// <summary>Forgets the node at <paramref name="path"/>, once it is seen to be a bucket.</summary>
-    internal static void ForgetNotBucket(in ValueHash256 address, in TreePath path)
+    /// <summary>Forgets the node at <paramref name="path"/>.</summary>
+    internal static void ForgetCount(in ValueHash256 address, in TreePath path)
     {
-        (int index, uint tag) = NotBucketSlot(address, path);
-        ulong entry = Volatile.Read(ref _notBucketEntries[index]);
-        if ((uint)(entry >> 32) == tag) Interlocked.CompareExchange(ref _notBucketEntries[index], 0, entry);
+        (int index, uint tag) = CountSlot(address, path);
+        ulong entry = Volatile.Read(ref _counts[index]);
+        if ((uint)(entry >> 32) == tag) Interlocked.CompareExchange(ref _counts[index], 0, entry);
     }
 
-    /// <summary>Forgets every node seen not to be a bucket, as a new database needs.</summary>
-    internal static void ResetNotBucketCache() => Array.Clear(_notBucketEntries);
+    /// <summary>Stops the next persistence batch from using bucket bounds, after a write that changes slots without recording them.</summary>
+    internal static void InvalidateBucketBounds() => Interlocked.Increment(ref _batchSequence);
+
+    /// <summary>Forgets every recorded count, as a new database needs.</summary>
+    internal static void ResetNotBucketCache() => Array.Clear(_counts);
 
     internal static void RecordKnownNotBucketRead() => Interlocked.Increment(ref _knownNotBucketReads);
 
-    private static (int Index, uint Tag) NotBucketSlot(in ValueHash256 address, in TreePath path)
+    private static (int Index, uint Tag) CountSlot(in ValueHash256 address, in TreePath path)
     {
         ReadOnlySpan<ulong> a = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(address.Bytes);
         ReadOnlySpan<ulong> p = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(path.Path.Bytes);
@@ -111,7 +133,7 @@ public static class StorageTrieBuckets
         h ^= h >> 33;
         h *= 0xC4CEB9FE1A85EC53UL;
         h ^= h >> 33;
-        return ((int)(h >> (64 - NotBucketTableLog2)), (uint)h | 1);
+        return ((int)(h >> (64 - CountTableLog2)), (uint)h | 1);
     }
 
     /// <summary>A flat slot: its hashed key and its value's minimal big-endian bytes.</summary>
@@ -353,7 +375,9 @@ public static class StorageTrieBuckets
     internal sealed class WriteBatch(IPersistence.IWriteBatch inner, BaseFlatPersistence.Reader preState, BaseTriePersistence.WriteBatch trie) : IPersistence.IWriteBatch
     {
         private readonly Dictionary<ValueHash256, AccountChanges> _changes = [];
+        private readonly long _batch = Interlocked.Increment(ref _batchSequence);
         private bool _disabled;
+        private bool _aborted;
         private bool _inBucket;
         private ValueHash256 _bucketAddress;
         private TreePath _bucketRoot;
@@ -397,6 +421,18 @@ public static class StorageTrieBuckets
                 }
 
                 return lo;
+            }
+
+            /// <summary>The slots this batch writes a value to within the range, new or not.</summary>
+            public int WrittenWithin(in ValueHash256 lower, in ValueHash256 upper)
+            {
+                int written = 0;
+                for (int i = LowerBound(lower); i < SortedKeys!.Length && SortedKeys[i].CompareTo(upper) <= 0; i++)
+                {
+                    if (SortedLive![i]) written++;
+                }
+
+                return written;
             }
 
             /// <summary>The slots this batch empties within the range, the only way a subtree shrinks; all of them after a self-destruct.</summary>
@@ -453,26 +489,16 @@ public static class StorageTrieBuckets
             if (_inBucket && _bucketAddress == address && path.Length > _bucketRoot.Length && path.Truncate(_bucketRoot.Length) == _bucketRoot)
             {
                 _inherited++;
+                ForgetCount(address, path);
                 Elide(address, path, rlp.Length);
                 return;
             }
 
             _inBucket = false;
-            // Each slot this batch empties takes at most one from a recorded lower bound; a bound that may reach a
-            // bucket is counted again.
-            int count;
-            if (TryGetSlotLowerBound(address, path, out int known) && known - EmptiedWithin(address, path) is var bound && bound > MaxSlots)
-            {
-                _known++;
-                count = bound;
-                MarkNotBucket(address, path, bound);
-            }
-            else
-            {
-                count = CountPostState(address, path);
-                if (count > MaxSlots) MarkNotBucket(address, path, count);
-                else ForgetNotBucket(address, path);
-            }
+            int count = KnownCount(address, path);
+            if (count >= 0) _known++;
+            else count = CountPostState(address, path);
+            SetCount(address, path, bucket: count <= MaxSlots, count, _batch);
 
             if (count is >= 2 and <= MaxSlots)
             {
@@ -496,6 +522,22 @@ public static class StorageTrieBuckets
         }
 
         /// <summary>Counts the post-state slots under <paramref name="path"/>, stopping at <see cref="CountLimit"/>.</summary>
+        /// <summary>A count from the recorded bounds that decides the node as a bucket or not, or -1 when they cannot.</summary>
+        /// <remarks>
+        /// Each slot this batch empties takes at most one from a not-bucket lower bound, and each slot it writes adds at
+        /// most one to a bucket upper bound, which only the batch right after the one that recorded it may use.
+        /// </remarks>
+        private int KnownCount(in ValueHash256 address, in TreePath path)
+        {
+            if (!TryGetCount(address, path, out bool bucket, out int bound, out long recorded)) return -1;
+            if (!bucket) return bound - EmptiedWithin(address, path) is var lower && lower > MaxSlots ? lower : -1;
+            if (recorded != ((_batch - 1) & ((1L << BatchBits) - 1))) return -1;
+            return bound + WrittenWithin(address, path) is var upper && upper <= MaxSlots ? upper : -1;
+        }
+
+        private int WrittenWithin(in ValueHash256 address, in TreePath path) =>
+            _changes.TryGetValue(address, out AccountChanges? changes) ? changes.WrittenWithin(path.ToLowerBoundPath(), path.ToUpperBoundPath()) : 0;
+
         private int EmptiedWithin(in ValueHash256 address, in TreePath path) =>
             _changes.TryGetValue(address, out AccountChanges? changes) ? changes.EmptiedWithin(path.ToLowerBoundPath(), path.ToUpperBoundPath()) : 0;
 
@@ -569,10 +611,17 @@ public static class StorageTrieBuckets
             inner.SetMigrationCursor(cursor);
         }
 
-        public void Abort() => inner.Abort();
+        public void Abort()
+        {
+            _aborted = true;
+            inner.Abort();
+        }
 
         public void Dispose()
         {
+            // The bucket bounds this batch recorded hold only if it commits the slots it counted.
+            if (_disabled || _aborted) InvalidateBucketBounds();
+
             Interlocked.Add(ref _writeRoots, _roots);
             Interlocked.Add(ref _writeInherited, _inherited);
             Interlocked.Add(ref _writeKept, _kept);

@@ -91,6 +91,29 @@ public class StorageTrieBucketsTests
     }
 
     [Test]
+    public void Block_batch_keeps_a_bucket_once_it_grows_past_the_limit([Values(13, 20, 60)] int after)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        const int before = 10;
+        using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
+        {
+            WriteSlots(batch, Contract, before);
+            WriteNodes(batch, Contract, BuildStorageTrie(before));
+        }
+
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(after);
+        using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 2))
+        {
+            for (int slot = before; slot < after; slot++) batch.SetStorage(TestItem.AddressA, (UInt256)slot, (UInt256)(slot + 1));
+            WriteNodes(batch, Contract, nodes);
+        }
+
+        Assert.That(StoredNodeCount(db), Is.EqualTo(ExpectedStored(nodes, after)));
+        AssertNodesLoad(persistence, Contract, nodes, after, storedNonBuckets: true);
+    }
+
+    [Test]
     public void Bucketize_deletes_every_bucket_node_of_accounts_sharing_a_key_prefix()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
