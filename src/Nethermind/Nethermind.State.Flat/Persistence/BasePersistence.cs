@@ -964,7 +964,7 @@ public static class BasePersistence
         IDisposable disposer,
         StorageTrieBuckets? storageBuckets = null,
         bool elideStateLeaves = false)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader, IStoredTrieNodeReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
     {
@@ -1046,6 +1046,38 @@ public static class BasePersistence
         }
 
         private readonly long _bucketReaderId = storageBuckets is null ? 0 : StorageTrieBuckets.NextReaderId();
+
+        public int CopyStoredStateNode(in TreePath path, Span<byte> buffer)
+        {
+            int length = 0;
+            bool found = _trieReader.TryLoadStateRlp(path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
+            return !found ? IStoredTrieNodeReader.NotStored : length < 0 ? IStoredTrieNodeReader.TooLong : length;
+        }
+
+        public int CopyStoredStorageNode(in ValueHash256 address, in TreePath path, Span<byte> buffer)
+        {
+            int length = 0;
+            bool found = _trieReader.TryLoadStorageRlp(address, path, ReadFlags.None, CopyStored.Action, new CopyStored(buffer, ref length));
+            return !found ? IStoredTrieNodeReader.NotStored : length < 0 ? IStoredTrieNodeReader.TooLong : length;
+        }
+
+        private ref struct CopyStored(Span<byte> buffer, ref int length)
+        {
+            public static readonly ReadOnlySpanAction<byte, CopyStored> Action = static (rlp, copy) =>
+            {
+                if (rlp.Length > copy._buffer.Length)
+                {
+                    copy._length = -1;
+                    return;
+                }
+
+                rlp.CopyTo(copy._buffer);
+                copy._length = rlp.Length;
+            };
+
+            private readonly Span<byte> _buffer = buffer;
+            private ref int _length = ref length;
+        }
 
         private ref struct ForwardNonStub<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool isStub, ref ValueHash256 keySuffix) where TArg : allows ref struct
         {
