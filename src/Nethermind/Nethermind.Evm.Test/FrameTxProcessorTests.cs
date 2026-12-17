@@ -255,13 +255,11 @@ public partial class FrameTxProcessorTests
 
     [Test]
     public void Simulate_UnprovenClaim_StillRunsCustomVerifier(
-        [ValueSource(nameof(ProtocolVerifiers))] Address verifier,
         [Values] bool emptyProof, [Values] bool reverts, [Values] bool simulation)
     {
         DeploySmartSender(reverts ? RevertWithWord(1) : ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        int length = Eip8141Constants.Secp256k1ProofLength;
         Transaction tx = FrameTx(nonce: 0,
-            FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, emptyProof ? [] : new byte[length], VerifierProofGas),
+            FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, default, emptyProof ? [] : new byte[Eip8141Constants.Secp256k1ProofLength], VerifierProofGas),
             SelfVerifyFrame());
         Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
@@ -274,8 +272,6 @@ public partial class FrameTxProcessorTests
         if (!simulation) Assert.That(result.ErrorDescription, Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
         else if (reverts) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
     }
-
-    private static readonly Address[] ProtocolVerifiers = [Eip8141Constants.Secp256k1VerifierAddress];
 
     /// <summary>Enough execution gas for the secp256k1 protocol verifier.</summary>
     private const ulong VerifierProofGas = 10_000;
@@ -306,11 +302,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void InvalidProof_ReturnsMalformedTransactionUnlessSimulated([Values] bool simulate,
-        [ValueSource(nameof(ProtocolVerifiers))] Address verifier)
+    public void InvalidProof_ReturnsMalformedTransactionUnlessSimulated([Values] bool simulate)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, TestItem.AddressD.Bytes, default, new byte[65], VerifierProofGas), SelfVerifyFrame());
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressD.Bytes, default, new byte[65], VerifierProofGas), SelfVerifyFrame());
 
         TransactionResult result = simulate ? CallAndRestore(tx) : Process(tx);
 
