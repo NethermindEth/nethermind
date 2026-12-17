@@ -42,10 +42,11 @@ public class Eip7851Tests : VirtualMachineTestsBase
     private static readonly Address Enclosing = new("0x00000000000000000000000000000000000c0de1");
     private static readonly PrivateKey AuthorityKey = TestItem.PrivateKeyE;
     private bool _eip7851Enabled = true;
+    private bool _eip8298Enabled;
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = _eip7851Enabled });
+    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = _eip7851Enabled, IsEip8298Enabled = _eip8298Enabled });
 
     // Disable access tracing so cold/warm account access is charged per EIP-2929.
     protected override TestAllTracerWithOutput CreateTracer() => new() { IsTracingAccess = false };
@@ -54,6 +55,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
     public override void Setup()
     {
         _eip7851Enabled = true;
+        _eip8298Enabled = false;
         base.Setup();
     }
 
@@ -287,6 +289,60 @@ public class Eip7851Tests : VirtualMachineTestsBase
         ParityTraceAction creation = parityTracer.BuildResult().Action!;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(creation.Error, Is.Not.Null, "error");
+            Assert.That(creation.Result, Is.Null, "result");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InInitcodeOfACreationTransactionWithEip8298_ChargesTheDepositAndTracesTheIndicator()
+    {
+        _eip8298Enabled = true;
+        byte[] indicator = Delegation(EcdsaDisabled, NewDelegate);
+        (Block baselineBlock, Transaction baselineTx) = PrepareInitTx(Activation, 1_000_000, Prepare.EvmCode.PushData(NewDelegate).STOP().Done);
+        TestAllTracerWithOutput baseline = CreateTracer();
+        _processor.Execute(baselineTx, new BlockExecutionContext(baselineBlock.Header, SpecProvider.GetSpec(baselineBlock.Header)), baseline);
+        Setup();
+        _eip8298Enabled = true;
+
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        IReleaseSpec spec = SpecProvider.GetSpec(block.Header);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        TestAllTracerWithOutput receiptTracer = CreateTracer();
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseline.StatusCode, Is.EqualTo(StatusCode.Success), baseline.Error);
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Success), receiptTracer.Error);
+            Assert.That(receiptTracer.GasSpent - baseline.GasSpent,
+                Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + CodeDepositHandler.CalculateCost(spec, indicator.Length) + GasCostOf.TxDataNonZeroEip2028 - GasCostOf.TxDataZero), "gas spent");
+            AssertCode(ContractAddress.From(tx.SenderAddress!, 0), indicator);
+            Assert.That(creation.Error, Is.Null, "error");
+            Assert.That(creation.Result!.Code, Is.EqualTo(indicator), "created code");
+            Assert.That(creation.Result.GasUsed, Is.EqualTo(Eip7851Constants.SetSelfDelegateAccessGas + GasCostOf.VeryLow + CodeDepositHandler.CalculateCost(spec, indicator.Length)), "gas used");
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromALibraryInInitcodeThatReturnsCodeWithEip8298_FailsTheCreationTransaction()
+    {
+        _eip8298Enabled = true;
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0).Return(1, 31).Done;
+        (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        TestAllTracerWithOutput receiptTracer = CreateTracer();
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(StatusCode.Failure), receiptTracer.Error);
+            AssertCode(ContractAddress.From(tx.SenderAddress!, 0), []);
             Assert.That(creation.Error, Is.Not.Null, "error");
             Assert.That(creation.Result, Is.Null, "result");
         }

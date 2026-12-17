@@ -554,12 +554,15 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    bool hasAdoptedCode = !callResult.ShouldRevert
+                        && _currentState.ExecutionType.IsAnyCreate()
+                        && CodeDepositHandler.HasAdoptedCode(BlockExecutionContext.Spec, _worldState, _currentState.Env.ExecutingAccount);
                     if (SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert) WritePendingDelegations(_currentState);
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
-                    substate = PrepareTopLevelSubstate(in callResult);
+                    substate = PrepareTopLevelSubstate(in callResult, hasAdoptedCode);
                     if (IsTracingActions)
                     {
-                        TraceTransactionActionEnd(_currentState, callResult);
+                        TraceTransactionActionEnd(_currentState, callResult, hasAdoptedCode);
                     }
                     _currentState = null!;
                     return true;
@@ -1056,7 +1059,7 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     [SkipLocalsInit]
-    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult)
+    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult, bool hasAdoptedCode)
     {
         if (callResult.ShouldRevert)
         {
@@ -1074,6 +1077,7 @@ public partial class VirtualMachine<TGasPolicy>(
             _logger)
         {
             ShouldRestoreRipemdTouch = _shouldRestoreRipemdTouch,
+            HasAdoptedCode = hasAdoptedCode,
         };
     }
 
@@ -1677,12 +1681,11 @@ public partial class VirtualMachine<TGasPolicy>(
     /// The result of the executed call, including output bytes, exception and revert flags, and additional metadata.
     /// </param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    protected void TraceTransactionActionEnd(VmState<TGasPolicy> currentState, in CallResult callResult)
+    protected void TraceTransactionActionEnd(VmState<TGasPolicy> currentState, in CallResult callResult, bool hasAdoptedCode)
     {
         IReleaseSpec spec = BlockExecutionContext.Spec;
         bool isCreateSuccess = currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert;
         // Adopted code (EIP-8298) has no return data to deposit, but is reported as the created code.
-        bool hasAdoptedCode = isCreateSuccess && CodeDepositHandler.HasAdoptedCode(spec, _worldState, currentState.Env.ExecutingAccount);
         bool hasDepositedIndicator = isCreateSuccess && !hasAdoptedCode && SpecFlags.Eip7851(spec) && _worldState.GetCodeHash(currentState.Env.ExecutingAccount) != ValueKeccak.OfAnEmptyString;
         bool indicatorWithReturnedCode = hasDepositedIndicator && !callResult.Output.IsEmpty;
         ReadOnlyMemory<byte> outputBytes = hasAdoptedCode ? ReadOnlyMemory<byte>.Empty

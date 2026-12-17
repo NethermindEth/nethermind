@@ -1670,7 +1670,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     {
                         // EIP-8298: adopted code is already in place, so the creation reports it rather than
                         // the initcode's ignored return data, as the create-end trace does.
-                        if (CodeDepositHandler.HasAdoptedCode(spec, WorldState, env.ExecutingAccount))
+                        if (substate.HasAdoptedCode)
                         {
                             if (_tracerFlags.IsTracingReceipt)
                             {
