@@ -38,9 +38,9 @@ public partial class Engine : IDisposable
     private ScriptObject? _nullThrowInvoker;
     private ScriptObject? _resultStringifier;
     private NullThrowObserver? _availableNullThrowObserver;
-    private dynamic _bigInteger;
-    private dynamic _createUint8Array;
-    private dynamic _toUint8Array;
+    private ScriptObject _bigInteger;
+    private ScriptObject _createUint8Array;
+    private ScriptObject _toUint8Array;
     private int _disposed;
     private int _externalInterruptRequested;
     private readonly Lock _interruptGate = new();
@@ -97,18 +97,7 @@ public partial class Engine : IDisposable
         {
             // Creating the script engine and initializing it both run script, which fails while a heap-limit
             // violation is pending in the runtime. Release what was created so nothing leaks.
-            try
-            {
-                scriptEngine?.Dispose();
-            }
-            finally
-            {
-                if (ownsRuntime)
-                {
-                    runtime.Dispose();
-                }
-            }
-
+            DisposeScriptEngine(scriptEngine);
             throw;
         }
 
@@ -137,10 +126,11 @@ public partial class Engine : IDisposable
         V8Engine.AddHostObject(nameof(toContract2), toContract2);
 
         V8Engine.Execute("delete globalThis.WebAssembly;");
-        _bigInteger = V8Engine.Evaluate(_runtime.BigInteger);
-        _createUint8Array = V8Engine.Evaluate(_runtime.CreateUint8Array);
-        _toUint8Array = V8Engine.Evaluate(_runtime.ToUint8Array);
-        ((ScriptObject)V8Engine.Evaluate(_runtime.CollectionLimits)).Invoke(false, maxCollectionLength, maxJsonParseLength);
+        _bigInteger = (ScriptObject)V8Engine.Evaluate(_runtime.BigInteger);
+        _createUint8Array = (ScriptObject)V8Engine.Evaluate(_runtime.CreateUint8Array);
+        _toUint8Array = (ScriptObject)V8Engine.Evaluate(_runtime.ToUint8Array);
+        using ScriptObject install = (ScriptObject)V8Engine.Evaluate(_runtime.CollectionLimits);
+        install.Invoke(false, maxCollectionLength, maxJsonParseLength);
         // The stringifier captures built-ins such as Object.keys, so it must see the guarded ones.
         _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
     }
@@ -255,16 +245,24 @@ public partial class Engine : IDisposable
             _interruptRedelivery = null;
         }
 
+        DisposeScriptEngine(V8Engine);
+    }
+
+    private void DisposeScriptEngine(V8ScriptEngine? scriptEngine)
+    {
         try
         {
             try
             {
                 _resultStringifier?.Dispose();
                 _nullThrowInvoker?.Dispose();
+                _toUint8Array?.Dispose();
+                _createUint8Array?.Dispose();
+                _bigInteger?.Dispose();
             }
             finally
             {
-                V8Engine.Dispose();
+                scriptEngine?.Dispose();
             }
         }
         finally
@@ -281,7 +279,7 @@ public partial class Engine : IDisposable
     /// </summary>
     public ITypedArray<byte> CreateUint8Array(ReadOnlySpan<byte> buffer)
     {
-        ITypedArray<byte> array = _createUint8Array(buffer.Length);
+        ITypedArray<byte> array = (ITypedArray<byte>)_createUint8Array.Invoke(false, buffer.Length);
         if (buffer.Length > 0)
         {
             array.WriteBytes(buffer, 0, (ulong)buffer.Length, 0);
@@ -299,14 +297,14 @@ public partial class Engine : IDisposable
     /// </remarks>
     internal byte[] ToBytes(ScriptObject values)
     {
-        ITypedArray<byte> array = _toUint8Array(values);
+        using ITypedArray<byte> array = (ITypedArray<byte>)_toUint8Array.Invoke(false, values);
         return array.Length == 0 ? [] : array.ToArray();
     }
 
     /// <summary>
     /// Creates a JavaScript BigInteger object
     /// </summary>
-    public IJavaScriptObject CreateBigInteger(BigInteger value) => _bigInteger(value);
+    public IJavaScriptObject CreateBigInteger(BigInteger value) => (IJavaScriptObject)_bigInteger.Invoke(false, value);
 
     /// <summary>
     /// Creates a JavaScript tracer object from JavaScript code or name

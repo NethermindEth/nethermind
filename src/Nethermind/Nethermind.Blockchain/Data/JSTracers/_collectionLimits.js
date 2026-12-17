@@ -58,10 +58,13 @@
         value: {
             revocable(target, handler) {
                 const result = revocable(target, handler);
-                const { proxy, revoke } = result;
+                const revoke = result.revoke;
+                let proxy = result.proxy;
                 addProxy(proxy, target);
                 result.revoke = () => {
+                    if (proxy === undefined) return;
                     forgetProxy(proxy);
+                    proxy = undefined;
                     revoke();
                 };
                 return result;
@@ -181,11 +184,15 @@
         replace(owner, key, { [key](...args) { return call(original, this, args); } }[key]);
     }
 
+    // V8 detects cyclic joins by receiver identity. Only recursive calls need the same view.
+    const join = Array.prototype.join;
+    const toLocaleString = Array.prototype.toLocaleString;
+    const activeJoins = new WeakMap();
+    const getJoin = Function.prototype.call.bind(WeakMap.prototype.get, activeJoins);
+    const setJoin = Function.prototype.call.bind(WeakMap.prototype.set, activeJoins);
+    const endJoin = Function.prototype.call.bind(WeakMap.prototype.delete, activeJoins);
+
     function arrayMethod(max, passesReceiver) {
-        // V8 detects cyclic joins by receiver identity. Reuse the view, never the length it reads.
-        const views = new WeakMap();
-        const getView = Function.prototype.call.bind(WeakMap.prototype.get, views);
-        const setView = Function.prototype.call.bind(WeakMap.prototype.set, views);
         return function (original, self, args) {
             if (self === null || self === undefined) return apply(original, self, args);
             if (typeof self === 'string' || isPlainArray(self)) {
@@ -199,10 +206,19 @@
                 check(length, max);
                 return apply(original, self, args);
             }
-            let view = getView(target);
-            if (view === undefined) {
-                view = checkedArrayLike(target, max);
-                setView(target, view);
+            const joining = original === join || original === toLocaleString;
+            if (joining) {
+                const active = getJoin(target);
+                if (active !== undefined) return apply(original, active, args);
+            }
+            const view = checkedArrayLike(target, max);
+            if (joining) {
+                setJoin(target, view);
+                try {
+                    return apply(original, view, args);
+                } finally {
+                    endJoin(target);
+                }
             }
             const callback = args[0];
             if (passesReceiver && typeof callback === 'function') {
@@ -446,7 +462,13 @@
     const bufferLengths = [getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get];
     if (typeof SharedArrayBuffer === 'function') bufferLengths.push(getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get);
 
+    // Buffer identity is immutable, even when the source's length or iterator changes.
+    const nonBuffers = new WeakSet();
+    const knownNonBuffer = Function.prototype.call.bind(WeakSet.prototype.has, nonBuffers);
+    const rememberNonBuffer = Function.prototype.call.bind(WeakSet.prototype.add, nonBuffers);
+
     function isBuffer(value) {
+        if (knownNonBuffer(value)) return false;
         for (let i = 0; i < bufferLengths.length; i++) {
             try {
                 apply(bufferLengths[i], value, []);
@@ -454,6 +476,7 @@
             } catch (e) {
             }
         }
+        rememberNonBuffer(value);
         return false;
     }
 

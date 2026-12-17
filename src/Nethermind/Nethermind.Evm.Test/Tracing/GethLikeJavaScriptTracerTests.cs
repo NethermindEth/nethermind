@@ -121,6 +121,8 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         yield return new TestCaseData("(() => { const a = [1, 2]; return [...Uint8Array.from(a, (v, i) => { if (!i) a[1] = 9; return v; })]; })()", "[1,2]");
         yield return new TestCaseData("(() => { const a = { length: 2, 0: 1, 1: 2 }; return [...Uint8Array.from(a, (v, i) => { if (!i) a[1] = 9; return v; })]; })()", "[1,9]");
         yield return new TestCaseData("(() => { const t = new Uint8Array(2); t.set({ length: 2, 0: 7, get 1() { return t[0]; } }); return [...t]; })()", "[7,7]");
+        yield return new TestCaseData("(() => { const a = { length: 1, 0: 1 }; const first = new Uint8Array(a); a[0] = 2; return [first[0], new Uint8Array(a)[0]]; })()", "[1,2]");
+        yield return new TestCaseData("(() => { const bytes = new Uint8Array([1, 2]); const view = new Uint8Array(bytes.buffer, 1); view[0] = 7; return bytes[1]; })()", "7");
         yield return new TestCaseData("(() => { const p = new Proxy([], {}); p.push(1, p, 3); return p.join(':'); })()", "\"1::3\"");
         yield return new TestCaseData("(() => { const a = { get length() { return 1; }, toString() { return Array.prototype.join.call(this); } }; a[0] = a; return a.toString(); })()", "\"\"");
         yield return new TestCaseData("(() => { class A extends Array {} const p = new Proxy(new A(1, 2), {}); return [p.slice() instanceof A, p.map(x => x) instanceof A, p.splice(0, 1) instanceof A]; })()", "[true,true,true]");
@@ -150,7 +152,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Javascript_revoked_proxy_releases_target()
+    public void Javascript_revocation_releases_target_and_proxy()
     {
         using TracerRuntime runtime = new();
         using V8ScriptEngine engine = runtime.CreateScriptEngine(V8ScriptEngineFlags.None);
@@ -163,13 +165,35 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
                 const weak = new WeakRef(target);
                 revoke();
                 revoke();
-                return { proxy, weak };
+                return { proxy, revoke, weak, weakProxy: new WeakRef(proxy) };
             })();
             """);
 
         engine.CollectGarbage(true);
 
         Assert.That(engine.Evaluate("retained.weak.deref() === undefined"), Is.True);
+
+        engine.Execute("delete retained.proxy");
+        engine.CollectGarbage(true);
+
+        Assert.That(engine.Evaluate("retained.weakProxy.deref() === undefined"), Is.True);
+    }
+
+    [Test]
+    public void Disposing_engine_releases_its_context_in_shared_runtime()
+    {
+        using TracerRuntime runtime = new();
+        using V8ScriptEngine observer = runtime.CreateScriptEngine(V8ScriptEngineFlags.None);
+        using ScriptObject watch = (ScriptObject)observer.Evaluate("item => { globalThis.weak = new WeakRef(item); }");
+        using (Engine engine = new(Shanghai.Instance, runtime))
+        {
+            using ScriptObject marker = (ScriptObject)engine.CreateTracer("globalThis.marker = {}");
+            watch.Invoke(false, marker);
+        }
+
+        observer.CollectGarbage(true);
+
+        Assert.That(observer.Evaluate("weak.deref() === undefined"), Is.True);
     }
 
     private static readonly string[] OverLimitExpressions =
@@ -199,6 +223,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         "Array.prototype.fill.call(new Proxy([], { get: function (t, k) { return k === 'length' ? n : t[k]; } }), 1)",
         "new Uint8Array(n).sort()",
         "new Uint8Array(n).join()",
+        "var a = { length: 1 }; new Uint8Array(a); a.length = n; new Uint8Array(a)",
         "new Uint8Array({ length: n })",
         "Uint8Array.from({ length: n })",
         "new Uint8Array(n).set({ length: n })",
