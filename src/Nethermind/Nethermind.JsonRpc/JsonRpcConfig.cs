@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Linq;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Core.Extensions;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Serialization.Json;
@@ -61,6 +62,8 @@ public class JsonRpcConfig : IJsonRpcConfig
     public long? MaxLogsResponseBodySize { get; set; } = null;
     public long MaxBufferedTraceLogSize { get; set; } = 256.MiB;
     public bool EnableInlineJsTracers { get; set; }
+    public int JsTracerMaxCollectionLength { get; set; } = Engine.DefaultMaxCollectionLength;
+    public int JsTracerMaxJsonParseLength { get; set; } = Engine.DefaultMaxJsonParseLength;
     public int? DebugModuleConcurrentInstances { get; set; } = null;
     public int? TraceModuleConcurrentInstances { get; set; } = null;
     public int TraceBlockParallelism { get; set; } = 4;

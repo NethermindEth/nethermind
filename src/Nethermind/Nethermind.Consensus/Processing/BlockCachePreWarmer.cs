@@ -34,6 +34,7 @@ using Nethermind.Core.Eip2930;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Trie;
+using SeededRuns = Nethermind.Consensus.Processing.MempoolFootprints.SeededRuns;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -67,6 +68,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private readonly bool _readAhead;
     private readonly int _readAheadColdReads;
     private BlockFootprints? _footprints;
+    // IBlocksConfig.BalFootprintReuse: the mempool runs a block with a block access list may take over.
+    private readonly bool _balFootprintReuse;
+    private BalFootprints? _balFootprints;
     private ISenderRecoveryProgress? _recovery;
 
     private const int MaxDiscoveryCandidates = 16;
@@ -133,6 +137,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         readAheadColdReads: blocksConfig.PreWarmInFlightReadAheadColdReads)
     {
         _parallelExecutionEnabled = blocksConfig.ParallelExecution;
+        _balFootprintReuse = blocksConfig.BalFootprintReuse && blocksConfig.ParallelExecution;
         _blockCodeCache = blockCodeCache;
         // Under All nothing is pinned, and the near workers are sized around where the processing thread is pinned.
         _coreSplit = blocksConfig.PreWarmCoreSplit ? PerformanceCores.PrewarmFor(blocksConfig.ProcessingCores) : null;
@@ -173,6 +178,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default)
     {
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _balFootprints, null);
         Volatile.Write(ref _recovery, null);
         // Join ahead of the gate: the session's spec comes from a synthetic next-block header, so it can enable warming
         // for a spec this block disables (a fork boundary), and no pass may run into execution.
@@ -194,6 +200,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         bool skipReactiveWarming = !ShouldPreWarm(spec) || ShouldSkipReactiveWarming(suggestedBlock, spec);
         // The marker's tx set only means anything while the entries it describes are still in the caches.
         WarmMarker? marker = TryConsumeWarmMarker(suggestedBlock.ParentHash, spec);
+        if (_balFootprintReuse) Volatile.Write(ref _balFootprints, AdaptForBalReuse(marker?.Footprints, suggestedBlock, spec));
         ISet<Hash256>? speculativelyWarmed = carried ? marker?.WarmedTxHashes : null;
         if (speculativelyWarmed is not null)
         {
@@ -236,9 +243,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             if (footprints is not null)
             {
                 blockState.Footprints = footprints;
-                // Where the caches carried over, a worker leaves a transaction to its mempool run as far as it is seeded, or
-                // the seeding will store it, when the worker takes it; a run that stores a footprint first keeps it.
-                blockState.SeededFrom = seeds && speculativelyWarmed is not null ? recorded : null;
+                if (speculativelyWarmed is not null)
+                    blockState.Seeded = recorded?.ForSeeding(footprints, suggestedBlock.Header, spec);
                 Volatile.Write(ref _footprints, footprints);
             }
             // A block access list already enumerates the block's reads; discovery adds nothing.
@@ -1221,7 +1227,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     public Task StartSpeculativePreWarm(BlockHeader head, IReleaseSpec spec, long generation, Func<CancellationToken, (Block Block, IReleaseSpec Spec)?> nextDelta, int idlePassDelayMs, CancellationToken cancellationToken)
     {
-        if (_preBlockCaches is null || !ShouldPreWarm(spec) || _concurrencyLevel <= 1) return Task.CompletedTask;
+        if (_preBlockCaches is null || _concurrencyLevel <= 1) return Task.CompletedTask;
+        if (!ShouldPreWarm(spec) && !(_handoff && RecordsForBalReuse(spec))) return Task.CompletedTask;
         if (head.Hash is not Hash256 headHash) return Task.CompletedTask;
 
         lock (_speculativeLock)
@@ -1280,7 +1287,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                         if (warmSystemAccessLists || delta.Transactions.Length > 0)
                         {
                             // Not for a block the footprints do not apply to: nothing recorded for it would be used.
-                            MempoolFootprints? recording = recorded is not null && BlockFootprints.AppliesTo(deltaSpec) ? recorded : null;
+                            MempoolFootprints? recording = recorded is not null && (BlockFootprints.AppliesTo(deltaSpec) || RecordsForBalReuse(deltaSpec)) ? recorded : null;
                             bool systemWarmed = WarmDeltaSync(delta, deltaSpec, warmSystemAccessLists, recording, token);
                             // Don't record a delta cancelled mid-warm, or the reactive pass would skip a half-warmed sender.
                             if (token.IsCancellationRequested) break;
@@ -1451,10 +1458,25 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return footprints?.Find(_mainThreadTxIndex, tx, header);
     }
 
+    /// <summary>The mempool runs the block being processed may take over in parallel execution with its block access list.</summary>
+    internal BalFootprints? BalFootprints => Volatile.Read(ref _balFootprints);
+
+    // Only a block that runs in parallel on its access list replays them, so the runs are recorded only for such a block.
+    private bool RecordsForBalReuse(IReleaseSpec spec) => _balFootprintReuse && spec.BlockLevelAccessListsEnabled;
+
+    private BalFootprints? AdaptForBalReuse(MempoolFootprints? recorded, Block block, IReleaseSpec spec)
+    {
+        if (recorded is null || block.BlockAccessList is null || !spec.BlockLevelAccessListsEnabled) return null;
+        if (recorded.AdaptTo(block, spec, _logger, out int count) is not { } adapted) return null;
+        Blockchain.Metrics.BalFootprintsAvailable += count;
+        return new BalFootprints(block, adapted);
+    }
+
     public void ClearCaches()
     {
         if (_logger.IsDebug) _logger.Debug("Clearing caches");
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _balFootprints, null);
         Volatile.Write(ref _recovery, null);
         CancelAndJoinSpeculative();
         ClearWarmMarker();
@@ -1916,12 +1938,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         return true;
-    }
-
-    /// <summary>The mempool runs a block's transactions are left to: those seeded, and those the seeding stores when it gets there.</summary>
-    private sealed class SeededRuns(BlockFootprints footprints, MempoolFootprints recorded, BlockHeader header, IReleaseSpec spec)
-    {
-        public bool Covers(int index, Transaction tx) => footprints.Get(index) is not null || recorded.Seeds(tx, header, spec);
     }
 
     private static void WarmupSingleTransaction(
@@ -2681,11 +2697,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         public BlockFootprints? Footprints { get; set; }
 
-        /// <summary>
-        /// The mempool runs a transaction is left to where one is seeded for it, or the seeding will store one, by the time a
-        /// worker takes it: a job whose every transaction is, and such a late transaction.
-        /// </summary>
-        public MempoolFootprints? SeededFrom { get; set; }
+        /// <summary>Runs the workers can skip even before seeding reaches their positions.</summary>
+        public SeededRuns? Seeded { get; set; }
 
         /// <summary>The address warmer whose sender and recipient fan-out waits for the transaction workers to be queued.</summary>
         public AddressWarmer? FanOutAfterWorkers { get; set; }
@@ -2847,7 +2860,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             Degree = maxDegree > 0 ? maxDegree : PreWarmer._concurrencyLevel;
             _txs = blockState.Block.Transactions;
             _speculativelyWarmed = blockState.SpeculativelyWarmed;
-            _seeded = blockState.SeededFrom is { } runs ? new SeededRuns(blockState.Footprints!, runs, blockState.Block.Header, blockState.Spec) : null;
+            _seeded = blockState.Seeded;
             _txCount = txCount;
             _wordCount = UnclaimedWordCount(txCount);
             _jobs = ArrayPool<WarmupJob>.Shared.Rent(txCount);

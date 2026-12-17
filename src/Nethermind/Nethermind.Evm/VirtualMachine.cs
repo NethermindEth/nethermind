@@ -1855,6 +1855,8 @@ public partial class VirtualMachine<TGasPolicy>(
             byte[] data = success ? output.Data! : [];
             if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, callData.Span, ref data))
             {
+                // The access cost depends on whether the recovered account is warm, which the block's coinbase is (EIP-3651).
+                BlockContextReads |= BlockContextReads.OutOfGas;
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
 
