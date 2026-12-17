@@ -18,6 +18,8 @@
     const apply = Reflect.apply;
     const construct = Reflect.construct;
     const defineProperty = Object.defineProperty;
+    const setPrototypeOf = Object.setPrototypeOf;
+    const arrayPrototype = Array.prototype;
     const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
     const getPrototypeOf = Object.getPrototypeOf;
     const isEnumerable = Function.prototype.call.bind(Object.prototype.propertyIsEnumerable);
@@ -120,8 +122,10 @@
         return length > 0 ? length : 0;
     }
 
-    function define(target, index, value) {
-        defineProperty(target, index, { value: value, writable: true, enumerable: true, configurable: true });
+    // Keep the result private until its prototype is restored. Without inherited setters or read-only
+    // indices, indexed writes create own data properties without a descriptor allocation per element.
+    function createResultArray() {
+        return setPrototypeOf([], null);
     }
 
     // Each built-in reads length once. Check that very read, without touching elements it may skip or
@@ -258,13 +262,13 @@
     function append(target, count, value, spread) {
         if (!spread) {
             check(count + 1, maxLength);
-            define(target, count, value);
+            target[count] = value;
             return count + 1;
         }
         const length = toLength(value.length);
         check(count + length, maxLength);
         for (let i = 0; i < length; i++, count++) {
-            if (i in value) define(target, count, value[i]);
+            if (i in value) target[count] = value[i];
         }
         return count;
     }
@@ -274,11 +278,11 @@
     replace(Array.prototype, 'concat', {
         concat(...items) {
             const self = toObject(this);
-            const result = [];
+            const result = createResultArray();
             let count = append(result, 0, self, isSpreadable(self));
             for (let i = 0; i < items.length; i++) count = append(result, count, items[i], isSpreadable(items[i]));
             result.length = count;
-            return result;
+            return setPrototypeOf(result, arrayPrototype);
         }
     }.concat);
 
@@ -308,9 +312,9 @@
             const source = toObject(this);
             const length = checkedLength(source);
             const levels = depth === undefined ? 1 : floor(+depth);
-            const result = [];
+            const result = createResultArray();
             result.length = flatten(result, 0, source, levels > 0 ? levels : 0, length);
-            return result;
+            return setPrototypeOf(result, arrayPrototype);
         }
     }.flat);
 
@@ -319,7 +323,7 @@
             const source = toObject(this);
             const length = checkedLength(source);
             if (typeof callback !== 'function') throw new TypeErrorConstructor('flatMap callback is not a function');
-            const result = [];
+            const result = createResultArray();
             let count = 0;
             for (let i = 0; i < length; i++) {
                 if (!(i in source)) continue;
@@ -327,7 +331,7 @@
                 count = isArray(mapped) ? flatten(result, count, mapped, 0) : append(result, count, mapped, false);
             }
             result.length = count;
-            return result;
+            return setPrototypeOf(result, arrayPrototype);
         }
     }.flatMap);
 
@@ -550,16 +554,16 @@
         replace(Iterator.prototype, 'toArray', {
             toArray() {
                 const step = this.next;
-                const items = [];
+                const items = createResultArray();
                 for (;;) {
                     const result = apply(step, this, []);
                     if (result === null || (typeof result !== 'object' && typeof result !== 'function'))
                         throw new TypeErrorConstructor('Iterator result is not an object');
                     if (result.done) break;
                     check(items.length + 1, maxLength);
-                    define(items, items.length, result.value);
+                    items[items.length] = result.value;
                 }
-                return items;
+                return setPrototypeOf(items, arrayPrototype);
             }
         }.toArray);
     }

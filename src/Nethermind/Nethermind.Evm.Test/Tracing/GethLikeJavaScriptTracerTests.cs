@@ -66,6 +66,23 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         yield return new TestCaseData("[1, [2, [3]]].flat(2)", "[1,2,3]");
         yield return new TestCaseData("[1, 2].flatMap(function (x) { return [x, x]; })", "[1,1,2,2]");
         yield return new TestCaseData("[1].concat([2], 3)", "[1,2,3]");
+        yield return new TestCaseData("(() => { const a = [, 2].concat([, 4, ,]); return [a.length, Object.keys(a)]; })()", """[5,["1","3"]]""");
+        foreach (string expression in new[] { "[, 2].concat()", "[, 2].flat()", "[, 2].flatMap(x => [x])", "[, 2].values().toArray()" })
+        {
+            yield return new TestCaseData($$"""
+                (() => {
+                    Object.defineProperty(Array.prototype, 0, {
+                        configurable: true,
+                        get() { return 7; },
+                        set() { throw Error('unexpected inherited setter'); }
+                    });
+                    let result;
+                    try { result = {{expression}}; }
+                    finally { delete Array.prototype[0]; }
+                    return [Array.isArray(result), Object.getPrototypeOf(result) === Array.prototype, result];
+                })()
+                """, "[true,true,[7,2]]");
+        }
         yield return new TestCaseData("Array.from('ab')", "[\"a\",\"b\"]");
         yield return new TestCaseData("Object.keys('ab')", "[\"0\",\"1\"]");
         yield return new TestCaseData("'a,b'.split(',')", "[\"a\",\"b\"]");
