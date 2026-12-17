@@ -16,9 +16,11 @@
     // The default comparator converts every element to a string, which makes sort the slowest call per element.
     const maxSortLength = Math.min(maxLength, 1 << 16);
     const apply = Reflect.apply;
+    const construct = Reflect.construct;
     const defineProperty = Object.defineProperty;
     const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
     const getPrototypeOf = Object.getPrototypeOf;
+    const setPrototypeOf = Object.setPrototypeOf;
     const hasOwn = Object.hasOwn;
     const ownKeys = Reflect.ownKeys;
     const isArray = Array.isArray;
@@ -36,23 +38,25 @@
     const isView = ArrayBuffer.isView;
 
     // A proxy is the only object that can be an array and still run script when a built-in reads its length, and
-    // script cannot tell a proxy from its target, so the constructors record every proxy they create.
-    const proxies = new WeakSet();
-    const isProxy = Function.prototype.call.bind(WeakSet.prototype.has, proxies);
-    const addProxy = Function.prototype.call.bind(WeakSet.prototype.add, proxies);
+    // script cannot tell a proxy from its target, so the constructors record every proxy they create. A proxy
+    // forwards own-key enumeration to its target, so the record keeps the target for the guards to measure.
+    const proxyTargets = new WeakMap();
+    const isProxy = Function.prototype.call.bind(WeakMap.prototype.has, proxyTargets);
+    const proxyTarget = Function.prototype.call.bind(WeakMap.prototype.get, proxyTargets);
+    const addProxy = Function.prototype.call.bind(WeakMap.prototype.set, proxyTargets);
     const ProxyConstructor = Proxy;
     const revocable = Proxy.revocable;
     const ProxyWrapper = function Proxy(target, handler) {
         if (new.target === undefined) throw new TypeErrorConstructor('Proxy constructor requires new');
         const proxy = new ProxyConstructor(target, handler);
-        addProxy(proxy);
+        addProxy(proxy, target);
         return proxy;
     };
     defineProperty(ProxyWrapper, 'revocable', {
         value: {
             revocable(target, handler) {
                 const result = revocable(target, handler);
-                addProxy(result.proxy);
+                addProxy(result.proxy, target);
                 return result;
             }
         }.revocable,
@@ -97,7 +101,8 @@
     function elementCount(value) {
         if (typeof value === 'string') return value.length;
         if (value === null || typeof value !== 'object') return 0;
-        if (isPlainArray(value)) return value.length;
+        while (isProxy(value)) value = proxyTarget(value);
+        if (isArray(value)) return value.length;
         if (isView(value)) return typedLength(value);
         const length = stringObjectLength(value);
         return length > 0 ? length : 0;
@@ -283,7 +288,20 @@
         if (items === null || items === undefined) return apply(original, self, args);
         const mapFn = args[1];
         if (mapFn !== undefined && typeof mapFn !== 'function') throw new TypeErrorConstructor('Array.from mapFn is not a function');
-        const thisArg = args[2];
+        const toArray = self === ArrayConstructor;
+        const list = collect(items, mapFn, args[2], !toArray);
+        return toArray ? list : apply(original, self, [list]);
+    });
+
+    // Hides the iterator of a list, so a built-in reads the list as an array-like.
+    function nonIterable(list) {
+        defineProperty(list, iteratorSymbol, { value: undefined });
+        return list;
+    }
+
+    // Reads the items as Array.from does. When hideArrayLike is set, the list of array-like items is not iterable, so
+    // a constructor that gets it receives the length, as it would from the items.
+    function collect(items, mapFn, thisArg, hideArrayLike) {
         const list = [];
         // Maps each value when it is read, as the built-in does.
         const add = function (value) {
@@ -297,14 +315,15 @@
             const length = toLength(source.length);
             check(length, maxLength);
             for (let i = 0; i < length; i++) add(source[i]);
+            if (hideArrayLike) nonIterable(list);
         } else {
             if (typeof iterate !== 'function') throw new TypeErrorConstructor('Array.from items are not iterable');
             const iterator = apply(iterate, items, []);
             // for...of closes the iterator when add or the mapper throws, as the built-in does.
             for (const value of { [iteratorSymbol]: () => iterator }) add(value);
         }
-        return self === ArrayConstructor ? list : apply(original, self, [list]);
-    });
+        return list;
+    }
 
     function firstArgumentCount(original, self, args) {
         check(elementCount(args[0]), maxLength);
@@ -352,7 +371,8 @@
         return apply(original, self, args);
     });
 
-    // The other typed array built-ins run at memory speed, and the runtime caps ArrayBuffer memory.
+    // The typed array built-ins run at memory speed, and the runtime caps ArrayBuffer memory, except where they read
+    // a source that is not a typed array or a buffer one property at a time.
     function typedReceiver(original, self, args) {
         check(typedLength(self), maxLength);
         return apply(original, self, args);
@@ -361,13 +381,102 @@
     const typedKeys = ['sort', 'toSorted', 'join', 'toLocaleString'];
     for (let i = 0; i < typedKeys.length; i++) wrap(typedArrayPrototype, typedKeys[i], typedReceiver);
 
+    const typedArrayTag = getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get;
+    const bufferLengths = [getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get];
+    if (typeof SharedArrayBuffer === 'function') bufferLengths.push(getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get);
+
+    function isBuffer(value) {
+        for (let i = 0; i < bufferLengths.length; i++) {
+            try {
+                apply(bufferLengths[i], value, []);
+                return true;
+            } catch (e) {
+            }
+        }
+        return false;
+    }
+
+    // True when a typed array built-in reads the object as a list of elements.
+    function isElementObject(value) {
+        return value !== null && (typeof value === 'object' || typeof value === 'function') &&
+            apply(typedArrayTag, value, []) === undefined && !isBuffer(value);
+    }
+
+    // CreateListFromArrayLike and TypedArray.prototype.set read an array-like in one call, so one that is not a plain
+    // array is copied in script first.
+    function arrayLike(list) {
+        if (isPlainArray(list)) {
+            check(list.length, maxLength);
+            return list;
+        }
+        const source = ObjectConstructor(list);
+        const length = toLength(source.length);
+        check(length, maxLength);
+        const copy = [];
+        for (let i = 0; i < length; i++) define(copy, i, source[i]);
+        return copy;
+    }
+
+    const typedArrayConstructor = getPrototypeOf(Uint8Array);
+    wrap(typedArrayConstructor, 'from', function (original, self, args) {
+        const source = args[0];
+        if (typeof source !== 'string' && !isElementObject(source)) return apply(original, self, args);
+        const mapFn = args[1];
+        if (mapFn !== undefined && typeof mapFn !== 'function') throw new TypeErrorConstructor('TypedArray.from mapFn is not a function');
+        return apply(original, self, [nonIterable(collect(source, mapFn, args[2], false))]);
+    });
+    wrap(typedArrayPrototype, 'set', function (original, self, args) {
+        if (typeof args[0] === 'string' || isElementObject(args[0])) args[0] = arrayLike(args[0]);
+        return apply(original, self, args);
+    });
+
+    // A constructor cannot be wrapped in place, so each typed array constructor is replaced, prototype links included.
+    const globalKeys = ownKeys(globalThis);
+    for (let i = 0; i < globalKeys.length; i++) {
+        const name = globalKeys[i];
+        const descriptor = getOwnPropertyDescriptor(globalThis, name);
+        const original = descriptor.value;
+        if (typeof original !== 'function' || getPrototypeOf(original) !== typedArrayConstructor) continue;
+        const typed = {
+            [name]: function (...args) {
+                if (new.target === undefined) throw new TypeErrorConstructor('Constructor ' + name + " requires 'new'");
+                if (isElementObject(args[0])) args[0] = nonIterable(collect(args[0], undefined, undefined, false));
+                return construct(original, args, new.target);
+            }
+        }[name];
+        const keys = ownKeys(original);
+        for (let k = 0; k < keys.length; k++) {
+            if (keys[k] !== 'name') defineProperty(typed, keys[k], getOwnPropertyDescriptor(original, keys[k]));
+        }
+        setPrototypeOf(typed, typedArrayConstructor);
+        defineProperty(original.prototype, 'constructor', { value: typed });
+        descriptor.value = typed;
+        defineProperty(globalThis, name, descriptor);
+    }
+
+    function argumentList(index) {
+        return function (original, self, args) {
+            const list = args[index];
+            if (list !== null && (typeof list === 'object' || typeof list === 'function')) args[index] = arrayLike(list);
+            return apply(original, self, args);
+        };
+    }
+
+    wrap(Function.prototype, 'apply', argumentList(1));
+    wrap(Reflect, 'apply', argumentList(2));
+    wrap(Reflect, 'construct', argumentList(1));
+
     if (typeof Iterator === 'function') {
         // Collected in script, so the timeout and the heap limit apply between elements.
         replace(Iterator.prototype, 'toArray', {
             toArray() {
                 const step = this.next;
                 const items = [];
-                for (let result = apply(step, this, []); !result.done; result = apply(step, this, [])) {
+                for (;;) {
+                    const result = apply(step, this, []);
+                    if (result === null || (typeof result !== 'object' && typeof result !== 'function'))
+                        throw new TypeErrorConstructor('Iterator result is not an object');
+                    if (result.done) break;
                     check(items.length + 1, maxLength);
                     define(items, items.length, result.value);
                 }

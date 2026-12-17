@@ -139,9 +139,10 @@ public partial class Engine : IDisposable
         V8Engine.Execute("delete globalThis.WebAssembly;");
         _bigInteger = V8Engine.Evaluate(_runtime.BigInteger);
         _createUint8Array = V8Engine.Evaluate(_runtime.CreateUint8Array);
-        _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
         _toUint8Array = V8Engine.Evaluate(_runtime.ToUint8Array);
         ((ScriptObject)V8Engine.Evaluate(_runtime.CollectionLimits)).Invoke(false, maxCollectionLength, maxJsonParseLength);
+        // The stringifier captures built-ins such as Object.keys, so it must see the guarded ones.
+        _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
     }
 
     /// <summary>

@@ -93,6 +93,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("(function () { var o = { length: 1, 0: 'a' }; return Array.prototype.map.call(o, function (v, i, s) { return s === o; }); })()", "[true]")]
     [TestCase("(function () { var closed = false; function* g() { try { yield 1; } finally { closed = true; } } try { Array.from(g(), function () { throw 0; }); } catch (e) { } return closed; })()", "true")]
     [TestCase("(function () { class A extends Array { } return Array.from.call(A, [1, 2]) instanceof A; })()", "true")]
+    [TestCase("(function () { function C(n) { this.n = n; } return Array.from.call(C, { length: 2 }).n; })()", "2")]
+    [TestCase("(function () { var i = 0; try { Iterator.prototype.toArray.call({ next: function () { return i++ ? { done: true } : 1; } }); } catch (e) { return e instanceof TypeError; } })()", "true")]
+    [TestCase("new Uint8Array({ length: 2, 0: 1, 1: 2 })", "{\"0\":1,\"1\":2}")]
+    [TestCase("Uint8Array.from(new Set([1, 2]), function (x) { return x * 2; })", "{\"0\":2,\"1\":4}")]
+    [TestCase("(function () { var t = new Uint8Array(3); t.set({ length: 2, 0: 5, 1: 6 }, 1); return t; })()", "{\"0\":0,\"1\":5,\"2\":6}")]
+    [TestCase("(function () { class B extends Uint8Array { } var b = new B([1]); return [b instanceof B, b instanceof Uint8Array, new Uint8Array(1).constructor === Uint8Array, Uint8Array.BYTES_PER_ELEMENT, Uint8Array.name, Uint8Array.length]; })()", "[true,true,true,1,\"Uint8Array\",3]")]
+    [TestCase("Math.max.apply(null, { length: 2, 0: 1, 1: 3 })", "3")]
     public void Javascript_results_match_json_stringify(string expression, string expected)
     {
         using Engine engine = new(Shanghai.Instance);
@@ -126,6 +133,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("Array.prototype.fill.call(new Proxy([], { get: function (t, k) { return k === 'length' ? n : t[k]; } }), 1)")]
     [TestCase("new Uint8Array(n).sort()")]
     [TestCase("new Uint8Array(n).join()")]
+    [TestCase("new Uint8Array({ length: n })")]
+    [TestCase("Uint8Array.from({ length: n })")]
+    [TestCase("new Uint8Array(n).set({ length: n })")]
+    [TestCase("Math.max.apply(null, new Array(n))")]
+    [TestCase("Reflect.apply(Math.max, null, { length: n })")]
+    [TestCase("Reflect.construct(Array, new Array(n))")]
+    [TestCase("Object.keys(new Proxy(new Uint8Array(n), {}))")]
     public void Javascript_collection_builtins_refuse_lengths_over_the_limit(string expression)
     {
         using Engine engine = new(Shanghai.Instance);
@@ -152,6 +166,19 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         {
             Assert.That(() => tracer.result(), Throws.Nothing);
         }
+    }
+
+    [Test]
+    public void Javascript_result_stringifier_enforces_the_collection_limit()
+    {
+        const int limit = 1000;
+        using TracerRuntime runtime = new();
+        using Engine engine = new(Shanghai.Instance, runtime, limit);
+        engine.PrepareNullThrowCapture();
+        dynamic tracer = engine.CreateTracer("{result:function(){return { a: new Uint8Array(" + (limit + 1) + ") };}}");
+        object result = tracer.result();
+
+        Assert.That(() => engine.StringifyResult(result, 64, out _), Throws.InstanceOf<ScriptEngineException>().With.Message.Contains("exceeds the tracer limit of " + limit));
     }
 
     [Test]
