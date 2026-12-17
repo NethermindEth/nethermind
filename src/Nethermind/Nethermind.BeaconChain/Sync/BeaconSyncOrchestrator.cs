@@ -287,12 +287,13 @@ public sealed class BeaconSyncOrchestrator(
     internal sealed record GossipBlockItem(ForkedSignedBeaconBlock Block, GossipVerdict? Verdict = null) : WorkItem;
     internal sealed record GossipAggregateItem(SignedAggregateAndProof Aggregate, GossipVerdict? Verdict = null) : WorkItem;
     internal sealed record GossipGloasAggregateItem(SignedAggregateAndProofGloas Aggregate, GossipVerdict? Verdict = null) : WorkItem;
-    internal sealed record GossipAttesterSlashingItem(AttesterSlashing Slashing, GossipVerdict? Verdict = null) : WorkItem;
-    internal sealed record GossipGloasAttesterSlashingItem(AttesterSlashingGloas Slashing, GossipVerdict? Verdict = null) : WorkItem;
     internal sealed record GossipPayloadAttestationItem(PayloadAttestationMessage Message, GossipVerdict? Verdict = null) : WorkItem;
 
     /// <summary>An unaggregated attestation already checked as <c>beacon_attestation_{subnet_id}</c> gossip and published; only fork choice is left.</summary>
     internal sealed record GossipAttestationItem(Attestation Attestation) : WorkItem;
+
+    /// <summary>Work queued by <see cref="IBeaconSyncOrchestrator.QueueWork"/>.</summary>
+    internal sealed record ForkChoiceWorkItem(Action<IForkChoiceState> Work) : WorkItem;
     internal sealed record SlotTickItem(ulong Slot) : WorkItem;
     internal sealed record PrepareSlotItem(ulong Slot) : WorkItem;
 
@@ -809,8 +810,6 @@ public sealed class BeaconSyncOrchestrator(
             GossipBlockItem gossip => gossip.Verdict,
             GossipAggregateItem aggregate => aggregate.Verdict,
             GossipGloasAggregateItem aggregate => aggregate.Verdict,
-            GossipAttesterSlashingItem slashing => slashing.Verdict,
-            GossipGloasAttesterSlashingItem slashing => slashing.Verdict,
             GossipPayloadAttestationItem payloadAttestation => payloadAttestation.Verdict,
             GossipEnvelopeItem envelope => envelope.Verdict,
             _ => null,
@@ -839,7 +838,7 @@ public sealed class BeaconSyncOrchestrator(
                     gossipRouter.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
                 }
 
-                Settle(aggregateItem.Verdict, aggregateAccepted);
+                aggregateItem.Verdict?.Settle(aggregateAccepted);
                 break;
             case GossipGloasAggregateItem { Aggregate: { Message: { Aggregate: { } vote } message } aggregate } gloasAggregateItem:
                 bool? gloasAggregateAccepted = gossipRouter.IsAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex) ? null : _importer!.OnGossipAggregate(aggregate);
@@ -848,31 +847,7 @@ public sealed class BeaconSyncOrchestrator(
                     gossipRouter.MarkAggregateSeen(vote.Data!, vote.CommitteeBits!, vote.AggregationBits!, message.AggregatorIndex);
                 }
 
-                Settle(gloasAggregateItem.Verdict, gloasAggregateAccepted);
-                break;
-            case GossipAttesterSlashingItem { Slashing: AttesterSlashing slashing } slashingItem:
-                // ethereum/consensus-specs p2p-interface.md: "[IGNORE] At least one index in the intersection has not yet been seen".
-                bool? slashingAccepted = gossipRouter.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
-                    ? _importer!.OnGossipAttesterSlashing(slashing) : null;
-                if (slashingAccepted == true)
-                {
-                    MarkSlashedIndicesSeen(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!);
-                    await RunHeadStepAsync(token);
-                }
-
-                Settle(slashingItem.Verdict, slashingAccepted);
-                break;
-            case GossipGloasAttesterSlashingItem { Slashing: AttesterSlashingGloas slashing } gloasSlashingItem:
-                // ethereum/consensus-specs p2p-interface.md: "[IGNORE] At least one index in the intersection has not yet been seen".
-                bool? gloasSlashingAccepted = gossipRouter.HasUnseenSlashingIndex(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!, out _)
-                    ? _importer!.OnGossipAttesterSlashing(slashing) : null;
-                if (gloasSlashingAccepted == true)
-                {
-                    MarkSlashedIndicesSeen(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!);
-                    await RunHeadStepAsync(token);
-                }
-
-                Settle(gloasSlashingItem.Verdict, gloasSlashingAccepted);
+                gloasAggregateItem.Verdict?.Settle(gloasAggregateAccepted);
                 break;
             case GossipPayloadAttestationItem payloadAttestation:
                 if (gossipRouter.GetSettledPayloadAttestationValidity(payloadAttestation.Message) is { } settledVote)
@@ -891,10 +866,18 @@ public sealed class BeaconSyncOrchestrator(
                     gossipRouter.MarkPayloadAttestationRejected(payloadAttestation.Message);
                 }
 
-                Settle(payloadAttestation.Verdict, voteAccepted);
+                payloadAttestation.Verdict?.Settle(voteAccepted);
                 break;
             case GossipAttestationItem attestation:
                 _importer!.OnGossipAttestation(attestation.Attestation);
+                break;
+            case ForkChoiceWorkItem queued:
+                queued.Work(_importer!.ForkChoice);
+                if (_importer.IsHeadStale)
+                {
+                    await RunHeadStepAsync(token);
+                }
+
                 break;
             // on_tick steps through every skipped slot, so only the newest tick of a backlog needs the per-slot work;
             // each older one would send another forkchoiceUpdated for the same head.
@@ -973,6 +956,7 @@ public sealed class BeaconSyncOrchestrator(
     {
         GossipAggregateItem { Aggregate.Message.Aggregate.Data: { Target: { } target } data } => $"a gossip aggregate for slot {data.Slot} with target epoch {target.Epoch} root {target.Root}",
         GossipGloasAggregateItem { Aggregate.Message.Aggregate.Data: { Target: { } target } data } => $"a gossip aggregate for slot {data.Slot} with target epoch {target.Epoch} root {target.Root}",
+        ForkChoiceWorkItem queued => $"the work queued by {queued.Work.Method.DeclaringType}",
         RangeBlockItem range => $"the range block at slot {range.Block.Slot}",
         GossipBlockItem gossip => $"the gossip block at slot {gossip.Block.Slot}",
         SlotTickItem tick => $"the slot tick of slot {tick.Slot}",
@@ -983,14 +967,6 @@ public sealed class BeaconSyncOrchestrator(
         AncestorFetchedItem fetched => $"the fetched ancestor {fetched.Root}",
         _ => item.GetType().Name,
     };
-
-    private static void Settle(GossipVerdict? verdict, bool? accepted) => verdict?.Complete(accepted switch
-    {
-        true => MessageValidity.Accepted,
-        // ethereum/consensus-specs p2p-interface.md: "[REJECT] The signature is valid"; null preserves IGNORE for unavailable dependencies.
-        false => MessageValidity.Rejected,
-        null => MessageValidity.Ignored,
-    });
 
     /// <summary>Settles a block verdict after proposer verification. Only a verified block waiting on its parent payload keeps a verdict; proven gossip rejection charges the sender, while unavailable dependencies are ignored (p2p-interface.md beacon_block).</summary>
     private void SettleBlockVerdict(ForkedSignedBeaconBlock block, BlockImportResult result, bool rejectGossip)
@@ -1036,22 +1012,6 @@ public sealed class BeaconSyncOrchestrator(
         bool IsHeld(ForkedSignedBeaconBlock block) =>
             (_pendingRetry.TryGetValue(block.ComputeMessageRoot(), out PendingRetry retry) && ReferenceEquals(retry.Block, block))
             || (_pendingByParent.TryGetValue(block.ParentRoot, out List<ForkedSignedBeaconBlock>? siblings) && siblings.Contains(block));
-    }
-
-    // phase0/p2p-interface.md attester_slashing: the seen set holds the intersecting indices of slashings whose signatures verified.
-    private void MarkSlashedIndicesSeen(ulong[] indices1, ulong[] indices2)
-    {
-        HashSet<ulong> second = [.. indices2];
-        List<ulong> intersecting = [];
-        foreach (ulong index in indices1)
-        {
-            if (second.Contains(index))
-            {
-                intersecting.Add(index);
-            }
-        }
-
-        gossipRouter.MarkSlashedIndicesSeen(intersecting);
     }
 
     private async Task ImportRangeBlockAsync(RangeBlockItem item, CancellationToken token)
@@ -3033,7 +2993,7 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Routes the gossip router's blocks and envelopes into the work channel and its votes and slashings into the vote channel; gossip overflow is droppable.</summary>
+    /// <summary>Routes the gossip router's blocks and envelopes into the work channel and its votes into the vote channel; gossip overflow is droppable.</summary>
     internal void RouteGossipEvents()
     {
         gossipRouter.RequiresPtc = true;
@@ -3041,8 +3001,6 @@ public sealed class BeaconSyncOrchestrator(
         gossipRouter.BeaconBlockReceived += (block, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipBlockItem(block, verdict)), verdict);
         gossipRouter.AggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipAggregateItem(aggregate, verdict)), verdict);
         gossipRouter.GloasAggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipGloasAggregateItem(aggregate, verdict)), verdict);
-        gossipRouter.AttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipAttesterSlashingItem(slashing, verdict)), verdict);
-        gossipRouter.GloasAttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipGloasAttesterSlashingItem(slashing, verdict)), verdict);
         gossipRouter.ExecutionPayloadEnvelopeReceived += (envelope, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict)), verdict);
         gossipRouter.PayloadAttestationMessageReceived += (vote, verdict) =>
         {
@@ -3066,6 +3024,9 @@ public sealed class BeaconSyncOrchestrator(
 
     /// <inheritdoc/>
     public bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+
+    /// <inheritdoc/>
+    public bool QueueWork(Action<IForkChoiceState> work) => QueueVote(new ForkChoiceWorkItem(work));
 
     private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
     {

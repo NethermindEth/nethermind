@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -15,6 +17,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Logging;
 using NSubstitute;
 using Snappier;
 
@@ -156,42 +159,6 @@ public partial class BeaconSyncOrchestratorTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(givenWhileHeld, Is.Empty, "a block whose signature verified waits for its parent's payload");
         Assert.That(given, Is.EqualTo(new[] { MessageValidity.Ignored }));
-    }
-
-    [Test]
-    public async Task Gossip_slashing_verdict_follows_fork_choice([Values(true, false, null)] bool? accepted)
-    {
-        Harness harness = CreateHarness();
-        harness.Importer.AcceptsGossipOperations = accepted;
-        harness.Orchestrator.RouteGossipEvents();
-        (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();
-
-        MessageValidity routed = harness.Router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false,
-            GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4)), verdict);
-        MessageValidity[] givenBeforeWork = [.. given];
-        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That((routed, givenBeforeWork), Is.EqualTo((MessageValidity.Ignored, System.Array.Empty<MessageValidity>())), "the router hands the verdict to the worker");
-        Assert.That(given, Is.EqualTo(new[] { accepted == true ? MessageValidity.Accepted : accepted == false ? MessageValidity.Rejected : MessageValidity.Ignored }));
-    }
-
-    [Test]
-    public async Task Gossip_slashing_seen_while_queued_does_not_charge_the_delivering_peer([Values] bool gloas)
-    {
-        Harness harness = CreateHarness();
-        harness.Importer.AcceptsGossipOperations = false;
-        harness.Orchestrator.RouteGossipEvents();
-        byte[] payload = gloas
-            ? GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4))
-            : GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4));
-        await GossipRouterTests.AssertDeferredPeerPenaltyAsync(GossipTopics.AttesterSlashing, payload, async verdict =>
-        {
-            harness.Router.Handle(GossipTopics.AttesterSlashing, gloas, payload, verdict);
-            Assert.That(verdict.IsHandedOff, Is.True, "the slashing must reach the queue before another slashing marks its index");
-            harness.Router.MarkSlashedIndicesSeen([2]);
-            await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-        }, MessageValidity.Ignored);
     }
 
     [TestCase(true, ExecutionPayloadEnvelopeImportResult.DataUnavailable, MessageValidity.Accepted)]
@@ -358,9 +325,10 @@ public partial class BeaconSyncOrchestratorTests
         }, expected);
     }
 
-    internal static async Task AssertOperationAfterSkippedTickAsync(BlockImporter importer, ulong slot, GossipRouter router, string topic, byte[] payload, bool gloas)
+    internal static async Task AssertOperationAfterSkippedTickAsync(BlockImporter importer, ulong slot, GossipRouter router, string topic, byte[] payload, bool gloas, PubkeyCache pubkeys)
     {
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot - 1, router: router);
+        _ = new AttesterSlashings(router, harness.Orchestrator, pubkeys, LimboLogs.Instance);
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
         harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         importer.ComputeHead();
@@ -398,6 +366,7 @@ public partial class BeaconSyncOrchestratorTests
             : SignedAggregateAndProofGloas.Encode(GloasBlockImporterTests.SignedAggregate(first)));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
+        _ = new AttesterSlashings(router, harness.Orchestrator, BeaconTestServices.CreatePubkeys(chain.AnchorState.Validators!), LimboLogs.Instance);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         harness.Orchestrator.RouteGossipEvents();
@@ -429,6 +398,15 @@ public partial class BeaconSyncOrchestratorTests
         public List<ulong> VoteSlots { get; } = [];
         private ulong _appliedSlot;
 
+        public IForkChoiceState ForkChoice
+        {
+            get
+            {
+                VoteSlots.Add(_appliedSlot);
+                return inner.ForkChoice;
+            }
+        }
+
         bool IBlockImporter.IsHeadStale => inner.IsHeadStale;
         public bool IsKnown(Hash256 root) => inner.IsKnown(root);
         public HeadView ComputeHead() => inner.ComputeHead();
@@ -441,8 +419,6 @@ public partial class BeaconSyncOrchestratorTests
         public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
         public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
         public bool? OnGossipAttestation(Attestation attestation) => RecordVote(() => inner.OnGossipAttestation(attestation));
-        public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => RecordVote(() => inner.OnGossipAttesterSlashing(slashing));
-        public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => RecordVote(() => inner.OnGossipAttesterSlashing(slashing));
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => RecordVote(() => inner.OnGossipPayloadAttestation(message));
 
         public BlockImportResult ImportRequested(ForkedSignedBeaconBlock block, Hash256 root, bool fetchedByRoot = false)

@@ -678,15 +678,24 @@ public class GloasBlockImporterTests
         BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), clock: new SlotClock(_chain.Spec, timestamper));
         SignedGloasChain.Block block = Import(importer, _chain.Next(null, ForkSlot, full: false, 0xA1));
         AttesterSlashing slashing = SignedSlashing(_chain, block);
-        List<MessageValidity> slashingVerdicts = [];
-        GossipVerdict slashingVerdict = new(validity => { slashingVerdicts.Add(validity); return true; }, null);
-        BeaconSyncOrchestrator.WorkItem preceding = gloasSlashing
-            ? new BeaconSyncOrchestrator.GossipGloasAttesterSlashingItem(new AttesterSlashingGloas
+        bool slashingApplied = false;
+        BeaconSyncOrchestrator.ForkChoiceWorkItem preceding = new(state =>
+        {
+            if (gloasSlashing)
             {
-                Attestation1 = new IndexedAttestationGloas { AttestingIndices = slashing.Attestation1!.AttestingIndices, Data = slashing.Attestation1.Data, Signature = slashing.Attestation1.Signature },
-                Attestation2 = new IndexedAttestationGloas { AttestingIndices = slashing.Attestation2!.AttestingIndices, Data = slashing.Attestation2.Data, Signature = slashing.Attestation2.Signature },
-            }, slashingVerdict)
-            : new BeaconSyncOrchestrator.GossipAttesterSlashingItem(slashing, slashingVerdict);
+                state.OnAttesterSlashing(new AttesterSlashingGloas
+                {
+                    Attestation1 = new IndexedAttestationGloas { AttestingIndices = slashing.Attestation1!.AttestingIndices, Data = slashing.Attestation1.Data, Signature = slashing.Attestation1.Signature },
+                    Attestation2 = new IndexedAttestationGloas { AttestingIndices = slashing.Attestation2!.AttestingIndices, Data = slashing.Attestation2.Data, Signature = slashing.Attestation2.Signature },
+                }, verifySignatures: true);
+            }
+            else
+            {
+                state.OnAttesterSlashing(slashing, verifySignatures: true);
+            }
+
+            slashingApplied = true;
+        });
 
         if (payloadVote)
         {
@@ -703,7 +712,7 @@ public class GloasBlockImporterTests
                 MessageValidity.Accepted, preceding: preceding);
         }
 
-        Assert.That(slashingVerdicts, Is.EqualTo(new[] { MessageValidity.Accepted }), "the slashing must clear the cached head before the following vote is consumed");
+        Assert.That(slashingApplied, Is.True, "the slashing must clear the cached head before the following vote is consumed");
     }
 
     [Test]
@@ -735,7 +744,7 @@ public class GloasBlockImporterTests
         }
 
         await BeaconSyncOrchestratorTests.AssertOperationAfterSkippedTickAsync(importer, ForkSlot + 1, router, topic,
-            Snappy.CompressToArray(payload), gloas: operation != SkippedTickOperation.FuluSlashing);
+            Snappy.CompressToArray(payload), gloas: operation != SkippedTickOperation.FuluSlashing, BeaconTestServices.CreatePubkeys(_chain.AnchorState.Validators!));
     }
 
     public enum SkippedTickOperation { Aggregate, FuluSlashing, GloasSlashing }

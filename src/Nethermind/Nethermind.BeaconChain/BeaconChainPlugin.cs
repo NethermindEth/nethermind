@@ -104,6 +104,8 @@ public class BeaconChainModule : Module
             .AddSingleton<SingleAttestationValidator>()
             .AddSingleton<AttestationSubnets>()
             .ResolveOnServiceActivation<AttestationSubnets, BeaconChainService>()
+            .AddSingleton<AttesterSlashings>()
+            .ResolveOnServiceActivation<AttesterSlashings, BeaconChainService>()
             .AddSingleton<GossipMessageValidator>()
             .AddSingleton<ColumnGossipRouter>()
             .AddSingleton<BeaconPeerManager>()

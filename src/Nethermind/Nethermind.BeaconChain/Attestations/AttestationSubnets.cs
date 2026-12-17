@@ -148,8 +148,8 @@ public sealed class AttestationSubnets
                     bool join = wanted.Contains(subnet);
                     if (joined is not null && join == joined.Contains(subnet)) continue;
                     string name = GossipTopics.BeaconAttestationTopicNames[subnet];
-                    if (join) _gossip.AddTopic(name, new SubnetHandler(this, subnet));
-                    else _gossip.RemoveTopic(name);
+                    if (join) _gossip.AddTopic(name, BeaconFork.Fulu, new SubnetHandler(this, subnet));
+                    else _gossip.RemoveTopic(name, BeaconFork.Fulu);
                 }
 
                 _joined = wanted;
@@ -190,7 +190,7 @@ public sealed class AttestationSubnets
         return subnets;
     }
 
-    private (MessageValidity Validity, GossipDropReason Reason) HandleAttestation(ulong subnet, ReadOnlySpan<byte> payload)
+    private GossipTopicResult HandleAttestation(ulong subnet, ReadOnlySpan<byte> payload)
     {
         SingleAttestation attestation;
         try
@@ -200,14 +200,14 @@ public sealed class AttestationSubnets
         catch (Exception e)
         {
             if (_logger.IsTrace) _logger.Trace($"Malformed attestation on subnet {subnet}: {e.Message}");
-            return (MessageValidity.Rejected, GossipDropReason.InvalidSsz);
+            return GossipTopicResult.Drop(MessageValidity.Rejected, GossipDropReason.InvalidSsz);
         }
 
         AttestationCheck check = _validator.Check(attestation, subnet, verifySignature: true);
         // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
         // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
         if (check.Vote is { } vote && _subnetAttestations.TryTake(_slotClock.CurrentSlot)) _orchestrator.QueueGossipAttestation(vote);
-        return (check.Validity, check.Reason);
+        return check.Validity == MessageValidity.Accepted ? GossipTopicResult.Accept() : GossipTopicResult.Drop(check.Validity, check.Reason);
     }
 
     private sealed class SubnetHandler(AttestationSubnets subnets, ulong subnet) : IGossipTopicHandler
@@ -215,6 +215,6 @@ public sealed class AttestationSubnets
         // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
         public int MaxMessageSize => 240;
 
-        public (MessageValidity Validity, GossipDropReason Reason) Handle(ReadOnlySpan<byte> payload) => subnets.HandleAttestation(subnet, payload);
+        public GossipTopicResult Handle(ReadOnlySpan<byte> payload) => subnets.HandleAttestation(subnet, payload);
     }
 }

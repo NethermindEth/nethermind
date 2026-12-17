@@ -25,34 +25,6 @@ namespace Nethermind.BeaconChain.Test.Sync;
 public partial class BeaconSyncOrchestratorTests
 {
     [Test]
-    public async Task Attester_slashing_indices_are_marked_seen_only_after_fork_choice_accepts_the_slashing([Values] bool accepted, [Values] bool gloas)
-    {
-        Harness harness = CreateHarness();
-        harness.Importer.AcceptsGossipOperations = accepted;
-        harness.Orchestrator.RouteGossipEvents();
-
-        MessageValidity first = Slashing(harness, [1, 2], [2, 3], secondSource: 2);
-        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-        int consumedBefore = harness.Importer.GossipOperations.Count;
-        MessageValidity sameIndex = Slashing(harness, [2, 4], [2, 5], secondSource: 3);
-        MessageValidity otherIndex = Slashing(harness, [1, 4], [1, 5], secondSource: 3);
-        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((first, sameIndex, otherIndex), Is.EqualTo((MessageValidity.Ignored, MessageValidity.Ignored, MessageValidity.Ignored)));
-            Assert.That(consumedBefore, Is.EqualTo(1), "fixture: the first slashing reached the importer");
-            Assert.That(harness.Router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(accepted ? 1 : 0), "only an accepted slashing marks its intersecting index");
-            Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(accepted ? 2 : 3), "a slashing over an index outside the intersection is still new");
-        }
-
-        MessageValidity Slashing(Harness h, ulong[] indices1, ulong[] indices2, ulong secondSource) =>
-            h.Router.Handle(GossipTopics.AttesterSlashing, gloas, gloas
-                ? GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasSlashing(indices1, indices2, secondSource, secondTarget: 4))
-                : GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing(indices1, indices2, secondSource, secondTarget: 4)));
-    }
-
-    [Test]
     public async Task Queued_gossip_attestation_is_fed_to_fork_choice_on_the_worker()
     {
         Harness harness = CreateHarness();
@@ -233,7 +205,7 @@ public partial class BeaconSyncOrchestratorTests
     public enum FloodKind
     {
         PayloadAttestation,
-        AttesterSlashing,
+        QueuedWork,
         Aggregate,
     }
 
@@ -251,8 +223,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             MessageValidity validity = kind switch
             {
-                FloodKind.AttesterSlashing => router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false,
-                    GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([validator], [validator], secondSource: 2, secondTarget: 4))),
+                FloodKind.QueuedWork => harness.Orchestrator.QueueWork(_ => harness.Importer.GossipOperations.Add(FloodKind.QueuedWork)) ? MessageValidity.Ignored : MessageValidity.Throttled,
                 FloodKind.Aggregate => router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(Aggregate(validator))),
                 _ => PtcVote(router, slot, validator, payloadPresent: true),
             };

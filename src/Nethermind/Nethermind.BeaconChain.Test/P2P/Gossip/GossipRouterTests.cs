@@ -249,7 +249,7 @@ public partial class GossipRouterTests
         }
     }
 
-    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null)
+    internal static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, Func<string, ITopic>? getTopic = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
         return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), BeaconTestServices.CreateStoreHolding(Spec, Hash256.Zero, CurrentSlot), getTopic: getTopic);
@@ -264,13 +264,11 @@ public partial class GossipRouterTests
         List<byte[]> received = [];
         router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
         router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
-        router.AttesterSlashingReceived += (s, _) => received.Add(AttesterSlashing.Encode(s));
 
         byte[][] payloads =
         [
             SignedBeaconBlock.Encode(TestChain.CreateBlock(CurrentSlot, Hash256.Zero)),
             SignedAggregateAndProof.Encode(CreateAggregate(CurrentSlot)),
-            AttesterSlashing.Encode(new AttesterSlashing { Attestation1 = CreateIndexedAttestation(1, 4), Attestation2 = CreateIndexedAttestation(2, 3) }),
         ];
 
         string[] names = GossipTopics.SubscribedTopicNames;
@@ -435,14 +433,14 @@ public partial class GossipRouterTests
         GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot - 1))), getTopic: id => topics[id] = new FakeTopic());
 
         IGossipTopicHandler handler = Substitute.For<IGossipTopicHandler>();
-        router.AddTopic(names[0], handler);
+        router.AddTopic(names[0], BeaconFork.Fulu, handler);
         router.SubscribeDigest(fuluDigests[0]);
-        router.AddTopic(names[1], handler);
-        router.AddTopic(names[1], handler);
+        router.AddTopic(names[1], BeaconFork.Fulu, handler);
+        router.AddTopic(names[1], BeaconFork.Fulu, handler);
         router.SubscribeDigest(fuluDigests[1]);
         router.SubscribeDigest(gloasDigest);
         bool[] joined = Subscribed();
-        router.RemoveTopic(names[0]);
+        router.RemoveTopic(names[0], BeaconFork.Fulu);
         bool[] afterLeaving = Subscribed();
         router.UnsubscribeDigest(fuluDigests[0]);
         bool[] afterRotation = Subscribed();

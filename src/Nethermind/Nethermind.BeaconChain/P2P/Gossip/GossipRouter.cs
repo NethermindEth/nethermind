@@ -87,7 +87,7 @@ public enum GossipDropReason
 /// rules of each topic. Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and
 /// signatures need the head state and run in the import pipeline consuming these events.
 /// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
-/// A message on a topic added by <see cref="AddTopic"/> is the exception: the topic's <see cref="IGossipTopicHandler"/> checks every rule and consumes it.
+/// A message on a topic added by <see cref="AddTopic"/> is the exception: the topic's <see cref="IGossipTopicHandler"/> checks and consumes it.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
 /// <param name="status">Where the finalized checkpoint is read from.</param>
@@ -104,9 +104,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
 
-    // gloas/p2p-interface.md type-specific SSZ bounds: the Gloas lists are progressive, so the types themselves carry none.
+    // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
     private const int MaxSignedAggregateAndProofSizeGloas = 16829;
-    private const int MaxAttesterSlashingSizeGloas = 2097616;
 
     // Fixed-size SSZ: validator_index (8), PayloadAttestationData (32 + 8 + 1 + 1) and the BLS signature (96).
     private const int PayloadAttestationMessageSize = 146;
@@ -115,7 +114,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private const int SeenProposalCacheSize = 1024;
     private const int SeenEnvelopeCacheSize = 1024;
     private const int EnvelopeBlockCacheSize = 1024;
-    private const int SeenSlashedIndexCacheSize = 8192;
 
     // p2p-interface.md Seen: retain two epochs of TARGET_AGGREGATORS_PER_COMMITTEE aggregators per committee and slot.
     private static readonly int SeenAggregatorCacheSize = 2 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot * (int)Presets.TargetAggregatorsPerCommittee;
@@ -165,16 +163,15 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
-    private readonly LruKeyCache<ValueHash256> _seenAddedTopicMessages = new(SeenCacheSize, "beacon gossip seen added topic messages");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
 
-    // The topics joined on demand on each subscribed pre-Gloas digest, by name.
+    // The added topics joined on each subscribed digest, by name.
     private readonly Dictionary<ForkDigest, Dictionary<string, ITopic>> _joinedTopics = [];
 
-    // The handlers of the topics to join on demand, by name; written under _subscriptionLock, read on the network thread.
-    private readonly ConcurrentDictionary<string, IGossipTopicHandler> _topicHandlers = new();
+    // Written under _subscriptionLock, read on the network thread.
+    private readonly ConcurrentDictionary<(string Name, BeaconFork Fork), AddedTopic> _addedTopics = new();
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -189,9 +186,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly LruKeyCache<(ulong TargetEpoch, ulong AggregatorIndex)> _seenAggregators = new(SeenAggregatorCacheSize, "beacon gossip aggregators");
     private readonly Lock _seenAggregateBitsLock = new();
     private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), List<BitArray>> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
-
-    // Written once an attester slashing verifies; read on the network thread. An evicted index only makes a later slashing consumed again.
-    private readonly LruKeyCache<ulong> _seenSlashedIndices = new(SeenSlashedIndexCacheSize, "beacon gossip slashed indices");
 
     // Unverified attempts are peer-scoped so forged votes cannot suppress another peer's genuine vote.
     private readonly Lock _payloadAttestationLock = new();
@@ -221,8 +215,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     public event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
     public event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
     public event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
-    public event Action<AttesterSlashing, GossipVerdict>? AttesterSlashingReceived;
-    public event Action<AttesterSlashingGloas, GossipVerdict>? GloasAttesterSlashingReceived;
     public event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     public event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
 
@@ -429,15 +421,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <inheritdoc/>
-    public void MarkSlashedIndicesSeen(IEnumerable<ulong> indices)
-    {
-        foreach (ulong index in indices)
-        {
-            _seenSlashedIndices.Set(index);
-        }
-    }
-
-    /// <inheritdoc/>
     public void SubscribeDigest(ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
@@ -458,14 +441,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             }
 
             _subscriptions[forkDigest] = subscriptions;
-            if (fork != BeaconFork.Gloas)
+            Dictionary<string, ITopic> joinedTopics = [];
+            _joinedTopics[forkDigest] = joinedTopics;
+            foreach (((string name, BeaconFork topicFork), _) in _addedTopics)
             {
-                Dictionary<string, ITopic> joinedTopics = [];
-                _joinedTopics[forkDigest] = joinedTopics;
-                foreach ((string name, _) in _topicHandlers)
-                {
-                    JoinTopic(forkDigest, joinedTopics, name);
-                }
+                if (topicFork == fork) JoinTopic(forkDigest, joinedTopics, name);
             }
 
             if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{forkDigest}");
@@ -499,31 +479,31 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
     }
 
-    /// <summary>Whether the topic <paramref name="name"/> was added by <see cref="AddTopic"/> and not removed since.</summary>
-    internal bool IsTopicJoined(string name) => _topicHandlers.ContainsKey(name);
+    /// <summary>Whether the topic <paramref name="name"/> was added by <see cref="AddTopic"/> for the pre-Gloas digests and not removed since.</summary>
+    internal bool IsTopicJoined(string name) => _addedTopics.ContainsKey((name, BeaconFork.Fulu));
 
     /// <inheritdoc/>
-    public void AddTopic(string name, IGossipTopicHandler handler)
+    public void AddTopic(string name, BeaconFork fork, IGossipTopicHandler handler)
     {
         lock (_subscriptionLock)
         {
-            _topicHandlers.TryAdd(name, handler);
+            _addedTopics.TryAdd((name, fork), new AddedTopic(handler));
             foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)
             {
-                JoinTopic(digest, topics, name);
+                if (DigestFork(digest) == fork) JoinTopic(digest, topics, name);
             }
         }
     }
 
     /// <inheritdoc/>
-    public void RemoveTopic(string name)
+    public void RemoveTopic(string name, BeaconFork fork)
     {
         lock (_subscriptionLock)
         {
-            _topicHandlers.TryRemove(name, out _);
-            foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
+            _addedTopics.TryRemove((name, fork), out _);
+            foreach ((ForkDigest digest, Dictionary<string, ITopic> topics) in _joinedTopics)
             {
-                if (!topics.TryGetValue(name, out ITopic? topic)) continue;
+                if (DigestFork(digest) != fork || !topics.TryGetValue(name, out ITopic? topic)) continue;
                 topic.Unsubscribe();
                 // After the unsubscribe, so the next call tries again when it threw.
                 topics.Remove(name);
@@ -552,7 +532,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         GossipTopics.BeaconBlock => HandleBeaconBlock(message, gloasTopic, verdict),
         GossipTopics.BeaconAggregateAndProof => gloasTopic ? HandleGloasAggregateAndProof(message, verdict) : HandleFuluAggregateAndProof(message, verdict),
-        GossipTopics.AttesterSlashing => gloasTopic ? HandleGloasAttesterSlashing(message, verdict) : HandleFuluAttesterSlashing(message, verdict),
         GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
         _ => HandleAddedTopic(name, gloasTopic, message, verdict),
@@ -577,21 +556,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Gloas),
             (aggregate, pending) => GloasAggregateAndProofReceived?.Invoke(aggregate, pending),
             MaxSignedAggregateAndProofSizeGloas);
-
-    private MessageValidity HandleFuluAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
-        Handle(GossipTopics.AttesterSlashing, message, verdict,
-            static payload => { AttesterSlashing.Decode(payload, out AttesterSlashing slashing); return slashing; },
-            slashing => ValidateAttesterSlashing(
-                slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false),
-            (slashing, pending) => AttesterSlashingReceived?.Invoke(slashing, pending));
-
-    private MessageValidity HandleGloasAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
-        Handle(GossipTopics.AttesterSlashing, message, verdict,
-            static payload => { AttesterSlashingGloas.Decode(payload, out AttesterSlashingGloas slashing); return slashing; },
-            slashing => ValidateAttesterSlashing(
-                slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: true),
-            (slashing, pending) => GloasAttesterSlashingReceived?.Invoke(slashing, pending),
-            MaxAttesterSlashingSizeGloas);
 
     /// <summary>
     /// Runs every <c>execution_payload</c> rule except the envelope signature, which needs the block's state: an envelope
@@ -635,24 +599,26 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             vote => ReleasePayloadAttestationAttempt(vote, source));
     }
 
-    // The topic's handler runs every rule and consumes the message itself, so its verdict is given here.
     private MessageValidity HandleAddedTopic(string name, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
-        if (gloasTopic || !_topicHandlers.TryGetValue(name, out IGossipTopicHandler? handler))
+        if (!_addedTopics.TryGetValue((name, gloasTopic ? BeaconFork.Gloas : BeaconFork.Fulu), out AddedTopic? topic))
         {
             return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }
 
+        Action<GossipVerdict>? consume = null;
         return Handle(name, message, verdict,
             static payload => payload,
             payload =>
             {
-                (MessageValidity validity, GossipDropReason reason) = handler.Handle(payload);
-                return validity == MessageValidity.Accepted ? Verdict.Settle(validity) : new Verdict(reason, validity);
+                GossipTopicResult result = topic.Handler.Handle(payload);
+                consume = result.Consume;
+                if (consume is not null) return null;
+                return result.Validity == MessageValidity.Accepted ? Verdict.Settle(result.Validity) : new Verdict(result.Reason, result.Validity);
             },
-            static (_, _) => { },
-            handler.MaxMessageSize,
-            _seenAddedTopicMessages);
+            (_, pending) => consume?.Invoke(pending),
+            topic.Handler.MaxMessageSize,
+            topic.SeenMessages);
     }
 
     private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Action<T, GossipVerdict> raise,
@@ -960,59 +926,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private bool IsVoteForHeldBlockAtItsSlot(AttestationData data) =>
         _storedBlockSlots.TryRead(data.BeaconBlockRoot!, _votedBlockSlotReads, out ulong blockSlot)
         && blockSlot == data.Slot;
-
-    // phase0 attester_slashing: IGNORE unless an intersecting index is not in the seen set, then REJECT non-slashable data.
-    private Verdict? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2, bool gloas)
-    {
-        if (!HasUnseenSlashingIndex(indices1, indices2, out bool intersects))
-        {
-            return Verdict.Ignore(intersects ? GossipDropReason.Duplicate : GossipDropReason.InvalidField);
-        }
-
-        if (!BeaconStateAccessors.IsSlashableAttestationData(data1, data2))
-        {
-            return Verdict.Reject(GossipDropReason.InvalidField);
-        }
-
-        return HasValidIndices(indices1, gloas) && HasValidIndices(indices2, gloas) ? null : Verdict.Reject(GossipDropReason.InvalidField);
-
-        // is_valid_indexed_attestation index rules needing no state: sorted and unique, and in Gloas (EIP-7688) within the committee bound.
-        static bool HasValidIndices(ulong[] indices, bool gloas)
-        {
-            if (gloas && indices.Length > Presets.MaxValidatorsPerCommittee * Presets.MaxCommitteesPerSlot)
-            {
-                return false;
-            }
-
-            for (int i = 1; i < indices.Length; i++)
-            {
-                if (indices[i] <= indices[i - 1])
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-    }
-
-    /// <inheritdoc/>
-    public bool HasUnseenSlashingIndex(ulong[] indices1, ulong[] indices2, out bool intersects)
-    {
-        HashSet<ulong> second = [.. indices2];
-        intersects = false;
-        foreach (ulong index in indices1)
-        {
-            if (second.Contains(index))
-            {
-                intersects = true;
-                if (!_seenSlashedIndices.Get(index))
-                    return true;
-            }
-        }
-
-        return false;
-    }
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md). verify_execution_requests_limits MAY run at
     // deserialization, so it rejects first. Known invalid blocks reject; other unheld roots MAY be queued until retrieved.
@@ -1376,6 +1289,12 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
         sha.GetHashAndReset(hash);
         return new ValueHash256(hash);
+    }
+
+    /// <remarks>Each topic remembers its own message ids, so a flood on one cannot evict those of another.</remarks>
+    private sealed record AddedTopic(IGossipTopicHandler Handler)
+    {
+        public readonly LruKeyCache<ValueHash256> SeenMessages = new(SeenCacheSize, "beacon gossip seen added topic messages");
     }
 
     private sealed class PayloadAttestationPair

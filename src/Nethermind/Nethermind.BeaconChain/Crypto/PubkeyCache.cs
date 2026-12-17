@@ -46,6 +46,17 @@ public class PubkeyCache
 
     private int _count;
     public int Count { get => Volatile.Read(ref _count); private set => Volatile.Write(ref _count, value); }
+    /// <summary>Whether every one of <paramref name="indices"/> that is below <paramref name="validatorCount"/> has its key cached.</summary>
+    public bool HasKeys(ReadOnlySpan<ulong> indices, int validatorCount)
+    {
+        foreach (ulong index in indices)
+        {
+            if (index < (ulong)validatorCount && index >= (ulong)Count) return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Verifies the signatures checked against keys from this cache.</summary>
     public ISignatureVerifier SignatureVerifier { get; init; } = BlsSignatureVerifier.Instance;
     /// <summary>Called by <see cref="Extend"/> once the new keys are decoded, before it publishes them; lets a test place a warm-up there.</summary>

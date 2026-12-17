@@ -21,8 +21,6 @@ public interface IGossipRouter
     event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
     event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
     event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
-    event Action<AttesterSlashing, GossipVerdict>? AttesterSlashingReceived;
-    event Action<AttesterSlashingGloas, GossipVerdict>? GloasAttesterSlashingReceived;
     event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
 
@@ -34,12 +32,13 @@ public interface IGossipRouter
     /// <summary>Unsubscribes the gossip topics of <paramref name="forkDigest"/>; does nothing when none are subscribed.</summary>
     void UnsubscribeDigest(ForkDigest forkDigest);
 
-    /// <summary>Joins the topic <paramref name="name"/> on every subscribed pre-Gloas digest and gives its messages to <paramref name="handler"/>; does nothing where it is already joined.</summary>
+    /// <summary>Joins the topic <paramref name="name"/> on every subscribed digest of <paramref name="fork"/> and gives its messages to <paramref name="handler"/>; does nothing where it is already joined.</summary>
+    /// <param name="fork"><see cref="BeaconFork.Gloas"/>, or <see cref="BeaconFork.Fulu"/> for every digest before it.</param>
     /// <remarks>Digests subscribed later join it too. A topic already added keeps its first handler until <see cref="RemoveTopic"/>.</remarks>
-    void AddTopic(string name, IGossipTopicHandler handler);
+    void AddTopic(string name, BeaconFork fork, IGossipTopicHandler handler);
 
-    /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>
-    void RemoveTopic(string name);
+    /// <summary>Leaves the topic <paramref name="name"/> on every digest of <paramref name="fork"/>; does nothing when it is not joined.</summary>
+    void RemoveTopic(string name, BeaconFork fork);
 
     /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event or gives it to the handler of its added topic.</summary>
     /// <param name="verdict">The message's pending verdict, handed off with a raised event or a message held for the next slot.</param>
@@ -75,17 +74,6 @@ public interface IGossipRouter
     /// <summary>Records an aggregate that passed every gossip check, its selection proof and aggregator signature included.</summary>
     /// <remarks>The spec IGNOREs later aggregates by these sets only once a valid one is seen, so an unverified aggregate must never mark them.</remarks>
     void MarkAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex);
-
-    /// <summary>Whether an index in both sets is not yet marked by <see cref="MarkSlashedIndicesSeen"/>.</summary>
-    /// <param name="intersects">Whether the two sets share any index, seen or not.</param>
-    bool HasUnseenSlashingIndex(ulong[] indices1, ulong[] indices2, out bool intersects);
-
-    /// <summary>Records the intersecting indices of an attester slashing that passed every gossip check, its signatures included.</summary>
-    /// <remarks>
-    /// The spec IGNOREs a later slashing only once each of its intersecting indices is in this set, so an unverified slashing
-    /// must never mark them: a forged one would otherwise suppress the real slashing of the same validators.
-    /// </remarks>
-    void MarkSlashedIndicesSeen(IEnumerable<ulong> indices);
 
     /// <summary>Whether a payload attestation must come from a member of its slot's PTC, as told by <see cref="SetPtc"/>; unset, every validator index is tracked.</summary>
     bool RequiresPtc { set; }

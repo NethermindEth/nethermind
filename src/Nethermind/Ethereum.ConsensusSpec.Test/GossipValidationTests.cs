@@ -11,7 +11,6 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
@@ -241,6 +240,7 @@ public partial class GossipValidationTests
         SlotClock clock = new(FuluDriverSupport.DefaultSpec, timestamper);
         GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec),
             new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance));
+        _ = new AttesterSlashings(probe, new CountingWorker(static () => { }), new PubkeyCache(), LimboLogs.Instance);
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
@@ -250,7 +250,6 @@ public partial class GossipValidationTests
 
     private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
         new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
             new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.
@@ -311,17 +310,23 @@ public partial class GossipValidationTests
 
     private static bool Routes(GossipRouter router, string topicName)
     {
-        // Attestations are routed, but their vectors are not driven.
-        if (GossipTopics.TryParseBeaconAttestationTopicName(topicName, out _)) return false;
+        // The router drops a topic it has no handler for as not joined.
+        long unjoinedBefore = router.GetDropCount(GossipDropReason.UnjoinedSubnet);
+        router.Handle(topicName, gloasTopic: false, []);
+        return router.GetDropCount(GossipDropReason.UnjoinedSubnet) == unjoinedBefore;
+    }
 
-        try
+    /// <summary>Counts the work queued for messages that passed their synchronous checks, without running it.</summary>
+    private sealed class CountingWorker(Action onQueued) : IBeaconSyncOrchestrator
+    {
+        public event Action<ulong>? GossipSlotStarted { add { } remove { } }
+
+        public bool QueueGossipAttestation(Attestation attestation) => true;
+
+        public bool QueueWork(Action<IForkChoiceState> work)
         {
-            router.Handle(topicName, gloasTopic: false, []);
+            onQueued();
             return true;
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            return false;
         }
     }
 
@@ -379,8 +384,7 @@ public partial class GossipValidationTests
             raised++;
             markVerified = () => router.MarkAggregateSeen(a.Message!.Aggregate!.Data!, a.Message.Aggregate.CommitteeBits!, a.Message.Aggregate.AggregationBits!, a.Message.AggregatorIndex);
         };
-        router.AttesterSlashingReceived += (_, _) => raised++;
-        router.GloasAttesterSlashingReceived += (_, _) => raised++;
+        _ = new AttesterSlashings(router, new CountingWorker(() => raised++), new PubkeyCache(), LimboLogs.Instance);
         router.ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
         router.PayloadAttestationMessageReceived += (_, _) => raised++;
 

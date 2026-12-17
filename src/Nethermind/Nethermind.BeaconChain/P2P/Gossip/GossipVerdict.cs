@@ -92,6 +92,16 @@ public sealed class GossipVerdict
         }
     }
 
+    /// <summary>Gives the verdict of a message fork choice checked.</summary>
+    /// <param name="accepted">True when accepted, false for a gossip rejection, or null when the check could not decide or must ignore.</param>
+    public void Settle(bool? accepted) => Complete(accepted switch
+    {
+        true => MessageValidity.Accepted,
+        // ethereum/consensus-specs p2p-interface.md: "[REJECT] The signature is valid"; null preserves IGNORE for unavailable dependencies.
+        false => MessageValidity.Rejected,
+        null => MessageValidity.Ignored,
+    });
+
     /// <summary>Gives the router <paramref name="validity"/> for the message, unless a verdict was given or abandoned already.</summary>
     /// <returns>Whether the router applied it; it does not once the message expired from its pending set.</returns>
     public bool Complete(MessageValidity validity)

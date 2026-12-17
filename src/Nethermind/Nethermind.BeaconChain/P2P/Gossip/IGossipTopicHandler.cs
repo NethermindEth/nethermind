@@ -11,9 +11,23 @@ public interface IGossipTopicHandler
     /// <summary>The most bytes a message of the topic decompresses to; a larger one is rejected before it reaches <see cref="Handle"/>.</summary>
     int MaxMessageSize { get; }
 
-    /// <summary>Runs every gossip rule of the topic on a message and, when it passes, consumes it.</summary>
-    /// <remarks>Called concurrently. An exception is taken as a local fault, never the sender's, so a malformed message must be returned as rejected.</remarks>
+    /// <summary>Runs every gossip rule of the topic it can on a message.</summary>
+    /// <remarks>Called concurrently. An exception is taken as a local fault, never the sender's, so a malformed message must be dropped as rejected.</remarks>
     /// <param name="payload">The decompressed message, not a copy of one that passed recently.</param>
-    /// <returns>The verdict, given to the pubsub router at once, and why a message that is not <see cref="MessageValidity.Accepted"/> was dropped.</returns>
-    (MessageValidity Validity, GossipDropReason Reason) Handle(ReadOnlySpan<byte> payload);
+    GossipTopicResult Handle(ReadOnlySpan<byte> payload);
+}
+
+/// <summary>What an <see cref="IGossipTopicHandler"/> decided on a message.</summary>
+/// <param name="Reason">Why a dropped message was dropped.</param>
+/// <param name="Consume">Takes over a message whose remaining checks run later, and its pending verdict; <c>null</c> when <paramref name="Validity"/> is final.</param>
+public readonly record struct GossipTopicResult(MessageValidity Validity, GossipDropReason Reason, Action<GossipVerdict>? Consume)
+{
+    /// <summary>The message passed every rule and the handler has consumed it.</summary>
+    public static GossipTopicResult Accept() => new(MessageValidity.Accepted, default, null);
+
+    public static GossipTopicResult Drop(MessageValidity validity, GossipDropReason reason) => new(validity, reason, null);
+
+    /// <summary>The message passed the rules that can run now; <paramref name="consume"/> runs once its id is marked seen, and gives the verdict then or later.</summary>
+    /// <remarks>A <see cref="MessageValidity.Throttled"/> verdict unmarks the id, so a later copy is checked again.</remarks>
+    public static GossipTopicResult Defer(Action<GossipVerdict> consume) => new(MessageValidity.Ignored, default, consume);
 }

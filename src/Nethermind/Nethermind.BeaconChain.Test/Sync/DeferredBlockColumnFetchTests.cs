@@ -1468,8 +1468,7 @@ public class DeferredBlockColumnFetchTests
         public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => inner.OnGossipAggregate(aggregate);
         public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => inner.OnGossipAggregate(aggregate);
         public bool? OnGossipAttestation(Attestation attestation) => inner.OnGossipAttestation(attestation);
-        public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => inner.OnGossipAttesterSlashing(slashing);
-        public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => inner.OnGossipAttesterSlashing(slashing);
+        public IForkChoiceState ForkChoice => inner.ForkChoice;
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => inner.OnGossipPayloadAttestation(message);
     }
 

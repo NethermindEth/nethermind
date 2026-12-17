@@ -537,7 +537,7 @@ public partial class GossipRouterTests
         (GossipRouter router, _) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000, holdBlock: true);
         int slashings = 0;
         int votes = 0;
-        router.AttesterSlashingReceived += (_, _) => slashings++;
+        BeaconTestServices.AddAttesterSlashings(router, () => slashings++);
         router.PayloadAttestationMessageReceived += (_, _) => votes++;
         byte[] slashing = GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4));
 

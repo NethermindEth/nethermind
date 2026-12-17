@@ -148,10 +148,10 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
     }
 
     private static bool IsHandledName(string name) =>
-        Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0;
+        Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.HandlerTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0;
 
     private static bool IsHandled(string name, bool gloas) =>
-        Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || (gloas && Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0);
+        Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.HandlerTopicNames, name) >= 0 || (gloas && Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0);
 
     /// <summary>Whether <paramref name="digest"/> is in effect at an epoch near the wall clock's, and if so whether that epoch is Gloas.</summary>
     private bool TryGetFork(ForkDigest digest, out bool gloas)

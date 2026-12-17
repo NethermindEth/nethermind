@@ -1074,22 +1074,17 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
-    public async Task Gloas_gossip_aggregate_and_attester_slashing_reach_the_importer()
+    public async Task Gloas_gossip_aggregate_reaches_the_importer()
     {
         Harness harness = CreateHarness();
         harness.Orchestrator.RouteGossipEvents();
 
-        MessageValidity[] verdicts =
-        [
-            harness.Router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasAggregate(slot: WallSlot))),
-            harness.Router.Handle(GossipTopics.AttesterSlashing, gloasTopic: true,
-                GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 3))),
-        ];
+        MessageValidity verdict = harness.Router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasAggregate(slot: WallSlot)));
         await CompleteWorkerAsync(harness.Orchestrator, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(verdicts, Is.All.EqualTo(MessageValidity.Ignored), "consumed by the router, not forwarded");
-        Assert.That(harness.Importer.GossipOperations.Select(static o => o.GetType()), Is.EqualTo(new[] { typeof(SignedAggregateAndProofGloas), typeof(AttesterSlashingGloas) }));
+        Assert.That(verdict, Is.EqualTo(MessageValidity.Ignored), "consumed by the router, not forwarded");
+        Assert.That(harness.Importer.GossipOperations.Select(static o => o.GetType()), Is.EqualTo(new[] { typeof(SignedAggregateAndProofGloas) }));
     }
 
     [Test]
@@ -1810,9 +1805,8 @@ public partial class BeaconSyncOrchestratorTests
         public bool? OnGossipAttestation(Attestation attestation) => Consume(attestation);
         public bool? AcceptsGossipOperations { get; set; } = true;
         public Func<object, bool?>? GossipOperationVerdict { get; set; }
-        public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => Consume(slashing);
-        public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => Consume(slashing);
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => Consume(message);
+        public IForkChoiceState ForkChoice { get; } = Substitute.For<IForkChoiceState>();
         public Func<ulong, ulong[]?> Ptc { get; set; } = static _ => EveryValidator;
 
         private bool? Consume(object operation)

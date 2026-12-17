@@ -259,8 +259,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.AttesterSlashingReceived += (_, _) => received++;
-        router.MarkSlashedIndicesSeen(seen);
+        BeaconTestServices.AddAttesterSlashings(router, () => received++).MarkSeen(seen, seen);
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = slashable ? CreateIndexedAttestation(2, 3) : CreateIndexedAttestation(5, 6);
         first.AttestingIndices = indices1;

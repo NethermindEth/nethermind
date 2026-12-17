@@ -277,7 +277,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IBeaconP2P
     /// and a late duplicate is validated again (phase0 p2p-interface.md: clients SHOULD bound their queues).</remarks>
     internal static int MaxSeenMessageIds(BeaconChainSpec spec) =>
         checked((int)((Presets.MaxCommitteesPerSlot * Presets.TargetAggregatorsPerCommittee + Presets.PtcSize + Eip7594DasConstants.DataColumnSidecarSubnetCount
-            + (ulong)(GossipTopics.SubscribedTopicNames.Length + GossipTopics.GloasTopicNames.Length)) * spec.SlotsPerEpoch * 2));
+            + (ulong)(GossipTopics.SubscribedTopicNames.Length + GossipTopics.HandlerTopicNames.Length + GossipTopics.GloasTopicNames.Length)) * spec.SlotsPerEpoch * 2));
 
     /// <summary>Every topic this node can subscribe, of every scheduled fork digest.</summary>
     /// <remarks><see cref="GossipScoring"/> configures the eth2 scoring policy before the router caches topic parameters.</remarks>
@@ -286,6 +286,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IBeaconP2P
         string[] names =
         [
             .. GossipTopics.SubscribedTopicNames,
+            .. GossipTopics.HandlerTopicNames,
             .. GossipTopics.GloasTopicNames,
             .. GossipTopics.BeaconAttestationTopicNames,
             GossipTopics.LightClientFinalityUpdate,

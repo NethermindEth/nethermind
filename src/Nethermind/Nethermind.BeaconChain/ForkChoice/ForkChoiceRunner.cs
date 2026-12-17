@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.Collections;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
@@ -38,7 +39,7 @@ namespace Nethermind.BeaconChain.ForkChoice;
 /// <see cref="GloasEpochProcessing.ComputeJustificationAndFinalization"/>.
 /// Not thread-safe.
 /// </remarks>
-public sealed class ForkChoiceRunner
+public sealed class ForkChoiceRunner : IForkChoiceState
 {
     internal Action<Hash256, ulong>? PayloadInvalidated { get; set; }
     /// <summary>Percent of the justified balance below which a head is "weak" enough to be overpowered by a proposer re-org; the spec's <c>REORG_HEAD_WEIGHT_THRESHOLD</c>.</summary>
@@ -120,8 +121,6 @@ public sealed class ForkChoiceRunner
     internal Func<IBeaconStateHasher> CheckpointStateHasher { get; set; } = static () => new CachedBeaconStateHasher();
 
     private readonly record struct QueuedAttestation(ulong Slot, ulong[] AttestingIndices, Hash256 BlockRoot, ulong TargetEpoch, bool? PayloadPresent);
-
-    private readonly record struct IndexedVote(ulong[] AttestingIndices, AttestationData Data, BlsSignature Signature);
 
     private readonly record struct AggregatorProof(ulong AggregatorIndex, BlsSignature SelectionProof, Hash256 MessageRoot, BlsSignature Signature);
 
@@ -565,7 +564,7 @@ public sealed class ForkChoiceRunner
     /// and that convention is the caller's to honour.
     /// After this returns, the caller must feed <c>Body.Attestations</c> to
     /// <see cref="OnBodyAttestation(Attestation, Hash256)"/> with this block's root, which trusts the signatures the
-    /// transition verified where it can, and <c>Body.AttesterSlashings</c> to <see cref="OnAttesterSlashing"/>
+    /// transition verified where it can, and <c>Body.AttesterSlashings</c> to <see cref="OnAttesterSlashing(AttesterSlashing, bool)"/>
     /// with signature verification off (the transition already verified them). Whether a body operation the store refuses (typically an attestation
     /// for a head or target block this node never saw) is tolerated or fatal is the caller's policy;
     /// the block itself is in the tree either way. A caller that skips the replay loses LMD votes
@@ -634,7 +633,7 @@ public sealed class ForkChoiceRunner
     /// Its execution status is that of the payload the bid builds on; its own payload's verdicts are kept apart (<see cref="InvalidateExecutionChain"/>).
     /// There is no availability argument because the Gloas <c>on_block</c> no longer calls
     /// <c>is_data_available</c>. The body replay contract is the one the Fulu overload documents, through
-    /// <see cref="OnBodyAttestation(AttestationGloas, Hash256)"/> and <see cref="OnAttesterSlashing(AttesterSlashingGloas, bool, ForkedBeaconState)"/>.
+    /// <see cref="OnBodyAttestation(AttestationGloas, Hash256)"/> and <see cref="OnAttesterSlashing(AttesterSlashingGloas, bool)"/>.
     /// As there, the runner keeps <paramref name="postState"/> as this block's <c>store.block_states</c> entry, so the caller must not mutate it afterwards.
     /// A block that builds on its parent's full payload (<see cref="IsParentNodeFull"/>) is refused until
     /// that payload is recorded through <see cref="OnExecutionPayloadVerified"/>; the refusal leaves the store untouched.
@@ -1056,7 +1055,7 @@ public sealed class ForkChoiceRunner
         if (gloasContainer)
             ThrowIfOverGloasIndexedAttestationBound(attestingIndices, "Attestation");
         IndexedVote vote = new(attestingIndices, data, signature);
-        if (!IsValidIndexedAttestation(targetState, vote, verifySignature))
+        if (!vote.IsValid(targetState, _pubkeys, verifySignature, deferral: null))
             throw new ForkChoiceException("Attestation indices or aggregate signature are invalid");
 
         // Cached only once the vote verified, so a refused one leaves no state behind.
@@ -1082,8 +1081,11 @@ public sealed class ForkChoiceRunner
     /// <summary>Whether gossip needs the worker to recompute the cached head.</summary>
     internal bool IsHeadStale => _lastHeadRoot is null;
 
-    /// <summary>Returns the cached head's held state without computing the head or replaying blocks.</summary>
-    internal ForkedBeaconState GetHeldHeadState()
+    /// <inheritdoc/>
+    public ForkedBeaconState GetHeldJustifiedState() => GetHeldBlockState(_store.JustifiedCheckpoint.Root);
+
+    /// <inheritdoc/>
+    public ForkedBeaconState GetHeldHeadState()
     {
         Hash256 head = _lastHeadRoot ?? throw new ForkChoiceException("No cached head for gossip validation");
         return GetHeldBlockState(head);
@@ -1196,7 +1198,7 @@ public sealed class ForkChoiceRunner
         BlockSignatureBatch batch = new(_pubkeys.SignatureVerifier);
         if (!BlockSignatureBatch.Verify(_pubkeys.SignatureVerifier, key, proof.SelectionProof, selectionRoot, batch.Defer("Aggregate selection proof is invalid"))
             || !BlockSignatureBatch.Verify(_pubkeys.SignatureVerifier, key, proof.Signature, aggregatorRoot, batch.Defer("Aggregator signature is invalid"))
-            || !IsValidIndexedAttestation(state, vote, verifySignature: true, batch.Defer("Aggregate signature is invalid")))
+            || !vote.IsValid(state, _pubkeys, verifySignature: true, batch.Defer("Aggregate signature is invalid")))
             // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The aggregate signature is valid".
             throw new ForkChoiceException("Aggregate indices or signatures are invalid") { RejectGossip = true };
 
@@ -1219,11 +1221,8 @@ public sealed class ForkChoiceRunner
             ForkedBeaconState.OfGloas gloas => gloas.State.ReadOnlyValidators.Length,
             _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
         };
-        foreach (ulong index in indices)
-        {
-            if (index < (ulong)count && index >= (ulong)_pubkeys.Count)
-                throw new ForkChoiceException("Validator public key cache is incomplete");
-        }
+        if (!_pubkeys.HasKeys(indices, count))
+            throw new ForkChoiceException("Validator public key cache is incomplete");
     }
 
     private static Hash256 GetDomain(ForkedBeaconState state, ReadOnlySpan<byte> domainType, ulong epoch) => state switch
@@ -1259,68 +1258,28 @@ public sealed class ForkChoiceRunner
         return _protoArray.GetExecutionBlockHash(root) is { } hash && _validPayloadHashes.Contains(hash);
     }
 
-    /// <summary>
-    /// The spec's <c>on_attester_slashing</c>: verifies both indexed attestations against the
-    /// justified state and their slashability, then discounts the equivocating validators from all
-    /// future <see cref="GetHead"/> computations.
-    /// </summary>
-    /// <remarks>The justified state is the justified block's own post-state, of that block's fork whichever container carried the slashing.</remarks>
-    /// <param name="verifySignatures">Skippable for slashings whose signatures were already verified by the state transition.</param>
-    /// <param name="gossipState">The retained head state for gossip authentication before justified-state validation.</param>
-    /// <exception cref="ForkChoiceException">The slashing violates an <c>on_attester_slashing</c> assertion.</exception>
-    internal void OnAttesterSlashing(AttesterSlashing slashing, bool verifySignatures = true, ForkedBeaconState? gossipState = null)
+    /// <inheritdoc/>
+    public void OnAttesterSlashing(AttesterSlashing slashing, bool verifySignatures = true) =>
+        OnAttesterSlashing(new IndexedVote(slashing.Attestation1!), new IndexedVote(slashing.Attestation2!), verifySignatures);
+
+    /// <inheritdoc/>
+    public void OnAttesterSlashing(AttesterSlashingGloas slashing, bool verifySignatures = true)
     {
-        IndexedAttestation attestation1 = slashing.Attestation1!;
-        IndexedAttestation attestation2 = slashing.Attestation2!;
-        OnAttesterSlashing(
-            new IndexedVote(attestation1.AttestingIndices!, attestation1.Data!, attestation1.Signature),
-            new IndexedVote(attestation2.AttestingIndices!, attestation2.Data!, attestation2.Signature),
-            verifySignatures, gossipState);
+        ThrowIfOverGloasIndexedAttestationBound(slashing.Attestation1!.AttestingIndices, "Attester slashing attestation 1");
+        ThrowIfOverGloasIndexedAttestationBound(slashing.Attestation2!.AttestingIndices, "Attester slashing attestation 2");
+        OnAttesterSlashing(new IndexedVote(slashing.Attestation1), new IndexedVote(slashing.Attestation2), verifySignatures);
     }
 
-    /// <inheritdoc cref="OnAttesterSlashing(AttesterSlashing, bool, ForkedBeaconState)"/>
-    /// <remarks>
-    /// The Gloas <c>is_valid_indexed_attestation</c> bound on the attesting indices, which the container's
-    /// progressive list no longer carries, is enforced for both attestations before any signature is
-    /// aggregated, whichever fork the justified state is; the signature domain stays that state's own.
-    /// </remarks>
-    internal void OnAttesterSlashing(AttesterSlashingGloas slashing, bool verifySignatures = true, ForkedBeaconState? gossipState = null)
-    {
-        IndexedAttestationGloas attestation1 = slashing.Attestation1!;
-        IndexedAttestationGloas attestation2 = slashing.Attestation2!;
-        ThrowIfOverGloasIndexedAttestationBound(attestation1.AttestingIndices, "Attester slashing attestation 1");
-        ThrowIfOverGloasIndexedAttestationBound(attestation2.AttestingIndices, "Attester slashing attestation 2");
-        OnAttesterSlashing(
-            new IndexedVote(attestation1.AttestingIndices!, attestation1.Data!, attestation1.Signature),
-            new IndexedVote(attestation2.AttestingIndices!, attestation2.Data!, attestation2.Signature),
-            verifySignatures, gossipState);
-    }
-
-    private void OnAttesterSlashing(IndexedVote attestation1, IndexedVote attestation2, bool verifySignatures, ForkedBeaconState? gossipState)
+    private void OnAttesterSlashing(IndexedVote attestation1, IndexedVote attestation2, bool verifySignatures)
     {
         if (!BeaconStateAccessors.IsSlashableAttestationData(attestation1.Data, attestation2.Data))
-            // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The attestation data is slashable (double vote or surround vote)".
-            throw new ForkChoiceException("Attester slashing votes are not slashable") { RejectGossip = true };
-
-        if (gossipState is not null)
-        {
-            RequireCachedKeys(gossipState, attestation1.AttestingIndices);
-            RequireCachedKeys(gossipState, attestation2.AttestingIndices);
-            if (!IsValidIndexedAttestation(gossipState, attestation1, verifySignatures))
-                // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The first indexed attestation has valid properties".
-                throw new ForkChoiceException("Attester slashing attestation 1 is invalid") { RejectGossip = true };
-            if (!IsValidIndexedAttestation(gossipState, attestation2, verifySignatures))
-                // ethereum/consensus-specs electra/p2p-interface.md: "[REJECT] The second indexed attestation has valid properties".
-                throw new ForkChoiceException("Attester slashing attestation 2 is invalid") { RejectGossip = true };
-        }
+            throw new ForkChoiceException("Attester slashing votes are not slashable");
 
         // ethereum/consensus-specs fork-choice.md on_attester_slashing: "state = store.block_states[store.justified_checkpoint.root]".
-        ForkedBeaconState justifiedState = gossipState is null
-            ? GetBlockState(_store.JustifiedCheckpoint.Root)
-            : GetHeldBlockState(_store.JustifiedCheckpoint.Root);
-        if (!IsValidIndexedAttestation(justifiedState, attestation1, verifySignatures))
+        ForkedBeaconState justifiedState = GetBlockState(_store.JustifiedCheckpoint.Root);
+        if (!attestation1.IsValid(justifiedState, _pubkeys, verifySignatures, deferral: null))
             throw new ForkChoiceException("Attester slashing attestation 1 is invalid against the justified state");
-        if (!IsValidIndexedAttestation(justifiedState, attestation2, verifySignatures))
+        if (!attestation2.IsValid(justifiedState, _pubkeys, verifySignatures, deferral: null))
             throw new ForkChoiceException("Attester slashing attestation 2 is invalid against the justified state");
 
         HashSet<ulong> indices2 = [.. attestation2.AttestingIndices];
@@ -1340,23 +1299,6 @@ public sealed class ForkChoiceRunner
         if (count > MaxAttestingIndices)
             throw new ForkChoiceException($"{what} has {count} attesting indices, over the bound of {MaxAttestingIndices}");
     }
-
-    private bool IsValidIndexedAttestation(ForkedBeaconState state, IndexedVote vote, bool verifySignature, BlockSignatureBatch.Deferral? deferral = null) => state switch
-    {
-        ForkedBeaconState.OfFulu fulu => BlockProcessing.IsValidIndexedAttestation(
-            fulu.State,
-            new IndexedAttestation { AttestingIndices = vote.AttestingIndices, Data = vote.Data, Signature = vote.Signature },
-            _pubkeys,
-            verifySignature,
-            deferral),
-        ForkedBeaconState.OfGloas gloas => GloasBlockProcessing.IsValidIndexedAttestation(
-            gloas.State,
-            new IndexedAttestationGloas { AttestingIndices = vote.AttestingIndices, Data = vote.Data, Signature = vote.Signature },
-            _pubkeys,
-            verifySignature,
-            deferral),
-        _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
-    };
 
     /// <summary>The spec's <c>get_head</c>: LMD-GHOST from the justified checkpoint, weighted by the justified state's balances and the proposer boost.</summary>
     /// <returns>The head block's root; <see cref="GetHeadNode"/> also says whether its payload is part of the head.</returns>

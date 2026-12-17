@@ -113,7 +113,7 @@ public class BeaconChainPluginTests
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
             ForkDigest digest = ForkDigest.Compute(spec, epoch);
-            string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
+            string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.HandlerTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
             for (ulong subnet = 0; subnet < Eip7594DasConstants.DataColumnSidecarSubnetCount; subnet++)
             {
                 names = [.. names, GossipTopics.DataColumnSidecarTopicName(subnet)];

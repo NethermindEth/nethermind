@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
+using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
@@ -14,6 +16,7 @@ using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.Types;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
@@ -79,6 +82,22 @@ internal static class BeaconTestServices
         return new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
+    }
+
+    /// <summary>Adds the attester slashing topics to <paramref name="router"/>, with a worker that only tells <paramref name="onQueued"/> of each queued slashing.</summary>
+    public static AttesterSlashings AddAttesterSlashings(IGossipRouter router, Action onQueued)
+    {
+        IBeaconSyncOrchestrator orchestrator = Substitute.For<IBeaconSyncOrchestrator>();
+        orchestrator.QueueWork(Arg.Do<Action<IForkChoiceState>>(_ => onQueued())).Returns(true);
+        return new AttesterSlashings(router, orchestrator, new PubkeyCache(), LimboLogs.Instance);
+    }
+
+    /// <summary>The keys of <paramref name="validators"/>.</summary>
+    public static PubkeyCache CreatePubkeys(Validator[] validators)
+    {
+        PubkeyCache pubkeys = new();
+        pubkeys.Build(validators);
+        return pubkeys;
     }
 
     /// <summary>An orchestrator whose networking components, unless given, never start: no peer id and no custody.</summary>

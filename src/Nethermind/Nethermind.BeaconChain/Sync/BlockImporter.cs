@@ -40,7 +40,6 @@ public sealed class BlockImporter : IBlockImporter
     private static readonly StringLabel BodyAttesterSlashingRejected = new("body_attester_slashing");
     private static readonly StringLabel GossipAggregateRejected = new("gossip_aggregate");
     private static readonly StringLabel GossipAttestationRejected = new("gossip_attestation");
-    private static readonly StringLabel GossipAttesterSlashingRejected = new("gossip_attester_slashing");
     private static readonly StringLabel GossipPayloadAttestationRejected = new("gossip_payload_attestation");
 
     private const int MaxDeferredBlocks = 256;
@@ -231,6 +230,9 @@ public sealed class BlockImporter : IBlockImporter
 
     /// <inheritdoc/>
     public bool IsKnown(Hash256 blockRoot) => _runner.ContainsBlock(blockRoot);
+
+    /// <inheritdoc/>
+    public IForkChoiceState ForkChoice => _runner;
 
     bool IBlockImporter.IsHeadStale => _runner.IsHeadStale;
 
@@ -1361,65 +1363,6 @@ public sealed class BlockImporter : IBlockImporter
             if (_logger.IsTrace) _logger.Trace($"Rejected gossip attestation: {e.Message}");
             return IsGossipRejection(e) ? false : null;
         }
-    }
-
-    /// <inheritdoc/>
-    public bool? OnGossipAttesterSlashing(AttesterSlashing slashing)
-    {
-        try
-        {
-            ForkedBeaconState head = RequireSlashableIntersection(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!);
-            _runner.OnAttesterSlashing(slashing, gossipState: head);
-            return true;
-        }
-        catch (Exception e)
-        {
-            Metrics.BeaconChainForkChoiceRejections.Increment(GossipAttesterSlashingRejected);
-            if (_logger.IsTrace) _logger.Trace($"Rejected gossip attester slashing: {e.Message}");
-            return IsGossipRejection(e) ? false : null;
-        }
-    }
-
-    /// <inheritdoc/>
-    public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing)
-    {
-        try
-        {
-            ForkedBeaconState head = RequireSlashableIntersection(slashing.Attestation1!.AttestingIndices!, slashing.Attestation2!.AttestingIndices!);
-            _runner.OnAttesterSlashing(slashing, gossipState: head);
-            return true;
-        }
-        catch (Exception e)
-        {
-            Metrics.BeaconChainForkChoiceRejections.Increment(GossipAttesterSlashingRejected);
-            if (_logger.IsTrace) _logger.Trace($"Rejected Gloas gossip attester slashing: {e.Message}");
-            return IsGossipRejection(e) ? false : null;
-        }
-    }
-
-    // p2p-interface.md attester_slashing: an intersecting index must be slashable in the head state before gossip is accepted.
-    private ForkedBeaconState RequireSlashableIntersection(ulong[] first, ulong[] second)
-    {
-        ForkedBeaconState state = _runner.GetHeldHeadState();
-        ReadOnlySpan<Validator> validators = state switch
-        {
-            ForkedBeaconState.OfFulu fulu => fulu.State.ReadOnlyValidators,
-            ForkedBeaconState.OfGloas gloas => gloas.State.ReadOnlyValidators,
-            _ => throw new NotSupportedException("Unsupported head state"),
-        };
-        ulong epoch = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot);
-
-        HashSet<ulong> indices = [.. second];
-        foreach (ulong index in first)
-        {
-            if (index < (ulong)validators.Length && indices.Contains(index) && validators[(int)index].IsSlashableValidator(epoch))
-            {
-                return state;
-            }
-        }
-
-        // ethereum/consensus-specs p2p-interface.md: "[REJECT] At least one validator in the intersection is slashable".
-        throw new ForkChoiceException("Attester slashing has no slashable validator") { RejectGossip = true };
     }
 
     /// <inheritdoc/>

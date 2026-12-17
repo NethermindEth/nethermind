@@ -134,6 +134,9 @@ public interface IBlockImporter
     /// </remarks>
     HeadView ComputeHead();
 
+    /// <summary>The fork choice blocks are imported into.</summary>
+    IForkChoiceState ForkChoice { get; }
+
     /// <summary>Whether gossip needs the worker to recompute the cached head.</summary>
     internal bool IsHeadStale => false;
 
@@ -162,13 +165,6 @@ public interface IBlockImporter
     /// <summary>Feeds an unaggregated attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks to fork choice; refused ones are counted and dropped.</summary>
     /// <returns>True when accepted, false for a gossip rejection, or null when validation cannot decide or must ignore.</returns>
     bool? OnGossipAttestation(Attestation attestation);
-
-    /// <summary>Feeds a gossip attester slashing to fork choice; invalid slashings are counted and dropped.</summary>
-    /// <returns>True when accepted, false for a gossip rejection, or null when validation cannot decide or must ignore.</returns>
-    bool? OnGossipAttesterSlashing(AttesterSlashing slashing);
-
-    /// <inheritdoc cref="OnGossipAttesterSlashing(AttesterSlashing)"/>
-    bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing);
 
     /// <summary>Feeds a gossip payload attestation to fork choice; invalid votes are counted and dropped.</summary>
     /// <returns>True when accepted, false for a gossip rejection, or null when validation cannot decide or must ignore.</returns>

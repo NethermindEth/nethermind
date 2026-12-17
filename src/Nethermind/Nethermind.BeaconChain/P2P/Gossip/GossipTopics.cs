@@ -40,7 +40,10 @@ public static class GossipTopics
 
     // voluntary_exit and proposer_slashing are not subscribed: nothing consumes them and a message cannot be forwarded before full validation.
     /// <summary>The topic names the gossip router subscribes to on every digest, pre-Gloas.</summary>
-    public static readonly string[] SubscribedTopicNames = [BeaconBlock, BeaconAggregateAndProof, AttesterSlashing];
+    public static readonly string[] SubscribedTopicNames = [BeaconBlock, BeaconAggregateAndProof];
+
+    /// <summary>The topic names of every fork that a handler added by <see cref="IGossipRouter.AddTopic"/> subscribes, apart from the attestation subnets.</summary>
+    public static readonly string[] HandlerTopicNames = [AttesterSlashing];
 
     /// <summary>The additional topic names that only exist from the Gloas fork onward.</summary>
     public static readonly string[] GloasTopicNames = [ExecutionPayload, PayloadAttestationMessage];

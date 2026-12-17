@@ -31,7 +31,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.AttesterSlashingReceived += (_, _) => received++;
+        BeaconTestServices.AddAttesterSlashings(router, () => received++);
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = CreateIndexedAttestation(2, 3);
         first.AttestingIndices = indices1;
@@ -49,7 +49,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.GloasAttesterSlashingReceived += (_, _) => received++;
+        BeaconTestServices.AddAttesterSlashings(router, () => received++);
         ulong[] indices = [.. Enumerable.Range(0, Presets.MaxValidatorsPerCommittee * Presets.MaxCommitteesPerSlot + overBound).Select(static i => (ulong)i)];
         AttesterSlashingGloas slashing = GossipMessageValidatorTests.GloasSlashing(indices, [0], secondSource: 2, secondTarget: 3);
 

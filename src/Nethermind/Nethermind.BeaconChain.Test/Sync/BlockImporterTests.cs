@@ -5,6 +5,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Net;
 using System.Reflection;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -21,6 +22,7 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.StateTransition;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
@@ -2166,12 +2168,12 @@ public class BlockImporterTests
 
         // p2p-interface.md attester_slashing reads the retained head state; set the flag after anchoring to preserve the fixture root.
         chain.Anchor.AnchorState.Validators![1].Slashed = allSlashed;
-        await AssertSlashingVerdictAsync(importer, slashing, gloasContainer,
+        await AssertSlashingVerdictAsync(chain, importer, slashing, gloasContainer,
             !headRetained ? MessageValidity.Ignored : allSlashed ? MessageValidity.Rejected : MessageValidity.Accepted, computeHead: headRetained);
     }
 
     [Test]
-    public void Gossip_slashing_validation_preserves_cached_head_and_scores([Values] bool gloasContainer, [Values] bool headComputed)
+    public async Task Gossip_slashing_validation_preserves_cached_head_and_scores([Values] bool gloasContainer, [Values] bool headComputed)
     {
         UnsignedChain chain = UnsignedChain.Create();
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool(), importClock: chain.Anchor.ClockAtSlot(2));
@@ -2185,13 +2187,11 @@ public class BlockImporterTests
         AttesterSlashing slashing = chain.DoubleVote([1], 1, chain.AnchorRoot, UnknownBlockRoot);
         slashing.Attestation1!.Signature = default;
 
-        bool? accepted = gloasContainer
-            ? importer.OnGossipAttesterSlashing(ToGloas(slashing))
-            : importer.OnGossipAttesterSlashing(slashing);
+        await AssertSlashingVerdictAsync(chain, importer, slashing, gloasContainer,
+            headComputed ? MessageValidity.Rejected : MessageValidity.Ignored, computeHead: false);
 
         ForkChoiceSnapshot after = runner.Snapshot();
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(accepted, Is.EqualTo(headComputed ? (bool?)false : null), "a forgery is rejected only when local validation data is held");
         Assert.That(after.Nodes, Is.EqualTo(before.Nodes), "a refused slashing must not apply pending vote scores");
         Assert.That(after.ProposerBoostRoot, Is.EqualTo(before.ProposerBoostRoot));
         if (!headComputed)
@@ -2208,7 +2208,7 @@ public class BlockImporterTests
         if (outOfRange) invalid.AttestingIndices = [1, ulong.MaxValue];
         else invalid.Signature = default;
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool());
-        await AssertSlashingVerdictAsync(importer, slashing, gloasContainer, MessageValidity.Rejected);
+        await AssertSlashingVerdictAsync(chain, importer, slashing, gloasContainer, MessageValidity.Rejected);
     }
 
     [Test]
@@ -2262,7 +2262,7 @@ public class BlockImporterTests
                 "only the justified registry's missing validator may refuse the vote");
         }
 
-        await AssertSlashingVerdictAsync(importer, slashing, gloasContainer, MessageValidity.Ignored);
+        await AssertSlashingVerdictAsync(chain, importer, slashing, gloasContainer, MessageValidity.Ignored);
 
         Hash256 headAfter = runner.GetHead();
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -2295,39 +2295,32 @@ public class BlockImporterTests
         Signature = vote.Signature,
     };
 
-    private static Task AssertSlashingVerdictAsync(BlockImporter importer, AttesterSlashing slashing, bool gloas, MessageValidity expected, bool computeHead = true)
+    private static Task AssertSlashingVerdictAsync(UnsignedChain chain, BlockImporter importer, AttesterSlashing slashing, bool gloas, MessageValidity expected, bool computeHead = true)
     {
-        if (gloas)
+        if (computeHead) importer.ComputeHead();
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, chain.Anchor.ClockAtSlot(2));
+        IBeaconSyncOrchestrator worker = Substitute.For<IBeaconSyncOrchestrator>();
+        worker.QueueWork(Arg.Do<Action<IForkChoiceState>>(work => work(importer.ForkChoice))).Returns(true);
+        _ = new AttesterSlashings(router, worker, chain.Anchor.Pubkeys, LimboLogs.Instance);
+        byte[] payload = Snappy.CompressToArray(gloas ? AttesterSlashingGloas.Encode(ToGloas(slashing)) : AttesterSlashing.Encode(slashing));
+        return GossipRouterTests.AssertDeferredPeerPenaltyAsync(GossipTopics.AttesterSlashing, payload, verdict =>
         {
-            AttesterSlashingGloas converted = ToGloas(slashing);
-            return BeaconSyncOrchestratorTests.AssertOperationVerdictAsync(importer, 2, GossipTopics.AttesterSlashing,
-                Snappy.CompressToArray(AttesterSlashingGloas.Encode(converted)), verdict => new BeaconSyncOrchestrator.GossipGloasAttesterSlashingItem(converted, verdict), expected, computeHead: computeHead);
-        }
-        return BeaconSyncOrchestratorTests.AssertOperationVerdictAsync(importer, 2, GossipTopics.AttesterSlashing,
-            Snappy.CompressToArray(AttesterSlashing.Encode(slashing)), verdict => new BeaconSyncOrchestrator.GossipAttesterSlashingItem(slashing, verdict), expected, computeHead: computeHead);
+            router.Handle(GossipTopics.AttesterSlashing, gloas, payload, verdict);
+            Assert.That(verdict.IsHandedOff, Is.True, "the slashing must reach the checks against the head state");
+            return Task.CompletedTask;
+        }, expected);
     }
 
     [Test]
-    public void Gossip_attester_slashing_refused_by_fork_choice_is_counted([Values] bool gloasContainer)
+    public async Task Refused_gossip_attester_slashing_is_counted([Values] bool gloasContainer)
     {
         UnsignedChain chain = UnsignedChain.Create();
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool());
-        importer.ComputeHead();
         long refusedBefore = RefusedByForkChoice("gossip_attester_slashing");
-        AttestationData data = chain.Vote(1, chain.AnchorRoot).Data!;
 
-        AttesterSlashing slashing = new()
-        {
-            Attestation1 = new IndexedAttestation { AttestingIndices = [1], Data = data },
-            Attestation2 = new IndexedAttestation { AttestingIndices = [1], Data = data },
-        };
-        bool? accepted = gloasContainer
-            ? importer.OnGossipAttesterSlashing(ToGloas(slashing))
-            : importer.OnGossipAttesterSlashing(slashing);
+        await AssertSlashingVerdictAsync(chain, importer, chain.DoubleVote([1], 1, chain.AnchorRoot, UnknownBlockRoot), gloasContainer, MessageValidity.Rejected);
 
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(RefusedByForkChoice("gossip_attester_slashing") - refusedBefore, Is.EqualTo(1), "the slashing reached fork choice, which refused it");
-        Assert.That(accepted, Is.False, "a refused slashing must not mark its indices seen");
+        Assert.That(RefusedByForkChoice("gossip_attester_slashing") - refusedBefore, Is.EqualTo(1));
     }
 
     internal static (BeaconStateFulu State, SignedBeaconBlock Block, Hash256 Root) AnchorWithQueuedValidator(BeaconStateFulu anchorState, SignedBeaconBlock anchorBlock)
