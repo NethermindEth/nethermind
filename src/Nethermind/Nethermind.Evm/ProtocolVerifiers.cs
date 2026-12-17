@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.State;
 
 namespace Nethermind.Evm;
 
@@ -12,10 +13,18 @@ namespace Nethermind.Evm;
 internal static class ProtocolVerifiers
 {
     /// <summary>Code that halts exceptionally on entry, run in place of whatever a called protocol verifier's account holds.</summary>
-    public static readonly CodeInfo HaltingCode = new(new[] { (byte)Instruction.INVALID });
+    private static readonly CodeInfo HaltingCode = new(new[] { (byte)Instruction.INVALID });
 
     /// <summary>Whether <paramref name="address"/> is a protocol verifier at <paramref name="spec"/>.</summary>
     public static bool IsActive(Address address, IReleaseSpec spec) =>
-        // The spec test precedes the lookup so a non-8141 call never initialises Eip8141Constants (its static hash needs Keccak).
         address.CouldBePrecompile() && spec.IsEip8141Enabled && Eip8141Constants.IsProtocolVerifier(address);
+
+    /// <summary>A direct call accesses the verifier account but never resolves its code or an EIP-7702 designation.</summary>
+    public static CodeInfo GetHaltingCode(Address address, IWorldState worldState, out Address? delegation)
+    {
+        worldState.AddAccountRead(address);
+        worldState.RecordAccountAccess(address);
+        delegation = null;
+        return HaltingCode;
+    }
 }

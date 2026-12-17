@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading;
 using Nethermind.Consensus.Validators;
@@ -199,6 +200,7 @@ namespace Nethermind.Consensus.Processing
                 return null;
 
             Transaction[] recovering = current.Transactions;
+            if (ReferenceEquals(recovering, txs)) return current;
             for (int i = 0; i < txs.Length; i++)
             {
                 if (!ReferenceEquals(recovering[i], txs[i]))
@@ -330,8 +332,12 @@ namespace Nethermind.Consensus.Processing
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
+            private const int MinHashBatch = 4;
+            private const int HashBatch = 16;
+            private readonly bool _hashAhead = encodedTransactions is not null && KeccakHash.MaxBatchWidth != 0;
             private int _recovered;
             private int _nextIndex;
+            private int _hashFrontier;
             private int _helpers;
             private int _completing;
             private int _workersDone;
@@ -423,7 +429,7 @@ namespace Nethermind.Consensus.Processing
                 int pending = 0;
                 try
                 {
-                    while (until?.SenderAddress is null && TryRecoverNext())
+                    while (until?.SenderAddress is null && TryRecoverNext(hashAhead: until is null))
                     {
                         if (++pending == _progressBatch)
                         {
@@ -439,7 +445,7 @@ namespace Nethermind.Consensus.Processing
             }
 
             /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
-            private bool TryRecoverNext()
+            private bool TryRecoverNext(bool hashAhead)
             {
                 // Cancellation stops claiming instead of passing the token to For, which throws.
                 if (IsCancellationRequested || Volatile.Read(ref _nextIndex) >= txs.Length) return false;
@@ -447,8 +453,46 @@ namespace Nethermind.Consensus.Processing
                 int i = Interlocked.Increment(ref _nextIndex) - 1;
                 if (i >= txs.Length) return false;
 
+                if (hashAhead && _hashAhead) HashAhead(i);
                 Recover(i);
                 return true;
+            }
+
+            /// <remarks>
+            /// Claims stay one transaction wide so senders still land in ascending order; only hashing runs in batches,
+            /// a little ahead of the recovery cursor so that most claims find their hash already memoized. Helpers skip
+            /// it, as their caller waits on one sender.
+            /// </remarks>
+            private void HashAhead(int index)
+            {
+                int frontier = Volatile.Read(ref _hashFrontier);
+                if (frontier > index + concurrency || frontier >= txs.Length) return;
+
+                int start = Math.Max(frontier, index);
+                int end = Math.Min(start + HashBatch, txs.Length);
+                if (Interlocked.CompareExchange(ref _hashFrontier, end, frontier) == frontier) HashRange(start, end);
+            }
+
+            private void HashRange(int start, int end)
+            {
+                // A large transaction hashed during decoding need not disqualify its neighbours.
+                for (int i = start; i < end; i++)
+                {
+                    if (!txs[i].IsHashCalculated) continue;
+                    if (i - start >= MinHashBatch) HashBorrowed(start, i);
+                    start = i + 1;
+                }
+                if (end - start >= MinHashBatch) HashBorrowed(start, end);
+            }
+
+            [SkipLocalsInit]
+            private void HashBorrowed(int start, int end)
+            {
+                ReadOnlySpan<byte[]> wire = encodedTransactions.AsSpan(start, end - start);
+                Span<ValueHash256> hashes = stackalloc ValueHash256[HashBatch];
+                KeccakBatch.Hash(wire, hashes);
+                for (int i = 0; i < wire.Length; i++)
+                    txs[start + i].TrySetBorrowedHash(wire[i], in hashes[i]);
             }
 
             /// <remarks>

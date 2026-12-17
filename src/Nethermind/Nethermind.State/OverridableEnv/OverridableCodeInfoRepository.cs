@@ -48,12 +48,14 @@ public class OverridableCodeInfoRepository(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A code override, including one at a precompile's address, runs as code. A precompile's address otherwise
-    /// resolves to its code in the world state, as in geth, so code an earlier block's override left there still runs.
+    /// A protocol verifier always resolves to empty code. Other code overrides, including those at precompile
+    /// addresses, run as code. A precompile otherwise resolves to its code in the world state, as in geth, so code
+    /// an earlier block's override left there still runs.
     /// A move destination resolves to its own code, not to the precompile moved there.
     /// </remarks>
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
-        TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
+        vmSpec.IsEip8141Enabled && Eip8141Constants.IsProtocolVerifier(target) ? codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec)
+        : TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
         : vmSpec.IsPrecompile(target) ? new CodeInfo(worldState.GetCode(target))
         : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 

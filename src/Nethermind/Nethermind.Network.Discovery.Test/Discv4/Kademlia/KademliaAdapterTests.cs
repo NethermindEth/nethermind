@@ -1252,7 +1252,49 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             await _msgSender.DidNotReceive().SendMsg(Arg.Is<DiscoveryMsg>(m => m is FindNodeMsg));
         }
 
-        public enum CancellationStage { WaitingForPong, BondDelay, EnrRefresh }
+        [Test]
+        [CancelAfter(5000)]
+        public async Task FindNeighbours_should_not_wait_for_enr_refresh_after_bond(CancellationToken token)
+        {
+            // The test holds the ENR response until FINDNODE completes. A FINDNODE that waits for it would wait the 10 s timeout, past the 5 s test limit.
+            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                IPAddress.Parse("192.168.1.2"),
+                tcpPort: 30304,
+                udpPort: 30303,
+                enrSequence: 2);
+            ConfigureBondCallback(pongEnrSequence: 2);
+            TaskCompletionSource<EnrResponseMsg> enrSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _msgSender.SendMsg(Arg.Any<EnrRequestMsg>()).Returns(ci =>
+            {
+                EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
+                sent.Hash = TestItem.KeccakA.ValueHash256;
+                enrSent.TrySetResult(AddReceiverFarAddress(new EnrResponseMsg(_receiver.Address, remoteRecord, TestItem.KeccakA)));
+                return Task.FromResult(true);
+            });
+            Node[] expected = [new(TestItem.PublicKeyD, "192.168.1.3", 30303)];
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<FindNodeMsg>()))
+                .Do(_ =>
+                {
+                    NeighborsMsg neighbors = AddReceiverFarAddress(new NeighborsMsg(_receiver.Address, _timestamper.UnixTime.SecondsLong + 1, expected));
+                    Task.Run(() => _adapter.OnIncomingMsg(neighbors));
+                });
+
+            using (CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                Assert.That(await _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, caller.Token), Is.EquivalentTo(expected));
+                // The refresh must outlive the caller of the request that started the bond.
+                await caller.CancelAsync();
+            }
+
+            await _adapter.OnIncomingMsg(await enrSent.Task.WaitAsync(token));
+
+            Node peerNode = await ReadPeerCandidate(token);
+            Assert.That(peerNode.Enr?.GetHex(), Is.EqualTo(remoteRecord.GetHex()));
+        }
+
+        public enum CancellationStage { WaitingForPong, BondDelay }
 
         [Test]
         [CancelAfter(10000)]
@@ -1262,18 +1304,11 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             CancellationToken token)
         {
             await _adapter.DisposeAsync();
-            _adapter = CreateAdapter(FailsafeRequestTimeoutMs,
-                bondWaitTime: stage == CancellationStage.EnrRefresh ? 0 : FailsafeRequestTimeoutMs);
+            _adapter = CreateAdapter(FailsafeRequestTimeoutMs, bondWaitTime: FailsafeRequestTimeoutMs);
             if (stage != CancellationStage.WaitingForPong)
             {
-                ConfigureBondCallback(pongEnrSequence: stage == CancellationStage.EnrRefresh ? 2UL : null);
+                ConfigureBondCallback();
             }
-            TaskCompletionSource enrSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _msgSender.SendMsg(Arg.Any<EnrRequestMsg>()).Returns(_ =>
-            {
-                enrSent.TrySetResult();
-                return Task.FromResult(true);
-            });
 
             NodeSession session = _adapter.GetSession(_receiver);
             for (int i = 0; i < NodeSession.AuthenticatedRequestFailureLimit; i++) session.OnAuthenticatedRequestFailure();
@@ -1294,7 +1329,6 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                 operation = request == NoResponseRequest.FindNeighbours
                     ? _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, caller.Token)
                     : _adapter.SendEnrRequest(_receiver, caller.Token);
-                if (stage == CancellationStage.EnrRefresh) await enrSent.Task.WaitAsync(token);
                 Assert.That(operation.IsCompleted, Is.False);
                 await caller.CancelAsync();
                 await operation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -1315,7 +1349,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             }
             _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
             await _msgSender.DidNotReceive().SendMsg(Arg.Any<FindNodeMsg>());
-            await _msgSender.Received(stage == CancellationStage.EnrRefresh ? 1 : 0).SendMsg(Arg.Any<EnrRequestMsg>());
+            await _msgSender.DidNotReceive().SendMsg(Arg.Any<EnrRequestMsg>());
         }
 
         [Test]

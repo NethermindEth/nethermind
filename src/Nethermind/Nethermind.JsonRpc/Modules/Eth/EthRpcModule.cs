@@ -699,7 +699,7 @@ public partial class EthRpcModule(
         if (rpcTx.GetSubmissionDataError() is { } dataError)
             return (dataError, ErrorCodes.InvalidInput);
 
-        if (rpcTx is FrameTransactionForRpc frameTx && NeedsFrameGas(frameTx))
+        if (rpcTx is FrameTransactionForRpc frameTx && frameTx.NeedsFrameGas())
         {
             using ExternalRequest.Scope request = ExternalRequest.Enter(externalRequest);
             using RentedTimeout timeout = _rpcConfig.RentTimeout();

@@ -99,6 +99,7 @@ public class SimulateTxExecutor<TTrace>(
                             // The block checks the gas as requested, before the conversion clamped it to the RPC gas cap.
                             GasLimitToFitBlock = !callSemantics && hadGasLimitInRequest ? asLegacy!.Gas : null,
                             HadNonceInRequest = hadNonceInRequest,
+                            FrameRequest = callTransactionModel as FrameTransactionForRpc,
                             TipAboveFeeCap = tipAboveFeeCap,
                             Transaction = tx
                         };

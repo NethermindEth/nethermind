@@ -8,7 +8,6 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
-using Nethermind.Evm.Precompiles;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
@@ -25,7 +24,7 @@ public partial class EthRpcModule
         BlockOverride? blockOverride = null, SearchResult<BlockHeader>? searchResult = null)
     {
         // Requests the executor rejects before execution get its errors, as they would with explicit limits.
-        if (request is not FrameTransactionForRpc frameTx || !NeedsFrameGas(frameTx) || blockOverride?.GasLimit > _rpcConfig.GasCap.EffectiveGasCap())
+        if (request is not FrameTransactionForRpc frameTx || !frameTx.NeedsFrameGas() || blockOverride?.GasLimit > _rpcConfig.GasCap.EffectiveGasCap())
             return executor.ExecuteTx(request, blockParameter, stateOverride, blockOverride, cancellationToken, searchResult);
 
         SearchResult<BlockHeader> search = searchResult ?? _blockFinder.SearchForHeader(blockParameter);
@@ -45,13 +44,6 @@ public partial class EthRpcModule
         {
             frameTx.Frames = originalFrames;
         }
-    }
-
-    private static bool NeedsFrameGas(FrameTransactionForRpc transaction)
-    {
-        foreach (FrameForRpc? frame in transaction.Frames ?? [])
-            if (frame is not null && (frame.ExecutionGas is null || frame.StateGas is null)) return true;
-        return false;
     }
 
     /// <returns>The filled frames, or the failure with <see cref="ErrorCodes.ExecutionReverted"/> when a frame reverted.</returns>
@@ -75,26 +67,7 @@ public partial class EthRpcModule
         ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
         Func<ulong, UInt256>? maxFeeAt = request.PerGasBudget(tx, gasCap) is null ? null : maxGas => request.PerGasBudget(tx, maxGas)!.Value;
 
-        FrameForRpc[] input = request.Frames!;
-        bool[] fillExecution = new bool[input.Length];
-        bool[] fillState = new bool[input.Length];
-        for (int i = 0; i < input.Length; i++)
-        {
-            TxFrame frame = tx.Frames![i];
-            fillExecution[i] = input[i].ExecutionGas is null;
-            // A proof frame's state limit is zero by construction, and it is charged its whole execution limit, so a
-            // protocol verifier gets exactly its access and cost rather than whatever a search settles on.
-            fillState[i] = input[i].StateGas is null && !frame.IsProof;
-            Address verifier = frame.Target ?? tx.SenderAddress!;
-            if (fillExecution[i] && frame.IsProof && FrameTxProofVerifier.GetProtocolVerifier(verifier) is { } protocolVerifier)
-            {
-                ulong gas = Eip8038Constants.WarmAccess + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec);
-                tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, gas, 0, frame.Value, frame.Data);
-                fillExecution[i] = false;
-            }
-        }
-
-        tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
+        (bool[] fillExecution, bool[] fillState) = request.PrepareFrameGasEstimation(tx, spec);
         BlockHeader executionHeader = header.Clone();
         if (!request.ShouldSetBaseFee())
         {
