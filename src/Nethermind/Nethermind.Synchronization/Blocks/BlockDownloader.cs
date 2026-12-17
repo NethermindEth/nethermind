@@ -169,6 +169,8 @@ namespace Nethermind.Synchronization.Blocks
 
         private async Task<BlocksRequest?> DoPrepareRequest(CancellationToken cancellation)
         {
+            // The state lookup reads the database, so it is skipped while the queue is full.
+            if (IsProcessingQueueFull()) return null;
             (ulong lastInsertedBlock, ulong headLag) = GetStateAvailability();
 
             int blocksSynced = 0;
@@ -176,11 +178,7 @@ namespace Nethermind.Synchronization.Blocks
 
             while (true)
             {
-                if (_processingQueue.Count > _maxTxInInProcessingQueue / _estimateTxPerBlock)
-                {
-                    if (_logger.IsTrace) _logger.Trace("Processing queue full");
-                    return null;
-                }
+                if (IsProcessingQueueFull()) return null;
 
                 using IOwnedReadOnlyList<BlockHeader?>? headers = await _forwardHeaderProvider.GetBlockHeaders(headLag, (ulong)HeaderLookupSize + 1, cancellation);
                 if (cancellation.IsCancellationRequested) return null; // check before every heavy operation
@@ -281,6 +279,14 @@ namespace Nethermind.Synchronization.Blocks
                     return await AssembleRequest(headers!, lastInsertedBlock, cancellation);
                 }
             }
+        }
+
+        private bool IsProcessingQueueFull()
+        {
+            if (_processingQueue.Count <= _maxTxInInProcessingQueue / _estimateTxPerBlock) return false;
+
+            if (_logger.IsTrace) _logger.Trace("Processing queue full");
+            return true;
         }
 
         public void PruneDownloadBuffer() => _downloadRequests.Clear();

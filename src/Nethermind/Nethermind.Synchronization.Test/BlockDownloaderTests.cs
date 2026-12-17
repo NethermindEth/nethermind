@@ -652,6 +652,7 @@ public partial class BlockDownloaderTests
         IForwardHeaderProvider mockForwardHeaderProvider = Substitute.For<IForwardHeaderProvider>();
         IBlockProcessingQueue blockProcessingQueue = Substitute.For<IBlockProcessingQueue>();
         blockProcessingQueue.Count.Returns(10000);
+        IFullStateFinder fullStateFinder = Substitute.For<IFullStateFinder>();
 
         await using IContainer node = CreateNode(configProvider: new ConfigProvider(new SyncConfig()
         {
@@ -660,7 +661,8 @@ public partial class BlockDownloaderTests
         }),
             configurer: (builder) => builder
                 .AddSingleton<IForwardHeaderProvider>(mockForwardHeaderProvider)
-                .AddSingleton<IBlockProcessingQueue>(blockProcessingQueue));
+                .AddSingleton<IBlockProcessingQueue>(blockProcessingQueue)
+                .AddSingleton<IFullStateFinder>(fullStateFinder));
 
         Context ctx = node.Resolve<Context>();
         BlocksRequest? request = await ctx.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(CancellationToken.None);
@@ -668,6 +670,7 @@ public partial class BlockDownloaderTests
         Assert.That(request, Is.Null);
         await mockForwardHeaderProvider.DidNotReceive()
             .GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+        fullStateFinder.DidNotReceive().FindBestFullState();
     }
 
     [Test]
