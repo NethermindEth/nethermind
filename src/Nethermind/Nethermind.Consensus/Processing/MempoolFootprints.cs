@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
@@ -50,21 +51,24 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// Stores the footprints that hold in <paramref name="block"/> at their transactions' positions where no footprint is
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
+    /// <param name="progress">Where block processing is: the transactions it has started are passed over.</param>
     /// <param name="cancellationToken">Ends the takeover at the next transaction once the warm pass is over.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
     /// Stopping early only stores fewer runs. Each store writes and indexes its footprint at once, and moves
     /// <see cref="BlockFootprints.WritesVersion"/> once, so a refresh is checked against the runs stored as if the ones
-    /// left out had never been recorded.
+    /// left out had never been recorded. Block processing looks for a footprint only as it starts a transaction, so one
+    /// stored behind it would never be used.
     /// </remarks>
-    public int SeedWhereEmpty(Block block, IReleaseSpec spec, BlockFootprints footprints, CancellationToken cancellationToken)
+    public int SeedWhereEmpty(Block block, IReleaseSpec spec, BlockFootprints footprints, IBlockProcessingProgress progress,
+        CancellationToken cancellationToken)
     {
         BlockHeader header = block.Header;
         if (!HoldsFor(header, out Address? coinbase)) return 0;
 
         int stored = 0;
         Transaction[] transactions = block.Transactions;
-        for (int i = 0; i < transactions.Length; i++)
+        for (int i = progress.MainThreadTxIndex + 1; i < transactions.Length; i = Math.Max(i + 1, progress.MainThreadTxIndex + 1))
         {
             if (cancellationToken.IsCancellationRequested) break;
             // A position a warm run already filled is passed over before the run is adapted to the block; the store checks again.
