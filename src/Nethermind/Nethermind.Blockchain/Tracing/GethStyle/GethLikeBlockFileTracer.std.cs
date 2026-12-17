@@ -151,7 +151,8 @@ public class GethLikeBlockFileTracer : BlockTracerBase<GethLikeTxTrace, GethLike
 
         for (; index < _block.Transactions.Length; index++)
         {
-            if (_block.Transactions[index].Hash == txHash)
+            Transaction transaction = _block.Transactions[index];
+            if ((transaction.Hash ?? transaction.CalculateHash()) == txHash)
                 break;
         }
 
