@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -23,7 +24,8 @@ public class FlatTreeSyncStore(
     ILogManager logManager,
     IHistoryPivotSeeder? historyPivotSeeder,
     FlatTrieVerifier? trieVerifier,
-    FlatSyncState syncState) : ITreeSyncStore
+    FlatSyncState syncState,
+    IColumnsDb<FlatDbColumns>? flatDb = null) : ITreeSyncStore
 {
     // For flat, one cannot continue syncing after finalization as it will corrupt existing state.
     private bool _wasFinalized = false;
@@ -454,6 +456,7 @@ public class FlatTreeSyncStore(
         persistenceManager.ResetPersistedStateId();
         persistence.Flush();
         syncState.Clear();
+        if (flatDb is not null) FlatDbColumnSizes.Log(flatDb, logManager.GetClassLogger<FlatTreeSyncStore>(), "after state sync");
     }
 
     public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
@@ -503,7 +506,7 @@ public class FlatTreeSyncStore(
         public override byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
         {
             byte[]? rlp = null;
-            reader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            reader.TryLoadStateRlp(path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
             return rlp;
         }
     }

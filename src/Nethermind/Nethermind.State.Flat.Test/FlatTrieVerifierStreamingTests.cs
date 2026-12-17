@@ -25,13 +25,22 @@ using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test;
 
-/// <summary>Verifies a synced state by rebuilding its tries from flat.</summary>
+/// <summary>
+/// Verifies a synced state by rebuilding its tries from flat, on a database of each trie layout: every node stored, no
+/// storage leaf, and state leaf stubs, alone and together.
+/// </summary>
 /// <remarks>
 /// A corrupted state must be counted as the trie walk counts it on the same database, as the walk is what counts every
 /// disagreement the rebuild finds.
 /// </remarks>
-public class FlatTrieVerifierStreamingTests
+[TestFixture(false, false)]
+[TestFixture(true, false)]
+[TestFixture(false, true)]
+[TestFixture(true, true)]
+public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves)
 {
+    private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves);
+
     // Enough slots for the root and all its children to be full branches, so the storage is built in parts.
     private const int LargeSlotCount = 4096;
     private static readonly int[] SlotCounts = [0, 1, 2, 5, 16, 17, 40, 300];
@@ -155,6 +164,57 @@ public class FlatTrieVerifierStreamingTests
         }
     }
 
+    /// <summary>A stub stored in place of a state leaf on a layout that stores state leaves is not rebuilt by the reader.</summary>
+    [Test]
+    public void Verify_StateLeafStubOnALayoutWithoutStubs_Fails()
+    {
+        Assume.That(_layout.ElideStateLeaves, Is.False, "the layout rebuilds state leaves from stubs");
+        SeedState(AccountCount, index => SlotCounts[index % SlotCounts.Length]);
+
+        (TreePath path, byte[] leaf) = FirstStoredStateNode(static rlp => LeafRlp.IsLeaf(rlp));
+        byte[] stub = new byte[StateLeafElision.StubLength];
+        StateLeafElision.WriteStub(path, leaf, stub);
+        WriteStateNode(path, stub);
+
+        AssertStreamingFails();
+    }
+
+    /// <summary>A stub's key bytes are checked through the hash of the leaf's parent, though the stub has no hash of its own.</summary>
+    [Test]
+    public void Verify_CorruptedStateLeafStub_Fails()
+    {
+        Assume.That(_layout.ElideStateLeaves, Is.True, "the layout stores state leaves");
+        SeedState(AccountCount, index => SlotCounts[index % SlotCounts.Length]);
+
+        (TreePath path, byte[] stub) = FirstStoredStateNode(static rlp => StateLeafElision.IsStub(rlp));
+        stub[^1] ^= 0xFF;
+        WriteStateNode(path, stub);
+
+        AssertStreamingFails();
+    }
+
+    private (TreePath Path, byte[] Rlp) FirstStoredStateNode(Func<byte[], bool> match)
+    {
+        IDb column = _db.GetColumnDb(FlatDbColumns.StateTopNodes);
+        return Enumerable.Range(0, 256)
+            .Select(i => TreePath.Empty.Append(i >> 4).Append(i & 0xF))
+            .Select(path => (path, rlp: column.Get(StateNodeKey(path))))
+            .Where(node => node.rlp is not null && match(node.rlp))
+            .Select(node => (node.path, node.rlp!))
+            .First();
+    }
+
+    private void AssertStreamingFails()
+    {
+        (bool isOk, FlatTrieVerifier.VerificationStats stats, _) = VerifyStreaming();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(stats.HashMismatches + stats.MissingTrieNodes, Is.GreaterThan(0));
+        }
+    }
+
     [Test]
     public void Verify_RetryAfterACorruptedRun_CountsFromZero()
     {
@@ -234,17 +294,21 @@ public class FlatTrieVerifierStreamingTests
     }
 
     /// <summary>Checks the counter that names each corruption.</summary>
-    private static void AssertExpectedCounter(Corruption corruption, FlatTrieVerifier.VerificationStats stats)
+    /// <remarks>
+    /// Where a layout rebuilds the corrupted leaf from flat, the walk sees a node that does not hash to its parent's
+    /// reference instead of a value that differs, so a value check applies only to a layout that stores the leaf.
+    /// </remarks>
+    private void AssertExpectedCounter(Corruption corruption, FlatTrieVerifier.VerificationStats stats)
     {
         switch (corruption)
         {
-            case Corruption.FlatSlotChanged:
+            case Corruption.FlatSlotChanged when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MismatchedSlot, Is.EqualTo(1));
                 break;
             case Corruption.FlatSlotAdded:
                 Assert.That(stats.MissingInTrie, Is.GreaterThanOrEqualTo(1));
                 break;
-            case Corruption.FlatSlotRemoved:
+            case Corruption.FlatSlotRemoved when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MissingInFlat, Is.EqualTo(1));
                 break;
             case Corruption.StorageNodeChanged or Corruption.LargeStorageNodeChanged or Corruption.StateNodeChanged:
@@ -253,10 +317,10 @@ public class FlatTrieVerifierStreamingTests
             case Corruption.StorageNodeMissing or Corruption.LargeStorageNodeMissing or Corruption.StateNodeMissing:
                 Assert.That(stats.MissingTrieNodes, Is.GreaterThan(0));
                 break;
-            case Corruption.FlatAccountChanged:
+            case Corruption.FlatAccountChanged when !_layout.ElideStateLeaves:
                 Assert.That(stats.MismatchedAccount, Is.EqualTo(1));
                 break;
-            case Corruption.FlatAccountRemoved:
+            case Corruption.FlatAccountRemoved when !_layout.ElideStateLeaves:
                 Assert.That(stats.MissingInFlat, Is.EqualTo(1));
                 break;
         }
@@ -286,33 +350,39 @@ public class FlatTrieVerifierStreamingTests
         _addresses = new Address[accounts];
         _slotCounts = new int[accounts];
         _storageRoots = new Hash256[accounts];
-        using IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync);
-        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
-        StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
-        for (int index = 0; index < accounts; index++)
+        using (IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync))
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
         {
-            Address address = new(Keccak.Compute(index.ToString()).Bytes[..Address.Size]);
-            Hash256 addressHash = Keccak.Compute(address.Bytes);
-            _addresses[index] = address;
-            _slotCounts[index] = slotCount(index);
-
-            StorageTree storageTree = new(new PersistenceStorageTrieStoreAdapter(syncReader, batch, addressHash, enableDoubleWriteCheck: false), LimboLogs.Instance);
-            for (int slot = 0; slot < _slotCounts[index]; slot++)
+            StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
+            for (int index = 0; index < accounts; index++)
             {
-                UInt256 value = SlotValue(index, slot);
-                storageTree.Set((UInt256)slot, value.ToBigEndian().WithoutLeadingZeros());
-                batch.SetStorage(address, (UInt256)slot, value);
+                Address address = new(Keccak.Compute(index.ToString()).Bytes[..Address.Size]);
+                Hash256 addressHash = Keccak.Compute(address.Bytes);
+                _addresses[index] = address;
+                _slotCounts[index] = slotCount(index);
+
+                StorageTree storageTree = new(new PersistenceStorageTrieStoreAdapter(syncReader, batch, addressHash, enableDoubleWriteCheck: false), LimboLogs.Instance);
+                for (int slot = 0; slot < _slotCounts[index]; slot++)
+                {
+                    UInt256 value = SlotValue(index, slot);
+                    storageTree.Set((UInt256)slot, value.ToBigEndian().WithoutLeadingZeros());
+                    batch.SetStorage(address, (UInt256)slot, value);
+                }
+
+                storageTree.Commit();
+                _storageRoots[index] = storageTree.RootHash;
+                Account account = new((ulong)index, (UInt256)(index + 1), storageTree.RootHash, Keccak.OfAnEmptyString);
+                stateTree.Set(address, account);
+                batch.SetAccount(address, account);
             }
 
-            storageTree.Commit();
-            _storageRoots[index] = storageTree.RootHash;
-            Account account = new((ulong)index, (UInt256)(index + 1), storageTree.RootHash, Keccak.OfAnEmptyString);
-            stateTree.Set(address, account);
-            batch.SetAccount(address, account);
+            stateTree.Commit();
+            _stateRoot = stateTree.RootHash;
         }
 
-        stateTree.Commit();
-        _stateRoot = stateTree.RootHash;
+        // Seeded with every node stored, then converted, as a DB synced in the full layout is.
+        if (_layout != FlatTrieLayout.Full) new FlatTrieLayoutConverter(_db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, _layout);
+        _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _layout);
     }
 
     private static UInt256 SlotValue(int account, int slot) => (UInt256)(account * 100_000 + slot + 1);
@@ -351,14 +421,18 @@ public class FlatTrieVerifierStreamingTests
         else accounts.PutSpan(key, AccountDecoder.Slim.Encode(account));
     }
 
-    /// <summary>A child of the storage root stored as a branch; <paramref name="skip"/> picks a later one.</summary>
+    /// <summary>
+    /// A child of the storage root stored as a branch, so no layout rebuilds it from flat; <paramref name="skip"/> picks a
+    /// later one.
+    /// </summary>
     private TreePath StoredChild(Address address, int skip)
     {
         int slots = _slotCounts[Array.IndexOf(_addresses, address)];
         ValueHash256 addressHash = ValueKeccak.Compute(address.Bytes);
         IDb column = _db.GetColumnDb(FlatDbColumns.StorageNodes);
         return Enumerable.Range(0, 16).Select(i => TreePath.Empty.Append(i))
-            .Where(path => SlotsUnder(path, slots) > 1 && column.Get(StorageNodeKey(addressHash, path)) is { } rlp && !LeafRlp.IsLeaf(rlp))
+            .Where(path => SlotsUnder(path, slots) > 1
+                && column.Get(StorageNodeKey(addressHash, path)) is { } rlp && !LeafRlp.IsLeaf(rlp))
             .Skip(skip).First();
     }
 
@@ -369,7 +443,7 @@ public class FlatTrieVerifierStreamingTests
     {
         IDb column = _db.GetColumnDb(FlatDbColumns.StateTopNodes);
         return Enumerable.Range(0, 16).Select(i => TreePath.Empty.Append(i))
-            .Where(path => column.Get(StateNodeKey(path)) is { } rlp && !LeafRlp.IsLeaf(rlp))
+            .Where(path => column.Get(StateNodeKey(path)) is { } rlp && !LeafRlp.IsLeaf(rlp) && !StateLeafElision.IsStub(rlp))
             .Skip(skip).First();
     }
 

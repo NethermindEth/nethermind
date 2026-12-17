@@ -133,6 +133,10 @@ public static class BaseTriePersistence
         return buffer[..FullStorageNodesKeyLength];
     }
 
+    /// <param name="elideStorageLeaves">Storage leaves are not written; a node stored at a leaf's path is deleted.</param>
+    /// <param name="elideStateLeaves">State leaves are written as their <see cref="StateLeafElision"/> stubs.</param>
+    /// <param name="nodesOutsideSnapshot">Nodes may be stored where the snapshots do not show them, as in the trie node log, so a
+    /// node at an elided leaf's path is deleted without checking that it is stored.</param>
     public readonly struct WriteBatch(
         ISortedKeyValueStore stateTopNodesSnap,
         ISortedKeyValueStore stateNodesSnap,
@@ -142,7 +146,10 @@ public static class BaseTriePersistence
         IWriteBatch stateNodes,
         IWriteBatch storageNodes,
         IWriteBatch fallbackNodes,
-        WriteFlags flags
+        WriteFlags flags,
+        bool elideStorageLeaves = false,
+        bool elideStateLeaves = false,
+        bool nodesOutsideSnapshot = false
     ) : BasePersistence.ITrieWriteBatch
     {
         [SkipLocalsInit]
@@ -200,6 +207,13 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
+            if (elideStateLeaves && LeafRlp.IsLeaf(rlp))
+            {
+                Span<byte> stub = stackalloc byte[StateLeafElision.StubLength];
+                StateLeafElision.WriteStub(path, rlp, stub);
+                rlp = stub;
+            }
+
             switch (path.Length)
             {
                 case <= StateNodesTopThreshold:
@@ -217,6 +231,14 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
+            // A node stored at the path before is deleted; a tombstone for a key that never existed, as in sync, would only take
+            // space until compaction.
+            if (elideStorageLeaves && LeafRlp.IsLeaf(rlp))
+            {
+                DeleteStorageTrieNodeIfStored(address, path);
+                return;
+            }
+
             switch (path.Length)
             {
                 case <= ShortenedPathThreshold:
@@ -225,6 +247,21 @@ public static class BaseTriePersistence
                 default:
                     fallbackNodes.PutSpan(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), rlp, flags);
                     break;
+            }
+        }
+
+        [SkipLocalsInit]
+        private void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
+        {
+            if (path.Length <= ShortenedPathThreshold)
+            {
+                ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
+                if (nodesOutsideSnapshot || storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
+            }
+            else
+            {
+                ReadOnlySpan<byte> key = EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path);
+                if (nodesOutsideSnapshot || fallbackNodesSnap.KeyExists(key)) fallbackNodes.Set(key, null, flags);
             }
         }
 
