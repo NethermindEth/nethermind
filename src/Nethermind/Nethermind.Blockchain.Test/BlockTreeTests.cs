@@ -5642,6 +5642,29 @@ public class BlockTreeTests
     }
 
     [Test]
+    public void BulkInsertHeader_KeepsLowerLowestInsertedBeaconHeaderStoredDuringLevelWrite()
+    {
+        TestMemDb blockInfoDb = new();
+        BlockTree tree = Build.A.BlockTree().WithBlockInfoDb(blockInfoDb).OfChainLength(5).TestObject;
+        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+
+        BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
+        BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
+        BlockHeader header7 = Build.A.BlockHeader.WithNumber(7).WithParent(header6).TestObject;
+        tree.Insert(header7, beaconInsert);
+        blockInfoDb.WriteFunc = (_, _) =>
+        {
+            blockInfoDb.WriteFunc = null;
+            tree.Insert(header5, beaconInsert);
+            return true;
+        };
+
+        tree.BulkInsertHeader([header6], beaconInsert);
+
+        Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header5));
+    }
+
+    [Test]
     public void RecalculateTreeLevels_WhenBeaconHeaderParentIsUnknown_KeepsPointer()
     {
         BlockTree tree = Build.A.BlockTree().OfChainLength(5).TestObject;

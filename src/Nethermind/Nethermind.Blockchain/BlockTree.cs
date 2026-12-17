@@ -115,6 +115,7 @@ namespace Nethermind.Blockchain
         }
 
         private BlockHeader? _lowestInsertedBeaconHeader;
+        private readonly Lock _lowestInsertedBeaconHeaderLock = new();
 
         public ulong BestKnownNumber { get; private set; }
 
@@ -303,12 +304,9 @@ namespace Nethermind.Blockchain
             UpdateOrCreateLevel(header.Number, blockInfo, isOnMainChain);
 
             // Moved only after the level is stored, so a crash cannot leave the pointer on a header without a level.
-            if (beaconInsert && header.Number < (LowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
+            if (beaconInsert)
             {
-                if (Logger.IsTrace)
-                    Logger.Trace(
-                        $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header.Number}");
-                LowestInsertedBeaconHeader = header;
+                LowerLowestInsertedBeaconHeader(header);
             }
 
             return AddBlockResult.Added;
@@ -356,7 +354,7 @@ namespace Nethermind.Blockchain
                         BestSuggestedBeaconHeader = header;
                     }
 
-                    if (header.Number < ((lowestInsertedBeaconHeader ?? LowestInsertedBeaconHeader)?.Number ?? ulong.MaxValue))
+                    if (header.Number < (lowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
                     {
                         lowestInsertedBeaconHeader = header;
                     }
@@ -389,8 +387,22 @@ namespace Nethermind.Blockchain
             // Moved only after the levels are stored, so a crash cannot leave the pointer below headers without levels.
             if (lowestInsertedBeaconHeader is not null)
             {
-                if (Logger.IsTrace) Logger.Trace($"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {lowestInsertedBeaconHeader.Number}");
-                LowestInsertedBeaconHeader = lowestInsertedBeaconHeader;
+                LowerLowestInsertedBeaconHeader(lowestInsertedBeaconHeader);
+            }
+        }
+
+        /// <remarks>
+        /// Compares and sets under a lock, so a lower pointer that a concurrent insert stores during a level write is not overwritten.
+        /// </remarks>
+        private void LowerLowestInsertedBeaconHeader(BlockHeader header)
+        {
+            using Lock.Scope _ = _lowestInsertedBeaconHeaderLock.EnterScope();
+            if (header.Number < (LowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
+            {
+                if (Logger.IsTrace)
+                    Logger.Trace(
+                        $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header.Number}");
+                LowestInsertedBeaconHeader = header;
             }
         }
 
