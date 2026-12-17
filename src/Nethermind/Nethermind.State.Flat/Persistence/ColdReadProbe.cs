@@ -3,6 +3,9 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using Nethermind.Core;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
@@ -26,6 +29,12 @@ public static class ColdReadProbe
 
     private static readonly Lock _lock = new();
     private static ConcurrentDictionary<ulong, long> _otherReads = new();
+    // Addresses any other thread read an account or slot of in the window.
+    private static ConcurrentDictionary<Address, byte> _otherAddresses = new();
+    // Slow processing-thread reads no other thread read: [kind, contract touched by another thread ? 1 : 0] count / ticks.
+    private static readonly long[,] _noneCount = new long[2, 2], _noneTicks = new long[2, 2];
+    private static Dictionary<Address, (long Count, long Ticks)> _noneByAddress = [];
+    private static readonly Dictionary<Address, (long Count, long Ticks)> _noneByAddressTotal = [];
     private static Stats _window = new();
     private static readonly Stats _total = new();
     private static int _windows;
@@ -61,12 +70,13 @@ public static class ColdReadProbe
 
     public static long Start() => Stopwatch.GetTimestamp();
 
-    public static void Record(int kind, ulong keyHash, long start, bool found, bool processingThread)
+    public static void Record(Address address, int kind, ulong keyHash, long start, bool found, bool processingThread)
     {
         long ticks = Stopwatch.GetTimestamp() - start;
         if (!processingThread)
         {
             _otherReads.TryAdd(keyHash, start);
+            _otherAddresses.TryAdd(address, 0);
             lock (_lock)
             {
                 _window.OtherCount[kind]++;
@@ -83,7 +93,17 @@ public static class ColdReadProbe
         int lead = -1;
         if (us >= 50)
         {
-            if (!_otherReads.TryGetValue(keyHash, out long otherStart)) lead = 0;
+            if (!_otherReads.TryGetValue(keyHash, out long otherStart))
+            {
+                lead = 0;
+                int touched = _otherAddresses.ContainsKey(address) ? 1 : 0;
+                lock (_lock)
+                {
+                    _noneCount[kind, touched]++;
+                    _noneTicks[kind, touched] += ticks;
+                    _noneByAddress[address] = _noneByAddress.TryGetValue(address, out (long Count, long Ticks) c) ? (c.Count + 1, c.Ticks + ticks) : (1, ticks);
+                }
+            }
             else if (otherStart > start) lead = 5;
             else
             {
@@ -118,12 +138,22 @@ public static class ColdReadProbe
             _total.Add(window);
             _windows++;
             _otherReads = new ConcurrentDictionary<ulong, long>();
+            _otherAddresses = new ConcurrentDictionary<Address, byte>();
+            foreach (KeyValuePair<Address, (long Count, long Ticks)> kv in _noneByAddress)
+                _noneByAddressTotal[kv.Key] = _noneByAddressTotal.TryGetValue(kv.Key, out (long Count, long Ticks) t) ? (t.Count + kv.Value.Count, t.Ticks + kv.Value.Ticks) : kv.Value;
+            _noneByAddress = [];
         }
 
         Console.WriteLine($"ColdProbe2 window {label}: {Format(window)}");
         if (_windows % 10 == 0)
         {
-            lock (_lock) Console.WriteLine($"ColdProbe2 TOTAL windows={_windows}: {Format(_total)}");
+            lock (_lock)
+            {
+                Console.WriteLine($"ColdProbe2 TOTAL windows={_windows}: {Format(_total)}");
+                Console.WriteLine($"ColdProbe3 none acc untouched={_noneCount[0, 0]}/{_noneTicks[0, 0] / TicksPerMicro / 1000:F0}ms touched={_noneCount[0, 1]}/{_noneTicks[0, 1] / TicksPerMicro / 1000:F0}ms; slot untouched={_noneCount[1, 0]}/{_noneTicks[1, 0] / TicksPerMicro / 1000:F0}ms touched={_noneCount[1, 1]}/{_noneTicks[1, 1] / TicksPerMicro / 1000:F0}ms; addresses={_noneByAddressTotal.Count}");
+                Console.WriteLine("ColdProbe3 top: " + string.Join(" ", _noneByAddressTotal.OrderByDescending(kv => kv.Value.Ticks).Take(25)
+                    .Select(kv => $"{kv.Key}={kv.Value.Count}/{kv.Value.Ticks / TicksPerMicro / 1000:F0}ms")));
+            }
         }
     }
 
