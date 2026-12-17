@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.GasPolicy;
@@ -58,5 +59,34 @@ public static partial class EvmInstructions
         return EvmExceptionType.OutOfGas;
     StackUnderflow:
         return EvmExceptionType.StackUnderflow;
+    }
+
+    private const int KeccakF1600StateSize = 200;
+
+    /// <summary>
+    /// EIP-8563: pops a memory offset and applies the Keccak-f[1600] permutation in place to the 200 bytes there.
+    /// </summary>
+    [SkipLocalsInit]
+    public static EvmExceptionType InstructionKeccakF1600<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+    {
+        if (!stack.PopUInt256(out UInt256 offset)) return EvmExceptionType.StackUnderflow;
+        if (!TGasPolicy.UpdateGas(ref gas, GasCostOf.KeccakF1600)) return EvmExceptionType.OutOfGas;
+
+        VmState<TGasPolicy> vmState = vm.VmState;
+        if (!TGasPolicy.UpdateMemoryCost(ref gas, in offset, (ulong)KeccakF1600StateSize, ref vmState.Memory))
+            return EvmExceptionType.OutOfGas;
+
+        Span<ulong> lanes = stackalloc ulong[KeccakF1600StateSize / sizeof(ulong)];
+        Span<byte> state = MemoryMarshal.AsBytes(lanes);
+        vmState.Memory.LoadSpanAfterGas(in offset, (ulong)KeccakF1600StateSize).CopyTo(state);
+        KeccakHash.KeccakF1600(lanes);
+        vmState.Memory.SaveAfterGas(in offset, state);
+
+        if (TTracingInst.IsActive)
+            vm.TxTracer.ReportMemoryChange(offset, state);
+
+        return EvmExceptionType.None;
     }
 }

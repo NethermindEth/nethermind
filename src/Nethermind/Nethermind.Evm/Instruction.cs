@@ -38,6 +38,7 @@ public enum Instruction : byte
     CLZ = 0x1e, // EIP-7939
 
     KECCAK256 = 0x20,
+    KECCAKF1600 = 0x21, // EIP-8563
 
     ADDRESS = 0x30,
     BALANCE = 0x31,
