@@ -41,19 +41,21 @@ public sealed class StorageTrieBuckets
     [ThreadStatic] private static bool _rebuiltByLastRead;
 
     // A lossy cache of slot counts per storage node: 2^22 entries, 32 MiB, each a 32-bit tag, a kind bit, a 7-bit bound
-    // and the low 24 bits of the persistence batch that recorded it. A colliding insert evicts, which only costs a seek,
+    // and a 24-bit stamp of the persisted state the count describes. A colliding insert evicts, which only costs a seek,
     // and a hit needs a full tag match, so a wrong hit is about one in 2^32.
     // - Not a bucket: a lower bound of the slots. Only deletions lower a count, and a bound left too high only keeps a
     //   stored node in use or on disk, which is always correct. Reads record it too.
-    // - Bucket: an upper bound, exact when recorded. A count grows also while its node is absent, skipped by an
-    //   extension, and then nothing rewrites it, so the bound is used only by the batch right after the one that
-    //   recorded it, adding every slot that batch writes under the node.
+    // - Bucket: the exact count in the persisted state of its stamp. A count grows also while its node is absent,
+    //   skipped by an extension, and then nothing rewrites it, so the count is used only by the batch persisting on top
+    //   of that state, adding every slot that batch writes under the node. A batch records the counts of its post-state,
+    //   and a read that rebuilds a bucket the counts of the bucket's nodes in the persisted state it reads.
     private const int CountTableLog2 = 22;
     private const ulong BucketFlag = 1UL << 31;
     private const int BatchBits = 24;
     private const int MaxBound = 0x7F;
     private readonly ulong[] _counts;
-    private long _batchSequence;
+    // Added to every stamp, and moved on by a write that changes slots without recording their counts.
+    private long _stampEpoch;
 
     /// <param name="maxSlots">The most slots of a bucket, from 1, which elides only leaves, to <see cref="FlatTrieLayout.MaxStorageTrieBucketSize"/>.</param>
     public StorageTrieBuckets(int maxSlots)
@@ -112,8 +114,11 @@ public sealed class StorageTrieBuckets
         if ((uint)(entry >> 32) == tag) Interlocked.CompareExchange(ref _counts[index], 0, entry);
     }
 
-    /// <summary>Stops the next persistence batch from using bucket bounds, after a write that changes slots without recording them.</summary>
-    internal void InvalidateBucketBounds() => Interlocked.Increment(ref _batchSequence);
+    /// <summary>Stops every recorded bucket count from being used, after a write that changes slots without recording them.</summary>
+    internal void InvalidateBucketBounds() => Interlocked.Increment(ref _stampEpoch);
+
+    /// <summary>The stamp of the counts of the persisted state at <paramref name="blockNumber"/>.</summary>
+    private long Stamp(ulong blockNumber) => (long)((blockNumber + (ulong)Volatile.Read(ref _stampEpoch)) & ((1UL << BatchBits) - 1));
 
     private static (int Index, uint Tag) CountSlot(in ValueHash256 address, in TreePath path)
     {
@@ -196,7 +201,16 @@ public sealed class StorageTrieBuckets
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
         start = System.Diagnostics.Stopwatch.GetTimestamp();
-        int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
+        int length;
+        if (HasBuckets)
+        {
+            // The counts of the bucket's nodes spare the next persistence batch a range read for each one it rewrites.
+            long stamp = Stamp(reader.CurrentState.BlockNumber);
+            CountRecorder recorder = new(this, address, stamp);
+            length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp, ref recorder);
+            if (hash is null || ValueKeccak.Compute(rlp[..length]) == hash) SetCount(address, path, bucket: true, count, stamp);
+        }
+        else length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
         BucketProbe.Add(BucketProbe.WriteNodeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
         if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected) return false;
 
@@ -251,12 +265,12 @@ public sealed class StorageTrieBuckets
     /// <summary>Receives the nodes below a bucket root that <see cref="WriteNode{TSink}"/> references by hash.</summary>
     internal interface INodeSink
     {
-        void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp);
+        void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp, int slots);
     }
 
     private struct NoSink : INodeSink
     {
-        public readonly void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp) { }
+        public readonly void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp, int slots) { }
     }
 
     /// <summary>Writes the RLP of the node at nibble <paramref name="depth"/> whose subtree holds exactly <paramref name="slots"/>.</summary>
@@ -317,7 +331,7 @@ public sealed class StorageTrieBuckets
         if (length < ValueHash256.MemorySize) return ChildRef.ForInline(rlp[..length]);
 
         ValueHash256 hash = ValueKeccak.Compute(rlp[..length]);
-        sink.Add(new TreePath(slots[0].Key, KeyNibbles).Truncate(depth), hash, rlp[..length]);
+        sink.Add(new TreePath(slots[0].Key, KeyNibbles).Truncate(depth), hash, rlp[..length], slots.Length);
         return ChildRef.ForHash(hash, 0);
     }
 
@@ -336,6 +350,12 @@ public sealed class StorageTrieBuckets
         return true;
     }
 
+    /// <summary>Records the exact count of every node of a rebuilt bucket in the persisted state of <paramref name="stamp"/>.</summary>
+    private readonly struct CountRecorder(StorageTrieBuckets buckets, ValueHash256 address, long stamp) : INodeSink
+    {
+        public void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp, int slots) => buckets.SetCount(address, path, bucket: true, slots, stamp);
+    }
+
     /// <summary>Forgets that a read on this thread rebuilt a bucket, before a read whose rebuild <see cref="TryWriteRebuiltSubtree{TSink}"/> is to tell.</summary>
     internal static void ForgetRebuild() => _rebuiltByLastRead = false;
 
@@ -349,11 +369,15 @@ public sealed class StorageTrieBuckets
     /// elided without another seek. A node is deleted only when the pre-batch snapshot holds it, so no tombstone is
     /// written for a key that was never there. Range deletes other than a self-destruct disable elision for the batch.
     /// </remarks>
-    internal sealed class WriteBatch(StorageTrieBuckets buckets, IPersistence.IWriteBatch inner, BaseFlatPersistence.Reader preState, BaseTriePersistence.WriteBatch trie)
+    /// <param name="from">The persisted state the batch applies to.</param>
+    /// <param name="to">The persisted state the batch makes.</param>
+    internal sealed class WriteBatch(StorageTrieBuckets buckets, IPersistence.IWriteBatch inner, BaseFlatPersistence.Reader preState, BaseTriePersistence.WriteBatch trie,
+        ulong from, ulong to)
         : IPersistence.IWriteBatch
     {
         private readonly Dictionary<ValueHash256, AccountChanges> _changes = [];
-        private readonly long _batch = Interlocked.Increment(ref buckets._batchSequence);
+        private readonly long _preStamp = buckets.Stamp(from);
+        private readonly long _postStamp = buckets.Stamp(to);
         private bool _disabled;
         private bool _aborted;
         private bool _inBucket;
@@ -478,7 +502,7 @@ public sealed class StorageTrieBuckets
                 BucketProbe.Write(true, System.Diagnostics.Stopwatch.GetTimestamp() - start);
             }
             else BucketProbe.Write(false, 0);
-            buckets.SetCount(address, path, bucket: count <= buckets.MaxSlots, count, _batch);
+            buckets.SetCount(address, path, bucket: count <= buckets.MaxSlots, count, _postStamp);
 
             if (count >= 2 && count <= buckets.MaxSlots)
             {
@@ -495,13 +519,13 @@ public sealed class StorageTrieBuckets
         /// <summary>A count from the recorded bounds that decides the node as a bucket or not, or -1 when they cannot.</summary>
         /// <remarks>
         /// Each slot this batch empties takes at most one from a not-bucket lower bound, and each slot it writes adds at
-        /// most one to a bucket upper bound, which only the batch right after the one that recorded it may use.
+        /// most one to a bucket count, which only a batch on top of the persisted state it describes may use.
         /// </remarks>
         private int KnownCount(in ValueHash256 address, in TreePath path)
         {
             if (!buckets.TryGetCount(address, path, out bool bucket, out int bound, out long recorded)) return -1;
             if (!bucket) return bound - EmptiedWithin(address, path) is var lower && lower > buckets.MaxSlots ? lower : -1;
-            if (recorded != ((_batch - 1) & ((1L << BatchBits) - 1))) return -1;
+            if (recorded != _preStamp) return -1;
             return bound + WrittenWithin(address, path) is var upper && upper <= buckets.MaxSlots ? upper : -1;
         }
 

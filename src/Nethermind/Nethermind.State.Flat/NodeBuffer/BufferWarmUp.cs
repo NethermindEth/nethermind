@@ -202,7 +202,7 @@ internal static class BufferWarmUp
 
         public int Count => _nodes.Count;
 
-        public void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp)
+        public void Add(in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> rlp, int slots)
         {
             NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
             int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length));

@@ -70,7 +70,7 @@ public class StorageTrieBucketsTests
     }
 
     [Test]
-    public void Block_batch_elides_a_node_that_shrinks_into_a_bucket()
+    public void Block_batch_elides_a_node_that_shrinks_into_a_bucket([Values] bool readAfterRestart)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         IPersistence persistence = CreatePersistence(db);
@@ -82,6 +82,7 @@ public class StorageTrieBucketsTests
         }
 
         Assert.That(StoredNodeCount(db), Is.EqualTo(ExpectedStored(BuildStorageTrie(before), before)));
+        persistence = RestartAndRead(db, before, readAfterRestart);
 
         List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(after);
         using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 2))
@@ -95,7 +96,7 @@ public class StorageTrieBucketsTests
     }
 
     [Test]
-    public void Block_batch_keeps_a_bucket_once_it_grows_past_the_limit([Values(13, 20, 60)] int after)
+    public void Block_batch_keeps_a_bucket_once_it_grows_past_the_limit([Values(13, 20, 60)] int after, [Values] bool readAfterRestart)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         IPersistence persistence = CreatePersistence(db);
@@ -106,6 +107,7 @@ public class StorageTrieBucketsTests
             WriteNodes(batch, Contract, BuildStorageTrie(before));
         }
 
+        persistence = RestartAndRead(db, before, readAfterRestart);
         List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(after);
         using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 2))
         {
@@ -261,6 +263,14 @@ public class StorageTrieBucketsTests
             enableDoubleWriteCheck: false, BucketSize);
         tree.BulkSetAndUpdateRootHash(entries);
         Assert.That(tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue), Is.True);
+    }
+
+    /// <summary>Opens the DB again, with no recorded slot counts, and reads every node, which records the counts of the buckets it rebuilds.</summary>
+    private static IPersistence RestartAndRead(SnapshotableMemColumnsDb<FlatDbColumns> db, int slots, bool read)
+    {
+        IPersistence persistence = CreatePersistence(db);
+        if (read) AssertNodesLoad(persistence, Contract, BuildStorageTrie(slots), slots, storedNonBuckets: true);
+        return persistence;
     }
 
     private static IPersistence CreatePersistence(SnapshotableMemColumnsDb<FlatDbColumns> db) =>

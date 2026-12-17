@@ -197,7 +197,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),
                 (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Storage),
                 rlpWrapSlots: _rlpWrapSlots),
-            trieWriteBatch);
+            trieWriteBatch,
+            from.BlockNumber,
+            to.BlockNumber);
     }
 
 }
