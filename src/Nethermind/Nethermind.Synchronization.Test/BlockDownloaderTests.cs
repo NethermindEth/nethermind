@@ -379,6 +379,10 @@ public partial class BlockDownloaderTests
 
         await ctx.FullSyncUntilNoRequest(peerInfo);
 
+        // The pivot follows the persisted state and can be raised before the finder reports that state.
+        syncPeer.ExtendTree(96);
+        await ctx.FastSyncUntilNoRequest(peerInfo);
+
         Hash256 gapBlockHash = ctx.BlockTree.FindHeader(advancedState, BlockTreeLookupOptions.None)!.Hash!;
         using (Assert.EnterMultipleScope())
         {

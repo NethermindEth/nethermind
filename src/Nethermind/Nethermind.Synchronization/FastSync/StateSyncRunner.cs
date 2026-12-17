@@ -209,16 +209,14 @@ public class StateSyncRunner(
             return;
         }
 
-        await StateSyncPrecursorWait(token);
-        token.ThrowIfCancellationRequested();
-
-        // The mode can drop after the lag window was satisfied. Wait for the next actual StateNodes mode before
-        // handing control to the snap runner, including on BAL-healing retries that enter here directly.
-        while ((syncModeSelector.Current & SyncMode.StateNodes) == 0)
+        // The mode can drop after the lag window was satisfied, and StateNodes alone does not say that the headers are
+        // close to the head, so both are checked again before handing control to the snap runner, including on
+        // BAL-healing retries that enter here directly.
+        do
         {
-            await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+            await StateSyncPrecursorWait(token);
             token.ThrowIfCancellationRequested();
-        }
+        } while ((syncModeSelector.Current & SyncMode.StateNodes) == 0);
     }
 
     /// <remarks>

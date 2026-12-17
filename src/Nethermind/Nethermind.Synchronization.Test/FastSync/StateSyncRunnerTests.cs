@@ -205,6 +205,69 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         _ = _snapSyncRunner.Received(staticPivot ? 1 : 0).Run(Arg.Any<CancellationToken>());
     }
 
+    [Test]
+    public async Task Snap_sync_waits_for_the_headers_again_after_a_state_nodes_mode_drop()
+    {
+        const ulong header = 100;
+        int waitCount = 0;
+        ulong lagAfterReconnect = 300;
+        TaskCompletionSource lagRechecked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource snapStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddSingleton<ISyncModeSelector>(_ =>
+            {
+                ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.Disconnected : SyncMode.Full | SyncMode.StateNodes);
+                selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+                    .Returns(_ =>
+                    {
+                        Interlocked.Increment(ref waitCount);
+                        return Task.CompletedTask;
+                    });
+                return selector;
+            })
+            .AddSingleton<ISyncProgressResolver>(_ =>
+            {
+                ISyncProgressResolver resolver = Substitute.For<ISyncProgressResolver>();
+                resolver.FindBestHeader().Returns(header);
+                return resolver;
+            })
+            .AddSingleton<IBeaconSyncStrategy>(_ =>
+            {
+                IBeaconSyncStrategy strategy = Substitute.For<IBeaconSyncStrategy>();
+                strategy.GetTargetBlockHeight().Returns(_ =>
+                {
+                    if (Volatile.Read(ref waitCount) <= 1) return (ulong?)header;
+                    lagRechecked.TrySetResult();
+                    return header + Volatile.Read(ref lagAfterReconnect);
+                });
+                return strategy;
+            }));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        BlockHeader pivot = container.Resolve<IBlockTree>().FindHeader(10)!;
+        _snapSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            snapStarted.TrySetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+        });
+
+        using CancellationTokenSource cts = new();
+        Task snap = runner.RunSnapSyncWithBalHealing(pivot, cts.Token);
+        try
+        {
+            Task first = await Task.WhenAny(lagRechecked.Task, snapStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(first, Is.SameAs(lagRechecked.Task), "snap sync must not start while the headers are far behind");
+
+            Volatile.Write(ref lagAfterReconnect, 0);
+            await snapStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await CancelAndDrain(cts, snap);
+        }
+    }
+
     private static async Task CancelAndDrain(CancellationTokenSource cancellation, Task task)
     {
         await cancellation.CancelAsync();

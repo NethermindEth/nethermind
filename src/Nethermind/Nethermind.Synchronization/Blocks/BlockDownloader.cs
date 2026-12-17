@@ -68,6 +68,7 @@ namespace Nethermind.Synchronization.Blocks
 
         // This var is updated as blocks get downloaded.
         private int _estimateTxPerBlock = 100;
+        private bool _stateReachedPivot;
 
         // Downloaded access lists stay in the buffer until suggestion. Their kilobytes per block count as transactions.
         private int _estimateAccessListKbPerBlock;
@@ -1243,8 +1244,10 @@ namespace Nethermind.Synchronization.Blocks
         {
             ulong bestFullState = _fullStateFinder.FindBestFullState();
 
-            // Any state below the pivot, e.g. the genesis state, does not connect to the downloaded blocks.
-            if (_syncConfig.FastSync && bestFullState < _blockTree.SyncPivot.BlockNumber)
+            // Any state below the pivot, e.g. the genesis state, does not connect to the downloaded blocks. Once state has
+            // reached the pivot, the pivot follows the persisted state and can briefly be ahead of the state found here.
+            _stateReachedPivot |= !_syncConfig.FastSync || bestFullState >= _blockTree.SyncPivot.BlockNumber;
+            if (!_stateReachedPivot)
                 return (ulong.MaxValue, _syncConfig.StateMinDistanceFromHead);
 
             // Persisted state can sit ahead of the head after state sync or a crash. Blocks at

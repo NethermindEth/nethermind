@@ -44,6 +44,7 @@ public partial class BlockDownloaderTests
         await using CatchUp catchUp = CreateCatchUp(1);
         (Context ctx, Block block, TxReceipt[] receipts, byte[] bal, BlockDownloader downloader, PeerInfo peer) =
             (catchUp.Ctx, catchUp.Blocks[0], catchUp.Receipts, catchUp.Bal, catchUp.Downloader, catchUp.Peer);
+        ctx.StateMissing = missingBal;
         bool suggested = false;
         bool receiptsAtSuggestion = false;
         ctx.BlockTree.NewBestSuggestedBlock += (_, args) =>
@@ -69,12 +70,12 @@ public partial class BlockDownloaderTests
         downloader.HandleResponse(balRequest, peer);
         if (missingBal)
         {
-            ctx.StateMissing = true;
-            BlocksRequest fastRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
-            Assert.That(fastRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
-            fastRequest.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
-            downloader.HandleResponse(fastRequest, peer);
+            // A list that was missing while blocks were inserted is requested again once the state has arrived.
             ctx.StateMissing = false;
+            BlocksRequest processingRequest = (await downloader.PrepareRequest(CancellationToken.None))!;
+            Assert.That(processingRequest.BlockAccessListsRequests, Has.Count.EqualTo(1));
+            processingRequest.BlockAccessLists = BuildBlockAccessLists((byte[]?)null);
+            downloader.HandleResponse(processingRequest, peer);
         }
         BlocksRequest? receiptRequest = await downloader.PrepareRequest(CancellationToken.None);
         if (!missingBal)
