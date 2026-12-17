@@ -173,6 +173,19 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         }
     }
 
+    public bool CanDecodeAlone(int index)
+    {
+        try
+        {
+            BlockBodyDecoder.ReturnTransactions(DecodeAlone(index));
+            return true;
+        }
+        catch (RlpReaderException)
+        {
+            return false;
+        }
+    }
+
     private BlockBody? DecodeAlone(int index)
     {
         RlpReader reader = new(GetEncoded(index).Span);

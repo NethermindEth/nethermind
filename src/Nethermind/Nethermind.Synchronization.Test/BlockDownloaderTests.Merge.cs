@@ -716,7 +716,7 @@ public partial class BlockDownloaderTests
 
     [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], true, TestName = "Committed body with a legacy nonce above 64 bits marks its block invalid")]
     [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, new byte[0], true, TestName = "Committed body with a malformed frame transaction marks its block invalid")]
-    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[] { 0xc1, 0x80 }, false, TestName = "Undecodable body with items its header does not bind leaves its block unmarked")]
+    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[] { 0xc1, 0xc0 }, false, TestName = "Undecodable body with items its header does not bind leaves its block unmarked")]
     [TestCase(new byte[] { 0x8a, 0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], false, TestName = "Valid legacy transaction wrapped in a string leaves its block unmarked")]
     public async Task Records_block_whose_committed_body_does_not_decode(byte[] encodedTx, byte[] extraItems, bool tracked)
     {
@@ -739,6 +739,54 @@ public partial class BlockDownloaderTests
             Assert.That(retry is null, Is.EqualTo(tracked), "a rejected body must not be requested again");
         }
         ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    [Test]
+    public async Task Undecodable_body_with_a_trailing_item_leaves_its_block_unmarked()
+    {
+        byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] content = [0xca, .. tx, Rlp.EmptyListByte, Rlp.EmptyListByte, Rlp.EmptyListByte];
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([tx]), Keccak.EmptyTreeHash);
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        request.OwnedBodies = EncodedBodies([(byte)(Rlp.EmptyListByte + content.Length), .. content]);
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, new PeerInfo(Substitute.For<ISyncPeer>()));
+        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
+            Assert.That(retry, Is.Not.Null);
+        }
+    }
+
+    [Test]
+    public async Task Body_with_withdrawals_over_the_local_count_limit_leaves_its_block_unmarked()
+    {
+        byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[][] leaves = new byte[BlockBodyDecoder.WithdrawalsCountLimit.Limit + 1][];
+        Array.Fill(leaves, new byte[] { Rlp.EmptyListByte });
+        byte[] withdrawals = [0xf9, (byte)(leaves.Length >> 8), (byte)leaves.Length, .. new byte[leaves.Length].Select(static _ => Rlp.EmptyListByte)];
+        byte[] content = [0xca, .. tx, Rlp.EmptyListByte, .. withdrawals];
+        byte[] body = [0xf9, (byte)(content.Length >> 8), (byte)content.Length, .. content];
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([tx]), TxTrie.CalculateRoot(leaves));
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        request.OwnedBodies = EncodedBodies(body);
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, new PeerInfo(Substitute.For<ISyncPeer>()));
+        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
+            Assert.That(retry, Is.Not.Null);
+        }
     }
 
     [Test]

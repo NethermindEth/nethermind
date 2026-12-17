@@ -310,8 +310,7 @@ namespace Nethermind.Synchronization.Blocks
 
             for (int i = 0; i < ownedBodies.Count; i++)
             {
-                ReadOnlySpan<byte> encodedBody = ownedBodies.GetEncoded(i).Span;
-                if (IsDecodableBody(encodedBody) || !TryCalculateBodyRoots(encodedBody, out BodyRoots roots)) continue;
+                if (ownedBodies.CanDecodeAlone(i) || !TryCalculateBodyRoots(ownedBodies.GetEncoded(i).Span, out BodyRoots roots)) continue;
 
                 foreach (BlockHeader header in headers.AsSpan())
                 {
@@ -333,9 +332,9 @@ namespace Nethermind.Synchronization.Blocks
             try
             {
                 RlpReader body = new RlpReader(encodedBody).EnterSequence(out _);
-                Hash256 txRoot = CalculateIndexedRoot(body.ReadEncodedItem());
+                Hash256 txRoot = CalculateIndexedRoot(body.ReadEncodedItem(), BlockBodyDecoder.TransactionsCountLimit);
                 Hash256 unclesHash = Keccak.Compute(body.ReadEncodedItem());
-                Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem()) : null;
+                Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem(), BlockBodyDecoder.WithdrawalsCountLimit) : null;
                 roots = new BodyRoots(txRoot, unclesHash, withdrawalsRoot);
                 return !body.HasNext;
             }
@@ -346,15 +345,15 @@ namespace Nethermind.Synchronization.Blocks
             }
         }
 
-        private static Hash256 CalculateIndexedRoot(ReadOnlySpan<byte> encodedSequence)
+        private static Hash256 CalculateIndexedRoot(ReadOnlySpan<byte> encodedSequence, RlpLimit countLimit)
         {
             RlpReader items = new RlpReader(encodedSequence).EnterSequence(out _);
-            List<byte[]> values = [];
-            while (items.HasNext)
+            byte[][] values = new byte[items.CountItems(countLimit)][];
+            for (int i = 0; i < values.Length; i++)
             {
                 if (items.IsNextSequence)
                 {
-                    values.Add(items.ReadEncodedItem().ToArray());
+                    values[i] = items.ReadEncodedItem().ToArray();
                     continue;
                 }
 
@@ -364,26 +363,10 @@ namespace Nethermind.Synchronization.Blocks
                     throw new RlpReaderException("A string item must not hold what a list item encodes");
                 }
 
-                values.Add(envelope.ToArray());
+                values[i] = envelope.ToArray();
             }
 
-            return values.Count == 0 ? Keccak.EmptyTreeHash : TxTrie.CalculateRoot(values.ToArray());
-        }
-
-        private static bool IsDecodableBody(ReadOnlySpan<byte> encodedBody)
-        {
-            try
-            {
-                RlpReader reader = new(encodedBody);
-                BlockBody? body = BlockBodyDecoder.Instance.Decode(ref reader);
-                reader.CheckEnd();
-                BlockBodyDecoder.ReturnTransactions(body);
-                return true;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
+            return values.Length == 0 ? Keccak.EmptyTreeHash : TxTrie.CalculateRoot(values);
         }
 
         private void PruneRequestMap(IOwnedReadOnlyList<BlockHeader> currentHeaders)
