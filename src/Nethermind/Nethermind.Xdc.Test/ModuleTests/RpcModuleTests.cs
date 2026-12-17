@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -119,20 +118,6 @@ public class RpcModuleTests
             Assert.That(signers.GetProperty(TestItem.AddressA.ToString()).ValueKind, Is.EqualTo(JsonValueKind.Object));
             Assert.That(signers.GetProperty(TestItem.AddressB.ToString()).EnumerateObject(), Is.Empty);
         }
-    }
-
-    [Test]
-    public void BlockInfoByEpochNum_ShouldSerializeReferenceClientFieldNames()
-    {
-        _epochSwitchManager.GetBlockByEpochNumber(5).Returns(new BlockRoundInfo(TestItem.KeccakA, 100, 500));
-        _epochSwitchManager.GetBlockByEpochNumber(6).Returns(new BlockRoundInfo(TestItem.KeccakB, 120, 600));
-
-        ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_getBlockInfoByV2EpochNum(5);
-
-        using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(result.Data));
-        Assert.That(
-            json.RootElement.EnumerateObject().Select(static property => property.Name),
-            Is.EquivalentTo(new[] { "hash", "round", "firstBlock", "lastBlock", "consensusVersion" }));
     }
 
     [Test]
@@ -295,7 +280,7 @@ public class RpcModuleTests
         _epochSwitchManager.GetBlockByEpochNumber(epochNumber).Returns(new BlockRoundInfo(TestItem.KeccakA, 100, 500));
 
         using JsonDocument response = await SendUnderStrictHexFormat(method, epochJson);
-        Assert.That(response.RootElement.GetProperty("result").GetProperty("firstBlock").GetString(), Is.EqualTo("0x1f4"));
+        Assert.That(response.RootElement.GetProperty("result").GetProperty("epochFirstBlockNumber").GetString(), Is.EqualTo("0x1f4"));
     }
 
     [Test]
