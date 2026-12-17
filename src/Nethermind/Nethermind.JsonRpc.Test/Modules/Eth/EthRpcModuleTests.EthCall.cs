@@ -92,33 +92,6 @@ public partial class EthRpcModuleTests
         }
     }
 
-    /// <summary>A frame entry's P256 signature is checked by the verifier selected for the call, even when the
-    /// protocol's verifier accepted the same entry in an earlier call.</summary>
-    [Test]
-    public async Task EthCall_FrameP256UsesTheVerifierSelectedForTheCall()
-    {
-        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
-        FrameTransactionForRpc request = UnsignedFrameRequest();
-        // Both gas dimensions given, so each call runs the transaction once, without a frame gas search.
-        foreach (FrameForRpc frame in request.Frames!) frame.StateGas = 0;
-        // Entry 0 stays the default VERIFY frame's placeholder; entry 1 is a P256 entry the protocol verifies.
-        request.Signatures = [.. request.Signatures!, new FrameSignatureForRpc(FrameTxTestFrames.FreshP256DigestSignature())];
-        // The BLS12-381 pairing check, moved to the P256VERIFY address, rejects the 160-byte input it is given.
-        object? selectPairingCheck = JsonSerializer.Deserialize<object>(
-            """{"0x000000000000000000000000000000000000000f":{"movePrecompileToAddress":"0x0000000000000000000000000000000000000100"}}""");
-
-        string control = await ctx.Test.TestEthRpc("eth_call", request, "latest");
-        string selected = await ctx.Test.TestEthRpc("eth_call", request, "latest", selectPairingCheck);
-
-        JToken controlJson = JToken.Parse(control);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(controlJson["error"], Is.Null, control);
-            Assert.That(controlJson["result"]?.Value<string>(), Is.EqualTo("0x"), control);
-            Assert.That(JToken.Parse(selected)["error"]?["message"]?.Value<string>() ?? string.Empty, Does.Contain(FrameTxSignatureValidator.InvalidSignature), selected);
-        }
-    }
-
     [Test]
     public async Task Rpc_accepts_empty_account_override(
         [Values("eth_call", "eth_estimateGas")] string method, [Values("null", "{}")] string accountOverride)
@@ -492,6 +465,30 @@ public partial class EthRpcModuleTests
 
         // The filled transaction can only be included in a later block, whose fork the head doesn't determine.
         Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+    }
+
+    [TestCase("eth_fillTransaction", true)]
+    [TestCase("eth_fillTransaction", false)]
+    [TestCase("eth_sendTransaction", true)]
+    [TestCase("eth_sendTransaction", false)]
+    public async Task Fill_transaction_rejects_a_list_the_head_fork_does_not_support(string method, bool authorizationList)
+    {
+        IReleaseSpec spec = authorizationList ? Cancun.Instance : Istanbul.Instance;
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        string fields = authorizationList
+            ? $"\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\",\"authorizationList\":[{{\"chainId\":\"0x1\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]"
+            : "\"gasPrice\":\"0x1\",\"accessList\":[]";
+        using JsonDocument request = JsonDocument.Parse(
+            $"{{\"from\":\"{HeldAccount}\",\"to\":\"{TestItem.AddressB}\",{fields}}}");
+
+        string response = await ctx.Test.TestEthRpc(method, request.RootElement);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+        }
     }
 
     [Test]

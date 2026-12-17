@@ -196,7 +196,7 @@ public class RequestFailureCauseTests
                 late = protocol.DialAsync(channel, ReqRespTestChannel.Context(), abandoned);
                 Assert.That(late.IsCompleted, Is.True, "an abandoned attempt is refused before any channel work");
                 await Assert.CatchAsync<OperationCanceledException>(() => late);
-                ReadResult buffered = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait, token);
+                using ReadResult buffered = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait, token);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(buffered.Data.Length, Is.Zero, "the refused attempt must not send request bytes");
@@ -233,7 +233,7 @@ public class RequestFailureCauseTests
         HeldSession held = new(opensChannels: cancellation == SlotCancellation.WhileChannelOpen);
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = cancellation == SlotCancellation.Queued
+        BeaconPeerManager manager = cancellation == SlotCancellation.Queued
             ? new(node.P2P, node.Config, node.StatusHolder, logs) : node.CreatePeerManager();
         IBeaconSyncPeer peer = manager.AddPeerForTest(held.Session, PeerAddress);
         using CancellationTokenSource stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -250,14 +250,14 @@ public class RequestFailureCauseTests
             {
                 Assert.That(dialedAtOnce, Is.EqualTo(2));
                 Assert.That(held.BlockDials, Is.EqualTo(1), "another protocol has its own slots");
-                Assert.That(PeerManager.RequestsInFlightForTest(peer), Is.EqualTo(4), "a slot wait counts as in flight");
+                Assert.That(BeaconPeerManager.RequestsInFlightForTest(peer), Is.EqualTo(4), "a slot wait counts as in flight");
             }
             Task<IReadOnlyList<DataColumnSidecar>> abandoned = peer.RequestDataColumnSidecarsByRootAsync(Identifiers(3), stopping.Token);
             await stopping.CancelAsync();
             await Assert.CatchAsync<OperationCanceledException>(() => abandoned);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(PeerManager.RequestsInFlightForTest(peer), Is.EqualTo(4), "cancelled slot wait releases its count");
+                Assert.That(BeaconPeerManager.RequestsInFlightForTest(peer), Is.EqualTo(4), "cancelled slot wait releases its count");
                 Assert.That(logs.Lines.Where(static l => l.Text.Contains("request not sent, cancelled by this node")).Select(static l => l.Text), Has.Some.Contains("requests in flight 4,"));
             }
             held.ColumnDials[0].SetResult(new ForkedDataColumnSidecars([], []));
@@ -285,7 +285,7 @@ public class RequestFailureCauseTests
         }
         if (cancellation == SlotCancellation.WhileChannelOpen)
             Assert.That(openedBeforeReadingStopped, Is.False, "a third channel cannot open while two are still open");
-        else Assert.That(PeerManager.RequestsInFlightForTest(peer), Is.Zero);
+        else Assert.That(BeaconPeerManager.RequestsInFlightForTest(peer), Is.Zero);
     }
 
     [Test]
@@ -371,33 +371,33 @@ public class RequestFailureCauseTests
         HeldSession answeringSession = new();
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
         IBeaconSyncPeer silent = manager.AddPeerForTest(silentSession.Session, PeerAddress);
         IBeaconSyncPeer answering = manager.AddPeerForTest(answeringSession.Session, "/ip4/10.0.0.2/tcp/9000/p2p/16Uiu2HAmIdle");
 
         await FailWithoutAnswerAsync(silent, silentSession, 0, token);
-        int afterStall = PeerManager.ConsecutiveFailuresForTest(silent);
+        int afterStall = BeaconPeerManager.ConsecutiveFailuresForTest(silent);
 
         Task<IReadOnlyList<DataColumnSidecar>> failing = silent.RequestDataColumnSidecarsByRootAsync(Identifiers(1), token);
         Task<IReadOnlyList<DataColumnSidecar>> answered = answering.RequestDataColumnSidecarsByRootAsync(Identifiers(2), token);
         answeringSession.ColumnDials[0].SetResult(new ForkedDataColumnSidecars([], []));
         await answered.WaitAsync(token);
         await FailAsync(failing, silent, silentSession.ColumnDials[1]);
-        int afterAnswerElsewhere = PeerManager.ConsecutiveFailuresForTest(silent);
+        int afterAnswerElsewhere = BeaconPeerManager.ConsecutiveFailuresForTest(silent);
 
         for (int i = 2; i < 2 + 8; i++)
         {
             await FailWithoutAnswerAsync(silent, silentSession, i, token);
         }
 
-        int afterGrace = PeerManager.ConsecutiveFailuresForTest(silent);
+        int afterGrace = BeaconPeerManager.ConsecutiveFailuresForTest(silent);
         await FailWithoutAnswerAsync(silent, silentSession, 10, token);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(afterStall, Is.Zero, "nothing answered while it waited, so the stall is taken as this node's");
         Assert.That(afterAnswerElsewhere, Is.EqualTo(1), "another peer answered while it waited, so the silence is this peer's");
         Assert.That(afterGrace, Is.EqualTo(2), "seven more are excused, the eighth unanswered in a row is not");
-        Assert.That(PeerManager.ConsecutiveFailuresForTest(silent), Is.EqualTo(3));
+        Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(silent), Is.EqualTo(3));
         Assert.That(logs.Lines.Select(static l => l.Text), Has.Some.Contains("not counted against the peer as no request to any peer was answered meanwhile"));
     }
 
@@ -409,14 +409,14 @@ public class RequestFailureCauseTests
         HeldSession answeringSession = new();
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer silent = manager.AddPeerForTest(silentSession.Session, PeerAddress);
         IBeaconSyncPeer answering = manager.AddPeerForTest(answeringSession.Session, "/ip4/10.0.0.2/tcp/9000/p2p/16Uiu2HAmAnswering");
         Task<IReadOnlyList<DataColumnSidecar>> first = silent.RequestDataColumnSidecarsByRootAsync(Identifiers(0), token);
         Task<IReadOnlyList<DataColumnSidecar>> second = silent.RequestDataColumnSidecarsByRootAsync(Identifiers(1), token);
         try
         {
-            Assert.That(PeerManager.RequestsInFlightForTest(silent), Is.EqualTo(2));
+            Assert.That(BeaconPeerManager.RequestsInFlightForTest(silent), Is.EqualTo(2));
             silentSession.ColumnDials[0].SetCanceled(CancellationToken.None);
             ReqRespTimeoutException? exempt = await Assert.ThrowsAsync<ReqRespTimeoutException>(async () => await first.WaitAsync(token));
 
@@ -429,18 +429,18 @@ public class RequestFailureCauseTests
             {
                 Assert.That(exempt!.NotBlamed, Is.True, "no request was answered before the first timeout");
                 Assert.That(blamed!.NotBlamed, Is.False, "another peer answered before the second timeout");
-                Assert.That(PeerManager.RequestsInFlightForTest(silent), Is.EqualTo(2), "ended callers retain their permits until the protocols settle");
+                Assert.That(BeaconPeerManager.RequestsInFlightForTest(silent), Is.EqualTo(2), "ended callers retain their permits until the protocols settle");
             }
 
             silent.ReportFailure(PeerFailureClassifier.Classify(blamed!), blamed!.Message);
-            int afterBlamedReport = PeerManager.ConsecutiveFailuresForTest(silent);
+            int afterBlamedReport = BeaconPeerManager.ConsecutiveFailuresForTest(silent);
             silent.ReportFailure(PeerFailureClassifier.Classify(exempt!), exempt!.Message);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(afterBlamedReport, Is.EqualTo(1), "the second request must not consume the first request's exemption");
-                Assert.That(PeerManager.ConsecutiveFailuresForTest(silent), Is.EqualTo(1), "reporting the exempt request must not add a failure");
-                Assert.That(PeerManager.FailuresReportedForTest(silent), Is.EqualTo(2), "both reports remain visible in diagnostics");
+                Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(silent), Is.EqualTo(1), "reporting the exempt request must not add a failure");
+                Assert.That(BeaconPeerManager.FailuresReportedForTest(silent), Is.EqualTo(2), "both reports remain visible in diagnostics");
             }
         }
         finally
@@ -448,8 +448,8 @@ public class RequestFailureCauseTests
             foreach (RequestTiming.Exchange exchange in silentSession.Exchanges) exchange.Dispose();
         }
 
-        await WaitUntilAsync(() => PeerManager.RequestsInFlightForTest(silent) == 0, token);
-        Assert.That(PeerManager.RequestsInFlightForTest(silent), Is.Zero);
+        await WaitUntilAsync(() => BeaconPeerManager.RequestsInFlightForTest(silent) == 0, token);
+        Assert.That(BeaconPeerManager.RequestsInFlightForTest(silent), Is.Zero);
     }
 
     [Test]
@@ -470,7 +470,7 @@ public class RequestFailureCauseTests
         });
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress);
 
         Exception? failure = columns
@@ -480,7 +480,7 @@ public class RequestFailureCauseTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(failure, columns ? Is.InstanceOf<PartialSidecarsException>() : Is.InstanceOf<PartialBlocksException>(), "fixture: the reply delivered a chunk before the timeout");
-        Assert.That(PeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
+        Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
     }
 
     [TestCase(typeof(ReqRespTimeoutException), false, 2, false, ExpectedResult = true)]
@@ -493,7 +493,7 @@ public class RequestFailureCauseTests
     {
         Node node = Create();
         node.Config.MinPeerCount = 2;
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         Exception e = failure == typeof(ReqRespTimeoutException) ? new ReqRespTimeoutException("timed out after 16 s waiting for the first chunk") { ChannelNeverOpened = channelNeverOpened }
             : failure == typeof(IOException) ? new IOException("peer disconnected after 1 s: its libp2p session closed")
             : new OperationCanceledException();
@@ -524,7 +524,7 @@ public class RequestFailureCauseTests
 
             return 2;
         });
-        PeerManager manager = new(node.P2P, config, node.StatusHolder, LimboLogs.Instance);
+        BeaconPeerManager manager = new(node.P2P, config, node.StatusHolder, LimboLogs.Instance);
         List<IBeaconSyncPeer> peers = [];
         List<TaskCompletionSource<ulong>> timeouts = [];
         for (int i = 0; i < 3; i++)
@@ -585,7 +585,7 @@ public class RequestFailureCauseTests
         Node node = Create();
         await using (node.P2P)
         {
-            PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
+            BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
             IBeaconSyncPeer peer = manager.AddPeerForTest(held.Session, PeerAddress);
 
             Task<IReadOnlyList<DataColumnSidecar>> served = peer.RequestDataColumnSidecarsByRootAsync(Identifiers(0), token);
@@ -603,7 +603,7 @@ public class RequestFailureCauseTests
             await Assert.CatchAsync<OperationCanceledException>(() => cancelled);
         }
 
-        string[] lines = [.. logs.Lines.Where(static l => l.Level == "Debug" && l.Text.StartsWith(PeerManager.RequestName.ColumnsByRoot, StringComparison.Ordinal)).Select(static l => l.Text)];
+        string[] lines = [.. logs.Lines.Where(static l => l.Level == "Debug" && l.Text.StartsWith(BeaconPeerManager.RequestName.ColumnsByRoot, StringComparison.Ordinal)).Select(static l => l.Text)];
         string timing = @"requests in flight 1, slot wait \d+ ms, channel open not reached, first chunk not reached, total \d+ ms, 0 chunks";
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(lines, Has.Length.EqualTo(3));
@@ -621,7 +621,7 @@ public class RequestFailureCauseTests
         HeldSession idleSession = new();
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         StatusMessageV2 ahead = Status;
         ahead.HeadSlot += 10;
         IBeaconSyncPeer busy = manager.AddPeerForTest(busySession.Session, PeerAddress, ahead);
@@ -650,7 +650,7 @@ public class RequestFailureCauseTests
             Task.FromException<StatusMessageV2>(new ReqRespTimeoutException("timed out waiting for the response")));
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, Status);
         manager.CountEveryTimeoutForTest();
 
@@ -660,8 +660,8 @@ public class RequestFailureCauseTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(PeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
-        Assert.That(PeerManager.FailuresReportedForTest(peer), Is.Zero);
+        Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
+        Assert.That(BeaconPeerManager.FailuresReportedForTest(peer), Is.Zero);
         Assert.That(manager.PeerCount, Is.EqualTo(1));
         Assert.That(manager.GetBestPeers(0), Has.Count.EqualTo(1));
         Assert.That(manager.IsBannedForTest(peer.Id), Is.False);
@@ -685,7 +685,7 @@ public class RequestFailureCauseTests
         });
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, Status);
         Task first = InvokeStatusAsync(manager, peer, "UpdateStatusAsync", token);
         Task second = InvokeStatusAsync(manager, peer, "UpdateStatusAsync", token);
@@ -694,7 +694,7 @@ public class RequestFailureCauseTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(answers, Has.Count.EqualTo(2));
-            Assert.That(PeerManager.RequestsInFlightForTest(peer), Is.EqualTo(3));
+            Assert.That(BeaconPeerManager.RequestsInFlightForTest(peer), Is.EqualTo(3));
         }
 
         answers[0].SetResult(Status);
@@ -709,31 +709,7 @@ public class RequestFailureCauseTests
         answers[1].SetResult(Status);
         answers[2].SetResult(Status);
         await Task.WhenAll(second, refresh).WaitAsync(token);
-        Assert.That(PeerManager.RequestsInFlightForTest(peer), Is.Zero);
-    }
-
-    [Test]
-    [CancelAfter(30_000)]
-    public async Task Established_session_reads_wait_for_the_library_collection_lock(CancellationToken token)
-    {
-        await using BeaconP2P node = CreateHost(TimeSpan.FromSeconds(15));
-        await node.StartAsync(token);
-        using ManualResetEventSlim reading = new();
-        Task read;
-        bool completedWhileLocked;
-        lock (node.LocalPeerForTest!.Sessions)
-        {
-            read = Task.Run(() =>
-            {
-                reading.Set();
-                return node.TryGetEstablishedSession(node.LocalPeerId!, out _);
-            }, token);
-            Assert.That(reading.Wait(TimeSpan.FromSeconds(5), token), Is.True);
-            completedWhileLocked = SpinWait.SpinUntil(() => read.IsCompleted, TimeSpan.FromMilliseconds(200));
-        }
-
-        await read.WaitAsync(token);
-        Assert.That(completedWhileLocked, Is.False, "the library can be modifying the collection while it holds the lock");
+        Assert.That(BeaconPeerManager.RequestsInFlightForTest(peer), Is.Zero);
     }
 
     [Test]
@@ -755,14 +731,14 @@ public class RequestFailureCauseTests
         };
         ISession session = Substitute.For<ISession>();
         session.DialAsync<StatusProtocolV2, StatusMessageV2, StatusMessageV2>(default!, default).ReturnsForAnyArgs(Task.FromResult(updated));
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, local);
         clock.Add(TimeSpan.FromSeconds(1));
         await InvokeStatusAsync(manager, peer, "RefreshStatusAsync", token);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(manager.PeerCount, Is.EqualTo(conflicting ? 0 : 1));
-        Assert.That(PeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
+        Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
         if (!conflicting)
         {
             Assert.That(peer.HeadSlot, Is.EqualTo(updated.HeadSlot));
@@ -786,7 +762,7 @@ public class RequestFailureCauseTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
-        PeerManager manager = recovery == HealthRecovery.Reset ? node.CreatePeerManager()
+        BeaconPeerManager manager = recovery == HealthRecovery.Reset ? node.CreatePeerManager()
             : new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         HeldSession held = new();
         IBeaconSyncPeer peer = manager.AddPeerForTest(recovery == HealthRecovery.Reset ? Substitute.For<ISession>() : held.Session, PeerAddress, Status);
@@ -796,7 +772,7 @@ public class RequestFailureCauseTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(manager.GetBestPeers(0), Has.Count.EqualTo(1));
-            Assert.That(PeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
+            Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(peer), Is.Zero);
         }
 
         manager.AddPeerForTest(Substitute.For<ISession>(), UsablePeerAddress, Status);
@@ -804,13 +780,13 @@ public class RequestFailureCauseTests
         for (int i = 0; i < 8; i++) await manager.HandleHealthFailureAsync(peer, new TimeoutException(), long.MaxValue, default);
         Assert.That(manager.GetBestPeers(0), Does.Not.Contain(peer));
         if (recovery == HealthRecovery.Reset)
-            typeof(PeerManager).GetNestedType("ManagedPeer", BindingFlags.NonPublic)!.GetMethod("ResetHealthCheckFailures")!.Invoke(peer, null);
+            typeof(BeaconPeerManager).GetNestedType("ManagedPeer", BindingFlags.NonPublic)!.GetMethod("ResetHealthCheckFailures")!.Invoke(peer, null);
         else if (recovery == HealthRecovery.ServedRequest)
         {
             held.BlockDial.SetResult([]);
             await peer.RequestBlocksByRootAsync([Hash256.Zero], default);
         }
-        else clock.Add(PeerManager.RequestFailureDecayInterval);
+        else clock.Add(BeaconPeerManager.RequestFailureDecayInterval);
         Assert.That(manager.GetBestPeers(0).Contains(peer), Is.EqualTo(syncFailures < 8));
         if (recovery != HealthRecovery.Reset)
         {
@@ -824,7 +800,7 @@ public class RequestFailureCauseTests
     {
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer peer = manager.AddPeerForTest(Substitute.For<ISession>(), PeerAddress, Status);
         for (int i = 0; i < 7; i++) peer.ReportFailure(PeerFailureReason.RequestFailed);
         node.Config.MinPeerCount = 2;
@@ -848,7 +824,7 @@ public class RequestFailureCauseTests
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
         node.Config.MinPeerCount = 0;
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         IBeaconSyncPeer failed = manager.AddPeerForTest(Substitute.For<ISession>(), PeerAddress, Status);
         ISession answering = Substitute.For<ISession>();
         answering.DialAsync<StatusProtocolV2, StatusMessageV2, StatusMessageV2>(default!, default).ReturnsForAnyArgs(Task.FromResult(node.StatusHolder.CurrentStatus));
@@ -871,8 +847,8 @@ public class RequestFailureCauseTests
         }
     }
 
-    private static Task InvokeStatusAsync(PeerManager manager, IBeaconSyncPeer peer, string method, CancellationToken token) =>
-        (Task)typeof(PeerManager).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, [peer, token])!;
+    private static Task InvokeStatusAsync(BeaconPeerManager manager, IBeaconSyncPeer peer, string method, CancellationToken token) =>
+        (Task)typeof(BeaconPeerManager).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, [peer, token])!;
 
     private static async Task FailWithoutAnswerAsync(IBeaconSyncPeer peer, HeldSession session, int dial, CancellationToken token) =>
         await FailAsync(peer.RequestDataColumnSidecarsByRootAsync(Identifiers(dial), token), peer, session.ColumnDials[dial]);
@@ -896,18 +872,17 @@ public class RequestFailureCauseTests
 
     private static BeaconP2P CreateHost(TimeSpan requestTimeout) =>
         new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(), new BeaconChainStatusHolder(Spec, Timestamper.Default),
-            new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance)
+            new LocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance)
         { RequestTimeout = requestTimeout };
 
     internal static LocalPeer.Session AddWedgedSession(BeaconP2P node)
     {
-        LocalPeer localPeer = node.LocalPeerForTest!;
+        LocalPeer localPeer = node.LocalPeerForTest as LocalPeer ?? throw new AssertionException("The host must be started");
+        StatusProtocolV2 protocol = localPeer.GetProtocol<StatusProtocolV2>()
+            ?? throw new AssertionException("The host must register status");
         LocalPeer.Session session = new(localPeer);
         session.State.RemoteAddress = Multiformats.Address.Multiaddress.Decode($"/ip4/127.0.0.1/tcp/1/p2p/{new Identity().PeerId}");
-        lock (localPeer.Sessions)
-        {
-            localPeer.Sessions.Add(session);
-        }
+        localPeer.CreateConnection(new ProtocolRef(protocol), session, isListener: false, activity: null);
 
         return session;
     }

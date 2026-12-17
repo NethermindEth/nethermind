@@ -342,6 +342,14 @@ public class NodeRecordSignerTests
 
         yield return InvalidRecordCase(
             static () => CreateRecord(
+                ("", Rlp.Encode(1)),
+                ("", Rlp.Encode(1)),
+                (EnrContentKey.Id, EncodeString("v4"))),
+            typeof(RlpReaderException),
+            "Throws_when_empty_keys_are_duplicated");
+
+        yield return InvalidRecordCase(
+            static () => CreateRecord(
                 ("z", Rlp.Encode(Array.Empty<byte>()))),
             typeof(RlpReaderException),
             "Throws_when_id_is_missing");

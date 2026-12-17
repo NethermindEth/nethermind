@@ -34,11 +34,25 @@ internal static partial class SpecFlags
 
     public static bool Eip4758(IReleaseSpec spec) => spec.IsEip4758Enabled;
 
+    public static bool Eip5920(IReleaseSpec spec) => spec.IsEip5920Enabled;
+
     public static bool Eip6780(IReleaseSpec spec) => spec.SelfdestructOnlyOnSameTransaction;
+
+    public static bool Eip7805(IReleaseSpec spec) => spec.IsEip7805Enabled;
+
+    public static bool Eip7851(IReleaseSpec spec) => spec.IsEip7851Enabled;
+
+    public static bool Eip7906(IReleaseSpec spec) => spec.IsEip7906Enabled;
+
+    public static bool Eip7979(IReleaseSpec spec) => spec.IsEip7979Enabled;
 
     public static bool Eip8038(IReleaseSpec spec) => spec.IsEip8038Enabled;
 
+    public static bool Eip8141(IReleaseSpec spec) => spec.IsEip8141Enabled;
+
     public static bool Eip8279(IReleaseSpec spec) => spec.IsEip8279Enabled;
+
+    public static bool Eip8298(IReleaseSpec spec) => spec.IsEip8298Enabled;
 
     public static bool Eip8360(IReleaseSpec spec) => spec.IsEip8360Enabled;
 
@@ -53,6 +67,12 @@ internal static partial class SpecFlags
     public static bool Eip8037<TEip8038>(IReleaseSpec spec) where TEip8038 : struct, IEip8038Flag => spec.IsEip8037Enabled;
 
     public static bool Eip8246<TEip8038>(IReleaseSpec spec) where TEip8038 : struct, IEip8038Flag => spec.RemoveSelfdestructBurn;
+
+    /// <summary>Whether the build serves any fork with EIP-8141 frame transactions.</summary>
+    public static bool Eip8141Compiled => true;
+
+    /// <summary>Whether a frame validates jumps against the EIP-7979 bitmap, given the setting cached for the transaction.</summary>
+    public static bool UsesCallDestinations(bool cached) => cached;
 
     /// <summary>Rejects a spec the build cannot serve.</summary>
     /// <remarks>Every rule is read from <paramref name="spec"/> here, so every spec is servable.</remarks>

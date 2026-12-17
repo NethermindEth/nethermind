@@ -2523,7 +2523,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlockExecutionContext.Header.BaseFeePerGas), ref slot);
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref Unsafe.AsRef(in EvmInstructions.OpBaseFee<TGasPolicy>.Operation(vm))), ref slot);
         }
 
         /// <summary>BLOBBASEFEE: the block's blob base fee, which only a block with an excess blob gas has.</summary>
@@ -3338,7 +3338,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto OutOfGas;
 
                 ICodeInfoRepository codeInfoRepository = vm.CodeInfoRepository;
-                CodeInfo codeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+                CodeInfo codeInfo = ProtocolVerifiers.IsActive(codeSource, spec)
+                    ? ProtocolVerifiers.GetHaltingCode(codeSource, vm.WorldState, out Address? delegated)
+                    : codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, spec, out delegated);
                 if (delegated is not null)
                 {
                     if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, delegated))

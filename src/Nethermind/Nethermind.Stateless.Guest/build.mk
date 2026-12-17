@@ -194,6 +194,10 @@ build: dotnet-build $(addprefix $(GUEST_DIR)/,$(GUEST_OBJECTS))
 	@for ext in bin text; do \
 		if [ -f $(GUEST_DIR)/Program.$$ext ]; then mv -f $(GUEST_DIR)/Program.$$ext $(GUEST_DIR)/bin/$(GUEST_NAME).$$ext; fi; \
 	done
+	@# Logged so a change's effect on the ROM budget shows in CI.
+	@for ext in bin text; do \
+		if [ -f $(GUEST_DIR)/bin/$(GUEST_NAME).$$ext ]; then echo "Guest image size: $(GUEST_NAME).$$ext $$(wc -c < $(GUEST_DIR)/bin/$(GUEST_NAME).$$ext | tr -d ' ') bytes"; fi; \
+	done
 
 # Assembled by the bflat image's own clang, for the ISA the gates above allow.
 $(GUEST_DIR)/%.o: $(GUEST_DIR)/%.S
