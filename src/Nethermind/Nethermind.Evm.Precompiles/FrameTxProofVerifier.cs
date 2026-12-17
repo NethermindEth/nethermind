@@ -74,7 +74,7 @@ public static class FrameTxProofVerifier
             scoped ReadOnlySpan<byte> msg = frame.GetProofMsg();
             if (provesSigHash) msg = sigHash40[..msg.Length];
             ref readonly ValueHash256 proofDigest = ref frame.ProofDigest.ValueHash256;
-            bool coversGas = CoversGas(frame, protocolVerifier, spec);
+            bool coversGas = frame.ExecutionGasLimit >= RequiredGas(frame, protocolVerifier, spec);
             ValueHash256 claimKey = default;
             if (heldClaims is not null && coversGas && heldClaims.Get(claimKey = ClaimKey(verifier.Bytes, key, msg, in proofDigest))) continue;
 
@@ -127,10 +127,11 @@ public static class FrameTxProofVerifier
         return verifier.Verify(input[TxFrame.ClaimHeaderLength..keyEnd], input[keyEnd..claimEnd], proof, in proofDigest, spec) ? Array.Empty<byte>() : Errors.Failed;
     }
 
-    private static bool CoversGas(TxFrame frame, IPrecompile protocolVerifier, IReleaseSpec spec)
+    /// <summary>The exact execution gas a protocol proof needs, including access to the verifier.</summary>
+    public static ulong RequiredGas(TxFrame frame, IProtocolVerifier protocolVerifier, IReleaseSpec spec)
     {
         // Its gas does not depend on msg, so the unresolved data prices it.
         ulong access = spec.UseHotAndColdStorage ? Eip8038Constants.WarmAccess : 0;
-        return access + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec) <= frame.ExecutionGasLimit;
+        return access + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec);
     }
 }

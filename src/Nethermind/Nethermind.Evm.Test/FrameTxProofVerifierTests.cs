@@ -111,18 +111,22 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     /// valid proof as its input and whatever code its account holds.</summary>
     [Test]
     public void CallToProtocolVerifier_HaltsConsumingItsGas(
-        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call,
-        [Values] bool delegatesToStop)
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
     {
-        if (delegatesToStop) DelegateToStop(Eip8141Constants.Secp256k1VerifierAddress);
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        byte[] input = Secp256k1Input();
         ulong callGas = Eip8141Constants.Secp256k1VerifierGasCost + CallGasSlack;
 
-        (bool succeeded, _, ulong spent) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas, call);
-        (_, _, ulong spentWithMoreGas) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas + CallGasSlack, call);
+        (bool succeeded, _, ulong spent) = CallVerifier(verifier, input, callGas, call);
+        DelegateToStop(verifier);
+        (bool delegatedSucceeded, _, ulong delegatedSpent) = CallVerifier(verifier, input, callGas, call);
+        (_, _, ulong spentWithMoreGas) = CallVerifier(verifier, input, callGas + CallGasSlack, call);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(succeeded, Is.False);
+            Assert.That(delegatedSucceeded, Is.False);
+            Assert.That(delegatedSpent, Is.EqualTo(spent), "a verifier's stored delegation costs no access gas");
             Assert.That(spentWithMoreGas - spent, Is.EqualTo(CallGasSlack), "every unit given is consumed");
         }
     }

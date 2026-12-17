@@ -271,7 +271,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
             Address resolvedTarget = frame.Target ?? sender;
             Address caller = isSender ? sender : Eip8141Constants.EntryPointAddress;
-            bool isStatic = frame.Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
 
             // ORIGIN returns the frame's caller throughout all call depths.
             VirtualMachine.SetTxExecutionContext(new TxExecutionContext(
@@ -286,7 +285,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             int frameLogStart = accessTracker.Logs.Count;
             int frameStartJournal = frameContext.FrameJournalCheckpoint;
             bool payerWasSet = frameContext.Payer is not null;
-            TransactionSubstate substate = ExecuteFrame<TTracing>(frame, resolvedTarget, caller, isStatic, frameContext, in accessTracker, spec, tracer, out ulong frameGasUsed, out long frameStateGas);
+            TransactionSubstate substate = ExecuteFrame<TTracing>(frame, resolvedTarget, caller, frameContext, in accessTracker, spec, tracer, out ulong frameGasUsed, out long frameStateGas);
             // Transient storage is discarded between frames (EIP-8141 § Cross-frame interactions). Discarded
             // here rather than before the next frame: the batch and prefix-end snapshots straddle frames, and
             // a discard after either was taken truncates the journal it indexes into.
@@ -300,6 +299,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // prove it, but not one its frame cannot afford, so a gas search still sizes the frame.
                 if (requireClaims || substate.EvmExceptionType == EvmExceptionType.OutOfGas)
                 {
+                    if (frameContext.SkipFeeReservation) frameReceiptTracer?.ReportFrameEnd(i, substate.EvmExceptionType);
                     WorldState.Restore(txSnapshot);
                     return TransactionResult.ErrorType.MalformedTransaction.WithDetail(FrameTxValidation.ProofClaimDoesNotHold);
                 }
@@ -724,7 +724,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 prefixTracer?.StartPrefixFrame(frame, isDeployFrame, resolvedTarget);
 
                 // A deploy frame runs in DEFAULT mode, so unlike a VERIFY or PROOF frame it may write state.
-                TransactionSubstate substate = ExecuteFrame<OnFlag>(boundedFrame, resolvedTarget, caller, isStatic: !isDeployFrame, frameContext, in accessTracker, spec, tracer, out ulong frameGasUsed, out long frameStateGas);
+                TransactionSubstate substate = ExecuteFrame<OnFlag>(boundedFrame, resolvedTarget, caller, frameContext, in accessTracker, spec, tracer, out ulong frameGasUsed, out long frameStateGas);
                 // Discarded once the frame has run, as the main loop does.
                 WorldState.ResetTransient();
 
@@ -821,7 +821,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         && FrameTxValidation.IsDeployFrame(frames[i])
         && frames[i + 1].Mode == FrameMode.Verify;
 
-    private TransactionSubstate ExecuteFrame<TTracing>(TxFrame frame, Address resolvedTarget, Address caller, bool isStatic, FrameTxContext frameContext, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, out ulong gasUsed, out long stateGasUsed)
+    private TransactionSubstate ExecuteFrame<TTracing>(TxFrame frame, Address resolvedTarget, Address caller, FrameTxContext frameContext, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, out ulong gasUsed, out long stateGasUsed)
         where TTracing : struct, IFlag
     {
         stateGasUsed = 0;
@@ -901,7 +901,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, isTracingInstructions, out gasUsed, out stateGasUsed);
         }
 
-        CodeInfo codeInfo = _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out Address? delegation);
+        CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
+            ? ProtocolVerifiers.GetHaltingCode(resolvedTarget, WorldState, out Address? delegation)
+            : _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out delegation);
         if (delegation is not null)
         {
             // resolve_delegated_code_address: the target counts as accessed by now, so a self-designation is warm.
@@ -920,12 +922,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             // Read only once the access is paid for.
             WorldState.AddAccountRead(delegation);
             codeInfo = _codeInfoRepository.GetDelegatedCodeInfo(delegation, spec);
-        }
-
-        // A frame targeting a protocol verifier halts whatever code its account holds, a delegation included.
-        if (ProtocolVerifiers.IsActive(resolvedTarget, spec))
-        {
-            codeInfo = ProtocolVerifiers.HaltingCode;
         }
 
         if (delegation is null && codeInfo.IsEmpty && TTracing.IsActive)
@@ -966,11 +962,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         using VmState<TGasPolicy> state = VmState<TGasPolicy>.RentTopLevel(
             frameGas,
-            isStatic ? ExecutionType.STATICCALL : ExecutionType.TRANSACTION,
+            frame.IsStatic ? ExecutionType.STATICCALL : ExecutionType.TRANSACTION,
             env,
             in frameTracker,
             in snapshot,
-            isStatic: isStatic);
+            isStatic: frame.IsStatic);
 
         state.MarkTopLevelStackEphemeral(VirtualMachine);
         // Selected explicitly: the parameterless ExecuteTransaction overload hard-codes OffFlag.
@@ -1084,6 +1080,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             WorldState.Restore(snapshot);
             VirtualMachineStatics.RestoreRipemdTouch(WorldState, spec, substate.ShouldRestoreRipemdTouch);
+        }
+        else if (frameContext.SkipFeeReservation)
+        {
+            tracer.GetTracer<IContractProofTracer>()?.ReportContractProof(frameContext.CurrentFrameIndex,
+                TGasPolicy.GetPreRefundGas(in state.Gas, frame.ExecutionGasLimit));
         }
 
         return substate;

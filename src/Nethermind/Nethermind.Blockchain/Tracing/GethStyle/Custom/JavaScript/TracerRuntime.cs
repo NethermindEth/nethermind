@@ -138,7 +138,7 @@ internal sealed partial class TracerRuntime : IDisposable
             : guidance;
     }
 
-    internal static bool IsShippedTracer(string tracer) => TryGetBuiltInName(tracer, out _);
+    internal static bool IsShippedTracer(string? tracer) => tracer is not null && TryGetBuiltInName(tracer, out _);
 
     private static bool TryGetBuiltInName(string tracer, out string fileName)
     {

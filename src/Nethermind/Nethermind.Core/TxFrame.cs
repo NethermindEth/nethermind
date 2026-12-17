@@ -139,6 +139,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>Whether the frame is a <see cref="FrameMode.Proof"/> frame.</summary>
     public bool IsProof => Mode == FrameMode.Proof;
 
+    /// <summary>Whether the frame runs in a read-only context.</summary>
+    public bool IsStatic => Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
+
     /// <summary>EIP-8141 <c>claim_length</c>: the length of the claim at the head of <paramref name="data"/>, if its <c>k</c>
     /// and <c>m</c> lie in 32 to 64 and <paramref name="data"/> holds both fields.</summary>
     /// <remarks>Leaves the zero-key rule to <see cref="FrameTxValidation.IsWellFormed"/>, which names it apart.</remarks>
