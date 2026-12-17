@@ -304,6 +304,27 @@ public class JsonRpcRunnerTests
 
     [Test]
     [NonParallelizable]
+    public async Task Public_host_inline_scheduling_follows_config([Values] bool preferInlineScheduling)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        JsonRpcConfig rpcConfig = new()
+        {
+            Enabled = true,
+            Host = IPAddress.Loopback.ToString(),
+            Port = FreePort(),
+            PreferInlineScheduling = preferInlineScheduling,
+        };
+
+        TransportOptionsConfigurer configurer = new();
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
+
+        await runner.Start(deadline.Token);
+
+        Assert.That(await configurer.InlineScheduling.Task.WaitAsync(deadline.Token), Is.EqualTo(preferInlineScheduling));
+    }
+
+    [Test]
+    [NonParallelizable]
     public async Task Start_maps_health_ui_only_on_additional_health_listener()
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));

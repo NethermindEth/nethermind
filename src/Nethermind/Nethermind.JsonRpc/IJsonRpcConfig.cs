@@ -379,4 +379,12 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "false")]
     bool CompressTrustedResponses { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to process JSON-RPC requests to URLs without authentication on the thread that completed the socket read, rather than dispatching them to the thread pool.
+            Each request then skips the thread pool handoffs between the socket and the request, which lowers the latency of every call. A long synchronous call holds that thread until it returns, and responses, including WebSocket messages, are sent on the thread that writes them.
+            """,
+        DefaultValue = "false")]
+    bool PreferInlineScheduling { get; set; }
 }
