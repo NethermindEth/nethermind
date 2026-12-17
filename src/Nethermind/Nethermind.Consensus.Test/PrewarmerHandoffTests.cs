@@ -2690,7 +2690,7 @@ public class MempoolFootprintsTests
     }
 
     [Test]
-    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet([Values] bool firstStarted)
+    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet([Range(-1, 1)] int currentIndex)
     {
         BlockHeader head = Build.A.BlockHeader.WithNumber(10).WithHash(TestItem.KeccakA).TestObject;
         BlockHeader predicted = Build.A.BlockHeader.WithParentHash(head.Hash!).WithNumber(11).WithTimestamp(112).WithGasLimit(30_000_000)
@@ -2713,12 +2713,12 @@ public class MempoolFootprintsTests
         TransactionFootprint warmed = new(txs[1], [], [], [], default, default, default);
         footprints.Store(1, warmed);
 
-        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, firstStarted ? new Started(0) : Started.None, CancellationToken.None);
+        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, new Started(currentIndex), CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stored, Is.EqualTo(firstStarted ? 1 : 2));
-            Assert.That(footprints.Get(0)?.FromMempool, firstStarted ? Is.Null : Is.True, "block processing never looks behind where it started");
+            Assert.That(stored, Is.EqualTo(currentIndex > 0 ? 1 : 2));
+            Assert.That(footprints.Get(0)?.FromMempool, currentIndex > 0 ? Is.Null : Is.True, "the current transaction may still be recovering its sender");
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
             Assert.That(footprints.Get(2)?.FromMempool, Is.True);
         }
