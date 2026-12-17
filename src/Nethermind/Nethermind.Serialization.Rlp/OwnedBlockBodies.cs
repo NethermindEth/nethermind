@@ -173,6 +173,7 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         }
     }
 
+    /// <summary>Whether a body is not judged undecodable by its bytes: <c>false</c> only when the decoder rejects it with an <see cref="RlpReaderException"/>.</summary>
     public bool CanDecodeAlone(int index)
     {
         try
@@ -183,6 +184,10 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         catch (RlpReaderException)
         {
             return false;
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 

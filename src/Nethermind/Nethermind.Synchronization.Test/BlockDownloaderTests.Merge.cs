@@ -31,6 +31,7 @@ using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Merge.Plugin.Test;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -746,21 +747,7 @@ public partial class BlockDownloaderTests
     {
         byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
         byte[] content = [0xca, .. tx, Rlp.EmptyListByte, Rlp.EmptyListByte, Rlp.EmptyListByte];
-        (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
-            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([tx]), Keccak.EmptyTreeHash);
-        await using IContainer container = node;
-
-        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
-        request.OwnedBodies = EncodedBodies([(byte)(Rlp.EmptyListByte + content.Length), .. content]);
-        SyncResponseHandlingResult result = downloader.HandleResponse(request, new PeerInfo(Substitute.For<ISyncPeer>()));
-        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
-            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
-            Assert.That(retry, Is.Not.Null);
-        }
+        await AssertBodyLeavesBlockUnmarked([(byte)(Rlp.EmptyListByte + content.Length), .. content], TxTrie.CalculateRoot([tx]), Keccak.EmptyTreeHash);
     }
 
     [Test]
@@ -769,11 +756,38 @@ public partial class BlockDownloaderTests
         byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
         byte[][] leaves = new byte[BlockBodyDecoder.WithdrawalsCountLimit.Limit + 1][];
         Array.Fill(leaves, new byte[] { Rlp.EmptyListByte });
-        byte[] withdrawals = [0xf9, (byte)(leaves.Length >> 8), (byte)leaves.Length, .. new byte[leaves.Length].Select(static _ => Rlp.EmptyListByte)];
+        byte[] withdrawals = [0xf9, (byte)(leaves.Length >> 8), (byte)leaves.Length, .. Enumerable.Repeat(Rlp.EmptyListByte, leaves.Length)];
         byte[] content = [0xca, .. tx, Rlp.EmptyListByte, .. withdrawals];
-        byte[] body = [0xf9, (byte)(content.Length >> 8), (byte)content.Length, .. content];
+        await AssertBodyLeavesBlockUnmarked([0xf9, (byte)(content.Length >> 8), (byte)content.Length, .. content], TxTrie.CalculateRoot([tx]), TxTrie.CalculateRoot(leaves));
+    }
+
+    [Test]
+    public async Task Body_failing_with_a_non_rlp_exception_leaves_its_block_unmarked_and_reports_the_peer()
+    {
+        byte[] body = ThrowingHeaderDecoder.BodyWithUncle();
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(Keccak.EmptyTreeHash, unclesHash: UnclesHashOf(body));
+        await using IContainer container = node;
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        request.OwnedBodies = EncodedBodies(body, ThrowingHeaderDecoder.BodyDecoder);
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
+        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
+            Assert.That(retry, Is.Not.Null);
+        }
+        ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    private async Task AssertBodyLeavesBlockUnmarked(byte[] body, Hash256 txRoot, Hash256 withdrawalsRoot)
+    {
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
-            CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([tx]), TxTrie.CalculateRoot(leaves));
+            CreateMergeDownloaderWithChild(txRoot, withdrawalsRoot);
         await using IContainer container = node;
 
         BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
@@ -787,6 +801,13 @@ public partial class BlockDownloaderTests
             Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
             Assert.That(retry, Is.Not.Null);
         }
+    }
+
+    private static Hash256 UnclesHashOf(byte[] body)
+    {
+        RlpReader reader = new RlpReader(body).EnterSequence(out _);
+        reader.ReadEncodedItem();
+        return Keccak.Compute(reader.ReadEncodedItem());
     }
 
     [Test]
@@ -843,7 +864,7 @@ public partial class BlockDownloaderTests
         }
     }
 
-    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(Hash256 txRoot, Hash256? withdrawalsRoot = null)
+    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(Hash256 txRoot, Hash256? withdrawalsRoot = null, Hash256? unclesHash = null)
     {
         IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
         blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
@@ -858,7 +879,7 @@ public partial class BlockDownloaderTests
 
         BlockHeader genesis = ctx.BlockTree.Genesis!;
         BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithTransactionsRoot(txRoot)
-            .WithUnclesHash(Keccak.OfAnEmptySequenceRlp).WithWithdrawalsRoot(withdrawalsRoot).TestObject;
+            .WithUnclesHash(unclesHash ?? Keccak.OfAnEmptySequenceRlp).WithWithdrawalsRoot(withdrawalsRoot).TestObject;
         BlockHeader?[] chain = [genesis, child];
         headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
@@ -866,11 +887,11 @@ public partial class BlockDownloaderTests
         return (ctx.FullSyncFeedComponent.BlockDownloader, container.Resolve<IInvalidChainTracker>(), ctx, container, child);
     }
 
-    private static OwnedBlockBodies EncodedBodies(byte[] body)
+    private static OwnedBlockBodies EncodedBodies(byte[] body, BlockBodyDecoder? decoder = null)
     {
         IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(body.Length);
         body.CopyTo(memory.Memory);
-        return new OwnedBlockBodies(memory, [new Range(0, body.Length)], BlockBodyDecoder.Instance);
+        return new OwnedBlockBodies(memory, [new Range(0, body.Length)], decoder ?? BlockBodyDecoder.Instance);
     }
 
     private IContainer CreateMergeNode(Action<ContainerBuilder>? configurer = null, params IConfig[] configs)
