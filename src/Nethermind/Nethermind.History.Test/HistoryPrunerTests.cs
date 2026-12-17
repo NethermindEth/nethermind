@@ -1031,20 +1031,29 @@ public class HistoryPrunerTests
         }
     }
 
-    [Test]
-    public async Task A_lowered_barrier_backfill_moves_the_oldest_block_down_after_restart([Values] bool firstPassPrunes)
+    [TestCase(false, 100u, 40UL)]
+    [TestCase(true, 100u, 40UL)]
+    [TestCase(true, 1u, 136UL)] // BAL pruning advances independently to head - two epochs.
+    public async Task A_lowered_barrier_backfill_moves_the_oldest_block_down_after_restart(bool firstPassPrunes, uint balRetentionEpochs, ulong expectedBalPointer)
     {
-        HistoryConfig historyConfig = new() { Pruning = PruningModes.UseAncientBarriers, PruningInterval = 0, BalRetentionEpochs = 100 };
-        using BasicTestBlockchain chain = await CreateBlockchainWithBlocks(historyConfig, 200, syncPivot: 200);
+        HistoryConfig historyConfig = new() { Pruning = PruningModes.UseAncientBarriers, PruningInterval = 0, BalRetentionEpochs = balRetentionEpochs };
+        using BasicTestBlockchain chain = await CreateBlockchainWithBlocks(historyConfig, 200, syncPivot: 200,
+            blockAccessListStore: Substitute.For<IBlockAccessListStore>(), enableBlockAccessLists: true);
         List<Block> backfill = [];
         for (ulong n = 40; n < 60; n++) backfill.Add(chain.BlockTree.FindBlock(n, BlockTreeLookupOptions.None)!);
         chain.BlockTree.DeleteOldBlockRange(1, 60);
-        chain.Container.Resolve<IDbProvider>().MetadataDb.Set(MetadataDbKeys.AncientBodiesDownloadComplete, [1]);
+        IDb metadataDb = chain.Container.Resolve<IDbProvider>().MetadataDb;
+        metadataDb.Set(MetadataDbKeys.AncientBodiesDownloadComplete, [1]);
         SyncConfig syncConfig = new() { AncientBodiesBarrier = 60, AncientReceiptsBarrier = 60, PivotNumber = 200, SnapSync = true };
 
         HistoryPruner first = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, new MutableRetention { ExpiredUpperBound = 30 }, syncConfig: syncConfig);
         if (firstPassPrunes) first.TryPruneHistory(CancellationToken.None);
-        Assert.That(first.OldestBlockHeader?.Number, Is.EqualTo(60UL));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.OldestBlockHeader?.Number, Is.EqualTo(60UL));
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningReclaimCursor), Is.False);
+        }
 
         IBlockStore blockStore = chain.Container.Resolve<IBlockStore>();
         foreach (Block block in backfill) blockStore.Insert(block);
@@ -1054,7 +1063,7 @@ public class HistoryPrunerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(40UL));
-            Assert.That(restarted.BalsDeletePointer, Is.EqualTo(40UL));
+            Assert.That(restarted.BalsDeletePointer, Is.EqualTo(expectedBalPointer));
         }
     }
 
