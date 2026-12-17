@@ -228,17 +228,7 @@ public static class BaseTriePersistence
             // that never existed, as in sync, would only take space until compaction.
             if (StorageLeafElision.IsLeaf(rlp))
             {
-                if (path.Length <= ShortenedPathThreshold)
-                {
-                    ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
-                    if (storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
-                }
-                else
-                {
-                    ReadOnlySpan<byte> key = EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path);
-                    if (fallbackNodesSnap.KeyExists(key)) fallbackNodes.Set(key, null, flags);
-                }
-
+                DeleteStorageTrieNodeIfStored(address, path);
                 return;
             }
 
