@@ -103,11 +103,12 @@ namespace Nethermind.Wallet.Test
         }
 
         [Test]
-        public void LoadSignerKey_throws_when_BlockAuthorAccount_key_cannot_be_loaded([Values] bool keyStoreThrows)
+        public void LoadSignerKey_throws_when_BlockAuthorAccount_key_cannot_be_loaded([Values] bool keyStoreThrows, [Values] bool hasPassword)
         {
             NodeKeyManagerTest test = CreateTest();
             test.KeyStoreConfig.TestNodeKey = TestItem.PrivateKeyB.ToString();
             test.KeyStoreConfig.BlockAuthorAccount = TestItem.AddressA.ToString();
+            test.PasswordProvider.GetPassword(TestItem.AddressA).Returns(hasPassword ? "p1".Secure() : null);
             test.KeyStore.GetProtectedKey(TestItem.AddressA, Arg.Any<SecureString>()).Returns(_ => keyStoreThrows
                 ? throw new InvalidOperationException("key store unavailable")
                 : ((ProtectedPrivateKey)null, Result.Fail("not found")));
