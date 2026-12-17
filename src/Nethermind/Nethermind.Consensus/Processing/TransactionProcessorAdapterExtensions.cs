@@ -20,6 +20,7 @@ internal static class TransactionProcessorAdapterExtensions
         if (processingOptions.ContainsFlag(ProcessingOptions.LoadNonceFromState) && currentTx.SenderAddress != Address.SystemUser)
         {
             currentTx.Nonce = stateProvider.GetNonce(currentTx.SenderAddress!);
+            currentTx.FrameSigHash = null;
         }
 
         using ITxTracer tracer = receiptsTracer.StartNewTxTrace(currentTx);
