@@ -18,7 +18,8 @@ namespace Nethermind.Xdc;
 /// </remarks>
 internal sealed class XdcTxSender(ITxSender txSender, IChainHeadSpecProvider specProvider) : ITxSender
 {
-    private static readonly AcceptTxResult SpecialTransactionRefused = AcceptTxResult.Invalid.WithMessage(
+    // Declared as its own result so that JSON-RPC reports the reference client's message alone, without a code before it.
+    internal static readonly AcceptTxResult SpecialTransactionRefused = new(
         "don't allow transaction sent to BlockSigners & RandomizeSMC smart contract via API");
 
     public ValueTask<(Hash256 Hash, AcceptTxResult? AddTxResult)> SendTransaction(MempoolTransaction tx, TxHandlingOptions txHandlingOptions) =>

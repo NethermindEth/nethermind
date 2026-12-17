@@ -189,7 +189,8 @@ public class XdcTestBlockchain : TestBlockchain
                     new XdcTransactionComparerProvider(ctx.Resolve<ISpecProvider>(), ctx.Resolve<IBlockTree>()).GetDefaultComparer(),
                     ctx.Resolve<FrameTxWidthLedger>(),
                     ctx.Resolve<ITxGossipPolicy>(),
-                    XdcModule.CreateIncomingTxFilters(ctx));
+                    XdcModule.CreateIncomingTxFilters(ctx),
+                    thereIsPriorityContract: true);
 
                 return txPool;
             })
