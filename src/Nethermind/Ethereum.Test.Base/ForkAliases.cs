@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Ethereum.Test.Base;
 
@@ -45,5 +44,5 @@ public static class ForkAliases
         _aliases.TryGetValue(forkName, out string? target) ? target : forkName;
 
     /// <summary>Captures the current aliases for use by a deferred fixture conversion.</summary>
-    public static IReadOnlyList<string> Capture() => [.. _aliases.Select(static pair => $"{pair.Key}={pair.Value}")];
+    public static FrozenDictionary<string, string> Capture() => _aliases;
 }
