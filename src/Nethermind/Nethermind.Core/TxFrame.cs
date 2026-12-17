@@ -128,6 +128,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>Whether the frame is a <see cref="FrameMode.Proof"/> frame.</summary>
     public bool IsProof => Mode == FrameMode.Proof;
 
+    /// <summary>Whether the frame runs in a read-only context.</summary>
+    public bool IsStatic => Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
+
     /// <summary><c>len(rlp(frame))</c>: the length of the frame as encoded in the transaction payload.</summary>
     public int EncodedLength => RlpSequenceLength(
         RlpIntegerLength((ulong)Mode)

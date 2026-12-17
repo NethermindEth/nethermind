@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-#nullable enable annotations
-
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -143,10 +142,14 @@ namespace Nethermind.KeyStore
                 return (null, Result.Fail("Cannot deserialize key"));
             }
 
-            Result validationResult = Validate(keyStoreItem);
-            if (validationResult.ResultType != ResultType.Success)
+            if (keyStoreItem.Crypto is not { MAC: not null, CipherText: not null, Cipher: not null, CipherParams.IV: not null, KDFParams.Salt: not null })
             {
-                return (null, validationResult);
+                return (null, Result.Fail("Incorrect key"));
+            }
+
+            if (keyStoreItem.Version != Version)
+            {
+                return (null, Result.Fail("KeyStore version mismatch"));
             }
 
             byte[] mac = Bytes.FromHexString(keyStoreItem.Crypto.MAC);
@@ -214,7 +217,7 @@ namespace Nethermind.KeyStore
                 decryptKey = derivedKey.Slice(0, 16);
             }
 
-            byte[] key = _symmetricEncrypter.Decrypt(cipher, decryptKey, iv, cipherType);
+            byte[]? key = _symmetricEncrypter.Decrypt(cipher, decryptKey, iv, cipherType);
             if (key is null)
             {
                 return (null, Result.Fail("Error during decryption"));
@@ -325,7 +328,7 @@ namespace Nethermind.KeyStore
             byte[] encryptContent = keyContent;
             byte[] iv = _cryptoRandom.GenerateRandomBytes(_config.IVSize);
 
-            byte[] cipher = _symmetricEncrypter.Encrypt(encryptContent, encryptKey, iv, cipherType);
+            byte[]? cipher = _symmetricEncrypter.Encrypt(encryptContent, encryptKey, iv, cipherType);
             if (cipher is null)
             {
                 return Result.Fail("Error during encryption");
@@ -370,7 +373,7 @@ namespace Nethermind.KeyStore
             try
             {
                 string[] files = Directory.GetFiles(_keyStoreIOSettingsProvider.StoreDirectory, "UTC--*--*");
-                Address[] addresses = files.Select(Path.GetFileName).Select(static fn => fn.Split("--").LastOrDefault()).Where(static x => Address.IsValidAddress(x, false)).Select(static x => new Address(x)).ToArray();
+                Address[] addresses = files.Select(static file => Path.GetFileName(file).Split("--")[^1]).Where(static x => Address.IsValidAddress(x, false)).Select(static x => new Address(x)).ToArray();
                 return (addresses, Result.Success);
             }
             catch (Exception e)
@@ -398,21 +401,7 @@ namespace Nethermind.KeyStore
             }
         }
 
-        private Result Validate(KeyStoreItem keyStoreItem)
-        {
-            if (keyStoreItem.Crypto?.CipherParams is null || keyStoreItem.Crypto.KDFParams is null)
-            {
-                return Result.Fail("Incorrect key");
-            }
-
-            if (keyStoreItem.Version != Version)
-            {
-                return Result.Fail("KeyStore version mismatch");
-            }
-
-            return Result.Success;
-        }
-
+        [return: NotNullIfNotNull(nameof(name))]
         private static string? ToCanonicalName(string? name) => name?.Trim().ToLowerInvariant();
 
         // Scrypt needs a cost above 1.
