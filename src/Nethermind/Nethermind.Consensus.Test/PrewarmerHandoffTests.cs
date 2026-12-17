@@ -2290,18 +2290,33 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     [Test]
-    public void A_run_taken_over_that_reads_what_an_earlier_one_writes_is_refreshed_before_the_transaction_workers_start()
+    public void A_run_taken_over_is_refreshed_as_soon_as_its_sender_is_available([Values] bool lateSender)
     {
-        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), Call(TestItem.PrivateKeyB, 0, Counter), Unrelated());
+        Transaction second = Call(TestItem.PrivateKeyB, 0, Counter);
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), second, Call(TestItem.PrivateKeyD, 0, Counter));
+        Run executed = Process(block, adapter: null);
         PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(block, null), () => PreWarmer.SpeculativeMarkerPublished);
+        if (lateSender) second.SenderAddress = null;
 
         bool refreshedFirst = false;
-        PreWarmer.BeforeTransactionWorkers = () => refreshedFirst =
-            SpinWait.SpinUntil(() => PreWarmer.Footprints?.Get(1) is { Refreshed: true }, TimeSpan.FromSeconds(10));
+        PreWarmer.BeforeTransactionWorkers = () =>
+        {
+            // The third run must make progress even while the second sender is missing.
+            refreshedFirst = SpinWait.SpinUntil(() => PreWarmer.Footprints?.Get(2) is { Refreshed: true }, TimeSpan.FromSeconds(10));
+            if (lateSender) second.SenderAddress = TestItem.AddressB;
+        };
         RunPreWarmCaches(PreWarmer, block);
         PreWarmer.BeforeTransactionWorkers = null;
+        Run run = Process(block, ProductionAdapter);
 
-        Assert.That(refreshedFirst, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refreshedFirst, Is.True);
+            Assert.That(PreWarmer.Footprints?.Get(1)?.Refreshed, Is.True);
+            Assert.That(run.Tally.Replayed, Is.EqualTo(3));
+            Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
+            Assert.That(run.Results, Is.EqualTo(executed.Results));
+        }
     }
 
     [Test]

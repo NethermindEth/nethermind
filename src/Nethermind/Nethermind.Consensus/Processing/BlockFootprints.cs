@@ -59,6 +59,7 @@ internal sealed class BlockFootprints(Block block)
     private readonly bool[] _executed = new bool[block.Transactions.Length];
     private readonly ulong[] _invalidated = new ulong[(block.Transactions.Length + 63) >> 6];
     private int _invalidatedCount;
+    private bool _awaitingSender;
     private int _untrackedCount;
     private int _refreshesRun;
     private int _writesVersion;
@@ -188,7 +189,7 @@ internal sealed class BlockFootprints(Block block)
         }
     }
 
-    /// <summary>Takes the first invalidated position after <paramref name="after"/>, dropping the ones before it.</summary>
+    /// <summary>Takes the first ready invalidation after <paramref name="after"/>, dropping the ones before it.</summary>
     public bool TryTakeInvalidated(int after, out int position)
     {
         lock (_lock)
@@ -201,17 +202,40 @@ internal sealed class BlockFootprints(Block block)
                 if (word < _invalidated.Length) Drop(word, (1UL << (first & 63)) - 1);
                 for (; word < _invalidated.Length; word++)
                 {
-                    if (_invalidated[word] == 0) continue;
-                    position = (word << 6) + BitOperations.TrailingZeroCount(_invalidated[word]);
-                    _invalidated[word] &= _invalidated[word] - 1;
-                    _invalidatedCount--;
-                    return true;
+                    for (ulong pending = _invalidated[word]; pending != 0; pending &= pending - 1)
+                    {
+                        int index = (word << 6) + BitOperations.TrailingZeroCount(pending);
+                        // Seeding matches by hash before recovery publishes the sender. Keep the bit for the next wave.
+                        bool missingSender = _footprints[index] is { FromMempool: true, Transaction.SenderAddress: null };
+                        if (missingSender && !_warmPassEnded)
+                        {
+                            _awaitingSender = true;
+                            continue;
+                        }
+
+                        _invalidated[word] &= ~(1UL << (index & 63));
+                        _invalidatedCount--;
+                        if (missingSender) continue;
+                        position = index;
+                        return true;
+                    }
                 }
             }
         }
 
         position = -1;
         return false;
+    }
+
+    /// <summary>Wakes the refresh worker when a new batch of senders may unblock a pending refresh.</summary>
+    public void NotifySendersRecovered()
+    {
+        lock (_lock)
+        {
+            if (!_awaitingSender) return;
+            _awaitingSender = false;
+        }
+        _changed.Release();
     }
 
     /// <summary>Counts a refresh that runs; once the block has run its refreshes, no more are taken.</summary>
@@ -234,7 +258,7 @@ internal sealed class BlockFootprints(Block block)
 
     public void EndWarmPass()
     {
-        _warmPassEnded = true;
+        lock (_lock) _warmPassEnded = true;
         _changed.Release();
     }
 

@@ -228,7 +228,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // Transactions the mempool pass warmed run again unless a footprint it recorded holds in the block; those are
             // stored on the session alongside the warms. Where the caches did not carry over they run again to refill
             // them, and a footprint they record replaces the seeded one.
-            bool seeds = footprints is not null && recorded is not null;
+            bool seeds = footprints is not null && recorded is { Count: > 0 };
             (BlockState blockState, ParallelOptions parallelOptions, AddressWarmer addressWarmer) = PrepareWarm(
                 suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, _concurrencyLevel, token, warmSystemAccessLists: true,
                 warmCalldataAddresses: true, handColdChainsToDiscovery: true, readAhead: _readAhead);
@@ -2869,6 +2869,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 _scratch,
                 _jobs.AsSpan(0, txCount));
 
+            blockState.Footprints?.NotifySendersRecovered();
             _initialJobCount = initialJobs;
             _jobsTaken = 0;
             _totalJobCount = initialJobs;
@@ -3128,6 +3129,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 out int claimedCount,
                 _scratch,
                 _jobs.AsSpan(start, _txCount - start));
+
+            if (claimedCount > 0) BlockState.Footprints?.NotifySendersRecovered();
 
             // Publish _totalJobCount before lowering _remainingUnclaimed so a concurrent reader observing
             // _remainingUnclaimed == 0 is guaranteed to see the final wave's jobs when it re-checks the queue.
