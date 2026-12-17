@@ -101,7 +101,25 @@ class Node:
                 os.killpg(self.proc.pid, signal.SIGKILL)
                 self.proc.wait()
         if self.proc:
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                try:
+                    os.killpg(self.proc.pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.5)
+            else:
+                os.killpg(self.proc.pid, signal.SIGKILL)
             self.log.close()
+
+
+def fresh_copy(src, dst):
+    for _ in range(10):
+        shutil.rmtree(dst, ignore_errors=True)
+        if not os.path.exists(dst):
+            break
+        time.sleep(1)
+    shutil.copytree(src, dst)
 
 
 def drop_page_cache():
@@ -194,8 +212,7 @@ def cmd_run(args):
     dropped = False
     log_path = os.path.splitext(args.out)[0] + ".node.log"
     if args.node_cmd:
-        shutil.rmtree(args.datadir, ignore_errors=True)
-        shutil.copytree(args.pristine, args.datadir)
+        fresh_copy(args.pristine, args.datadir)
         dropped = drop_page_cache() if args.drop_cache else False
         node = Node(args.node_cmd, args.datadir, log_path, cpus=args.cpus)
         node.start(engine, args.start_timeout)
