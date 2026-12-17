@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Binary;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -14,7 +15,7 @@ namespace Nethermind.State.Flat.Persistence.TrieNodeLog;
 internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<TrieNodeLogGeneration> pinned) : IDisposable
 {
     // Header, the longest key (28 bytes) and a full branch node (~532 bytes) fit in one read; a longer value takes a second.
-    public const int ReadBufferSize = 700;
+    private const int ReadBufferSize = 700;
 
     private ulong _version;
     private ulong _flushedGeneration;
@@ -77,11 +78,13 @@ internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<Trie
         if (_misses != 0) Metrics.TrieNodeLogReads.AddBy(secondLevel ? TrieNodeLogLabel.SecondLevelMiss : TrieNodeLogLabel.Miss, _misses);
     }
 
-    /// <summary>Whether the shard holds the value for <paramref name="key"/> at this view's version; <paramref name="value"/> is a null span for a tombstone.</summary>
-    /// <param name="buffer">Scratch of <see cref="ReadBufferSize"/> bytes that <paramref name="value"/> may point into.</param>
-    public bool TryGet(byte column, scoped ReadOnlySpan<byte> key, Span<byte> buffer, out ReadOnlySpan<byte> value)
+    /// <summary>Whether the shard holds a record for <paramref name="key"/> at this view's version.</summary>
+    /// <param name="action">Receives the value unless the record is a tombstone; it must not keep the span past the call.</param>
+    /// <param name="exists">Whether the record is a value, passed to <paramref name="action"/>, rather than a tombstone.</param>
+    public bool TryGet<TArg>(byte column, scoped ReadOnlySpan<byte> key, ReadOnlySpanAction<byte, TArg> action, TArg arg, out bool exists) where TArg : allows ref struct
     {
         ulong hash = TrieNodeLogRecord.Hash(key);
+        Span<byte> buffer = stackalloc byte[ReadBufferSize];
         for (int i = pinned.Count - 1; i >= 0; i--)
         {
             TrieNodeLogGeneration generation = pinned[i];
@@ -112,12 +115,13 @@ internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<Trie
             if (!found) continue;
 
             Interlocked.Increment(ref walked ? ref _chainHits : ref _hits);
-            value = header.Type == TrieNodeLogRecord.Delete ? default : generation.ReadValue(offset, header, buffer, bytesRead);
+            exists = header.Type != TrieNodeLogRecord.Delete;
+            if (exists) action(generation.ReadValue(offset, header, buffer, bytesRead), arg);
             return true;
         }
 
         Interlocked.Increment(ref _misses);
-        value = default;
+        exists = false;
         return false;
     }
 
