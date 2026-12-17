@@ -72,19 +72,19 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
         Instruction[] comparisons = [Instruction.ISZERO, Instruction.EQ, Instruction.LT, Instruction.GT, Instruction.SLT, Instruction.SGT];
         byte[][] operands = [[0], [1], [2], [0xff], Big];
         foreach (Instruction comparison in comparisons)
-        foreach (bool negate in new[] { false, true })
-        foreach (byte[] a in operands)
-        foreach (byte[] b in operands)
-        {
-            if (comparison == Instruction.ISZERO && b != operands[0]) continue;
-            Asm asm = new Asm().Push1(0x77).Push(b).Push(a).Op(comparison);
-            if (negate) asm.Op(Instruction.ISZERO);
-            byte[] code = asm.Push2("taken").Op(Instruction.JUMPI)
-                .Push1(0x11).Store(0x40).Store(0x20).Push2("end").Op(Instruction.JUMP)
-                .Label("taken").Push1(0x22).Store(0x40).Store(0x20)
-                .Label("end").Return(3);
-            yield return new TestCaseData(code).SetName($"{comparison}{(negate ? "_ISZERO" : "")}_{a[^1]:x2}_{b[^1]:x2}_PUSH2_JUMPI");
-        }
+            foreach (bool negate in new[] { false, true })
+                foreach (byte[] a in operands)
+                    foreach (byte[] b in operands)
+                    {
+                        if (comparison == Instruction.ISZERO && b != operands[0]) continue;
+                        Asm asm = new Asm().Push1(0x77).Push(b).Push(a).Op(comparison);
+                        if (negate) asm.Op(Instruction.ISZERO);
+                        byte[] code = asm.Push2("taken").Op(Instruction.JUMPI)
+                            .Push1(0x11).Store(0x40).Store(0x20).Push2("end").Op(Instruction.JUMP)
+                            .Label("taken").Push1(0x22).Store(0x40).Store(0x20)
+                            .Label("end").Return(3);
+                        yield return new TestCaseData(code).SetName($"{comparison}{(negate ? "_ISZERO" : "")}_{a[^1]:x2}_{b[^1]:x2}_PUSH2_JUMPI");
+                    }
 
         // A taken jump to a byte that is not a JUMPDEST, and one past the code.
         foreach (ushort destination in new ushort[] { 3, 0xfff0 })
@@ -95,16 +95,16 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
         byte[][] selectors = [[0x12, 0x34, 0x56, 0x78], [0x12, 0x34, 0x56, 0x77], [0x12, 0x34, 0x56, 0x79], [0, 0, 0, 0]];
         byte[][] words = [[0x12, 0x34, 0x56, 0x78], [0x12, 0x34, 0x56, 0x78, 0x00], Big, [0]];
         foreach (Instruction test in selectorTests)
-        foreach (byte[] selector in selectors)
-        foreach (byte[] word in words)
-        {
-            byte[] code = new Asm().Push(word)
-                .Op(Instruction.DUP1).Push(selector).Op(test).Push2("taken").Op(Instruction.JUMPI)
-                .Push1(0x11).Store(0x20).Store(0x00).Push2("end").Op(Instruction.JUMP)
-                .Label("taken").Push1(0x22).Store(0x20).Store(0x00)
-                .Label("end").Return(2);
-            yield return new TestCaseData(code).SetName($"DUP1_PUSH4_{test}_{selector[^1]:x2}_{word.Length}_{word[^1]:x2}_PUSH2_JUMPI");
-        }
+            foreach (byte[] selector in selectors)
+                foreach (byte[] word in words)
+                {
+                    byte[] code = new Asm().Push(word)
+                        .Op(Instruction.DUP1).Push(selector).Op(test).Push2("taken").Op(Instruction.JUMPI)
+                        .Push1(0x11).Store(0x20).Store(0x00).Push2("end").Op(Instruction.JUMP)
+                        .Label("taken").Push1(0x22).Store(0x20).Store(0x00)
+                        .Label("end").Return(2);
+                    yield return new TestCaseData(code).SetName($"DUP1_PUSH4_{test}_{selector[^1]:x2}_{word.Length}_{word[^1]:x2}_PUSH2_JUMPI");
+                }
 
         foreach (byte[] word in operands)
         {
@@ -135,10 +135,10 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
         // PUSH1 followed by a one-word operation, on small and large words.
         Instruction[] operations = [Instruction.ADD, Instruction.SUB, Instruction.LT, Instruction.GT, Instruction.AND, Instruction.OR, Instruction.EQ, Instruction.SHL, Instruction.SHR, Instruction.MUL];
         foreach (Instruction operation in operations)
-        foreach (byte[] word in operands)
-        foreach (byte immediate in new byte[] { 0, 1, 0x1f, 0xe0, 0xff })
-            yield return new TestCaseData(new Asm().Push(word).Push1(immediate).Op(operation).Store(0).Return(1))
-                .SetName($"PUSH1_{immediate:x2}_{operation}_{word[^1]:x2}");
+            foreach (byte[] word in operands)
+                foreach (byte immediate in new byte[] { 0, 1, 0x1f, 0xe0, 0xff })
+                    yield return new TestCaseData(new Asm().Push(word).Push1(immediate).Op(operation).Store(0).Return(1))
+                        .SetName($"PUSH1_{immediate:x2}_{operation}_{word[^1]:x2}");
         yield return new TestCaseData(new Asm().Push1(1).Op(Instruction.ADD).Return(1)).SetName("PUSH1_ADD_underflow");
 
         // PUSH20 and PUSH32 masks.
