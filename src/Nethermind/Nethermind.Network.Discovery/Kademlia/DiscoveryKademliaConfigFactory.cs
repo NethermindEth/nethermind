@@ -46,5 +46,6 @@ internal static class DiscoveryKademliaConfigFactory
         };
 
     private static bool SameDiscoveryEndpoint(Node first, Node second)
-        => first.DiscoveryAddress.Equals(second.DiscoveryAddress);
+        => first.DiscoveryPort == second.DiscoveryPort
+            && first.Address.Address.Equals(second.Address.Address);
 }
