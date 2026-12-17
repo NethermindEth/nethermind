@@ -195,21 +195,60 @@ public class Eip7851Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void SetSelfDelegate_FromALibraryInInitcode_HaltsAndLeavesTheCreationToTheInitcode([Values] bool returnsCode)
+    public void SetSelfDelegate_FromALibraryInInitcode_DepositsTheIndicatorUnlessTheInitcodeReturnsCode([Values] Creation creation, [Values] bool returnsCode)
     {
         Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
         Prepare initCode = Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0);
         initCode = returnsCode ? initCode.Return(1, 31) : initCode.STOP();
+        Address created;
+
+        if (creation == Creation.Transaction)
+        {
+            (Block block, Transaction tx) = PrepareInitTx(Activation, 1_000_000, initCode.Done);
+            TestAllTracerWithOutput tracer = CreateTracer();
+            _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+            created = ContractAddress.From(tx.SenderAddress!, 0);
+            Assert.That(tracer.StatusCode, Is.EqualTo(returnsCode ? StatusCode.Failure : StatusCode.Success), tracer.Error);
+        }
+        else
+        {
+            Prepare factory = creation == Creation.Create
+                ? Prepare.EvmCode.Create(initCode.Done, UInt256.Zero)
+                : Prepare.EvmCode.Create2(initCode.Done, new byte[32], UInt256.Zero);
+            TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, factory.MSTORE(0).Return(32, 0).Done);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Address returned = new(result.ReturnValue.AsSpan(12, Address.Size));
+            Assert.That(returned, returnsCode ? Is.EqualTo(Address.Zero) : Is.Not.EqualTo(Address.Zero), "created address");
+            created = creation == Creation.Create
+                ? ContractAddress.From(Recipient, 0)
+                : ContractAddress.From(Recipient, new byte[32], initCode.Done);
+        }
+
+        AssertCode(created, returnsCode ? [] : Delegation(EcdsaDisabled, NewDelegate));
+    }
+
+    [Test]
+    public void SetSelfDelegate_FromLibrariesInInitcode_DepositsTheLastIndicatorNotReverted([Values] bool lastReverts)
+    {
+        Address first = TestItem.AddressD;
+        Address reverting = new("0x00000000000000000000000000000000000c0de2");
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(first).Done);
+        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Deploy(reverting, Prepare.EvmCode.DelegateCall(Wallet, 50_000).Op(Instruction.POP).Revert(0, 0).Done);
+        byte[] initCode = Prepare.EvmCode
+            .DelegateCall(Helper, 50_000).Op(Instruction.POP)
+            .DelegateCall(lastReverts ? reverting : Wallet, 100_000).Op(Instruction.POP)
+            .STOP().Done;
 
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
-            .Create(initCode.Done, UInt256.Zero).MSTORE(0).Return(32, 0).Done);
+            .Create(initCode, UInt256.Zero).MSTORE(0).Return(32, 0).Done);
         Address created = new(result.ReturnValue.AsSpan(12, Address.Size));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
             Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
-            AssertCode(created, returnsCode ? [0x00] : []);
+            AssertCode(created, Delegation(EcdsaDisabled, lastReverts ? first : NewDelegate));
         }
     }
 

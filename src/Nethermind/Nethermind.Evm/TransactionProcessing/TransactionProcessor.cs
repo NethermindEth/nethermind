@@ -1945,13 +1945,23 @@ namespace Nethermind.Evm.TransactionProcessing
 
         protected bool DeployContract(IReleaseSpec spec, Address codeOwner, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas)
         {
-            if (!CodeDepositHandler.CalculateCost(spec, substate.Output.Length, in unspentGas, out ulong executionDepositCost, out long stateDepositCost))
+            byte[] code = substate.Output.AsReadOnlyArray();
+            bool hasDepositedIndicator = SpecFlags.Eip7851(spec) && WorldState.GetCodeHash(codeOwner) != ValueKeccak.OfAnEmptyString;
+            if (hasDepositedIndicator)
+            {
+                if (code.Length != 0)
+                    return false;
+
+                code = WorldState.GetCode(codeOwner).ToArray();
+            }
+
+            if (!CodeDepositHandler.CalculateCost(spec, code.Length, in unspentGas, out ulong executionDepositCost, out long stateDepositCost))
                 return false;
 
-            if (CodeDepositHandler.CodeIsInvalid(spec, substate.Output))
+            if (!hasDepositedIndicator && CodeDepositHandler.CodeIsInvalid(spec, code))
                 return false;
 
-            return TryChargeCodeDeposit(spec, codeOwner, in accessedItems, ref unspentGas, executionDepositCost, stateDepositCost, substate.Output.AsReadOnlyArray());
+            return TryChargeCodeDeposit(spec, codeOwner, in accessedItems, ref unspentGas, executionDepositCost, stateDepositCost, code);
         }
 
         private bool TryChargeCodeDeposit(

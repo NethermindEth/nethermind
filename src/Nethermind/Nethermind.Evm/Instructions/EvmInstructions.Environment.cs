@@ -752,11 +752,12 @@ public static partial class EvmInstructions
     /// </summary>
     /// <remarks>
     /// Halts exceptionally in a static context, on a zero delegate, or when the executing account's raw code is not a
-    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, outside the initcode frame of the executing
-    /// account. There it ends the frame, and the creation holds the indicator, paid as a 23-byte code deposit. Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on
-    /// every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the indicator differs from the pending one, or from
-    /// the code if none is pending. The pending indicator reverts with its frame and is written when the top-level
-    /// frame ends successfully, so every observer sees the old indicator until then. It replaces one indicator with
+    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, unless the executing account is being created.
+    /// Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the
+    /// indicator differs from the pending one, or from the code if none is pending, and the account is not being
+    /// created: its creation deposits the indicator and charges the deposit. The pending indicator reverts with its
+    /// frame and is written when the top-level frame ends successfully, so every observer sees the old indicator until
+    /// then. It replaces one indicator with
     /// another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than being specialized
     /// on them, which a rare opcode does not need.
     /// </remarks>
@@ -775,20 +776,13 @@ public static partial class EvmInstructions
         // Raw code, not the delegate the frame runs: through the repository so a state override counts.
         Address authority = vmState.Env.ExecutingAccount;
         ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
-        bool isInitcodeFrame = code.IsEmpty && vmState.ExecutionType is ExecutionType.CREATE or ExecutionType.CREATE2;
-        if (!(isInitcodeFrame || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
+        bool isUnderConstruction = code.IsEmpty && vmState.AccessTracker.CreateList.Contains(authority);
+        if (!(isUnderConstruction || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
             goto BadInstruction;
 
-        if (isInitcodeFrame)
+        if (isUnderConstruction)
         {
-            // The initcode frame ends here and its creation deposits the indicator, as RETURN deposits code.
-            byte[] indicator = Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress);
-            if (!CodeDepositHandler.CalculateCost(vm.Spec, indicator.Length, in gas, out ulong executionDepositCost, out long stateDepositCost)
-                || !TGasPolicy.TryConsumeStateAndExecutionGas(ref gas, stateDepositCost, executionDepositCost)
-                || (vm.Spec.IsEip8279Enabled && !vm.TryMeterBalData((ulong)indicator.Length)))
-                goto OutOfGas;
-
-            vm.CodeInfoRepository.InsertCode(vm.WorldState, indicator, authority, vm.Spec);
+            vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
             return EvmExceptionType.Stop;
         }
 

@@ -93,14 +93,13 @@ namespace Nethermind.Evm
             => !spec.IsEip3541Enabled || !code.StartsWith(InvalidStartingCodeByte);
 
         /// <summary>
-        /// Whether the initcode of <paramref name="createdAccount"/> adopted code through SETCODEFROM (EIP-8298) or
-        /// deposited a delegation indicator through SETSELFDELEGATE (EIP-7851).
+        /// Whether the initcode of <paramref name="createdAccount"/> adopted code through SETCODEFROM (EIP-8298).
         /// </summary>
         /// <remarks>
         /// When it did, creation completion ignores the initcode's return data: it is not validated, installed or
-        /// charged code-deposit gas. Checked only under these EIPs, the only ways a created account gets code early.
+        /// charged code-deposit gas. Checked only under EIP-8298, the one way a created account gets code early.
         /// </remarks>
         internal static bool HasAdoptedCode(IReleaseSpec spec, IWorldState worldState, Address createdAccount)
-            => (SpecFlags.Eip8298(spec) || SpecFlags.Eip7851(spec)) && worldState.GetCodeHash(createdAccount) != ValueKeccak.OfAnEmptyString;
+            => SpecFlags.Eip8298(spec) && worldState.GetCodeHash(createdAccount) != ValueKeccak.OfAnEmptyString;
     }
 }
