@@ -355,26 +355,34 @@ public sealed class TrieNodeLog : ITrieNodeLog, IAsyncDisposable
 
         private sealed class Column(TrieNodeLog log, ArrayPoolList<TrieNodeLogView> views, byte column, IReadOnlyKeyValueStore inner) : IReadOnlyKeyValueStore
         {
-            public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
-                TryGet(key, out byte[]? value) ? value : inner.Get(key, flags);
+            public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+            {
+                Span<byte> buffer = stackalloc byte[TrieNodeLogView.ReadBufferSize];
+                if (!TryGet(key, buffer, out ReadOnlySpan<byte> value)) return inner.Get(key, flags);
+                return value.IsNull() ? null : value.ToArray();
+            }
 
             public bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
             {
-                if (!TryGet(key, out byte[]? value)) return inner.TryGet(key, flags, action, arg);
-                if (value is null) return false;
+                Span<byte> buffer = stackalloc byte[TrieNodeLogView.ReadBufferSize];
+                if (!TryGet(key, buffer, out ReadOnlySpan<byte> value)) return inner.TryGet(key, flags, action, arg);
+                if (value.IsNull()) return false;
                 action(value, arg);
                 return true;
             }
 
-            public bool KeyExists(ReadOnlySpan<byte> key) =>
-                TryGet(key, out byte[]? value) ? value is not null : inner.KeyExists(key);
+            public bool KeyExists(ReadOnlySpan<byte> key)
+            {
+                Span<byte> buffer = stackalloc byte[TrieNodeLogView.ReadBufferSize];
+                return TryGet(key, buffer, out ReadOnlySpan<byte> value) ? !value.IsNull() : inner.KeyExists(key);
+            }
 
             /// <summary>The first level, then its second-level shard, which follows the first-level views.</summary>
-            private bool TryGet(ReadOnlySpan<byte> key, out byte[]? value)
+            private bool TryGet(scoped ReadOnlySpan<byte> key, Span<byte> buffer, out ReadOnlySpan<byte> value)
             {
                 int shard = log.ShardIndex(column, key);
-                return views[shard].TryGet(column, key, out value)
-                    || (log._secondLevelShards.Length != 0 && views[log._shards.Length + shard].TryGet(column, key, out value));
+                return views[shard].TryGet(column, key, buffer, out value)
+                    || (log._secondLevelShards.Length != 0 && views[log._shards.Length + shard].TryGet(column, key, buffer, out value));
             }
         }
     }

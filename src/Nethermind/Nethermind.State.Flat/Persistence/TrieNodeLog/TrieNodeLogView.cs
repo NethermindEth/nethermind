@@ -14,7 +14,7 @@ namespace Nethermind.State.Flat.Persistence.TrieNodeLog;
 internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<TrieNodeLogGeneration> pinned) : IDisposable
 {
     // Header, the longest key (28 bytes) and a full branch node (~532 bytes) fit in one read; a longer value takes a second.
-    private const int ReadBufferSize = 700;
+    public const int ReadBufferSize = 700;
 
     private ulong _version;
     private ulong _flushedGeneration;
@@ -77,11 +77,11 @@ internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<Trie
         if (_misses != 0) Metrics.TrieNodeLogReads.AddBy(secondLevel ? TrieNodeLogLabel.SecondLevelMiss : TrieNodeLogLabel.Miss, _misses);
     }
 
-    /// <summary>Whether the shard holds the value for <paramref name="key"/> at this view's version; <paramref name="value"/> is null for a tombstone.</summary>
-    public bool TryGet(byte column, ReadOnlySpan<byte> key, out byte[]? value)
+    /// <summary>Whether the shard holds the value for <paramref name="key"/> at this view's version; <paramref name="value"/> is a null span for a tombstone.</summary>
+    /// <param name="buffer">Scratch of <see cref="ReadBufferSize"/> bytes that <paramref name="value"/> may point into.</param>
+    public bool TryGet(byte column, scoped ReadOnlySpan<byte> key, Span<byte> buffer, out ReadOnlySpan<byte> value)
     {
         ulong hash = TrieNodeLogRecord.Hash(key);
-        Span<byte> buffer = stackalloc byte[ReadBufferSize];
         for (int i = pinned.Count - 1; i >= 0; i--)
         {
             TrieNodeLogGeneration generation = pinned[i];
@@ -112,12 +112,12 @@ internal sealed class TrieNodeLogView(TrieNodeLogShard shard, ArrayPoolList<Trie
             if (!found) continue;
 
             Interlocked.Increment(ref walked ? ref _chainHits : ref _hits);
-            value = header.Type == TrieNodeLogRecord.Delete ? null : generation.ReadValue(offset, header, buffer, bytesRead);
+            value = header.Type == TrieNodeLogRecord.Delete ? default : generation.ReadValue(offset, header, buffer, bytesRead);
             return true;
         }
 
         Interlocked.Increment(ref _misses);
-        value = null;
+        value = default;
         return false;
     }
 
