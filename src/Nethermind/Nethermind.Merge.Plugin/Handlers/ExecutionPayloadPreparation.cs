@@ -22,7 +22,7 @@ namespace Nethermind.Merge.Plugin.Handlers;
 /// </summary>
 internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayload.ITransactionRootSource
 {
-    private const int MinTxsForBackgroundRoot = 32;
+    internal const int MinTxsForBackgroundRoot = 32;
 
     private readonly ExecutionPayload _payload;
     private readonly byte[][] _encodedTransactions;

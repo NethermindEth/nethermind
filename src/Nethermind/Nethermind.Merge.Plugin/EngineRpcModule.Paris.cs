@@ -137,7 +137,10 @@ public partial class EngineRpcModule : IEngineRpcModule
             committed = handler.GetCommittedTransactions(executionPayload.BlockHash);
             amsterdam.PreparedAccessList = committed?.AccessList;
         }
-        bool prepareTogether = handler is not null && executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
+        bool decodesAccessListFirst = executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes };
+        // The transactions root needs only their encodings, so it runs while validation decodes them.
+        bool prepareTogether = handler is not null
+            && (decodesAccessListFirst || executionPayload.Transactions.Length >= ExecutionPayloadPreparation.MinTxsForBackgroundRoot)
             && Environment.ProcessorCount > 1 && _locker.Wait(0);
         if (!prepareTogether && ValidateParams() is { } invalid) return invalid;
 
@@ -146,7 +149,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             long? startTime = null;
             try
             {
-                using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, committed, deferRoot: true) : null;
+                using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, committed, deferRoot: decodesAccessListFirst) : null;
                 if (preparation is not null &&
                     ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, preparation.SenderRecoveryToken)) is { } rejected)
                     return rejected;
