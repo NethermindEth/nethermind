@@ -2146,6 +2146,15 @@ public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
 [TestFixture]
 public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Instance)
 {
+    // A sender whose nonce-0 transaction the parent already includes.
+    private static readonly PrivateKey Included = TestItem.PrivateKeys[0x4d];
+
+    protected override void DeployGenesis(IWorldState worldState)
+    {
+        worldState.CreateAccount(Included.Address, 1_000.Ether);
+        worldState.IncrementNonce(Included.Address);
+    }
+
     [Test]
     public void Runs_recorded_on_the_parent_are_taken_over_into_the_state_and_receipts_of_executing_the_block()
     {
@@ -2261,6 +2270,28 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     [Test]
+    public void Only_account_nonce_frames_can_be_stale_against_the_sender_account([Values] bool keyed)
+    {
+        IWorldState state = Substitute.For<IWorldState>();
+        state.GetNonce(TestItem.AddressA).Returns(1UL);
+        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = keyed ? [UInt256.One] : [] };
+
+        Assert.That(BlockCachePreWarmer.HasStaleAccountNonce(state, tx, TestItem.AddressA), Is.EqualTo(!keyed));
+    }
+
+    [Test]
+    public void A_transaction_the_head_already_included_leaves_its_senders_next_ones_recorded()
+    {
+        Transaction included = Transfer(Included, 0, TestItem.AddressD, 1.Wei);
+        Block block = BuildBlock(Transfer(Included, 1, TestItem.AddressD, 1.Wei), Transfer(Included, 2, TestItem.AddressD, 1.Wei));
+
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(BuildBlock([included, .. block.Transactions]), null),
+            () => PreWarmer.SpeculativeMarkerPublished);
+
+        Assert.That(PreWarmer.MempoolRunsRecorded, Is.EqualTo(2));
+    }
+
+    [Test]
     public void The_predicted_coinbase_is_still_warmed_while_the_runs_pay_another()
     {
         Block delta = Predicted(BuildBlock(Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressD, 1.Wei), Unrelated()),
@@ -2303,7 +2334,122 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     [Test]
-    public void A_transaction_whose_sender_lands_after_its_run_was_taken_over_is_left_to_the_run()
+    public void The_seeding_helper_is_available_before_transaction_workers_start([Values] bool invalidated)
+    {
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), Call(TestItem.PrivateKeyB, 0, Counter), Unrelated());
+        PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
+        using BlockCachePreWarmer preWarmer = new(
+            new BlockCachePreWarmer.ReadOnlyTxProcessingEnvPooledObjectPolicy(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches),
+            // The address warmer holds one helper until transaction workers start, leaving one for seeding.
+            minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
+            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance, handoff: true);
+        Block predicted = invalidated ? block : BuildBlock(Transfer(TestItem.PrivateKeyD, 0, TestItem.AddressC, 1.Wei));
+        preWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(predicted, null), () => preWarmer.SpeculativeMarkerPublished);
+        using ManualResetEventSlim seeded = new();
+        using ManualResetEventSlim available = new();
+        preWarmer.Seeded = seeded.Set;
+        bool helperRan = false;
+        bool refreshed = false;
+        preWarmer.BeforeTransactionWorkers = () =>
+        {
+            if (!seeded.Wait(TimeSpan.FromSeconds(10))) return;
+            if (invalidated) refreshed = SpinWait.SpinUntil(() => preWarmer.Footprints?.Get(1) is { Refreshed: true }, TimeSpan.FromSeconds(10));
+            using ParallelUnbalancedWork.BackgroundWork probe = ParallelUnbalancedWork.BackgroundFor(0, 1,
+                new ParallelOptions { MaxDegreeOfParallelism = 2 }, _ => available.Set());
+            helperRan = available.Wait(TimeSpan.FromSeconds(10));
+        };
+
+        RunPreWarmCaches(preWarmer, block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(helperRan, Is.True);
+            Assert.That(refreshed, Is.EqualTo(invalidated));
+        }
+    }
+
+    [Test]
+    public void A_run_taken_over_is_refreshed_as_soon_as_its_sender_is_available([Values] bool lateSender)
+    {
+        Transaction second = Call(TestItem.PrivateKeyB, 0, Counter);
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), second, Call(TestItem.PrivateKeyD, 0, Counter));
+        Run executed = Process(block, adapter: null);
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(block, null), () => PreWarmer.SpeculativeMarkerPublished);
+        if (lateSender) second.SenderAddress = null;
+
+        bool refreshedFirst = false;
+        PreWarmer.BeforeTransactionWorkers = () =>
+        {
+            // The third run must make progress even while the second sender is missing.
+            refreshedFirst = SpinWait.SpinUntil(() => PreWarmer.Footprints?.Get(2) is { Refreshed: true }, TimeSpan.FromSeconds(10));
+            if (lateSender) second.SenderAddress = TestItem.AddressB;
+        };
+        RunPreWarmCaches(PreWarmer, block);
+        PreWarmer.BeforeTransactionWorkers = null;
+        Run run = Process(block, ProductionAdapter);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refreshedFirst, Is.True);
+            Assert.That(PreWarmer.Footprints?.Get(1)?.Refreshed, Is.True);
+            Assert.That(run.Tally.Replayed, Is.EqualTo(3));
+            Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
+            Assert.That(run.Results, Is.EqualTo(executed.Results));
+        }
+    }
+
+    [Test]
+    public void A_late_sender_wakes_the_refresh_worker_requested_during_the_seed_drain()
+    {
+        Transaction late = Call(TestItem.PrivateKeyB, 0, Counter);
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), late, Call(TestItem.PrivateKeyD, 0, Counter));
+        PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
+        using ManualResetEventSlim drained = new();
+        using ManualResetEventSlim release = new();
+        using ManualResetEventSlim waiting = new();
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        bool requestedDuringDrain = false;
+        bool waitingBeforeSender = false;
+        bool refreshedBeforeJoin = false;
+        LateSender recovery = new(late, TestItem.AddressB, () =>
+        {
+            // The first worker waiting for a late sender has already requested the refresh worker.
+            release.Set();
+            waitingBeforeSender = waiting.Wait(timeout);
+        });
+        using BlockCachePreWarmer preWarmer = new(
+            new BlockCachePreWarmer.ReadOnlyTxProcessingEnvPooledObjectPolicy(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches),
+            minPoolSize: 4, concurrency: 4, parallelExecutionBatchRead: true,
+            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance, senderRecovery: recovery, handoff: true);
+        preWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(block, null), () => preWarmer.SpeculativeMarkerPublished);
+        late.SenderAddress = null;
+        preWarmer.RefreshIdle = waitForWork =>
+        {
+            if (waitForWork)
+            {
+                if (preWarmer.Footprints?.PendingWakes == 0) waiting.Set();
+                return;
+            }
+
+            drained.Set();
+            requestedDuringDrain = release.Wait(timeout);
+        };
+        preWarmer.BeforeTransactionWorkers = () => drained.Wait(timeout);
+        preWarmer.BeforeSeedingJoin = () => refreshedBeforeJoin = SpinWait.SpinUntil(
+            () => preWarmer.Footprints?.Get(1) is { Refreshed: true }, timeout);
+
+        RunPreWarmCaches(preWarmer, block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(requestedDuringDrain, Is.True);
+            Assert.That(waitingBeforeSender, Is.True);
+            Assert.That(refreshedBeforeJoin, Is.True);
+        }
+    }
+
+    [Test]
+    public void A_transaction_whose_sender_lands_after_its_run_was_taken_over_is_left_to_the_run([Values(2, 3)] int concurrency)
     {
         Transaction late = Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei);
         Block block = BuildBlock(Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 1.Wei), late, Unrelated());
@@ -2312,7 +2458,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         using BlockCachePreWarmer preWarmer = new(
             new BlockCachePreWarmer.ReadOnlyTxProcessingEnvPooledObjectPolicy(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches),
             minPoolSize: 4,
-            concurrency: 3,
+            concurrency: concurrency,
             parallelExecutionBatchRead: true,
             ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
@@ -2466,7 +2612,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     /// <summary>A recovery in flight whose one sender lands only once a warm worker waits for it, after the block's jobs were taken.</summary>
-    private sealed class LateSender(Transaction tx, Address sender) : ISenderRecoveryTracker, ISenderRecoveryProgress
+    private sealed class LateSender(Transaction tx, Address sender, Action? beforePublish = null) : ISenderRecoveryTracker, ISenderRecoveryProgress
     {
         private int _recovered;
         private int _landing;
@@ -2479,6 +2625,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         {
             if (Interlocked.Exchange(ref _landing, 1) == 0)
             {
+                beforePublish?.Invoke();
                 tx.SenderAddress = sender;
                 Volatile.Write(ref _recovered, 1);
             }
