@@ -108,6 +108,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("600160010a600100",
             GasCostOf.Transaction + 2 * GasCostOf.VeryLow + GasCostOf.Exp + GasCostOf.ExpByteEip160 + GasCostOf.VeryLow - 1, 4)
             .SetName("After_dynamic_EXP"),
+        new TestCaseData("6001600160016001600101010101",
+            GasCostOf.Transaction + 6 * GasCostOf.VeryLow + GasCostOf.VeryLow - 1, 7)
+            .SetName("Before_later_ADDs"),
     ];
 
     private static IEnumerable<TestCaseData> DeferredRunAffordabilityCases()
