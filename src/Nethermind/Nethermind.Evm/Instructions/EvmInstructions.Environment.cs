@@ -758,8 +758,8 @@ public static partial class EvmInstructions
     /// created: its creation deposits the indicator and charges the deposit. A creation's indicator is visible as soon
     /// as its code is deposited. A later indicator stays pending, reverts with its frame and is written when the
     /// top-level frame ends successfully, so until then every observer sees the code the account held. It replaces one
-    /// indicator with another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than being specialized
-    /// on them, which a rare opcode does not need.
+    /// indicator with another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than
+    /// being specialized on them, which a rare opcode does not need.
     /// </remarks>
     [SkipLocalsInit]
     internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
