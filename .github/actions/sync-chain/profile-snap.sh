@@ -37,14 +37,14 @@ echo "nethermind pid in container: $pid"
 thread_stats() { docker exec "$container" sh -c "cat /proc/$pid/task/*/stat; echo; cat /proc/stat | head -n 1; cat /proc/$pid/io 2>/dev/null; cat /proc/loadavg" > "$1"; }
 
 progress() {
-  docker logs --since 2m "$container" 2>&1 | grep -o 'State Ranges (Phase 1 of 2): ( *[0-9.]*' | tail -n 1 | grep -o '[0-9.]*$'
+  docker logs --since 2m "$container" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'State Ranges (Phase 1 of 2): ( *[0-9.]*' | tail -n 1 | grep -o '[0-9.]*$'
 }
 
 deadline=$(( $(date +%s) + 8 * 3600 ))
 for threshold in "${thresholds[@]}"; do
   while :; do
     [ "$(date +%s)" -gt "$deadline" ] && { echo "deadline reached"; touch "$out/done"; exit 0; }
-    if docker logs --since 2m "$container" 2>&1 | grep -q 'State Ranges (Phase 1 of 2) finished'; then
+    if docker logs --since 2m "$container" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -q 'State Ranges (Phase 1 of 2) finished'; then
       echo "ranges finished before $threshold %"; touch "$out/done"; exit 0
     fi
     p=$(progress)
