@@ -60,7 +60,7 @@ internal sealed class GethTraceOptionsConverter : JsonConverter<GethTraceOptions
 
         public bool? DisableMemory { get => !_enableMemory; set { if (value is { } v) _enableMemory = !v; } }
         public bool? EnableMemory { get => _enableMemory; set { if (value is { } v) _enableMemory = v; } }
-        public string Tracer { get; set; }
+        public string? Tracer { get; set; }
         public Hash256? TxHash { get; set; }
 
         [JsonConverter(typeof(GethTraceOptions.TransactionIndexConverter))]

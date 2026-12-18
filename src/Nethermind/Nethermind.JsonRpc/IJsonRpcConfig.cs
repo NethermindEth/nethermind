@@ -173,6 +173,16 @@ public interface IJsonRpcConfig : IConfig
     public bool EnableInlineJsTracers { get; set; }
 
     [ConfigItem(
+        Description = "The max number of elements a JavaScript tracer can pass to one call of a collection built-in, such as `Array.prototype.fill`, `Array.from` or `Object.keys`. Larger calls fail the trace. `Array.prototype.sort` and `Array.prototype.toSorted` use the lower of this limit and 65536 elements. The default keeps calls below the V8 heap limit. Raise it for tracers that build larger collections.",
+        DefaultValue = "1048576")]
+    public int JsTracerMaxCollectionLength { get; set; }
+
+    [ConfigItem(
+        Description = "The max length, in characters, of the text a JavaScript tracer can pass to `JSON.parse`. Longer text fails the trace.",
+        DefaultValue = "33554432")]
+    public int JsTracerMaxJsonParseLength { get; set; }
+
+    [ConfigItem(
         Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Defaults to the number of logical processors capped at 16.")]
     public int? DebugModuleConcurrentInstances { get; set; }
 

@@ -1729,14 +1729,30 @@ public class GuestDispatchDifferentialTests
         static string WithoutSnapshots(string calls, bool runsAsCaller) =>
             string.Join("; ", calls.Split("; ").Where(call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")
                 && !(runsAsCaller && (call == $"AccountExists({Address.Zero})" || call == $"IsDeadAccount({Address.Zero})"))));
+    }
 
-        static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
-        [
-            (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
-            (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
-            .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
-            (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
-        ];
+    private static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
+    [
+        (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
+        (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
+        .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
+        (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
+    ];
+
+    [Test]
+    public void Calls_to_a_protocol_verifier_skip_code_resolution_only_after_activation(
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op)
+    {
+        IReleaseSpec spec = SpecFlags.Eip8141Compiled ? Eip8141Prototype.Instance : Amsterdam.Instance;
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        ICodeInfoRepository repository = Substitute.For<ICodeInfoRepository>();
+        repository.GetCachedCodeInfo(verifier, Arg.Any<bool>(), spec, out Arg.Any<Address?>()).Returns(CodeInfo.Empty);
+        byte[] program = [.. Call(op, verifier, 0, 0, 0, 0, 0), (byte)Instruction.STOP];
+        Outcome untraced = Run(100_000, [], 0, new CodeInfo(program), Table.Untraced, spec, codeInfoRepository: repository);
+        Outcome shared = Run(100_000, [], 0, new CodeInfo(program), Table.Cancelable, spec, codeInfoRepository: repository);
+
+        Assert.That(untraced, Is.EqualTo(shared));
+        repository.Received(spec.IsEip8141Enabled ? 0 : 2).GetCachedCodeInfo(verifier, Arg.Any<bool>(), spec, out Arg.Any<Address?>());
     }
 
     /// <remarks>
