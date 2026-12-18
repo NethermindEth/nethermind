@@ -12,6 +12,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Trie;
+using Nethermind.Trie.NodeBuffer;
 
 namespace Nethermind.State.Flat.Persistence;
 
@@ -21,8 +22,8 @@ namespace Nethermind.State.Flat.Persistence;
 /// </summary>
 /// <remarks>
 /// Each phase streams a node column in key order, partitioned by the first key byte in parallel, with no point read per
-/// node. Storage nodes come in ascending path order per account within each address prefix, so one forward cursor per
-/// account over its flat slots counts the slots under every node with a window of the next bucket size + 1 slot keys. The columns are written directly, so it runs only at startup, before any reader or batch, with the trie node log
+/// node. Storage nodes come in pre-order per account within each address prefix, so the slots under every node are counted
+/// from the trie itself, with no read of flat storage. The columns are written directly, so it runs only at startup, before any reader or batch, with the trie node log
 /// off and no migration running.
 /// </remarks>
 public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogManager logManager)
@@ -39,7 +40,9 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         from != to
         && (to.ElideStorageLeaves || !from.ElideStorageLeaves)
         && (to.ElideStateLeaves || !from.ElideStateLeaves)
-        && to.ElidedStorageSlots >= from.ElidedStorageSlots;
+        && to.ElidedStorageSlots >= from.ElidedStorageSlots
+        // Buckets are counted from the stored trie, which takes a missing node for a leaf.
+        && (from.StorageTrieBucketSize == 0 || to.StorageTrieBucketSize == from.StorageTrieBucketSize);
 
     /// <summary>Rewrites the trie columns to <paramref name="to"/>, compacts the columns it changed, and records <paramref name="to"/>.</summary>
     public void Convert(FlatTrieLayout from, FlatTrieLayout to, CancellationToken cancellationToken = default)
@@ -129,22 +132,22 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     private const int AddressSuffixLength = 20 - AddressPrefixLength;
 
     /// <remarks>
-    /// The deep nodes in <see cref="FlatDbColumns.FallbackNodes"/> go first: a stored leaf there that flat cannot reproduce keeps
-    /// its ancestors in <see cref="FlatDbColumns.StorageNodes"/> too.
+    /// The deep nodes in <see cref="FlatDbColumns.FallbackNodes"/> go first: the slot counts of the ones whose parent is shorter
+    /// complete the counts of their parents in <see cref="FlatDbColumns.StorageNodes"/>.
     /// </remarks>
     private Counts DeleteStorageBuckets(int bucketSlots, CancellationToken cancellationToken)
     {
-        ISortedKeyValueStore storage = (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage);
         IDb storageNodes = db.GetColumnDb(FlatDbColumns.StorageNodes);
-        Dictionary<ValueHash256, List<TreePath>> keptLeaves = [];
-        Counts total = DeleteBuckets(storage, db.GetColumnDb(FlatDbColumns.FallbackNodes), [BaseTriePersistence.StorageFallbackPrefix],
-            [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, DecodeFullStorageKey, bucketSlots, keptLeaves, cancellationToken);
+        Dictionary<(ValueHash256, TreePath), int> deepCounts = [];
+        Counts total = DeleteBuckets(db.GetColumnDb(FlatDbColumns.FallbackNodes), [BaseTriePersistence.StorageFallbackPrefix],
+            [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, DecodeFullStorageKey, bucketSlots, deepCounts,
+            deepCounts, cancellationToken);
         Lock totalLock = new();
         Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
             first =>
             {
-                Counts counts = DeleteBuckets(storage, storageNodes, [(byte)first], UpperBoundOfFirstByte((byte)first),
-                    BaseTriePersistence.ShortenedStorageNodesKeyLength, DecodeShortStorageKey, bucketSlots, keptLeaves, cancellationToken);
+                Counts counts = DeleteBuckets(storageNodes, [(byte)first], UpperBoundOfFirstByte((byte)first),
+                    BaseTriePersistence.ShortenedStorageNodesKeyLength, DecodeShortStorageKey, bucketSlots, deepCounts, null, cancellationToken);
                 lock (totalLock) total.Add(counts);
             });
         return total;
@@ -169,118 +172,118 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         return (address, new TreePath(new ValueHash256(key.Slice(1 + AddressPrefixLength, 32)), key[1 + AddressPrefixLength + 32]));
     }
 
-    /// <summary>Deletes every storage node of the key range over one to <paramref name="bucketSlots"/> non-zero flat slots, leaves included.</summary>
+    /// <summary>Deletes every storage node of the key range whose subtree holds one to <paramref name="bucketSlots"/> slots, leaves included.</summary>
     /// <remarks>
-    /// A node is kept when a stored leaf below it is one flat cannot reproduce, which a rebuild of the node would get wrong.
-    /// Within an account the nodes come in pre-order, a node's descendants right after it, so a bucket is deleted only once
-    /// the scan has passed its subtree; until then it waits on its account's stack. The stacks and the flat cursors of the
-    /// accounts sharing an address prefix are dropped when the prefix changes.
+    /// The count comes from the trie itself, with no read of flat storage. Within an account the nodes come in pre-order, a
+    /// node's descendants right after it, so each node waits on its account's stack until the scan has passed its subtree; its
+    /// count is then the sum of its children's: a stored child's own count, one slot for a child referenced by hash that is not
+    /// stored, which is an elided leaf, and the leaves of embedded children. A stored leaf counts one, or past the limit when
+    /// flat cannot reproduce it, which keeps it and every node above it. A node that is not a child of the node above it is
+    /// left alone, as nothing reads it.
     /// </remarks>
-    /// <param name="keptLeaves">The leaves flat cannot reproduce, by account: added to from this range, and read to keep their ancestors.</param>
-    private static Counts DeleteBuckets(ISortedKeyValueStore storage, IDb nodes, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageKey decode,
-        int bucketSlots, Dictionary<ValueHash256, List<TreePath>> keptLeaves, CancellationToken cancellationToken)
+    /// <param name="deepCounts">The counts of the nodes of a deeper column whose parent is in this range; null for none.</param>
+    /// <param name="parentlessCounts">Receives the counts of the nodes whose parent is not in this range; null to drop them.</param>
+    private static Counts DeleteBuckets(IDb nodes, byte[] firstKey, byte[] upperKey, int keyLength, DecodeStorageKey decode, int bucketSlots,
+        Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts, CancellationToken cancellationToken)
     {
         Counts counts = new();
-        Dictionary<ValueHash256, AccountScan> accounts = [];
+        Dictionary<ValueHash256, List<Frame>> accounts = [];
         int groupOffset = keyLength == BaseTriePersistence.FullStorageNodesKeyLength ? 1 : 0;
         uint group = uint.MaxValue;
         using BatchWriter writer = new(nodes);
-        try
+        Scan scan = new(writer, counts, bucketSlots, deepCounts, parentlessCounts);
+        using ISortedView view = ((ISortedKeyValueStore)nodes).GetViewBetween(firstKey, upperKey);
+        while (view.MoveNext())
         {
-            using ISortedView view = ((ISortedKeyValueStore)nodes).GetViewBetween(firstKey, upperKey);
-            while (view.MoveNext())
+            ReadOnlySpan<byte> key = view.CurrentKey;
+            if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
+            if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            uint prefix = BinaryPrimitives.ReadUInt32BigEndian(key[groupOffset..]);
+            if (prefix != group)
             {
-                ReadOnlySpan<byte> key = view.CurrentKey;
-                if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
-                if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
-
-                uint prefix = BinaryPrimitives.ReadUInt32BigEndian(key[groupOffset..]);
-                if (prefix != group)
-                {
-                    FinishAll(accounts, writer, keptLeaves, counts);
-                    group = prefix;
-                }
-
-                (ValueHash256 address, TreePath path) = decode(key);
-                if (!accounts.TryGetValue(address, out AccountScan? account)) accounts[address] = account = new AccountScan(storage, address, bucketSlots + 1);
-                account.Pass(address, path, writer, keptLeaves, counts);
-
-                ReadOnlySpan<byte> rlp = view.CurrentValue;
-                counts.Record(rlp.Length, false);
-                if (LeafRlp.IsLeaf(rlp) && !LeafRlp.IsRebuildableStorageLeaf(rlp))
-                {
-                    account.KeepPending();
-                    lock (keptLeaves)
-                    {
-                        if (!keptLeaves.TryGetValue(address, out List<TreePath>? leaves)) keptLeaves[address] = leaves = [];
-                        leaves.Add(path);
-                    }
-
-                    continue;
-                }
-
-                int slots = LeafRlp.IsLeaf(rlp) ? 1 : account.Cursor.Count(path.ToLowerBoundPath(), path.ToUpperBoundPath());
-                if (slots >= 1 && slots <= bucketSlots) account.Push(path, key, rlp.Length);
+                foreach ((ValueHash256 address, List<Frame> frames) in accounts) scan.CloseAbove(address, frames, TreePath.Empty, all: true);
+                accounts.Clear();
+                group = prefix;
             }
-        }
-        finally
-        {
-            FinishAll(accounts, writer, keptLeaves, counts);
+
+            ReadOnlySpan<byte> rlp = view.CurrentValue;
+            counts.Record(rlp.Length, false);
+            (ValueHash256 account, TreePath path) = decode(key);
+            if (!accounts.TryGetValue(account, out List<Frame>? stack)) accounts[account] = stack = [];
+            scan.Visit(account, stack, path, key, rlp);
         }
 
+        foreach ((ValueHash256 address, List<Frame> frames) in accounts) scan.CloseAbove(address, frames, TreePath.Empty, all: true);
         return counts;
     }
 
-    private static void FinishAll(Dictionary<ValueHash256, AccountScan> accounts, BatchWriter writer, Dictionary<ValueHash256, List<TreePath>> keptLeaves, Counts counts)
+    /// <summary>A stored node waiting for the scan to pass its subtree, with its slots counted so far and its children by hash not seen yet.</summary>
+    private sealed class Frame(TreePath path, byte[] key, int length, bool hasParent)
     {
-        foreach ((ValueHash256 address, AccountScan account) in accounts)
-        {
-            account.Finish(address, writer, keptLeaves, counts);
-            account.Dispose();
-        }
-
-        accounts.Clear();
+        public readonly TreePath Path = path;
+        public readonly byte[] Key = key;
+        public readonly int Length = length;
+        public readonly bool HasParent = hasParent;
+        public readonly List<TreePath> Unseen = [];
+        public int Count;
     }
 
-    /// <summary>One account's flat cursor and the buckets waiting for the scan to pass their subtrees.</summary>
-    private sealed class AccountScan(ISortedKeyValueStore storage, in ValueHash256 address, int window) : IDisposable
+    private readonly struct UnseenChildren(List<TreePath> unseen) : StorageTrieBuckets.IHashedChildSlots
     {
-        private readonly List<(TreePath Path, byte[] Key, int Length)> _pending = [];
-
-        public AccountCursor Cursor { get; } = new(storage, address, window);
-
-        public void Push(in TreePath path, ReadOnlySpan<byte> key, int length) => _pending.Add((path, key.ToArray(), length));
-
-        /// <summary>Keeps every waiting bucket: the node just read is below all of them.</summary>
-        public void KeepPending() => _pending.Clear();
-
-        /// <summary>Deletes the waiting buckets whose subtree the scan has passed at <paramref name="path"/>.</summary>
-        public void Pass(in ValueHash256 address, in TreePath path, BatchWriter writer, Dictionary<ValueHash256, List<TreePath>> keptLeaves, Counts counts)
+        public int Count(in TreePath childPath, in ChildRef child, int limit)
         {
-            while (_pending.Count > 0 && !IsUnder(path, _pending[^1].Path)) DeleteLast(address, writer, keptLeaves, counts);
+            unseen.Add(childPath);
+            return 0;
+        }
+    }
+
+    private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots,
+        Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts)
+    {
+        public void Visit(in ValueHash256 address, List<Frame> stack, in TreePath path, ReadOnlySpan<byte> key, ReadOnlySpan<byte> rlp)
+        {
+            CloseAbove(address, stack, path, all: false);
+            bool hasParent = stack.Count > 0 && stack[^1].Unseen.Contains(path);
+            if (!hasParent && (stack.Count > 0 || (path.Length > 0 && parentlessCounts is null))) return;
+
+            Frame frame = new(path, key.ToArray(), rlp.Length, hasParent);
+            UnseenChildren unseen = new(frame.Unseen);
+            frame.Count = StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref unseen);
+            stack.Add(frame);
         }
 
-        public void Finish(in ValueHash256 address, BatchWriter writer, Dictionary<ValueHash256, List<TreePath>> keptLeaves, Counts counts)
+        /// <summary>Closes the waiting nodes whose subtree the scan has passed at <paramref name="path"/>, or all of them.</summary>
+        public void CloseAbove(in ValueHash256 address, List<Frame> stack, in TreePath path, bool all)
         {
-            while (_pending.Count > 0) DeleteLast(address, writer, keptLeaves, counts);
+            while (stack.Count > 0 && (all || !IsUnder(path, stack[^1].Path)))
+            {
+                Frame frame = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+                int count = frame.Count;
+                foreach (TreePath child in frame.Unseen)
+                {
+                    count += deepCounts is not null && deepCounts.TryGetValue((address, child), out int deep) ? deep : 1;
+                    if (count > bucketSlots) break;
+                }
+
+                count = Math.Min(count, bucketSlots + 1);
+                if (count >= 1 && count <= bucketSlots)
+                {
+                    writer.Delete(frame.Key);
+                    counts.Changed++;
+                    counts.ChangedBytes += frame.Length;
+                }
+
+                if (frame.HasParent)
+                {
+                    Frame parent = stack[^1];
+                    parent.Unseen.Remove(frame.Path);
+                    parent.Count += count;
+                }
+                else parentlessCounts?.TryAdd((address, frame.Path), count);
+            }
         }
-
-        /// <summary>Deletes the last waiting bucket, unless a leaf flat cannot reproduce, from a deeper column, is below it.</summary>
-        private void DeleteLast(in ValueHash256 address, BatchWriter writer, Dictionary<ValueHash256, List<TreePath>> keptLeaves, Counts counts)
-        {
-            (TreePath path, byte[] key, int length) = _pending[^1];
-            _pending.RemoveAt(_pending.Count - 1);
-
-            List<TreePath>? kept;
-            lock (keptLeaves) keptLeaves.TryGetValue(address, out kept);
-            if (kept is not null && kept.Exists(leaf => IsUnder(leaf, path))) return;
-
-            writer.Delete(key);
-            counts.Changed++;
-            counts.ChangedBytes += length;
-        }
-
-        public void Dispose() => Cursor.Dispose();
 
         private static bool IsUnder(in TreePath path, in TreePath ancestor) => path.Length >= ancestor.Length && path.Truncate(ancestor.Length) == ancestor;
     }
@@ -370,78 +373,6 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         }
 
         public void Dispose() => _batch.Dispose();
-    }
-
-    /// <summary>A forward cursor over one account's non-zero flat slot keys, holding the next window of them.</summary>
-    /// <remarks>Answers counts for ranges whose lower bounds never decrease, as the stored nodes of an account come.</remarks>
-    private sealed class AccountCursor : IDisposable
-    {
-        private const int SlotKeyLength = AddressPrefixLength + 32 + AddressSuffixLength;
-
-        private readonly ISortedView _view;
-        private readonly byte[] _suffix;
-        private readonly ValueHash256[] _window;
-        private int _head, _count;
-        private bool _done;
-
-        public AccountCursor(ISortedKeyValueStore storage, in ValueHash256 address, int window)
-        {
-            Span<byte> first = stackalloc byte[SlotKeyLength];
-            Span<byte> last = stackalloc byte[SlotKeyLength + 1];
-            address.Bytes[..AddressPrefixLength].CopyTo(first);
-            address.Bytes[AddressPrefixLength..(AddressPrefixLength + AddressSuffixLength)].CopyTo(first[(AddressPrefixLength + 32)..]);
-            first.CopyTo(last);
-            last.Slice(AddressPrefixLength, 32).Fill(byte.MaxValue);
-            last[SlotKeyLength] = 0;
-            _suffix = address.Bytes[AddressPrefixLength..(AddressPrefixLength + AddressSuffixLength)].ToArray();
-            _window = new ValueHash256[window];
-            _view = storage.GetViewBetween(first, last);
-        }
-
-        /// <summary>Counts the slots in <c>[<paramref name="lower"/>, <paramref name="upper"/>]</c>, up to the window size.</summary>
-        public int Count(in ValueHash256 lower, in ValueHash256 upper)
-        {
-            int window = _window.Length;
-            while (_count > 0 && _window[_head].CompareTo(lower) < 0)
-            {
-                _head = (_head + 1) % window;
-                _count--;
-            }
-
-            while (_count < window && !_done)
-            {
-                if (!TryNext(out ValueHash256 slot))
-                {
-                    _done = true;
-                    break;
-                }
-
-                if (slot.CompareTo(lower) < 0) continue;
-                _window[(_head + _count) % window] = slot;
-                _count++;
-            }
-
-            int count = 0;
-            while (count < _count && _window[(_head + count) % window].CompareTo(upper) <= 0) count++;
-            return count;
-        }
-
-        private bool TryNext(out ValueHash256 slot)
-        {
-            while (_view.MoveNext())
-            {
-                ReadOnlySpan<byte> key = _view.CurrentKey;
-                // A zero-valued flat slot is not in the trie.
-                if (key.Length != SlotKeyLength || !key[(AddressPrefixLength + 32)..].SequenceEqual(_suffix) || _view.CurrentValue.WithoutLeadingZeros().IsEmpty) continue;
-                slot = new ValueHash256(key.Slice(AddressPrefixLength, 32));
-                return true;
-            }
-
-            slot = default;
-            return false;
-        }
-
-        public void Dispose() => _view.Dispose();
     }
 
     private sealed class Counts

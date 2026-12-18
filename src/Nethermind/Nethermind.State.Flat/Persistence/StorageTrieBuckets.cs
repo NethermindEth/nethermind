@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core.Crypto;
@@ -190,6 +191,74 @@ internal static class StorageTrieBuckets
         }
 
         return NodeRlp.WriteBranch(children, destination);
+    }
+
+    /// <summary>Counts the slots under a child a node references by hash, which only the caller can find.</summary>
+    internal interface IHashedChildSlots
+    {
+        /// <returns>The slots under the child, or more than <paramref name="limit"/> when there are more or they are unknown.</returns>
+        int Count(in TreePath childPath, in ChildRef child, int limit);
+    }
+
+    private struct NoHashedChildren : IHashedChildSlots
+    {
+        public readonly int Count(in TreePath childPath, in ChildRef child, int limit) => limit + 1;
+    }
+
+    /// <summary>Counts the slots under the node <paramref name="view"/> at <paramref name="path"/>, stopping past <paramref name="limit"/>.</summary>
+    /// <remarks>
+    /// A leaf flat cannot reproduce byte for byte counts past the limit, so neither it nor any node above it is a bucket.
+    /// Embedded children are counted from their RLP; <paramref name="hashed"/> counts the ones referenced by hash.
+    /// </remarks>
+    [SkipLocalsInit]
+    internal static int CountSlots<TChildren>(NodeRecordRef view, in TreePath path, int limit, ref TChildren hashed) where TChildren : struct, IHashedChildSlots
+    {
+        if (view.Kind == NodeRecordKind.Leaf) return LeafRlp.IsRebuildableStorageLeaf(view.Rlp) ? 1 : limit + 1;
+
+        bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
+        Span<ChildRef> children = stackalloc ChildRef[isBranch ? TrieNode.BranchesCount : 1];
+        TreePath extensionChild = path;
+        if (isBranch) view.CopyChildren(children);
+        else
+        {
+            Span<byte> key = stackalloc byte[KeyNibbles];
+            int keyLength = view.KeyLength(0);
+            view.CopyKey(0, key);
+            extensionChild = path.Append(key[..keyLength]);
+            children[0] = view.Child(0);
+        }
+
+        int count = 0;
+        for (int i = 0; i < children.Length && count <= limit; i++)
+        {
+            ref readonly ChildRef child = ref children[i];
+            count += child.Kind switch
+            {
+                ChildRefKind.Empty => 0,
+                ChildRefKind.Hash => hashed.Count(isBranch ? path.Append(i) : extensionChild, child, limit - count),
+                ChildRefKind.Inline => CountSlots(child.InlineRlp, TreePath.Empty, limit - count),
+                _ => limit + 1,
+            };
+        }
+
+        return count;
+    }
+
+    /// <summary>Counts the slots under the node <paramref name="rlp"/> at <paramref name="path"/>, as <see cref="CountSlots{TChildren}(NodeRecordRef, in TreePath, int, ref TChildren)"/>.</summary>
+    [SkipLocalsInit]
+    internal static int CountSlots<TChildren>(ReadOnlySpan<byte> rlp, in TreePath path, int limit, ref TChildren hashed) where TChildren : struct, IHashedChildSlots
+    {
+        NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
+        Span<byte> record = stackalloc byte[NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length)];
+        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, default, 0, record);
+        return CountSlots(new NodeRecordRef(record), path, limit, ref hashed);
+    }
+
+    /// <summary>Counts the slots under an embedded node, whose children are all embedded too.</summary>
+    internal static int CountSlots(ReadOnlySpan<byte> rlp, in TreePath path, int limit)
+    {
+        NoHashedChildren none = default;
+        return CountSlots(rlp, path, limit, ref none);
     }
 
     [SkipLocalsInit]

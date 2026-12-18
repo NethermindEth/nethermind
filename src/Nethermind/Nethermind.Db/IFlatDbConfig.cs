@@ -128,7 +128,7 @@ public interface IFlatDbConfig : IConfig
     bool? ElideStateLeaves { get; set; }
 
     /// <summary>Leave storage trie nodes over at most this many slots out of a new Flat database. Disabled by default.</summary>
-    [ConfigItem(Description = "Opt-in, for the smallest state DB. Leave every storage trie node whose subtree holds at most this many slots out of the trie columns of a new `Flat` layout DB, and rebuild it from one range read of flat storage. Snap sync and ConvertTrieLayout leave such nodes out; blocks processed later store the nodes they change. 0 disables it; any other value, at most 31, also elides storage leaves; 16 is the recommended value. Fixed when the DB is created, like ElideStorageLeaves; ConvertTrieLayout can raise it on an existing DB. Older clients reject DBs that use this format.", DefaultValue = "0")]
+    [ConfigItem(Description = "Opt-in, for the smallest state DB. Leave every storage trie node whose subtree holds at most this many slots out of the trie columns of a new `Flat` layout DB, and rebuild it from one range read of flat storage. Snap sync and ConvertTrieLayout leave such nodes out; blocks processed later store the nodes they change. 0 disables it; any other value, at most 31, also elides storage leaves; 16 is the recommended value. Fixed when the DB is created, like ElideStorageLeaves; ConvertTrieLayout can set it on an existing DB without buckets. Older clients reject DBs that use this format.", DefaultValue = "0")]
     int StorageTrieBucketSize { get; set; }
 
     /// <summary>Convert an existing database to the configured leaf layout at startup. Disabled by default.</summary>

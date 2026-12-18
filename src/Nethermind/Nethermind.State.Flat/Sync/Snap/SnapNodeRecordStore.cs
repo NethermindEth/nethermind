@@ -267,51 +267,23 @@ internal sealed class SnapNodeRecordStore(IPersistence.IPersistenceReader reader
     private bool IsBucket(ulong pointer, in TreePath path, in ValueHash256 lowerBound, in ValueHash256 upperBound) =>
         address is not null && bucketSlots > 0
         && path.ToLowerBoundPath() >= lowerBound && path.ToUpperBoundPath() <= upperBound
-        && CountSlots(pointer, bucketSlots) <= bucketSlots;
+        && CountSlots(pointer, path, bucketSlots) <= bucketSlots;
 
     /// <summary>Counts the slots under the record at <paramref name="pointer"/>, stopping past <paramref name="limit"/>.</summary>
-    /// <returns>The count, or more than <paramref name="limit"/> when the subtree has more slots or a child this range did not build.</returns>
-    private int CountSlots(ulong pointer, int limit)
+    /// <returns>The count, or more than <paramref name="limit"/> when the subtree has more slots, a child this range did not
+    /// build, or a leaf flat cannot reproduce.</returns>
+    private int CountSlots(ulong pointer, in TreePath path, int limit)
     {
         _buffer!.TryLocate(pointer, out NodeRecord record);
-        return CountSlots(record.View, limit);
+        RecordChildren children = new(this);
+        return StorageTrieBuckets.CountSlots(record.View, path, limit, ref children);
     }
 
-    /// <remarks>A leaf flat cannot reproduce byte for byte counts past the limit: it stays stored, and so do the nodes above it.</remarks>
-    [SkipLocalsInit]
-    private int CountSlots(NodeRecordRef view, int limit)
+    /// <summary>Counts a child by hash from its record in the buffer; one the range did not build is not counted.</summary>
+    private readonly struct RecordChildren(SnapNodeRecordStore store) : StorageTrieBuckets.IHashedChildSlots
     {
-        if (view.Kind == NodeRecordKind.Leaf) return LeafRlp.IsRebuildableStorageLeaf(view.Rlp) ? 1 : limit + 1;
-
-        bool isBranch = view.Kind is NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch;
-        Span<ChildRef> children = stackalloc ChildRef[isBranch ? TrieNode.BranchesCount : 1];
-        if (isBranch) view.CopyChildren(children);
-        else children[0] = view.Child(0);
-
-        int count = 0;
-        foreach (ref readonly ChildRef child in children)
-        {
-            count += child.Kind switch
-            {
-                ChildRefKind.Empty => 0,
-                ChildRefKind.Hash when child.Pointer != 0 => CountSlots(child.Pointer, limit - count),
-                ChildRefKind.Inline => CountInlineSlots(child.InlineRlp, limit - count),
-                _ => limit + 1,
-            };
-            if (count > limit) return count;
-        }
-
-        return count;
-    }
-
-    /// <summary>Counts the slots under an embedded node, whose children are all embedded too.</summary>
-    [SkipLocalsInit]
-    private int CountInlineSlots(ReadOnlySpan<byte> rlp, int limit)
-    {
-        NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
-        Span<byte> record = stackalloc byte[NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length)];
-        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, default, 0, record);
-        return CountSlots(new NodeRecordRef(record), limit);
+        public int Count(in TreePath childPath, in ChildRef child, int limit) =>
+            child.Pointer != 0 ? store.CountSlots(child.Pointer, childPath, limit) : limit + 1;
     }
 
     /// <summary>Whether every child referenced by hash without a record, which this range does not write, is persisted.</summary>
