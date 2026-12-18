@@ -164,6 +164,13 @@ namespace Nethermind.TxPool
         bool IsKnown(in ValueHash256 hash);
         bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction);
 
+        /// <summary>Gets the pending frame transaction that the p2p announcement hash <paramref name="fullHash"/> names (EIPs#12974).</summary>
+        bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = null;
+            return false;
+        }
+
         /// <summary>
         /// Gets a pending transaction for metadata-only consumers. Blob and cell payloads are
         /// elided from returned blob transactions while commitments and proofs are preserved.

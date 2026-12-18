@@ -4092,9 +4092,100 @@ namespace Nethermind.TxPool.Test
                 Assert.That(accepted, Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(twinResult, Is.EqualTo(AcceptTxResult.AlreadyKnown));
                 Assert.That(_txPool.IsKnown(firstFullHash), Is.True);
-                Assert.That(_txPool.TryGetPendingTransaction(firstFullHash.ValueHash256, out MempoolTransaction served), Is.True);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(firstFullHash.ValueHash256, out MempoolTransaction served), Is.True);
                 Assert.That(served.Hash, Is.EqualTo(first.Hash));
-                Assert.That(_txPool.TryGetPendingTransaction(twinFullHash.ValueHash256, out _), Is.False);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(twinFullHash.ValueHash256, out _), Is.False);
+                Assert.That(_txPool.TryGetPendingTransaction(firstFullHash.ValueHash256, out _), Is.False, "the transaction hash alone resolves for RPC");
+            }
+        }
+
+        private MempoolTransaction FrameTxWithSecp256k1Proof(bool signed)
+        {
+            Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 0).Transaction;
+            tx.Frames = [FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), .. tx.Frames!];
+            tx.Hash = tx.CalculateHash();
+            if (signed) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+            return new MempoolTransaction(tx, null);
+        }
+
+        [Test]
+        public void should_accept_the_valid_copy_after_an_invalid_proof_twin_is_rejected()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction invalidTwin = FrameTxWithSecp256k1Proof(signed: false);
+            MempoolTransaction valid = FrameTxWithSecp256k1Proof(signed: true);
+            Hash256 invalidFullHash = FrameTxHash.GetFullHash(invalidTwin.Transaction);
+            Hash256 validFullHash = FrameTxHash.GetFullHash(valid.Transaction);
+
+            AcceptTxResult invalidResult = _txPool.SubmitTx(invalidTwin, TxHandlingOptions.None);
+            AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(invalidTwin.Hash, Is.EqualTo(valid.Hash));
+                Assert.That(invalidFullHash, Is.Not.EqualTo(validFullHash));
+                Assert.That(invalidResult, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(validResult, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(validFullHash.ValueHash256, out _), Is.True);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(invalidFullHash.ValueHash256, out _), Is.False, "a rejected copy is not mapped");
+            }
+        }
+
+        [Test]
+        public void should_map_the_full_hash_of_a_pooled_frame_tx_only_while_it_is_pooled()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = FrameTxWithProof(0x11);
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
+
+            AcceptTxResult added = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            bool servedWhilePooled = _txPool.TryGetPendingTransactionByFullHash(fullHash, out _);
+            _txPool.EvictTransaction(tx);
+            bool servedAfterRemoval = _txPool.TryGetPendingTransactionByFullHash(fullHash, out _);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(servedWhilePooled, Is.True);
+                Assert.That(servedAfterRemoval, Is.False);
+            }
+        }
+
+        [Test]
+        public void should_serve_a_restored_frame_blob_tx_by_its_full_hash()
+        {
+            MempoolTransaction restored = RestorableFrameBlobTx(nonce: 0, payer: TestItem.AddressC);
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(restored.Transaction).ValueHash256;
+
+            IReadOnlyStateProvider state = Substitute.For<IReadOnlyStateProvider>();
+            state.TryGetAccount(Arg.Any<Address>(), out Arg.Any<AccountStruct>()).Returns(callInfo =>
+            {
+                callInfo[1] = new AccountStruct(0, UInt256.MaxValue);
+                return true;
+            });
+            state.GetCode(Arg.Any<Address>()).Returns(Array.Empty<byte>());
+            ChainHeadInfoProvider headInfo = new(new ChainHeadSpecProvider(GetBogotaSpecProvider(), _blockTree), _blockTree, state, _blockProcessing);
+            IBlobTxStorage storage = StorageServing(restored);
+            storage.TryGet(Arg.Any<ValueHash256>(), Arg.Any<Address>(), Arg.Any<UInt256>(), out Arg.Any<MempoolTransaction>())
+                .Returns(callInfo =>
+                {
+                    callInfo[3] = restored;
+                    return true;
+                });
+
+            _txPool = CreatePool(
+                new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage, PersistentBlobStorageSize = 10 },
+                GetBogotaSpecProvider(),
+                chainHeadInfoProvider: headInfo,
+                txStorage: storage);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.IsKnown(fullHash), Is.True);
+                Assert.That(_txPool.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction served), Is.True);
+                Assert.That(served.Hash, Is.EqualTo(restored.Hash));
             }
         }
 

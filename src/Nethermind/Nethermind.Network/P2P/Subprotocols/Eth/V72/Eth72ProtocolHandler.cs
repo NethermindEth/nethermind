@@ -622,7 +622,7 @@ public class Eth72ProtocolHandler(
     // the sidecar-free record; a blob-carrying type-6 is served whole, as below.
     protected override bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
     {
-        if (!_txPool.TryGetPendingTransactionWithoutBlobs(hash, out tx))
+        if (!_txPool.TryGetPendingTransactionWithoutBlobs(hash, out tx) && !_txPool.TryGetPendingTransactionByFullHash(hash, out tx))
         {
             return false;
         }
@@ -636,7 +636,7 @@ public class Eth72ProtocolHandler(
 
         // Deliberately re-reads the row the call above already resolved: a serve answers this node's own
         // announcement, so both reads hit the blob pool's caches unless BlobCacheSize has churned past the hash.
-        if (_txPool.TryGetPendingTransaction(hash, out tx)
+        if ((_txPool.TryGetPendingTransaction(hash, out tx) || _txPool.TryGetPendingTransactionByFullHash(hash, out tx))
             && tx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
             && wrapper.HasFullBlobs())
         {

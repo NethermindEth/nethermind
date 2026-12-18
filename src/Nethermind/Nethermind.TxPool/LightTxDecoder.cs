@@ -206,6 +206,11 @@ public class LightTxDecoder : TxDecoder<Transaction>
             throw new RlpReaderException($"{nameof(TxType.FrameTx)} record carries no max_fee");
         }
 
+        if (type.SupportsFrames() && fullHash is null)
+        {
+            throw new RlpReaderException($"{nameof(TxType.FrameTx)} record carries no full hash");
+        }
+
         LightTransaction transaction = new(
             sender,
             nonce,
@@ -226,7 +231,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
             nonceKeys,
             paymaster,
             maxFee.GetValueOrDefault(),
-            type.SupportsFrames() ? fullHash ?? hash : null);
+            fullHash);
 
         return new MempoolTransaction(transaction, null)
         {

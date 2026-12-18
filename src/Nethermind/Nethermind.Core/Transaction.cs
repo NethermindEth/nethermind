@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading;
 using Microsoft.Extensions.ObjectPool;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
@@ -303,6 +304,8 @@ namespace Nethermind.Core
 
         private FrameData? _frameData;
 
+        private FrameData EnsureFrameData() => _frameData ?? Interlocked.CompareExchange(ref _frameData, new FrameData(), null) ?? _frameData!;
+
         /// <summary>
         /// List of frames of a frame transaction.
         /// https://eips.ethereum.org/EIPS/eip-8141
@@ -312,7 +315,7 @@ namespace Nethermind.Core
             get => _frameData?.Frames;
             set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).Frames = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().Frames = value;
             }
         }
 
@@ -324,7 +327,7 @@ namespace Nethermind.Core
             get => _frameData?.SigHash;
             internal set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).SigHash = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().SigHash = value;
             }
         }
 
@@ -335,7 +338,7 @@ namespace Nethermind.Core
             get => _frameData?.FullHash;
             internal set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).FullHash = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().FullHash = value;
             }
         }
 
@@ -358,7 +361,7 @@ namespace Nethermind.Core
             get => _frameData?.NonceKeys;
             set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).NonceKeys = value;
+                if (value is not null || _frameData is not null) EnsureFrameData().NonceKeys = value;
             }
         }
 
@@ -369,7 +372,7 @@ namespace Nethermind.Core
             get => _frameData?.FrameCalldataStats ?? default;
             set
             {
-                if (value != default || _frameData is not null) (_frameData ??= new()).FrameCalldataStats = value;
+                if (value != default || _frameData is not null) EnsureFrameData().FrameCalldataStats = value;
             }
         }
 

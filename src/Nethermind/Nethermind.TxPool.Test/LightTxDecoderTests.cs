@@ -303,8 +303,8 @@ public class LightTxDecoderTests
     public void A_record_whose_exposure_slot_holds_the_placeholder_decodes_as_unpriced()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: placeholder, paymaster: AddressC, max_fee: 5]
-        byte[] group = [0xD9, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05];
+        // [keys: [], payer: absent, exposure: placeholder, paymaster: AddressC, max_fee: 5, key set: no, full hash]
+        byte[] group = [0xF8, 0x3B, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x80, 0xA0, .. TestItem.KeccakB.Bytes];
 
         MempoolTransaction decodedRecord = LightTxDecoder.Decode([.. bare, .. group]);
         LightTransaction decoded = (LightTransaction)decodedRecord.Transaction;
@@ -418,6 +418,27 @@ public class LightTxDecoderTests
     }
 
     [Test]
+    public void A_frame_record_without_a_full_hash_is_not_restored()
+    {
+        byte[] bare = FrameRecordWithoutGroup();
+        byte[] groupWithoutFullHash = [0xC6, 0xC0, 0x80, 0x80, 0x80, 0x05, 0x80];
+        byte[] legacyRecord = [.. bare, .. groupWithoutFullHash];
+        MempoolTransaction readable = BlobCarryingTx(TxType.FrameTx);
+        using MemColumnsDb<BlobTxsColumns> database = new();
+        IDb lightBlobTxs = database.GetColumnDb(BlobTxsColumns.LightBlobTxs);
+        lightBlobTxs.Set(UnreadableRecordKey, legacyRecord);
+        lightBlobTxs.Set(ReadableRecordKey, LightTxDecoder.Encode(readable));
+
+        List<MempoolTransaction> loaded = [.. new BlobTxStorage(database).GetAll()];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => LightTxDecoder.Decode(legacyRecord), Throws.InstanceOf<RlpReaderException>());
+            Assert.That(loaded.Select(static tx => tx.Hash), Is.EqualTo(new[] { readable.Hash }));
+        }
+    }
+
+    [Test]
     public void Round_trip_of_a_blob_record_has_no_max_fee()
     {
         LightTransaction decoded = (LightTransaction)LightTxDecoder.Decode(LightTxDecoder.Encode(BlobCarryingTx(TxType.Blob))).Transaction;
@@ -474,8 +495,8 @@ public class LightTxDecoderTests
     public void A_group_whose_paymaster_slot_is_empty_decodes_as_unsponsored()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: 0, paymaster: absent, max_fee: 5]
-        byte[] group = [0xC5, 0xC0, 0x80, 0x80, 0x80, 0x05];
+        // [keys: [], payer: absent, exposure: 0, paymaster: absent, max_fee: 5, key set: no, full hash]
+        byte[] group = [0xE7, 0xC0, 0x80, 0x80, 0x80, 0x05, 0x80, 0xA0, .. TestItem.KeccakB.Bytes];
 
         LightTransaction decoded = (LightTransaction)LightTxDecoder.Decode([.. bare, .. group]).Transaction;
 

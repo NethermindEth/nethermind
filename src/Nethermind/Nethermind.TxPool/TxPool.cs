@@ -62,7 +62,8 @@ namespace Nethermind.TxPool
         private readonly IIncomingTxFilter[] _samplingPostHashFilters;
 
         private readonly HashCache _hashCache;
-        private readonly ClockCache<ValueHash256, ValueHash256> _hashByFullHash;
+        private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _poolHashByFullHash = new();
+        private readonly ClockCache<ValueHash256, ValueHash256> _deferredHashByFullHash;
         private readonly TxBroadcaster _broadcaster;
 
         private readonly TxDistinctSortedPool _transactions;
@@ -233,7 +234,7 @@ namespace Nethermind.TxPool
             // A pool larger than the sender cache would evict senders recovered on ingress before their block arrives.
             EthereumEcdsaExtensions.EnsureSenderCacheCapacity(txPoolConfig.Size);
             _hashCache = new(txPoolConfig.HashCacheSize);
-            _hashByFullHash = new(txPoolConfig.HashCacheSize);
+            _deferredHashByFullHash = new(txPoolConfig.HashCacheSize);
             _peerValidationShares = txPoolConfig.FrameTxPeerSimulationFairShare && txPoolConfig.FrameTxSimulationBudgetPerHeadMs > 0
                 ? new PeerValidationShares(txPoolConfig.FrameTxSimulationBudgetPerHeadMs * Stopwatch.Frequency / 1000)
                 : null;
@@ -296,6 +297,7 @@ namespace Nethermind.TxPool
                     // Admission marks a pooled hash as known; a recreated record skipped admission, so peers'
                     // announcements of it would be fetched again and a resubmission rejected as a replacement.
                     _hashCache.SetLongTerm(restored.Hash!);
+                    MapFullHash(restored.Transaction);
                     if (HasExpiryDeadline(restored.Transaction)) _expiringFrameTxCount++;
                     // EIP-8141: the bound is summed over the pending set, so a record that survived the restart
                     // has to keep counting against its payer. Restored, not re-gated: the reservation was
@@ -650,9 +652,15 @@ namespace Nethermind.TxPool
         // only for testing reasons
         internal MempoolTransaction[] GetOwnPendingTransactions() => _broadcaster.GetSnapshot();
 
+        private void MapFullHash(Transaction tx)
+        {
+            if (tx.Type == TxType.FrameTx) _poolHashByFullHash[FrameTxHash.GetFullHash(tx).ValueHash256] = tx.Hash!.ValueHash256;
+        }
+
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
             TrackPoolMutation();
+            MapFullHash(args.Value.Transaction);
             AddPendingDelegations(args.Value.Transaction);
             if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
             // A blob record drops the frames the recent roots are read from, so index the full transaction the
@@ -685,6 +693,7 @@ namespace Nethermind.TxPool
         {
             TrackPoolMutation();
             Transaction removedTx = args.Value.Transaction;
+            if (removedTx.Type == TxType.FrameTx) _poolHashByFullHash.TryRemove(FrameTxHash.GetFullHash(removedTx).ValueHash256, out _);
             RemovePendingDelegations(removedTx);
             if (HasExpiryDeadline(removedTx))
             {
@@ -2005,6 +2014,10 @@ namespace Nethermind.TxPool
                         // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }
+                    else if (accepted == AcceptTxResult.Invalid && tx.Type == TxType.FrameTx && !state.FrameProofsVerified && tx.Hash is not null)
+                    {
+                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                    }
 
                     Metrics.PendingTransactionsDiscarded++;
                     wrapper?.ReturnPooledBuffers();
@@ -2044,9 +2057,9 @@ namespace Nethermind.TxPool
             }
 
             ValueHash256 announcedHash = tx.Hash is null ? default : FrameTxHash.GetFullHash(tx).ValueHash256;
-            if (tx.Type == TxType.FrameTx)
+            if (tx.Type == TxType.FrameTx && accepted == AcceptTxResult.FrameSimulationDeferred)
             {
-                _hashByFullHash.Set(announcedHash, tx.Hash!.ValueHash256);
+                _deferredHashByFullHash.Set(announcedHash, tx.Hash!.ValueHash256);
             }
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
@@ -3314,19 +3327,18 @@ namespace Nethermind.TxPool
         /// <summary>The hash of the pooled transaction that a p2p announcement hash names: the hash itself unless it is the
         /// full hash of a frame transaction the pool has seen (EIPs#12974).</summary>
         private ValueHash256 ResolveFullHash(in ValueHash256 hash) =>
-            _hashByFullHash.TryGet(hash, out ValueHash256 poolHash) ? poolHash : hash;
+            _poolHashByFullHash.TryGetValue(hash, out ValueHash256 poolHash) || _deferredHashByFullHash.TryGet(hash, out poolHash) ? poolHash : hash;
 
-        private bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             transaction = null;
-            return _hashByFullHash.TryGet(fullHash, out ValueHash256 poolHash)
+            return _poolHashByFullHash.TryGetValue(fullHash, out ValueHash256 poolHash)
                 && TryGetPendingTransactionByHash(in poolHash, out transaction)
                 && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash;
         }
 
         public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
-            TryGetPendingTransactionByHash(in hash, out transaction)
-            || TryGetPendingTransactionByFullHash(in hash, out transaction);
+            TryGetPendingTransactionByHash(in hash, out transaction);
 
         private bool TryGetPendingTransactionByHash(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
             _blobTransactions.TryGetMempoolTransaction(hash, out transaction)
@@ -3334,16 +3346,6 @@ namespace Nethermind.TxPool
             || _broadcaster.TryGetPersistentTx(hash, out transaction);
 
         public bool TryGetPendingTransactionWithoutBlobs(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
-        {
-            if (TryGetPendingTransactionWithoutBlobsByHash(in hash, out transaction)) return true;
-
-            transaction = null;
-            return _hashByFullHash.TryGet(hash, out ValueHash256 poolHash)
-                && TryGetPendingTransactionWithoutBlobsByHash(in poolHash, out transaction)
-                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == hash;
-        }
-
-        private bool TryGetPendingTransactionWithoutBlobsByHash(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             if (_blobTransactions.TryGetValueWithoutBlobs(hash, out transaction))
             {
