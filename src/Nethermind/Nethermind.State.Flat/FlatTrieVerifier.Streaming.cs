@@ -431,7 +431,7 @@ public partial class FlatTrieVerifier
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
             int length = CopyStoredNode(context.NodeReader, Address, path, Buffer);
-            return length > 0 && ValueKeccak.Compute(Buffer.AsSpan(0, length)) == hash;
+            return length > 0 && Buffer.AsSpan(0, length).SequenceEqual(rlp);
         }
     }
 
@@ -468,10 +468,10 @@ public partial class FlatTrieVerifier
 
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
-            if (isLeaf) return ValueKeccak.Compute(_buffer.AsSpan(0, _leafLength)) == hash;
+            if (isLeaf) return _buffer.AsSpan(0, _leafLength).SequenceEqual(rlp);
 
             int length = CopyStoredNode(context.NodeReader, null, path, _buffer);
-            return length > 0 && ValueKeccak.Compute(_buffer.AsSpan(0, length)) == hash;
+            return length > 0 && _buffer.AsSpan(0, length).SequenceEqual(rlp);
         }
     }
 }
