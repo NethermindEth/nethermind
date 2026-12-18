@@ -121,6 +121,8 @@ internal sealed class MempoolFootprints(BlockHeader head)
 
     internal sealed class SeededRuns(MempoolFootprints recorded, BlockFootprints footprints, BlockHeader header, IReleaseSpec spec, Address coinbase)
     {
+        /// <summary>Whether the worker can leave this position to an existing or eligible mempool run.</summary>
+        /// <remarks>A concurrent replacement or the block gas budget can still prevent seeding. A miss only costs a warm-up.</remarks>
         public bool Covers(int index, Transaction tx) =>
             footprints.Get(index) is not null || (tx.Hash is { } hash && recorded._entries.TryGetValue(hash, out Entry entry)
                 && recorded.FeeIndexForBlock(in entry, header, spec, coinbase, forBal: false, out _) >= 0);
