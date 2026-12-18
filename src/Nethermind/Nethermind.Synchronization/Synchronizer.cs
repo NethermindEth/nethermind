@@ -36,8 +36,7 @@ namespace Nethermind.Synchronization
         ISyncPivotResolver syncPivotResolver,
         ILogManager logManager,
         INodeStatsManager nodeStatsManager,
-        [KeyFilter(nameof(FullSyncFeed))] SyncFeedComponent<BlocksRequest> fullSyncComponent,
-        [KeyFilter(nameof(FastSyncFeed))] SyncFeedComponent<BlocksRequest> fastSyncComponent,
+        SyncFeedComponent<BlocksRequest> forwardSyncComponent,
         IStateSyncRunner stateSyncRunner,
         [KeyFilter(nameof(HeadersSyncRunner))] IHeadersSyncRunner fastHeadersSyncRunner,
         SyncFeedComponent<BodiesSyncBatch> oldBodiesComponent,
@@ -115,13 +114,11 @@ namespace Nethermind.Synchronization
                 // goes on to use the token after leaving the lock.
                 gateToken = _syncCancellation!.Token;
 
-                StartFullSyncComponents();
+                StartForwardSyncComponents();
 
                 if (syncConfig.FastSync)
                 {
                     StartFastBlocksComponents();
-
-                    StartFastSyncComponents();
 
                     StartSnapAndStateSyncComponents();
                 }
@@ -187,35 +184,21 @@ namespace Nethermind.Synchronization
             return false;
         }
 
-        private void StartFullSyncComponents()
+        private void StartForwardSyncComponents()
         {
-            // BlockDownloader is one singleton shared by the full and fast sync components, so this subscription covers both.
-            fullSyncComponent.BlockDownloader.SyncEvent += DownloaderOnSyncEvent;
-            fullSyncComponent.Dispatcher.Start(_syncCancellation!.Token).ContinueWith(t =>
+            forwardSyncComponent.BlockDownloader.SyncEvent += DownloaderOnSyncEvent;
+            forwardSyncComponent.Dispatcher.Start(_syncCancellation!.Token).ContinueWith(t =>
             {
                 if (t.IsFaulted)
                 {
-                    if (_logger.IsError) _logger.Error("Full sync block downloader failed", t.Exception);
+                    if (_logger.IsError) _logger.Error("Forward sync block downloader failed", t.Exception);
                 }
                 else
                 {
-                    if (_logger.IsInfo) _logger.Info("Full sync block downloader task completed.");
+                    if (_logger.IsInfo) _logger.Info("Forward sync block downloader task completed.");
                 }
             });
         }
-
-        private void StartFastSyncComponents() =>
-            fastSyncComponent.Dispatcher.Start(_syncCancellation!.Token).ContinueWith(t =>
-            {
-                if (t.IsFaulted)
-                {
-                    if (_logger.IsError) _logger.Error("Fast sync failed", t.Exception);
-                }
-                else
-                {
-                    if (_logger.IsInfo) _logger.Info("Fast sync blocks downloader task completed.");
-                }
-            });
 
         private void StartSnapAndStateSyncComponents() =>
             _stateSyncTask = stateSyncRunner.Run(_syncCancellation!.Token).ContinueWith(t =>
@@ -335,8 +318,7 @@ namespace Nethermind.Synchronization
             Task stateSyncTimeout = Task.Delay(StateSyncTerminationTimeout, timeoutCts.Token);
 
             Task feedsTask = Task.WhenAll(
-                fullSyncComponent.Feed.FeedTask,
-                fastSyncComponent.Feed.FeedTask,
+                forwardSyncComponent.Feed.FeedTask,
                 oldBodiesComponent.Feed.FeedTask,
                 oldReceiptsComponent.Feed.FeedTask,
                 oldBlockAccessListsComponent.Feed.FeedTask);
@@ -365,8 +347,7 @@ namespace Nethermind.Synchronization
 
         private void WireMultiSyncModeSelector()
         {
-            WireFeedWithModeSelector(fullSyncComponent.Feed);
-            WireFeedWithModeSelector(fastSyncComponent.Feed);
+            WireFeedWithModeSelector(forwardSyncComponent.Feed);
             WireFeedWithModeSelector(oldBodiesComponent.Feed);
             WireFeedWithModeSelector(oldReceiptsComponent.Feed);
             WireFeedWithModeSelector(oldBlockAccessListsComponent.Feed);
@@ -408,19 +389,12 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             .AddSingleton<IBetterPeerStrategy, TotalDifficultyBetterPeerStrategy>()
             .AddSingleton<IPoSSwitcher>(NoPoS.Instance)
 
-            // For blocks. There are two block scope, Fast and Full
-            .AddScoped<SyncFeedComponent<BlocksRequest>>()
-
             // The direct implementation is decorated by merge plugin (not the interface)
             // so it's declared on its own and other usage is bound.
             .AddSingleton<BlockDownloader>()
             .Bind<IForwardSyncController, BlockDownloader>()
 
             .AddScoped<IForwardHeaderProvider, PowForwardHeaderProvider>()
-            .AddScoped<ISyncDownloader<BlocksRequest>, MultiBlockDownloader>()
-
-            .Add<IPeerAllocationStrategyFactory<BlocksRequest>, BlocksSyncPeerAllocationStrategyFactory>()
-            .AddScoped<SyncDispatcher<BlocksRequest>>()
 
             // For headers. There are two header scope, Fast and Beacon
             .AddScoped<ISyncDownloader<HeadersSyncBatch>, HeadersSyncDownloader>()
@@ -440,6 +414,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
             .AsSelf()
             .InstancePerLifetimeScope();
 
+        ConfigureSingletonSyncFeed<BlocksRequest, ForwardSyncFeed, MultiBlockDownloader, BlocksSyncPeerAllocationStrategyFactory>(builder);
         ConfigureStateSyncComponent(builder);
         ConfigureSnapComponent(builder);
         ConfigureReceiptSyncComponent(builder);
@@ -451,8 +426,6 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
                 .AddScoped<HeadersSyncFeed>()
                 .Bind<ISimpleSyncFeed<HeadersSyncBatch>, HeadersSyncFeed>()
                 .AddScoped<IHeadersSyncRunner, HeadersSyncRunner>())
-            .RegisterNamedComponentInItsOwnLifetime<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed), ConfigureFastSync)
-            .RegisterNamedComponentInItsOwnLifetime<SyncFeedComponent<BlocksRequest>>(nameof(FullSyncFeed), ConfigureFullSync)
 
             .AddSingleton<SyncPeerPool>()
                 .Bind<ISyncPeerPool, SyncPeerPool>()
@@ -475,20 +448,6 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
                 return syncConfig;
             });
 
-    }
-
-    private void ConfigureFullSync(ContainerBuilder scopeConfig) => scopeConfig.AddScoped<ISyncFeed<BlocksRequest>, FullSyncFeed>();
-
-    private void ConfigureFastSync(ContainerBuilder scopeConfig)
-    {
-        if (syncConfig.FastSync)
-        {
-            scopeConfig.AddScoped<ISyncFeed<BlocksRequest>, FastSyncFeed>();
-        }
-        else
-        {
-            scopeConfig.AddScoped<ISyncFeed<BlocksRequest>, NoopSyncFeed<BlocksRequest>>();
-        }
     }
 
     private void ConfigureSnapComponent(ContainerBuilder serviceCollection)
