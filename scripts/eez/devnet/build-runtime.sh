@@ -12,7 +12,8 @@ if [[ "${EEZ_PROFILE:?}" == rollup0 ]]; then
         > "$EEZ_CI_RESULT_DIR/test-build.jsonl"
     bash scripts/provers-cargo.sh build --profile ci-e2e --target-dir target -p eez-prover-stateless --bin eez-proof-signer
     bash scripts/provers-cargo.sh --stateful build --profile ci-e2e --target-dir target -p eez-prover-stateful --bin eez-prover-stateful
-    cp target/ci-e2e/eez-composer target/ci-e2e/eez-follower target/ci-e2e/eez-proof-signer target/ci-e2e/eez-prover-stateful "$EEZ_RUNTIME_DIR/"
+    cp target/ci-e2e/eez-composer target/ci-e2e/eez-sequencer target/ci-e2e/eez-follower target/ci-e2e/eez-proof-signer \
+        target/ci-e2e/eez-prover-stateful "$EEZ_RUNTIME_DIR/"
     cp target/ci-e2e/examples/genesis_state_root "$EEZ_RUNTIME_DIR/eez-genesis-state-root"
     cp target/ci-e2e/examples/genesis_block_hash "$EEZ_RUNTIME_DIR/eez-genesis-block-hash"
 else

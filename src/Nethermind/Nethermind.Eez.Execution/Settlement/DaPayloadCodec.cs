@@ -14,8 +14,8 @@ namespace Nethermind.Eez.Execution.Settlement;
 /// <summary>
 /// The EEZ message stream carried in <c>batch.callData</c> (no blobs yet, so the calldata is the whole stream):
 /// the protocol version, one <c>ChainOperation</c> whose opaque operations are the rollup's
-/// <c>native_block_span_v0</c>, then one <c>Initiate</c>, <c>Call</c>, <c>Return</c>, <c>Finish</c> bracket per
-/// action. Stream scalars are little-endian and its <c>bytes</c> lengths are varints that may be padded; span
+/// <c>native_block_span_v0</c>, then one <c>Initiate</c>, (<c>Call</c>, <c>Return</c>)+, <c>Finish</c> bracket per
+/// outbound transaction or inbound call. Stream scalars are little-endian and its <c>bytes</c> lengths are varints that may be padded; span
 /// varints must be minimal and span runs maximal, so a span has exactly one encoding.
 /// </summary>
 public static class DaPayloadCodec
@@ -37,32 +37,52 @@ public static class DaPayloadCodec
         ulong rollupId = reader.UInt64("chain id");
         DaSpan span = DecodeSpan(reader.Bytes("operations", padded: true));
 
-        List<DaAction> actions = [];
-        while (reader.Remaining != 0) actions.Add(DecodeAction(ref reader));
+        List<DaAction[]> brackets = [];
+        while (reader.Remaining != 0) brackets.Add(DecodeBracket(ref reader));
 
-        return new DaPayload(rollupId, span, actions.ToArray());
+        return new DaPayload(rollupId, span, brackets.ToArray());
     }
 
-    /// <exception cref="EezSettlementException">The span is empty or a field exceeds its limit.</exception>
+    /// <exception cref="EezSettlementException">
+    /// The span is empty, a field exceeds its limit, or a bracket holds no call or calls from different rollups.
+    /// </exception>
     public static byte[] Encode(ulong rollupId, IReadOnlyList<DaBlock> blocks,
-        IReadOnlyList<DaAction> actions)
+        IReadOnlyList<IReadOnlyList<DaAction>> brackets)
     {
         List<byte> stream = [StreamVersion, NativeStream.ChainOperation];
         DaWriter.UInt64(stream, rollupId);
         DaWriter.Bytes(stream, EncodeSpan(blocks).ToArray());
-        foreach (DaAction action in actions)
+        foreach (IReadOnlyList<DaAction> bracket in brackets)
         {
-            NativeStream.EncodeMessage(stream, new StreamMessage.Initiate(action.SourceRollupId, default));
-            NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
-                action.Value, action.Gas, action.Data));
-            NativeStream.EncodeMessage(stream, new StreamMessage.Return(action.Success, action.ReturnData));
+            EnsureOneSource(bracket);
+            NativeStream.EncodeMessage(stream, new StreamMessage.Initiate(bracket[0].SourceRollupId, default));
+            foreach (DaAction action in bracket)
+            {
+                NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
+                    action.Value, action.Gas, action.Data));
+                NativeStream.EncodeMessage(stream, new StreamMessage.Return(action.Success, action.ReturnData));
+            }
+
             NativeStream.EncodeMessage(stream, new StreamMessage.Finish());
         }
 
         return stream.ToArray();
     }
 
-    private static DaAction DecodeAction(ref DaReader reader)
+    /// <remarks>A <c>Call</c> never encodes its source: the bracket's <c>Initiate</c> names it for every sibling.</remarks>
+    private static void EnsureOneSource(IReadOnlyList<DaAction> bracket)
+    {
+        if (bracket.Count == 0) throw InvalidBracket();
+
+        for (int i = 1; i < bracket.Count; i++)
+        {
+            if (bracket[i].SourceRollupId != bracket[0].SourceRollupId) throw InvalidBracket();
+        }
+
+        static EezSettlementException InvalidBracket() => Invalid("an action bracket must hold at least one call, all from its initiating rollup");
+    }
+
+    private static DaAction[] DecodeBracket(ref DaReader reader)
     {
         reader.Expect(NativeStream.Initiate);
         ulong sourceRollupId = reader.UInt64("initiate chain id");
@@ -72,6 +92,21 @@ public static class DaPayloadCodec
         }
 
         reader.Expect(NativeStream.Call);
+        List<DaAction> bracket = [];
+        while (true)
+        {
+            bracket.Add(DecodeCall(ref reader, sourceRollupId));
+            switch (reader.Byte("message type"))
+            {
+                case NativeStream.Call: continue;
+                case NativeStream.Finish: return bracket.ToArray();
+                default: throw Invalid($"expected message type {NativeStream.Finish}");
+            }
+        }
+    }
+
+    private static DaAction DecodeCall(ref DaReader reader, ulong sourceRollupId)
+    {
         ulong targetRollupId = reader.UInt64("to chain");
         Address sourceAddress = new(reader.Take("from address", Address.Size).ToArray());
         Address targetAddress = new(reader.Take("to address", Address.Size).ToArray());
@@ -85,7 +120,6 @@ public static class DaPayloadCodec
             byte other => throw Invalid($"unknown message type {other}"),
         };
         byte[] returnData = reader.Bytes("return data", padded: true).ToArray();
-        reader.Expect(NativeStream.Finish);
         return new DaAction(sourceRollupId, targetRollupId, sourceAddress, targetAddress, value, gas, data, success, returnData);
     }
 
@@ -234,11 +268,14 @@ public sealed record DaSpan(int[] TransactionCounts, Address[] Beneficiaries, Re
 /// <summary>One block as a composer publishes it: its beneficiary, its extra data and its transactions not derived from L1.</summary>
 public readonly record struct DaBlock(Address Beneficiary, byte[] ExtraData, IReadOnlyList<byte[]> Transactions);
 
-/// <summary>The DA stream of one batch: the rollup it belongs to, its block span and one action per effect entry.</summary>
-public sealed record DaPayload(ulong RollupId, DaSpan Span, DaAction[] Actions);
+/// <summary>
+/// The DA stream of one batch: the rollup it belongs to, its block span and one action bracket per effect entry. An
+/// outbound bracket holds one action per call of its entry, in call order; an inbound bracket holds its one delivery.
+/// </summary>
+public sealed record DaPayload(ulong RollupId, DaSpan Span, DaAction[][] Actions);
 
 /// <summary>
-/// One cross-chain call as the DA stream publishes it: an <c>Initiate</c>, <c>Call</c>, <c>Return</c> and
+/// One cross-chain call as the DA stream publishes it: a <c>Call</c> and its <c>Return</c> inside an <c>Initiate</c> …
 /// <c>Finish</c> bracket.
 /// </summary>
 public sealed record DaAction(

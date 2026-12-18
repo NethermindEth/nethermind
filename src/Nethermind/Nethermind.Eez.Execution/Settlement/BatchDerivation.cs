@@ -24,7 +24,7 @@ public sealed record DerivedBlock(Address Beneficiary, byte[] ExtraData, byte[][
 /// <summary>
 /// Rebuilds the blocks a batch settles from its DA, the inverse of <see cref="DaVerification"/>. Blocks before the
 /// settling block carry their published transactions. The settling block, the Sync block, gets a system
-/// transaction per applied effect: each outbound load followed by the published user transaction that consumes it,
+/// transaction per applied effect: each outbound load, one row per call, followed by the published user transaction that consumes it,
 /// then one delivery per inbound effect, then the published transactions that pair with no effect. User
 /// transactions paired with effects L1 did not apply are dropped.
 /// </summary>
@@ -59,16 +59,27 @@ public static class BatchDerivation
         return blocks;
     }
 
-    private static byte[][] SyncTransactions(DaAction[] actions, byte[][] users, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent)
+    private static byte[][] SyncTransactions(DaAction[][] brackets, byte[][] users, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent)
     {
-        List<ExecutionEntry> outbound = [with(actions.Length)];
-        List<ExecutionEntry> inbound = [with(actions.Length)];
-        foreach (DaAction action in actions)
+        List<ExecutionEntry[]> outbound = [with(brackets.Length)];
+        List<ExecutionEntry> inbound = [with(brackets.Length)];
+        foreach (DaAction[] bracket in brackets)
         {
-            ExecutionEntry entry = action.ToEntry(rollupId);
-            if (entry.Calls.Length == 0) continue;
+            ExecutionEntry[] entries = new ExecutionEntry[bracket.Length];
+            bool isOutbound = true;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                entries[i] = bracket[i].ToEntry(rollupId);
+                isOutbound &= entries[i].ProxyEntryHash == default;
+            }
 
-            (entry.ProxyEntryHash == default ? outbound : inbound).Add(entry);
+            if (isOutbound) outbound.Add(entries);
+            else if (entries is [{ } delivery]) inbound.Add(delivery);
+            else
+            {
+                throw new EezSettlementException(EezSettlementFailure.InvalidDaPayload,
+                    $"An inbound DA bracket carries {entries.Length} calls, but a delivery is one call.");
+            }
         }
 
         if (users.Length < outbound.Count)
@@ -82,7 +93,7 @@ public static class BatchDerivation
         int inboundSkip = Math.Min(slice.Skip - outboundSkip, inbound.Count);
         int inboundTake = Math.Min(Math.Max(slice.Take - outboundTake, 0), inbound.Count - inboundSkip);
 
-        (ExecutionEntry, byte[])[] paired = new (ExecutionEntry, byte[])[outboundTake];
+        (ExecutionEntry[], byte[])[] paired = new (ExecutionEntry[], byte[])[outboundTake];
         for (int k = 0; k < outboundTake; k++) paired[k] = (outbound[outboundSkip + k], users[outboundSkip + k]);
 
         List<ExecutionEntry> deliveries = inbound.GetRange(inboundSkip, inboundTake);

@@ -150,6 +150,29 @@ internal sealed class SequencerHeadCodec
         }
     }
 
+    /// <summary>A block in consensus RLP, checked as the block of a signed head is: canonical, with a body that matches its header.</summary>
+    /// <returns><see langword="null"/> when the bytes are not such a block.</returns>
+    internal Block? TryDecodeBlock(ReadOnlyMemory<byte> bytes)
+    {
+        try
+        {
+            RlpReader outer = new(bytes.Span);
+            RlpReader reader = outer.EnterSequence(out int end);
+            if (end != bytes.Length) return null;
+            ReadOnlySpan<byte> headerBytes = ReadItem(ref reader);
+            if (!ValidateHeaderShape(headerBytes)) return null;
+            BlockHeader decoded = HeaderDecoder.DecodeCompleteNotNull(headerBytes);
+            SequencerHeadClaim claim = new(_rollupId, decoded.Number, Keccak.Compute(headerBytes), decoded.ParentHash!, 0, 0);
+            if (!AuthenticateBody(bytes, claim, out BlockHeader? header)) return null;
+            Block block = DecodeBlock(bytes.Span, header);
+            return ValidateBlock(block, bytes.Span, claim) ? block : null;
+        }
+        catch (Exception error) when (error is RlpReaderException or InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException)
+        {
+            return null;
+        }
+    }
+
     internal byte[] MessageId(ReadOnlySpan<byte> compressed)
     {
         if (HasValidPreamble(compressed))
