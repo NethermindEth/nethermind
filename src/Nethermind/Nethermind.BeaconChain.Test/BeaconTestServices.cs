@@ -95,9 +95,17 @@ internal static class BeaconTestServices
         failedBlocks ??= new FailedBlockRoots();
         GossipConsumerStub consumer = new();
         GossipSeen seen = new(clock);
-        GossipRouter router = new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
-            headers ?? new ColumnGossipRouter(spec, clock, logManager),
+        store ??= CreateBeaconChainStore(spec: spec);
+        headers ??= new ColumnGossipRouter(spec, clock, logManager);
+        GossipRules rules = new(clock, logManager, store, status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks);
+        BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules);
+        AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules);
+        AttesterSlashingGossipCheck slashings = new(seen);
+        GossipRouter router = new(spec, logManager,
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            rules, blocks, blocks, aggregates, aggregates, slashings, slashings,
+            new ExecutionPayloadEnvelopeGossipCheck(spec, clock, logManager, store, failedBlocks, seen, rules),
+            new PayloadAttestationGossipCheck(spec, clock, seen, rules),
             seen,
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))),
             new Lazy<IGossipConsumer>(consumer));

@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using Nethermind.Libp2p.Core;
+
+namespace Nethermind.BeaconChain.P2P.Gossip;
+
+/// <summary>Decodes the messages of one gossip topic and checks the rules of the topic that need no beacon state.</summary>
+/// <remarks>
+/// Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and signatures need the head state
+/// and run in the import pipeline behind the <see cref="IGossipConsumer"/>.
+/// </remarks>
+/// <typeparam name="T">The decoded message.</typeparam>
+public interface IGossipMessageCheck<T> where T : class
+{
+    /// <summary>The most bytes the decompressed message may take.</summary>
+    int MaxSize { get; }
+
+    /// <summary>Decodes the SSZ <paramref name="payload"/>.</summary>
+    /// <exception cref="Exception">The payload is not a valid message; the router rejects it.</exception>
+    T Decode(byte[] payload);
+
+    /// <summary>Checks <paramref name="message"/>.</summary>
+    /// <param name="source">The authenticated delivering peer, or <see langword="null"/> for a local call.</param>
+    /// <returns><see langword="null"/> when it passes and its verdict is the consumer's to give.</returns>
+    GossipCheck? Check(T message, PeerId? source);
+}

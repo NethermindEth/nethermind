@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Types;
+using Nethermind.Libp2p.Core;
+using Nethermind.Network.Libp2p;
+
+namespace Nethermind.BeaconChain.P2P.Gossip;
+
+/// <summary>Decodes and checks <c>attester_slashing</c> messages, as the slashing type of the topic's fork.</summary>
+public sealed class AttesterSlashingGossipCheck(GossipSeen seen) : IGossipMessageCheck<AttesterSlashing>, IGossipMessageCheck<AttesterSlashingGloas>
+{
+    // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
+    private const int MaxAttesterSlashingSizeGloas = 2097616;
+
+    int IGossipMessageCheck<AttesterSlashing>.MaxSize => Eth2MessageId.MaxGossipSize;
+
+    int IGossipMessageCheck<AttesterSlashingGloas>.MaxSize => MaxAttesterSlashingSizeGloas;
+
+    AttesterSlashing IGossipMessageCheck<AttesterSlashing>.Decode(byte[] payload) => GossipRules.Decode<AttesterSlashing>(payload);
+
+    AttesterSlashingGloas IGossipMessageCheck<AttesterSlashingGloas>.Decode(byte[] payload) => GossipRules.Decode<AttesterSlashingGloas>(payload);
+
+    GossipCheck? IGossipMessageCheck<AttesterSlashing>.Check(AttesterSlashing slashing, PeerId? source) =>
+        ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false);
+
+    GossipCheck? IGossipMessageCheck<AttesterSlashingGloas>.Check(AttesterSlashingGloas slashing, PeerId? source) =>
+        ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: true);
+
+    // phase0 attester_slashing: IGNORE unless an intersecting index is not in the seen set, then REJECT non-slashable data.
+    private GossipCheck? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2, bool gloas)
+    {
+        if (!seen.HasUnseenSlashingIndex(indices1, indices2, out bool intersects))
+        {
+            return GossipCheck.Ignore(intersects ? GossipDropReason.Duplicate : GossipDropReason.InvalidField);
+        }
+
+        if (!BeaconStateAccessors.IsSlashableAttestationData(data1, data2))
+        {
+            return GossipCheck.Reject(GossipDropReason.InvalidField);
+        }
+
+        return HasValidIndices(indices1, gloas) && HasValidIndices(indices2, gloas) ? null : GossipCheck.Reject(GossipDropReason.InvalidField);
+
+        // is_valid_indexed_attestation index rules needing no state: sorted and unique, and in Gloas (EIP-7688) within the committee bound.
+        static bool HasValidIndices(ulong[] indices, bool gloas)
+        {
+            if (gloas && indices.Length > Presets.MaxValidatorsPerCommittee * Presets.MaxCommitteesPerSlot)
+            {
+                return false;
+            }
+
+            for (int i = 1; i < indices.Length; i++)
+            {
+                if (indices[i] <= indices[i - 1])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+}

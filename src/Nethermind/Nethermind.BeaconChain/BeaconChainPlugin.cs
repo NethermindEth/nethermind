@@ -15,9 +15,11 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
@@ -100,6 +102,20 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipSeen>()
             .Bind<IGossipSeen, GossipSeen>()
+            .AddSingleton<GossipRules>()
+            .AddSingleton<BeaconBlockGossipCheck>()
+            .Bind<IGossipMessageCheck<ForkedSignedBeaconBlock.OfFulu>, BeaconBlockGossipCheck>()
+            .Bind<IGossipMessageCheck<ForkedSignedBeaconBlock.OfGloas>, BeaconBlockGossipCheck>()
+            .AddSingleton<AggregateGossipCheck>()
+            .Bind<IGossipMessageCheck<SignedAggregateAndProof>, AggregateGossipCheck>()
+            .Bind<IGossipMessageCheck<SignedAggregateAndProofGloas>, AggregateGossipCheck>()
+            .AddSingleton<AttesterSlashingGossipCheck>()
+            .Bind<IGossipMessageCheck<AttesterSlashing>, AttesterSlashingGossipCheck>()
+            .Bind<IGossipMessageCheck<AttesterSlashingGloas>, AttesterSlashingGossipCheck>()
+            .AddSingleton<ExecutionPayloadEnvelopeGossipCheck>()
+            .Bind<IGossipMessageCheck<SignedExecutionPayloadEnvelope>, ExecutionPayloadEnvelopeGossipCheck>()
+            .AddSingleton<PayloadAttestationGossipCheck>()
+            .Bind<IGossipMessageCheck<PayloadAttestationMessage>, PayloadAttestationGossipCheck>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()
