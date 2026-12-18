@@ -479,8 +479,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>Settles a frame transaction once every frame has run: nets the EIP-3529 refund, computes the
-    /// payer and block gas, returns the unspent <c>max_cost</c> escrow, credits the fee recipients, finalizes
-    /// EIP-6780 destructions and commits or restores the transaction-wide snapshot.</summary>
+    /// payer and block gas, returns the unspent <c>max_cost</c> escrow, credits the fee recipients
+    /// and commits or restores the transaction-wide snapshot.</summary>
     /// <remarks>Straight-line tail of <see cref="ExecuteFrameTx{TTracing}"/>, taking the loop's accumulated totals as
     /// inputs. Invalid settlement restores <paramref name="txSnapshot"/>.</remarks>
     /// <param name="intrinsicGas">The transaction's intrinsic gas, gross of any frame execution.</param>

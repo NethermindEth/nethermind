@@ -867,6 +867,7 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetBalance(child), Is.EqualTo((UInt256)5));
             Assert.That(_stateProvider.IsContract(child), Is.True);
             Assert.That(_stateProvider.AccountExists(Recipient), Is.False);
+            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.LessThan(100_000UL));
         }
 
         AssertStorage(Observer, 0, UInt256.Zero);
@@ -910,7 +911,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(entry.GasCost, Is.Zero);
-            Assert.That(entry.Error, Is.Not.EqualTo("stack underflow"));
+            Assert.That(entry.Error, Is.Null);
         }
     }
 
@@ -924,6 +925,31 @@ public partial class FrameTxProcessorTests
             FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
 
         Assert.That(document.RootElement.TryGetProperty(Recipient.ToString(), out _), Is.False);
+    }
+
+    [Test]
+    public void Execute_CreatedChildSelfDestructsInFrameTracedWithPrestateDiffMode_KeepsTheChildAndSkipsTheBeneficiary()
+    {
+        byte[] childInit = Prepare.EvmCode.ForInitOf(Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done).Done;
+        byte[] salt = new byte[32];
+        Address child = ContractAddress.From(Observer, salt, childInit);
+
+        _stateProvider.CreateAccount(Recipient, 1);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.Create2(childInit, salt, UInt256.Zero).Op(Instruction.POP)
+            .Call(child, 100_000).Op(Instruction.POP).Op(Instruction.STOP).Done);
+
+        using JsonDocument document = TraceThroughReceiptsTracer(
+            FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: true), UInt256.Zero, out _);
+        JsonElement post = document.RootElement.GetProperty("post");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(post.TryGetProperty(child.ToString(), out _), Is.True);
+            Assert.That(post.TryGetProperty(Recipient.ToString(), out _), Is.False);
+        }
     }
 
     [Test]
