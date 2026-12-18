@@ -607,6 +607,18 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
+    public void A_seeded_sender_job_skips_positions_already_started([Range(-1, 0)] int current)
+    {
+        (BlockFootprints footprints, Transaction[] txs) = Footprints(2);
+        footprints.Store(1, Footprint(txs[1]));
+        using Nethermind.Core.Collections.ArrayPoolList<(int Index, Transaction Tx)> group = new(2);
+        group.Add((0, txs[0]));
+        group.Add((1, txs[1]));
+
+        Assert.That(BlockCachePreWarmer.AllSeeded(group, footprints, current), Is.EqualTo(current == 0));
+    }
+
+    [Test]
     public void A_footprint_writing_a_slot_twice_leaves_its_last_write()
     {
         (BlockFootprints footprints, Transaction[] txs) = Footprints(2);
