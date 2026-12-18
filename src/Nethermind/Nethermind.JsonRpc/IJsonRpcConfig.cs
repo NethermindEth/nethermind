@@ -383,7 +383,7 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(
         Description = """
             Whether to process JSON-RPC requests to URLs without authentication on the thread that completed the socket read, rather than dispatching them to the thread pool.
-            Each request then skips the thread pool handoffs between the socket and the request, which lowers the latency of every call. A long synchronous call holds that thread until it returns, and responses, including WebSocket messages, are sent on the thread that writes them.
+            Cheap requests that do not block may have lower latency because they skip the thread pool handoffs between the socket and the request. A long synchronous call holds that thread until it returns, which can delay other requests under load. Responses, including WebSocket messages, are sent on the thread that writes them. The default is off.
             """,
         DefaultValue = "false")]
     bool PreferInlineScheduling { get; set; }
