@@ -26,19 +26,20 @@ namespace Nethermind.State.Flat.Test;
 
 /// <summary>
 /// Verifies a synced state by rebuilding its tries from flat, on a database of each trie layout: every node stored, no
-/// storage leaf, and state leaf stubs, alone and together.
+/// storage leaf, and state leaf stubs, alone and together, and with storage buckets.
 /// </summary>
 /// <remarks>
 /// A corrupted state must be counted as the trie walk counts it on the same database, as the walk is what counts every
 /// disagreement the rebuild finds.
 /// </remarks>
-[TestFixture(false, false)]
-[TestFixture(true, false)]
-[TestFixture(false, true)]
-[TestFixture(true, true)]
-public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves)
+[TestFixture(false, false, 0)]
+[TestFixture(true, false, 0)]
+[TestFixture(false, true, 0)]
+[TestFixture(true, true, 0)]
+[TestFixture(true, true, 16)]
+public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideStateLeaves, int storageTrieBucketSize)
 {
-    private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves);
+    private readonly FlatTrieLayout _layout = new(elideStorageLeaves, elideStateLeaves, storageTrieBucketSize);
 
     // Enough slots for the root and all its children to be full branches, so the storage is built in parts.
     private const int LargeSlotCount = 4096;

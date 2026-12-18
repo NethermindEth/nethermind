@@ -132,6 +132,33 @@ public class FlatTrieLayoutTests
         AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided), stateNodes, storageNodes);
     }
 
+    /// <summary>A DB with leaves elided converts to buckets on request, and every node then loads, most of the storage ones rebuilt.</summary>
+    [Test]
+    public void Db_converts_to_storage_buckets()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        (List<(TreePath Path, byte[] Rlp)> stateNodes, List<(TreePath Path, byte[] Rlp)> storageNodes) = WriteState(db, AllElided);
+        int storedBefore = db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count();
+
+        FlatDbConfig config = new() { Layout = FlatLayout.Flat, StorageTrieBucketSize = 16, ConvertTrieLayout = true };
+        FlatTrieLayout layout = Resolve(db, config);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(layout, Is.EqualTo(AllElided with { StorageTrieBucketSize = 16 }));
+            Assert.That(db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count(), Is.LessThan(storedBefore));
+        }
+
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout), stateNodes, storageNodes);
+    }
+
+    [TestCase(-1, null)]
+    [TestCase(FlatTrieLayout.MaxStorageTrieBucketSize + 1, null)]
+    [TestCase(16, false)]
+    public void Invalid_bucket_size_is_refused(int bucketSize, bool? storageLeaves) =>
+        Assert.That(() => FlatTrieLayout.FromConfig(new FlatDbConfig { StorageTrieBucketSize = bucketSize, ElideStorageLeaves = storageLeaves }),
+            Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+
     /// <summary>Elision needs the <see cref="FlatLayout.Flat"/> key layout; the default flags must not warn on any other.</summary>
     [TestCase(null, false)]
     [TestCase(true, true)]
@@ -154,6 +181,7 @@ public class FlatTrieLayoutTests
     [TestCase(new byte[] { 1, 4, 0 })]
     [TestCase(new byte[] { 2, 3, 0 })]
     [TestCase(new byte[] { 1, 3 })]
+    [TestCase(new byte[] { 1, 1, FlatTrieLayout.MaxStorageTrieBucketSize + 1 })]
     public void Unknown_record_is_refused(byte[] record) =>
         Assert.That(() => FlatTrieLayout.Decode(record), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
 
@@ -178,9 +206,10 @@ public class FlatTrieLayoutTests
     }
 
     [Test]
-    public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves)
+    public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves, [Values] bool buckets)
     {
-        FlatTrieLayout layout = new(storageLeaves, stateLeaves);
+        // Buckets elide storage leaves.
+        FlatTrieLayout layout = new(storageLeaves || buckets, stateLeaves, buckets ? 16 : 0);
         Assert.That(FlatTrieLayout.Decode(layout.Encode()), Is.EqualTo(layout));
     }
 
