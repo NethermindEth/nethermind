@@ -1,0 +1,146 @@
+name: Arkiv tests
+
+# Most of the Arkiv plugin's tests need its native library (src/native/arkiv-ffi, Rust), which the main test workflows
+# do not build; there the cases that need it are skipped. Here the library is built and both suites run, failing if the
+# library is missing. The tests of the scripts in tools/Arkiv/tools run here too.
+# Pull requests, and pushes to master, run it when they change the plugin, its native shim, its tools (not their
+# Markdown), the Runner files that ship and start it, the Runner smoke project or the build inputs; it also runs daily
+# and on dispatch. The plugin depends on most of src/Nethermind as well: the daily run catches drift from changes there.
+# The Merge plugin's tests of the testing methods Arkiv relies on run in the main test workflows, not here.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths: &arkiv-paths
+      - 'src/native/arkiv-ffi/**'
+      - 'src/Nethermind/Nethermind.Arkiv*/**'
+      - 'tools/Arkiv/**'
+      - '!tools/Arkiv/**/*.md'
+      - 'src/Nethermind/Chains/rabdi.json'
+      - 'src/Nethermind/Nethermind.Runner/configs/rabdi*.json'
+      - 'src/Nethermind/Nethermind.Runner/Nethermind.Runner.csproj'
+      - 'src/Nethermind/Nethermind.Runner/NethermindPlugins.cs'
+      - 'src/Nethermind/Nethermind.Runner/packages.lock.json'
+      - 'src/Nethermind/Nethermind.Runner.Test/EthereumRunnerTests.cs'
+      - 'src/Nethermind/Nethermind.Runner.Test/Nethermind.Runner.Test.csproj'
+      - 'Directory.*'
+      - 'src/Nethermind/Directory.*'
+      - 'global.json'
+      - 'nuget.config'
+      - '.github/workflows/arkiv-tests.yml'
+      - '.github/actions/setup-dotnet/**'
+  push:
+    branches: [master]
+    paths: *arkiv-paths
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+env:
+  DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: 1
+  TERM: xterm
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Run Arkiv tests (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      # Stub endpoints only, no network; the recorder's test skips itself without jq, so jq is installed if missing.
+      - name: Tool tests
+        run: |
+          if ! command -v jq > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends jq
+          fi
+          python3 tools/Arkiv/tools/test_differential.py
+          python3 tools/Arkiv/tools/test_record_corpus.py
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      # bindgen (librocksdb-sys, mdbx-sys) needs libclang.
+      - name: Install libclang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libclang-dev
+
+      - name: Cache the Rust build
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/native/arkiv-ffi/target
+          key: arkiv-ffi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/native/arkiv-ffi/Cargo.lock', 'src/native/arkiv-ffi/rust-toolchain.toml') }}
+          restore-keys: arkiv-ffi-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Native tests
+        working-directory: src/native/arkiv-ffi
+        run: cargo test --release --locked
+
+      - name: Nethermind.Arkiv.Test
+        env:
+          ARKIV_REQUIRE_NATIVE: 1
+        run: dotnet test --project src/Nethermind/Nethermind.Arkiv.Test -c release -p:BuildArkivNative=true
+
+      # The Runner's Rabdi smoke cases start a node on each preset with the library just built, found where the plugin
+      # looks: beside it in the build's own folder, then by name (LD_LIBRARY_PATH) and at Arkiv.NativeLibrary in a copy of
+      # that folder without the library. With ARKIV_REQUIRE_NATIVE a case whose library the plugin would not find fails
+      # instead of expecting the missing-library error. The last run, in the copy with nothing set, must give that error
+      # in every case: ARKIV_REQUIRE_NO_NATIVE fails a case if the plugin would find a library (one installed on the
+      # runner, say), so the run cannot pass by starting a node.
+      - name: Rabdi smoke
+        run: |
+          dotnet build src/Nethermind/Nethermind.Runner.Test -c release -p:BuildArkivNative=true
+          bin=src/Nethermind/artifacts/bin/Nethermind.Runner.Test/release
+          lib="$RUNNER_TEMP/arkiv-lib"
+          isolated="$RUNNER_TEMP/runner-test"
+          mkdir -p "$lib"
+          cp "$bin/libarkiv_ffi.so" "$lib/"
+          cp -al "$bin" "$isolated"
+          rm "$isolated/libarkiv_ffi.so"
+          smoke() {
+            "$1/Nethermind.Runner.Test" --filter 'FullyQualifiedName~EthereumRunnerTests&FullyQualifiedName~rabdi' \
+              --output detailed --no-ansi --progress off > "$RUNNER_TEMP/smoke.log" 2>&1 || { cat "$RUNNER_TEMP/smoke.log"; return 1; }
+            # DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION keeps colour codes in the log despite --no-ansi.
+            passed=$(sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$RUNNER_TEMP/smoke.log" | grep -c '^passed ' || true)
+            echo "$2: $passed of 6 Rabdi smoke cases passed"
+            [ "$passed" = 6 ] || { cat "$RUNNER_TEMP/smoke.log"; return 1; }
+          }
+          ARKIV_REQUIRE_NATIVE=1 smoke "$bin" "library beside the plugin"
+          ARKIV_REQUIRE_NATIVE=1 LD_LIBRARY_PATH="$lib" smoke "$isolated" "library by name"
+          ARKIV_REQUIRE_NATIVE=1 NETHERMIND_ARKIVCONFIG_NATIVELIBRARY="$lib/libarkiv_ffi.so" smoke "$isolated" "library at Arkiv.NativeLibrary"
+          ARKIV_REQUIRE_NO_NATIVE=1 smoke "$isolated" "no library"
+
+      # A publish for a runtime takes the library built for that runtime's Cargo target: the host build above must not
+      # reach a publish for the other architecture, a native build for a runtime without one is refused, and so is a
+      # library given with -p:ArkivNativeLibrary, which is packaged as it is, for any runtime.
+      - name: Native library per runtime
+        run: |
+          test -f src/native/arkiv-ffi/target/release/libarkiv_ffi.so
+          other=linux-arm64
+          if [ "$(uname -m)" = aarch64 ]; then other=linux-x64; fi
+          dotnet publish src/Nethermind/Nethermind.Runner -c release -r "$other" --no-self-contained -o "$RUNNER_TEMP/$other"
+          test -f "$RUNNER_TEMP/$other/Nethermind.Arkiv.dll"
+          test ! -e "$RUNNER_TEMP/$other/libarkiv_ffi.so"
+          if dotnet build src/Nethermind/Nethermind.Arkiv -c release -r win-x64 -p:BuildArkivNative=true > "$RUNNER_TEMP/win-x64.log"; then exit 1; fi
+          grep -q 'BuildArkivNative builds libarkiv_ffi only for linux-x64 and linux-arm64' "$RUNNER_TEMP/win-x64.log"
+          host_library="$PWD/src/native/arkiv-ffi/target/release/libarkiv_ffi.so"
+          if dotnet build src/Nethermind/Nethermind.Arkiv -c release -r "$other" -p:ArkivNativeLibrary="$host_library" > "$RUNNER_TEMP/explicit.log"; then exit 1; fi
+          grep -q "ArkivNativeLibrary is packaged as it is, whatever its architecture, so it applies only to a build without a runtime identifier, not to $other" "$RUNNER_TEMP/explicit.log"
