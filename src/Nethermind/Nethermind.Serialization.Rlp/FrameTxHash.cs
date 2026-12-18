@@ -21,8 +21,8 @@ public static class FrameTxHash
     /// <summary>The identifying hash of <paramref name="transaction"/>, a frame transaction.</summary>
     public static Hash256 Compute(Transaction transaction) => new(ComputeValue(transaction));
 
-    /// <summary>Sets the identifying hash of the just-decoded frame transaction <paramref name="transaction"/> and memoizes
-    /// its signature hash alongside it.</summary>
+    /// <summary>Sets the identifying hash of the frame transaction <paramref name="transaction"/> from its current
+    /// fields and memoizes its signature hash alongside it.</summary>
     /// <remarks>The signature hash is recorded after the hash, as setting the hash drops it.</remarks>
     public static void SetHashes(Transaction transaction)
     {
