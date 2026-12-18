@@ -77,6 +77,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
                 AccountCount: AccountCount, SlotCount: _slotCounts.Sum(), MismatchedAccount: 0, MismatchedSlot: 0,
                 MissingInFlat: 0, MissingInTrie: 0, HashMismatches: 0, MissingTrieNodes: 0)));
             Assert.That(logger.GetSnapshot(), Has.Some.Contains("account ranges"), "the tries were rebuilt from flat");
+            Assert.That(logger.GetSnapshot(), Has.Some.Contains("walked 0 storage tries"));
             Assert.That(logger.GetSnapshot(), Has.None.Contains("differs from the stored one"));
         }
     }
@@ -128,6 +129,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     }
 
     /// <summary>A storage corruption: the account's storage is co-iterated alone, so every counter equals the walk's.</summary>
+    [TestCase(Corruption.StorageVersionChanged)]
     [TestCase(Corruption.FlatSlotChanged)]
     [TestCase(Corruption.FlatSlotAdded)]
     [TestCase(Corruption.FlatSlotRemoved)]
@@ -175,6 +177,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             Assert.That(walkIsOk, Is.False);
             Assert.That(stats, Is.EqualTo(walkStats));
             Assert.That(logger.GetSnapshot(), Has.Some.Contains("differs from the stored one"));
+            Assert.That(logger.GetSnapshot(), Has.None.Contains("Code verification failed"));
             AssertExpectedCounter(corruption, stats);
         }
     }
@@ -273,6 +276,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
 
     public enum Corruption
     {
+        StorageVersionChanged,
         FlatSlotChanged,
         FlatSlotAdded,
         FlatSlotRemoved,
@@ -295,6 +299,13 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         Address largeAddress = _addresses[0];
         switch (corruption)
         {
+            case Corruption.StorageVersionChanged:
+                using (IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.Sync))
+                using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+                {
+                    WriteStorage(reader, batch, 7, changeSlot: true);
+                }
+                break;
             case Corruption.FlatSlotChanged:
                 WriteFlatSlot(_addresses[7], 3, [0xEE]);
                 break;
@@ -320,7 +331,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
                 WriteFlatAccount(_addresses[0], new Account(999, 999, Keccak.Compute("stale"), Keccak.OfAnEmptyString));
                 break;
             case Corruption.FlatAccountChanged:
-                WriteFlatAccount(_addresses[5], new Account(999, 999, _storageRoots[5], Keccak.OfAnEmptyString));
+                WriteFlatAccount(_addresses[5], new Account(999, 999, _storageRoots[5], TestItem.KeccakA));
                 break;
             case Corruption.TruncatedExtraAccount:
                 _db.GetColumnDb(FlatDbColumns.Account).PutSpan(TestItem.AddressA.ToAccountPath.Bytes[..20], [0xc4, 0x80]);
@@ -355,7 +366,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             case Corruption.FlatSlotRemoved when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MissingInFlat, Is.EqualTo(1));
                 break;
-            case Corruption.StorageNodeChanged or Corruption.LargeStorageNodeChanged or Corruption.StateNodeChanged:
+            case Corruption.StorageVersionChanged or Corruption.StorageNodeChanged or Corruption.LargeStorageNodeChanged or Corruption.StateNodeChanged:
                 Assert.That(stats.HashMismatches, Is.GreaterThan(0));
                 break;
             case Corruption.StorageNodeMissing or Corruption.LargeStorageNodeMissing or Corruption.StateNodeMissing:
@@ -389,7 +400,21 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         return (isOk, verifier.Stats);
     }
 
-    private void SeedState(int accounts, Func<int, int> slotCount)
+    [Test]
+    public void Verify_MissingCode_ReportsFailureOnceAfterVerifyingState()
+    {
+        SeedState(1, static _ => 0, TestItem.KeccakA);
+
+        (bool isOk, _, TestLogger logger) = VerifyStreaming();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(logger.GetSnapshot().Count(line => line.Contains("Code verification failed")), Is.EqualTo(1));
+        }
+    }
+
+    private void SeedState(int accounts, Func<int, int> slotCount, Hash256? codeHash = null)
     {
         _addresses = new Address[accounts];
         _slotCounts = new int[accounts];
@@ -401,21 +426,11 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             for (int index = 0; index < accounts; index++)
             {
                 Address address = new(Keccak.Compute(index.ToString()).Bytes[..Address.Size]);
-                Hash256 addressHash = Keccak.Compute(address.Bytes);
                 _addresses[index] = address;
                 _slotCounts[index] = slotCount(index);
 
-                StorageTree storageTree = new(new PersistenceStorageTrieStoreAdapter(syncReader, batch, addressHash, enableDoubleWriteCheck: false), LimboLogs.Instance);
-                for (int slot = 0; slot < _slotCounts[index]; slot++)
-                {
-                    UInt256 value = SlotValue(index, slot);
-                    storageTree.Set((UInt256)slot, value.ToBigEndian().WithoutLeadingZeros());
-                    batch.SetStorage(address, (UInt256)slot, value);
-                }
-
-                storageTree.Commit();
-                _storageRoots[index] = storageTree.RootHash;
-                Account account = new((ulong)index, (UInt256)(index + 1), storageTree.RootHash, Keccak.OfAnEmptyString);
+                _storageRoots[index] = WriteStorage(syncReader, batch, index);
+                Account account = new((ulong)index, (UInt256)(index + 1), _storageRoots[index], codeHash ?? Keccak.OfAnEmptyString);
                 stateTree.Set(address, account);
                 batch.SetAccount(address, account);
             }
@@ -427,6 +442,21 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         // Seeded with every node stored, then converted, as a DB synced in the full layout is.
         if (_layout != FlatTrieLayout.Full) new FlatTrieLayoutConverter(_db, LimboLogs.Instance).Convert(FlatTrieLayout.Full, _layout);
         _persistence = new RocksDbPersistence(_db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: _layout);
+    }
+
+    private Hash256 WriteStorage(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch batch, int index, bool changeSlot = false)
+    {
+        Address address = _addresses[index];
+        StorageTree tree = new(new PersistenceStorageTrieStoreAdapter(reader, batch, Keccak.Compute(address.Bytes), enableDoubleWriteCheck: false), LimboLogs.Instance);
+        for (int slot = 0; slot < _slotCounts[index]; slot++)
+        {
+            UInt256 value = changeSlot && slot == 3 ? (UInt256)0xEE : SlotValue(index, slot);
+            tree.Set((UInt256)slot, value.ToBigEndian().WithoutLeadingZeros());
+            batch.SetStorage(address, (UInt256)slot, value);
+        }
+
+        tree.Commit();
+        return tree.RootHash;
     }
 
     private static UInt256 SlotValue(int account, int slot) => (UInt256)(account * 100_000 + slot + 1);

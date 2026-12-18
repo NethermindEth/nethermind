@@ -609,20 +609,19 @@ public partial class FlatTrieVerifier
     private void VerifyCode(Account account, CancellationToken cancellationToken)
     {
         if (!_verifyCode || !account.HasCode) return;
-        if (!IsCodeValid(account.CodeHash.ValueHash256, cancellationToken)) Interlocked.Increment(ref _missingCode);
+        VerifyCodeHash(account.CodeHash.ValueHash256, cancellationToken);
     }
 
-    /// <summary>Whether the code database holds code hashing to <paramref name="codeHash"/>; a failure is logged.</summary>
-    private bool IsCodeValid(in ValueHash256 codeHash, CancellationToken cancellationToken)
+    private void VerifyCodeHash(in ValueHash256 codeHash, CancellationToken cancellationToken, StreamContext? pending = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_verifiedCodeHashes is { } verifiedCodeHashes && verifiedCodeHashes.TryGet(codeHash, out _)) return true;
+        if (_verifiedCodeHashes is { } verifiedCodeHashes && verifiedCodeHashes.TryGet(codeHash, out _)) return;
 
         if (_codeDb is null)
         {
-            if (_logger.IsWarn) _logger.Warn($"Code verification failed. Code database is unavailable. Expected: {codeHash}");
-            return false;
+            ReportCodeFailure(codeHash, null, pending);
+            return;
         }
 
         bool codeMissing;
@@ -647,16 +646,24 @@ public partial class FlatTrieVerifier
         cancellationToken.ThrowIfCancellationRequested();
         if (codeMissing || actualCodeHash != codeHash)
         {
-            if (_logger.IsWarn)
-            {
-                string actual = codeMissing ? "missing" : actualCodeHash.ToString();
-                _logger.Warn($"Code verification failed. Expected: {codeHash}, Actual: {actual}");
-            }
-            return false;
+            ReportCodeFailure(codeHash, codeMissing ? null : actualCodeHash, pending);
+            return;
         }
 
         _verifiedCodeHashes!.Set(codeHash, codeLength);
-        return true;
+    }
+
+    private void ReportCodeFailure(in ValueHash256 expected, ValueHash256? actual, StreamContext? pending)
+    {
+        long count = Interlocked.Increment(ref _missingCode);
+        if (!_logger.IsWarn || (pending is not null && count > StorageChannelCapacity)) return;
+
+        // A flat account's code hash is authoritative only once the rebuilt state root matches.
+        string warning = _codeDb is null
+            ? $"Code verification failed. Code database is unavailable. Expected: {expected}"
+            : $"Code verification failed. Expected: {expected}, Actual: {actual?.ToString() ?? "missing"}";
+        if (pending is null) _logger.Warn(warning);
+        else pending.CodeWarnings.Enqueue(warning);
     }
 
     private async Task ProcessStorageQueue(
