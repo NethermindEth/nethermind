@@ -2092,6 +2092,72 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task BlockAddedToMain_does_not_wait_for_a_blocked_sweep_commit()
+    {
+        _receiptConfig.CompactTxIndex = false;
+        _receiptConfig.TxLookupLimit = 1ul;
+        const int staleEntries = 4096;
+        using ManualResetEventSlim sweepEntered = new(false);
+        using ManualResetEventSlim releaseSweep = new(false);
+        BlockingSweepDb transactionDb = new(sweepEntered, releaseSweep);
+        _receiptsDb.SetColumnDb(ReceiptsColumns.Transactions, transactionDb);
+        CreateStorage();
+
+        Block original = Build.A.Block
+            .WithNumber(1)
+            .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject;
+        PrepareBlock(original);
+        _blockTree.FindBestSuggestedHeader().Returns(original.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(original));
+        Hash256 txHash = original.Transactions[0].Hash!;
+        Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(original.Hash));
+        _blockTree.FindHeader(original.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(original.Header);
+
+        Block stale = Build.A.Block.WithNumber(5).TestObject;
+        _blockTree.FindHeader(stale.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(stale.Header);
+        for (int i = 0; i < staleEntries; i++)
+        {
+            transactionDb.Set(Keccak.Compute(i.ToBigEndianByteArray()), stale.Hash!.BytesToArray());
+        }
+
+        transactionDb.PauseNextWrite();
+        _blockTree.Head.Returns(Build.A.Block.WithNumber(20).TestObject);
+        Task sweep = Task.Run(() => _storage.SweepTransactionIndex(20, null, staleEntries + 1, static height => height == 1, CancellationToken.None, out _));
+        Task? foreground = null;
+        try
+        {
+            Assert.That(sweepEntered.Wait(TimeSpan.FromSeconds(10)), Is.True, "the sweep must hold the shared write lock");
+
+            Block replacement = Build.A.Block
+                .WithNumber(original.Number)
+                .WithTransactions(original.Transactions)
+                .WithReceiptsRoot(TestItem.KeccakB)
+                .WithExtraData([1])
+                .TestObject;
+            PrepareBlock(replacement);
+            _blockTree.FindBestSuggestedHeader().Returns(replacement.Header);
+            // Keep the old canonical answer until after the event: without generation invalidation, this would
+            // make the stale warmed location win over the foreground index write.
+            _blockTree.FindBlockHash(original.Number).Returns(original.Hash);
+
+            foreground = Task.Run(() => _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(replacement, original)));
+            Task completed = await Task.WhenAny(foreground, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.That(completed, Is.SameAs(foreground), "foreground canonical progress must not wait for the sweep");
+            await foreground;
+
+            Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(replacement.Hash));
+        }
+        finally
+        {
+            releaseSweep.Set();
+            await sweep;
+            if (foreground is not null) await foreground;
+        }
+    }
+
     [TestCase(false, 5ul, TestName = "Insert tracks the lowest inserted block")]
     [TestCase(true, ulong.MaxValue, TestName = "InsertForMigration leaves the pointer to the migration")]
     public void Migration_pointer_is_advanced_only_by_the_normal_insert_path(bool viaMigration, ulong expectedMigratedBlockNumber)
@@ -2517,6 +2583,24 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         byte[] key = new byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(block.Number, block.Hash!, key);
         return key;
+    }
+
+    private sealed class BlockingSweepDb(ManualResetEventSlim entered, ManualResetEventSlim release) : TestMemDb
+    {
+        private int _pauseNextWrite;
+
+        public void PauseNextWrite() => Volatile.Write(ref _pauseNextWrite, 1);
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (Interlocked.Exchange(ref _pauseNextWrite, 0) == 1)
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The sweep write was not released.");
+            }
+
+            base.Set(key, value, flags);
+        }
     }
 
     private sealed class MarkedTxReceipt(TxReceipt receipt) : TxReceipt(receipt);

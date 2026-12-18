@@ -66,10 +66,11 @@ namespace Nethermind.Blockchain.Receipts
         // hit names the block the index names. Index writes and removals drop the entries of their transactions.
         private readonly AssociativeCache<ValueHash256, TxLocation> _txLocations;
         private readonly bool _txLocationCacheEnabled;
-        private sealed class TxLocation(ulong blockNumber, Hash256 blockHash)
+        private sealed class TxLocation(ulong blockNumber, Hash256 blockHash, long generation)
         {
             public ulong BlockNumber { get; } = blockNumber;
             public Hash256 BlockHash { get; } = blockHash;
+            public long Generation { get; } = generation;
         }
 
         private readonly IDeferredBlockDataWriter? _deferredWriter;
@@ -104,8 +105,11 @@ namespace Nethermind.Blockchain.Receipts
             public void Execute() => owner.PruneOldTxIndex(block);
         }
 
-        // Serialises the queued receipts write, the canonical-index write, and a synchronous removal. Shared with _pendingReceipts.
+        // Serialises deferred receipts/canonical writes and synchronous removals. Shared with _pendingReceipts.
         private readonly Lock _writeLock = new();
+        // Direct foreground writes advance this generation at both boundaries; readers suppress cache hits while any are active.
+        private long _txLocationCacheGeneration;
+        private int _foregroundFallbackWriters;
         private readonly Lock _migratedBlockNumberLock = new();
 
         // Bodies skipped by StoresBodies, held until capture durably covers their block so a capture breakdown can
@@ -203,12 +207,8 @@ namespace Nethermind.Blockchain.Receipts
 
             if (_deferredWriter is null)
             {
-                bool indexed = ShouldIndexTxs(block.Number, lastBlockNumber);
-                lock (_writeLock)
-                {
-                    EnsureCanonical(block, lastBlockNumber);
-                    if (indexed) CacheTxLocations(block);
-                }
+                bool indexed = block.Transactions.Length > 0 && ShouldIndexTxs(block.Number, lastBlockNumber);
+                if (indexed) WriteForegroundCanonical(block, lastBlockNumber);
                 NewCanonicalReceipts?.Invoke(this, e);
 
                 // Don't block the main loop on pruning the old index.
@@ -243,6 +243,52 @@ namespace Nethermind.Blockchain.Receipts
             NewCanonicalReceipts?.Invoke(this, e);
         }
 
+        private void WriteForegroundCanonical(Block block, ulong lastBlockNumber)
+        {
+            if (!_txLocationCacheEnabled)
+            {
+                using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
+                EnsureCanonical(block, lastBlockNumber, writeBatch);
+                return;
+            }
+
+            if (_writeLock.TryEnter())
+            {
+                try
+                {
+                    // Capture before the durable commit: a fallback that overlaps this write must invalidate
+                    // the location even if it starts after the batch has committed but before the cache is filled.
+                    long cacheGeneration = Volatile.Read(ref _txLocationCacheGeneration);
+                    using (IWriteBatch writeBatch = _transactionDb.StartWriteBatch())
+                    {
+                        EnsureCanonical(block, lastBlockNumber, writeBatch);
+                    }
+                    CacheTxLocations(block, cacheGeneration);
+                }
+                finally
+                {
+                    _writeLock.Exit();
+                }
+
+                return;
+            }
+
+            // Do not wait for a sweep or prune holding _writeLock. The generation brackets all cache entries
+            // created by normal writers that overlap one or more direct foreground commits.
+            Interlocked.Increment(ref _foregroundFallbackWriters);
+            Interlocked.Increment(ref _txLocationCacheGeneration);
+            try
+            {
+                using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
+                EnsureCanonical(block, lastBlockNumber, writeBatch);
+            }
+            finally
+            {
+                Interlocked.Increment(ref _txLocationCacheGeneration);
+                Interlocked.Decrement(ref _foregroundFallbackWriters);
+            }
+        }
+
         private void PersistDeferredCanonical(PendingCanonicalEntry entry)
         {
             lock (_writeLock)
@@ -254,6 +300,7 @@ namespace Nethermind.Blockchain.Receipts
                     return;
                 }
 
+                long cacheGeneration = Volatile.Read(ref _txLocationCacheGeneration);
                 bool hasOldBlock = TryGetOldTxIndexBlock(entry.Block, out ReceiptRecoveryBlock oldBlock);
                 try
                 {
@@ -267,7 +314,7 @@ namespace Nethermind.Blockchain.Receipts
                     }
                 }
 
-                CacheTxLocations(entry.Block);
+                CacheTxLocations(entry.Block, cacheGeneration);
 
                 // Removing the block-level entry drops all its txs from the lazy scan; the durable write above now serves them.
                 _pendingCanonical.TryRemove(new KeyValuePair<ValueHash256, PendingCanonicalEntry>(key, entry));
@@ -389,11 +436,26 @@ namespace Nethermind.Blockchain.Receipts
         /// <summary>Serves a cached location while its block is canonical: the index then names the same block.</summary>
         private bool TryGetTxLocation(Hash256 txHash, [NotNullWhen(true)] out Hash256? blockHash)
         {
+            if (Volatile.Read(ref _foregroundFallbackWriters) != 0)
+            {
+                blockHash = null;
+                return false;
+            }
+
+            long generation = Volatile.Read(ref _txLocationCacheGeneration);
             if (_txLocations.TryGet(txHash.ValueHash256, out TxLocation? location)
                 && location is not null
+                && location.Generation == generation
                 && _blockTree.FindBlockHash(location.BlockNumber) is { } canonicalHash
                 && canonicalHash == location.BlockHash)
             {
+                if (Volatile.Read(ref _foregroundFallbackWriters) != 0
+                    || Volatile.Read(ref _txLocationCacheGeneration) != generation)
+                {
+                    blockHash = null;
+                    return false;
+                }
+
                 blockHash = location.BlockHash;
                 return true;
             }
@@ -403,7 +465,7 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         /// <summary>Caches the location of each transaction of a block whose index entries are written.</summary>
-        private void CacheTxLocations(Block block)
+        private void CacheTxLocations(Block block, long generation)
         {
             if (!_txLocationCacheEnabled) return;
 
@@ -411,7 +473,7 @@ namespace Nethermind.Blockchain.Receipts
             if (transactions.Length == 0 || block.Hash is not { } blockHash) return;
 
             // Callers hold _writeLock after the canonical index write commits.
-            TxLocation location = new(block.Number, blockHash);
+            TxLocation location = new(block.Number, blockHash, generation);
             foreach (Transaction tx in transactions)
             {
                 if (tx.Hash is { } txHash) _txLocations.Set(in txHash.ValueHash256, location);
