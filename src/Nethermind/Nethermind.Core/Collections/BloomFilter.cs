@@ -52,6 +52,13 @@ public sealed unsafe partial class BloomFilter : IDisposable
     private nuint _dataSize;
     private int _disposed;
 
+    /// <summary>A copy of <paramref name="source"/>: its size, bits per key, count and bits.</summary>
+    public BloomFilter(BloomFilter source) : this(source.Capacity, source.BitsPerKey, source.Count)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref source._disposed) != 0, source);
+        Buffer.MemoryCopy(source._data, _data, (long)_dataSize, (long)source._dataSize);
+    }
+
     public BloomFilter(long capacity, double bitsPerKey, long initialCount = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);

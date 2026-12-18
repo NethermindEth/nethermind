@@ -328,6 +328,9 @@ public class ReadOnlySnapshotBundleFilterTests
 
         /// <summary>No filter: bits per key 0.</summary>
         Disabled,
+
+        /// <summary>A filter built from a seed that already holds every in-memory snapshot but the newest.</summary>
+        Seeded,
     }
 
     [SetUp]
@@ -471,6 +474,98 @@ public class ReadOnlySnapshotBundleFilterTests
         BloomFilter filter = bundle.SlotFilter!;
 
         Assert.That(written.Where(key => !filter.MightContain(Snapshot.StorageFilterKey(key))), Is.Empty);
+    }
+
+    [Test]
+    public void Seed_holds_a_compacted_snapshot_only_through_a_chain_of_held_ones([Values] bool gap)
+    {
+        Snapshot[] blocks = new Snapshot[4];
+        for (int b = 0; b < blocks.Length; b++)
+        {
+            int block = b;
+            blocks[b] = MakeSnapshot(block, c =>
+            {
+                for (int i = 0; i < 100; i++) c.Storages[(TestItem.Addresses[block], (UInt256)(ulong)i)] = (UInt256)(ulong)(i + 1);
+            });
+        }
+
+        using SlotFilterSeed seed = new(RealBitsPerKey);
+        int held = gap ? 2 : 3;
+        using (SnapshotPooledList older = new(held))
+        {
+            for (int b = 0; b < held; b++)
+            {
+                blocks[b].AcquireLease();
+                older.Add(blocks[b]);
+            }
+
+            seed.Build(older).Dispose();
+        }
+
+        using SnapshotPooledList head = new(2);
+        using (SnapshotPooledList sources = new(3))
+        {
+            for (int b = 0; b < 3; b++)
+            {
+                blocks[b].AcquireLease();
+                sources.Add(blocks[b]);
+            }
+
+            head.Add(_compactor.CompactSnapshotBundle(sources));
+        }
+
+        blocks[3].AcquireLease();
+        head.Add(blocks[3]);
+        using BloomFilter filter = seed.Build(head);
+
+        using (Assert.EnterMultipleScope())
+        {
+            // Held through blocks 0 to 2, the compacted snapshot adds nothing and block 3 fits the seed's headroom. With
+            // block 2 missing, the compacted snapshot must be added, which overflows it, so the filter is built again.
+            Assert.That(filter.Count, Is.EqualTo(400));
+            Assert.That(filter.Capacity, Is.EqualTo((long)((gap ? 400 : 300) * SlotFilterSeed.Headroom)));
+            for (int b = 0; b < blocks.Length; b++)
+            {
+                for (int i = 0; i < 100; i++)
+                    Assert.That(filter.MightContain(Snapshot.StorageFilterKey((TestItem.Addresses[b], (UInt256)(ulong)i))), Is.True);
+            }
+        }
+
+        foreach (Snapshot block in blocks) block.Dispose();
+    }
+
+    [Test]
+    public void Seed_starts_over_once_its_headroom_is_used()
+    {
+        Snapshot first = MakeSnapshot(0, c =>
+        {
+            for (int i = 0; i < 100; i++) c.Storages[(TestItem.AddressA, (UInt256)(ulong)i)] = 1;
+        });
+        Snapshot second = MakeSnapshot(1, c =>
+        {
+            for (int i = 0; i < 100; i++) c.Storages[(TestItem.AddressB, (UInt256)(ulong)i)] = 1;
+        });
+
+        using SlotFilterSeed seed = new(RealBitsPerKey);
+        using (SnapshotPooledList older = new(1) { first })
+        {
+            first.AcquireLease();
+            seed.Build(older).Dispose();
+        }
+
+        first.AcquireLease();
+        second.AcquireLease();
+        using SnapshotPooledList head = new(2) { first, second };
+        using BloomFilter filter = seed.Build(head);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filter.Count, Is.EqualTo(200), "built again from the head's snapshots alone");
+            Assert.That(filter.Capacity, Is.EqualTo((long)(200 * SlotFilterSeed.Headroom)));
+        }
+
+        first.Dispose();
+        second.Dispose();
     }
 
     [Test]
@@ -919,11 +1014,18 @@ public class ReadOnlySnapshotBundleFilterTests
         List<string> errors = [];
         foreach (FilterMode mode in Enum.GetValues<FilterMode>())
         {
-            using ReadOnlySnapshotBundle bundle = stack.CreateBundle(BitsFor(mode), detailedMetrics, out _);
+            using SlotFilterSeed? filterSeed = mode == FilterMode.Seeded ? new SlotFilterSeed(RealBitsPerKey) : null;
+            if (filterSeed is not null)
+            {
+                using SnapshotPooledList older = stack.LeaseInMemory(Math.Max(0, inMemoryCount - 1));
+                filterSeed.Build(older).Dispose();
+            }
+
+            using ReadOnlySnapshotBundle bundle = stack.CreateBundle(BitsFor(mode), detailedMetrics, out _, filterSeed);
 
             CheckReadOnlyBundle(stack, bundle, mode, errors);
 
-            bool expectBuilt = (mode is FilterMode.Built or FilterMode.Degraded) && inMemoryCount >= 2;
+            bool expectBuilt = mode != FilterMode.Disabled && inMemoryCount >= 2;
             if ((bundle.SlotFilter is not null) != expectBuilt) errors.Add($"{mode}: filter built = {bundle.SlotFilter is not null}");
 
             if (bundle.SlotFilter is { } filter)
@@ -1246,10 +1348,11 @@ public class ReadOnlySnapshotBundleFilterTests
             }
         }
 
-        public SnapshotPooledList LeaseInMemory()
+        /// <param name="count">How many of the oldest in-memory snapshots to lease; all when negative.</param>
+        public SnapshotPooledList LeaseInMemory(int count = -1)
         {
             SnapshotPooledList list = new(Math.Max(1, _inMemory.Count));
-            foreach (Snapshot snapshot in _inMemory)
+            foreach (Snapshot snapshot in count < 0 ? _inMemory : _inMemory.Take(count))
             {
                 snapshot.AcquireLease();
                 list.Add(snapshot);
@@ -1258,7 +1361,7 @@ public class ReadOnlySnapshotBundleFilterTests
             return list;
         }
 
-        public ReadOnlySnapshotBundle CreateBundle(double bitsPerKey, bool detailedMetrics, out DictionaryReader reader)
+        public ReadOnlySnapshotBundle CreateBundle(double bitsPerKey, bool detailedMetrics, out DictionaryReader reader, SlotFilterSeed? seed = null)
         {
             PersistedSnapshotList persisted = new(Math.Max(1, _persisted.Count));
             foreach (PersistedSnapshot snapshot in _persisted)
@@ -1269,7 +1372,8 @@ public class ReadOnlySnapshotBundleFilterTests
 
             reader = new DictionaryReader(PersistenceSlots, PersistenceAccounts, StateId.PreGenesis);
             return new ReadOnlySnapshotBundle(LeaseInMemory(), reader, detailedMetrics,
-                new PersistedSnapshotStack(persisted, detailedMetrics), bufferPin: null, slotFilterBitsPerKey: bitsPerKey);
+                new PersistedSnapshotStack(persisted, detailedMetrics), bufferPin: null, slotFilterBitsPerKey: bitsPerKey)
+            { SlotFilterSeed = seed };
         }
 
         public void Dispose()
