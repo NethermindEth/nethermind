@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -68,6 +69,25 @@ public class FlatTrieLayoutTests
             Assert.That(BasePersistence.ReadLayout(metadata), Is.EqualTo(FlatLayout.Flat));
             Assert.That(Resolve(db, config), Is.EqualTo(AllElided));
         }
+    }
+
+    [Test]
+    public void Cancellation_after_the_last_scan_skips_compaction()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        using CancellationTokenSource cancellation = new();
+        IColumnsDb<FlatDbColumns> columns = Substitute.For<IColumnsDb<FlatDbColumns>>();
+        columns.GetColumnDb(Arg.Any<FlatDbColumns>()).Returns(call =>
+        {
+            FlatDbColumns column = call.Arg<FlatDbColumns>();
+            if (column == FlatDbColumns.FallbackNodes) cancellation.Cancel();
+            return db.GetColumnDb(column);
+        });
+        FlatTrieLayout storageOnly = new(ElideStorageLeaves: true, ElideStateLeaves: false);
+        FlatTrieLayoutConverter converter = new(columns, LimboLogs.Instance);
+
+        Assert.That(() => converter.Convert(FlatTrieLayout.Full, storageOnly, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
+        columns.Received(1).GetColumnDb(FlatDbColumns.StorageNodes);
     }
 
     [Test]

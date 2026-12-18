@@ -50,29 +50,31 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
 
         if (to.ElideStorageLeaves && !from.ElideStorageLeaves)
         {
-            Run("storage leaves", () => DeleteStorageLeaves(cancellationToken),
+            Run("storage leaves", DeleteStorageLeaves, cancellationToken,
                 to.ElideStateLeaves && !from.ElideStateLeaves ? [FlatDbColumns.StorageNodes] : [FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes]);
         }
 
         if (to.ElideStateLeaves && !from.ElideStateLeaves)
         {
-            Run("state leaves", () => StubStateLeaves(cancellationToken), FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes);
+            Run("state leaves", StubStateLeaves, cancellationToken, FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes);
         }
 
         if (_logger.IsInfo) _logger.Info($"Converted flat DB trie layout to {to} in {Stopwatch.GetElapsedTime(start)}");
     }
 
-    private void Run(string phase, Func<Counts> convert, params FlatDbColumns[] columns)
+    private void Run(string phase, Func<CancellationToken, Counts> convert, CancellationToken cancellationToken, params FlatDbColumns[] columns)
     {
         long start = Stopwatch.GetTimestamp();
-        Counts counts = convert();
+        Counts counts = convert(cancellationToken);
         TimeSpan passTime = Stopwatch.GetElapsedTime(start);
 
         long compactStart = Stopwatch.GetTimestamp();
         foreach (FlatDbColumns column in columns)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             IDb columnDb = db.GetColumnDb(column);
             columnDb.Flush();
+            cancellationToken.ThrowIfCancellationRequested();
             columnDb.Compact();
         }
 
@@ -173,31 +175,36 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     /// <summary>Writes in batches of <see cref="WritesPerBatch"/>, so a pass over a large column holds bounded memory.</summary>
     private sealed class BatchWriter(IDb db) : IDisposable
     {
-        private IWriteBatch _batch = db.StartWriteBatch();
+        private IWriteBatch? _batch;
+        private IWriteBatch Batch => _batch ??= db.StartWriteBatch();
         private int _pending;
 
         public void Delete(ReadOnlySpan<byte> key)
         {
-            _batch.Set(key, null, WriteFlags.DisableWAL);
+            Batch.Set(key, null, WriteFlags.DisableWAL);
             Next();
         }
 
         public void Put(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
         {
-            _batch.PutSpan(key, value, WriteFlags.DisableWAL);
+            Batch.PutSpan(key, value, WriteFlags.DisableWAL);
             Next();
         }
 
         private void Next()
         {
-            if (++_pending < WritesPerBatch) return;
-
-            _batch.Dispose();
-            _batch = db.StartWriteBatch();
-            _pending = 0;
+            if (++_pending == WritesPerBatch) Flush();
         }
 
-        public void Dispose() => _batch.Dispose();
+        private void Flush()
+        {
+            IWriteBatch? batch = _batch;
+            _batch = null;
+            _pending = 0;
+            batch?.Dispose();
+        }
+
+        public void Dispose() => Flush();
     }
 
     private sealed class Counts
