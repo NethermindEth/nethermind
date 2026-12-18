@@ -189,7 +189,7 @@ public class ConfigSpecEndpointTests
     }
 
     [Test]
-    public async Task A_network_config_file_without_a_deposit_contract_serves_its_chain_id_and_no_address()
+    public async Task A_network_config_file_without_a_deposit_contract_serves_its_chain_id_and_the_execution_deposit_contract()
     {
         string config = BeaconChainSpecTests.DevnetConfig
             .Replace("DEPOSIT_CHAIN_ID: 3151908\n", "")
@@ -198,14 +198,14 @@ public class ConfigSpecEndpointTests
         (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null);
         await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(spec, configSpecOverrides: overrides);
         JsonElement served = JsonDocument.Parse(await BeaconApiTestHost.ReadSuccessfulBodyAsync(await host.GetAsync("/eth/v1/config/spec", "application/json"))).RootElement.GetProperty("data");
-        HttpResponseMessage depositContract = await host.GetAsync("/eth/v1/config/deposit_contract", "application/json");
+        JsonElement depositContract = JsonDocument.Parse(await BeaconApiTestHost.ReadSuccessfulBodyAsync(await host.GetAsync("/eth/v1/config/deposit_contract", "application/json"))).RootElement.GetProperty("data");
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(config, Does.Not.Contain("\nDEPOSIT_"));
         Assert.That(served.GetProperty("DEPOSIT_CHAIN_ID").GetString(), Is.EqualTo("3151908"));
         Assert.That(served.GetProperty("DEPOSIT_NETWORK_ID").GetString(), Is.EqualTo("3151908"));
-        Assert.That(served.TryGetProperty("DEPOSIT_CONTRACT_ADDRESS", out _), Is.False);
-        Assert.That(depositContract.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.InternalServerError));
+        Assert.That(served.GetProperty("DEPOSIT_CONTRACT_ADDRESS").GetString(), Is.EqualTo("0x00000000219ab540356cBB839Cbe05303d7705Fa").IgnoreCase);
+        Assert.That(depositContract.GetProperty("address").GetString(), Is.EqualTo("0x00000000219ab540356cBB839Cbe05303d7705Fa").IgnoreCase);
     }
 
     // eth-clients hoodi and sepolia metadata/config.yaml.

@@ -325,6 +325,7 @@ public partial record BeaconChainSpec
     /// <remarks>
     /// Resolved as <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> resolves a built-in network, with the
     /// file standing in for the built-in definition; the file must then agree with the spec that results (see <see cref="BeaconNetworkConfig"/>).
+    /// A file without <c>DEPOSIT_CONTRACT_ADDRESS</c> takes the execution chainspec's EIP-6110 deposit contract, if it has one.
     /// </remarks>
     /// <param name="networkConfigFile"><c>BeaconChain.NetworkConfigFile</c>: the network's consensus <c>config.yaml</c>, beside its <c>genesis.ssz</c>.</param>
     /// <param name="execution">The execution-layer fork schedule.</param>
@@ -341,6 +342,9 @@ public partial record BeaconChainSpec
     {
         BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
         config.ThrowIfContradicts(spec, execution);
+        IReleaseSpec finalSpec = execution.GetFinalSpec();
+        if (spec.DepositContractAddress is null && finalSpec.IsEip6110Enabled && finalSpec.DepositContractAddress is { } executionDepositContract)
+            return spec with { DepositContractAddress = executionDepositContract.ToString() };
         return spec;
     }
 
