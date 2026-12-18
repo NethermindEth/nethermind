@@ -228,6 +228,34 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
+    [Test]
+    public void SweepTransactionIndex_drops_a_warmed_location()
+    {
+        _receiptConfig.TxLookupLimit = 10ul;
+        CreateStorage();
+        (Block block, TxReceipt[] receipts) = InsertBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Hash256 txHash = receipts[0].TxHash!;
+
+        Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
+
+        byte[]? cursor = _storage.SweepTransactionIndex(
+            retainedFromBlock: 10,
+            resumeFrom: null,
+            maxEntries: 2,
+            isHeightRetained: null,
+            CancellationToken.None,
+            out int removed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cursor, Is.Null);
+            Assert.That(removed, Is.EqualTo(1));
+            Assert.That(_storage.FindBlockHash(txHash), Is.Null);
+        }
+    }
+
     // Backwards, this either walks the whole index every pass finding nothing or lets it grow without bound.
     [TestCase(1_000_000ul, 2_500_000ul, true, TestName = "Sweeps_once_pruning_has_passed_the_lookup_horizon")]
     [TestCase(2_000_000ul, 500_000ul, false, TestName = "Leaves_the_index_alone_below_the_horizon")]
@@ -756,7 +784,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public async Task FindBlockHash_pending_index_precedes_the_db_read([Values] bool compactIndex)
+    public async Task FindBlockHash_pending_index_precedes_the_cached_location_and_db_read([Values] bool compactIndex)
     {
         _receiptConfig.CompactTxIndex = compactIndex;
         IndexReadDb index = new() { SpanFailure = new IOException("must not read the index") };
@@ -765,10 +793,20 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         PersistentReceiptStorage storage = CreateStorageWithIndex(index, writer, barrier);
         (Block block, TxReceipt[] _) = PrepareBlock();
         _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        writer.Drain();
         Hash256 hash = block.Transactions[0].Hash!;
-        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
-        _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
-        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(compactIndex ? TestItem.KeccakC : block.Hash));
+        Hash256 oldCanonicalHash = block.Hash!;
+        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(oldCanonicalHash));
+
+        // Keep the old cached height canonical while a different-height location is still pending.
+        Block pendingBlock = Build.A.Block
+            .WithNumber(block.Number + 1)
+            .WithTransactions(block.Transactions)
+            .WithReceiptsRoot(TestItem.KeccakB)
+            .TestObject;
+        PrepareBlock(pendingBlock);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(pendingBlock));
+        Assert.That(storage.FindBlockHash(hash), Is.EqualTo(pendingBlock.Hash));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(index.SpanReads, Is.Zero);
@@ -838,13 +876,24 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     public void FindBlockHash_reads_the_index_again_once_the_cached_block_is_not_canonical([Values] bool compactIndex)
     {
         _receiptConfig.CompactTxIndex = compactIndex;
-        CreateStorage();
-        (Block block, TxReceipt[] _) = InsertBlock();
+        IndexReadDb index = new();
+        PersistentReceiptStorage storage = CreateStorageWithIndex(index);
+        (Block block, TxReceipt[] _) = PrepareBlock();
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
         Hash256 hash = block.Transactions[0].Hash!;
 
-        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
+            Assert.That(index.SpanReads, Is.Zero);
+        }
+
         _blockTree.FindBlockHash(block.Number).Returns(TestItem.KeccakC);
-        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(compactIndex ? TestItem.KeccakC : block.Hash));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(hash), Is.EqualTo(compactIndex ? TestItem.KeccakC : block.Hash));
+            Assert.That(index.SpanReads, Is.EqualTo(1));
+        }
     }
 
     [Test]
@@ -2080,6 +2129,10 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[txHashBytes], Is.Not.Null);
         }
 
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.EqualTo(block.Hash));
+
         Block newHead = Build.A.Block.WithNumber(_receiptConfig.TxLookupLimit.Value + 1ul).TestObject;
         _blockTree.FindBestSuggestedHeader().Returns(newHead.Header);
         _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(newHead));
@@ -2089,6 +2142,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             () => _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[receipts[0].TxHash!.Bytes],
             Is.Null.After(10000, 50)
             );
+        Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.Null);
         Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
     }
 
