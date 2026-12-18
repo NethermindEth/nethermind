@@ -117,7 +117,10 @@ public class PrewarmerScopeProvider(
             }
         }
         PreBlockCaches.StorageReadCapture? storageReadCapture = isPrewarmer ? preBlockCaches.CurrentStorageReadCapture : null;
-        return new ScopeWrapper(scope, preBlockCaches, logManager, isPrewarmer, storageReadCapture, metrics, stateRoot, codeCache, prefetchCode, committedWrites);
+        StorageReadReservations? storageReadReservations = isPrewarmer
+            ? StorageReadReservations.For(preBlockCaches.StorageCache)
+            : null;
+        return new ScopeWrapper(scope, preBlockCaches, logManager, isPrewarmer, storageReadCapture, storageReadReservations, metrics, stateRoot, codeCache, prefetchCode, committedWrites);
     }
 
     private sealed class ScopeWrapper(
@@ -126,6 +129,7 @@ public class PrewarmerScopeProvider(
         ILogManager logManager,
         bool isPrewarmer,
         PreBlockCaches.StorageReadCapture? storageReadCapture,
+        StorageReadReservations? storageReadReservations,
         LocalMetrics metrics,
         Hash256? baseStateRoot,
         ICodeCache? codeCache,
@@ -138,6 +142,7 @@ public class PrewarmerScopeProvider(
         private readonly SeqlockCache<AddressAsKey, Account> preBlockCache = preBlockCaches.StateCache;
         private readonly SeqlockCache<StorageCell, UInt256> storageCache = preBlockCaches.StorageCache;
         private readonly bool isPrewarmer = isPrewarmer;
+        private readonly StorageReadReservations? storageReadReservations = storageReadReservations;
         private readonly IWorldStateScopeProvider.IScope? mainScope = isPrewarmer ? preBlockCaches.MainScope : null;
         private readonly LocalMetrics _metrics = metrics;
         private readonly IMetricObserver _metricObserver = Metrics.PrewarmerGetTime;
@@ -200,7 +205,7 @@ public class PrewarmerScopeProvider(
             bool bypassCache = preBlockCaches.BypassesStorageCache(address);
             return storageReadCapture is not null
                 ? new CapturingStorageTreeWrapper(baseTree, storageReadCapture, storageCache, address, bypassCache)
-                : new StorageTreeWrapper(baseTree, preBlockCaches, address, isPrewarmer, _metrics, bypassCache, committedWrites);
+                : new StorageTreeWrapper(baseTree, preBlockCaches, address, isPrewarmer, storageReadReservations, _metrics, bypassCache, committedWrites);
         }
 
         public IWorldStateScopeProvider.IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum)
@@ -553,11 +558,59 @@ public class PrewarmerScopeProvider(
         public void MarkCodePersisted(in ValueHash256 codeHash) => codeDb.MarkCodePersisted(in codeHash);
     }
 
+    /// <summary>Shares bounded, non-blocking reservations for storage misses across wrappers over one cache.</summary>
+    internal sealed class StorageReadReservations
+    {
+        private const int SlotCount = 256;
+        private const int SlotMask = SlotCount - 1;
+        private static readonly ConditionalWeakTable<SeqlockCache<StorageCell, UInt256>, StorageReadReservations> ByCache = [];
+
+        private readonly long[] _slots = new long[SlotCount];
+
+        public static StorageReadReservations For(SeqlockCache<StorageCell, UInt256> cache) =>
+            ByCache.GetValue(cache, static _ => new StorageReadReservations());
+
+        public bool TryReserve(in StorageCell storageCell, out Reservation reservation, out bool sameFingerprintInFlight)
+        {
+            long fingerprint = storageCell.GetHashCode64();
+            if (fingerprint == 0) fingerprint = long.MinValue;
+            int index = (int)fingerprint & SlotMask;
+            long observed = Interlocked.CompareExchange(ref _slots[index], fingerprint, 0);
+            if (observed == 0)
+            {
+                reservation = new Reservation(this, index, fingerprint);
+                sameFingerprintInFlight = false;
+                return true;
+            }
+
+            reservation = default;
+            sameFingerprintInFlight = observed == fingerprint;
+            return false;
+        }
+
+        internal readonly struct Reservation
+        {
+            private readonly StorageReadReservations _owner;
+            private readonly int _index;
+            private readonly long _fingerprint;
+
+            internal Reservation(StorageReadReservations owner, int index, long fingerprint)
+            {
+                _owner = owner;
+                _index = index;
+                _fingerprint = fingerprint;
+            }
+
+            internal void Release() => Interlocked.CompareExchange(ref _owner._slots[_index], 0, _fingerprint);
+        }
+    }
+
     private sealed class StorageTreeWrapper(
         IWorldStateScopeProvider.IStorageTree baseStorageTree,
         PreBlockCaches preBlockCaches,
         Address address,
         bool isPrewarmer,
+        StorageReadReservations? storageReadReservations,
         LocalMetrics metrics,
         bool bypassCache,
         CommittedStorageWrites? committedWrites) : IWorldStateScopeProvider.IStorageTree
@@ -567,10 +620,13 @@ public class PrewarmerScopeProvider(
         private readonly SeqlockCache<StorageCell, UInt256> preBlockCache = preBlockCaches.StorageCache;
         private readonly Address address = address;
         private readonly bool isPrewarmer = isPrewarmer;
+        private readonly StorageReadReservations? storageReadReservations = storageReadReservations;
         private readonly LocalMetrics _metrics = metrics;
         private readonly IMetricObserver _metricObserver = Db.Metrics.PrewarmerGetTime;
         private readonly bool _measureMetric = Db.Metrics.DetailedMetricsEnabled;
         private readonly PrewarmerGetTimeLabels _labels = isPrewarmer ? PrewarmerGetTimeLabels.Prewarmer : PrewarmerGetTimeLabels.NonPrewarmer;
+        private const int StorageReadReservationRetries = 8;
+        private const int StorageReadReservationSpin = 32;
 
         public Hash256 RootHash => baseStorageTree.RootHash;
 
@@ -593,6 +649,50 @@ public class PrewarmerScopeProvider(
             }
             else
             {
+                if (storageReadReservations is not null)
+                {
+                    if (storageReadReservations.TryReserve(
+                            in storageCell,
+                            out StorageReadReservations.Reservation reservation,
+                            out bool sameFingerprintInFlight))
+                    {
+                        try
+                        {
+                            // A worker can have filled the cache between the first probe and its reservation.
+                            if (preBlockCache.TryGetValue(in storageCell, out value))
+                            {
+                                if (_measureMetric) _metricObserver.Observe(Stopwatch.GetTimestamp() - sw, _labels.SlotGetHit);
+                                _metrics.IncrementStorageTreeCache();
+                                return;
+                            }
+
+                            LoadFromTreeStorage(in storageCell, out value);
+                            preBlockCache.Set(in storageCell, in value);
+                            if (_measureMetric) _metricObserver.Observe(Stopwatch.GetTimestamp() - sw, _labels.SlotGetMiss);
+                            return;
+                        }
+                        finally
+                        {
+                            reservation.Release();
+                        }
+                    }
+
+                    if (sameFingerprintInFlight)
+                    {
+                        for (int retry = 0; retry < StorageReadReservationRetries; retry++)
+                        {
+                            if (preBlockCache.TryGetValue(in storageCell, out value))
+                            {
+                                if (_measureMetric) _metricObserver.Observe(Stopwatch.GetTimestamp() - sw, _labels.SlotGetHit);
+                                _metrics.IncrementStorageTreeCache();
+                                return;
+                            }
+
+                            Thread.SpinWait(StorageReadReservationSpin);
+                        }
+                    }
+                }
+
                 LoadFromTreeStorage(in storageCell, out value);
                 // Backfill so other readers reuse this resolve; SeqlockCache.Set is safe under concurrent writers.
                 preBlockCache.Set(in storageCell, in value);
