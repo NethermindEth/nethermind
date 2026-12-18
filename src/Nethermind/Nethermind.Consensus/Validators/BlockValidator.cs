@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Nethermind.Blockchain;
@@ -11,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.GasPolicy;
@@ -351,12 +353,47 @@ public class BlockValidator(
         bool isEip2780Enabled = spec.IsEip2780Enabled;
         bool isEip7778Enabled = spec.IsEip7778Enabled;
         ulong minimumBlockGas = 0;
+        bool[]? wellFormed = transactions.Length >= MinParallelWellFormedChecks && !Core.Cpu.RuntimeInformation.IsSingleProcessor
+            ? CheckWellFormedSideBySide(transactions, spec, block.Header.GasLimit)
+            : null;
+        try
+        {
+            return ValidateTransactions(block, spec, transactions, wellFormed, isEip2780Enabled, isEip7778Enabled, ref minimumBlockGas, ref errorMessage);
+        }
+        finally
+        {
+            if (wellFormed is not null) ArrayPool<bool>.Shared.Return(wellFormed);
+        }
+    }
 
+    // Below this many transactions a parallel pass costs more to start than the checks it takes off the request thread.
+    private const int MinParallelWellFormedChecks = 64;
+
+    /// <summary>Whether each transaction is well formed, checked side by side.</summary>
+    /// <remarks>The validator only reads the transaction, and the txpool already calls it from many threads at once.</remarks>
+    private bool[] CheckWellFormedSideBySide(Transaction[] transactions, IReleaseSpec spec, ulong gasLimit)
+    {
+        // Every position is written, so a rented array needs no clearing.
+        bool[] wellFormed = ArrayPool<bool>.Shared.Rent(transactions.Length);
+        ParallelUnbalancedWork.For(0, transactions.Length, (validator: _txValidator, transactions, spec, gasLimit, wellFormed), static (i, state) =>
+        {
+            state.wellFormed[i] = state.validator.IsWellFormed(state.transactions[i], state.spec, state.gasLimit);
+            return state;
+        });
+        return wellFormed;
+    }
+
+    /// <param name="wellFormed">Per transaction, whether a side-by-side check found it well formed; one that did not is checked again in block order, so the first failure still decides the error.</param>
+    private bool ValidateTransactions(Block block, IReleaseSpec spec, Transaction[] transactions, bool[]? wellFormed, bool isEip2780Enabled,
+        bool isEip7778Enabled, ref ulong minimumBlockGas, ref string? errorMessage)
+    {
         for (int txIndex = 0; txIndex < transactions.Length; txIndex++)
         {
             Transaction transaction = transactions[txIndex];
 
-            ValidationResult isWellFormed = _txValidator.IsWellFormed(transaction, spec, block.Header.GasLimit);
+            ValidationResult isWellFormed = wellFormed?[txIndex] == true
+                ? ValidationResult.Success
+                : _txValidator.IsWellFormed(transaction, spec, block.Header.GasLimit);
 
             // The EIP-2780 self-transfer discount makes intrinsic gas sender-dependent, but an unknown sender is
             // priced as a transfer to someone else, the higher charge: a transaction that is well formed without

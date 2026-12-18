@@ -193,6 +193,31 @@ public class BlockValidatorTests
         }
     }
 
+    [Test]
+    public void The_first_malformed_transaction_decides_the_error([Values(10, 100)] int transactionCount)
+    {
+        int first = transactionCount / 2, second = transactionCount - 1;
+        Transaction[] transactions = new Transaction[transactionCount];
+        for (int i = 0; i < transactions.Length; i++) transactions[i] = Build.A.Transaction.WithNonce((ulong)i).TestObject;
+        ITxValidator txValidator = Substitute.For<ITxValidator>();
+        txValidator.IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), Arg.Any<ulong>()).Returns(call =>
+        {
+            int index = Array.IndexOf(transactions, call.Arg<Transaction>());
+            return index == first || index == second ? new ValidationResult($"malformed {index}") : ValidationResult.Success;
+        });
+        BlockValidator validator = new(txValidator, Always.Valid, Always.Valid, new TestSpecProvider(Prague.Instance), LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithTransactions(transactions).TestObject;
+
+        bool valid = validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo($"malformed {first}"));
+        }
+    }
+
     private static IEnumerable<TestCaseData> CorruptedBodyFieldCases()
     {
         yield return new TestCaseData(null)
@@ -460,8 +485,8 @@ public class BlockValidatorTests
         using (Assert.EnterMultipleScope())
         {
             AssertValidation(excessTransactions == 0, isValid, error, "Block gas limit exceeded");
-            int expectedValidated = excessTransactions == 0 ? txCount : txCount - excessTransactions + 1;
-            txValidator.Received(expectedValidated).IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), gasLimit);
+            // Every transaction is checked once side by side; the block-order loop checks none again.
+            txValidator.Received(txCount).IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), gasLimit);
         }
     }
 
