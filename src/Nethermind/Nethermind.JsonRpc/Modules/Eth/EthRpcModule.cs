@@ -883,7 +883,7 @@ public partial class EthRpcModule(
         {
             if (directFactory is not null)
             {
-                return new DirectBlockResult(hashesOnly.Block, fullTransactions: false, _specProvider, directFactory, hashesOnly.TransactionHashes);
+                return DirectBlockResult.Create(hashesOnly.Block, fullTransactions: false, _specProvider, directFactory, hashesOnly.TransactionHashes);
             }
 
             BlockForRpc? hashesOnlyForRpc = _blockForRpcFactory.Create(hashesOnly.Block, includeFullTransactionData: false, _specProvider, skipTxs: true);

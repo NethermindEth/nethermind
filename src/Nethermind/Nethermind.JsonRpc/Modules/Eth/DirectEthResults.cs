@@ -40,10 +40,16 @@ internal sealed class DirectBlockResult(
         BlockJsonWriter.WriteBlock(writer, block, specProvider, _timestampMs, fullTransactions, transactionHashes);
 
     /// <summary>Creates the result, failing as building the model would for a transaction type with no RPC type.</summary>
-    public static DirectBlockResult Create(Block block, bool fullTransactions, ISpecProvider specProvider, BlockForRpcFactory factory)
+    public static DirectBlockResult Create(
+        Block block,
+        bool fullTransactions,
+        ISpecProvider specProvider,
+        BlockForRpcFactory factory,
+        ValueHash256[]? transactionHashes = null)
     {
         if (fullTransactions) BlockTransactions.ThrowIfAnyUnregistered(block.Transactions);
-        return new DirectBlockResult(block, fullTransactions, specProvider, factory);
+        BlockForRpc.GetSize(block);
+        return new DirectBlockResult(block, fullTransactions, specProvider, factory, transactionHashes);
     }
 }
 

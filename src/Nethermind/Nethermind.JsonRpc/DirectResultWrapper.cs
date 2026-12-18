@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Facade.Eth;
+using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.JsonRpc.Converters;
+using Nethermind.JsonRpc.Data;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 
@@ -66,8 +73,46 @@ internal abstract class DirectResultWrapper<T> : ResultWrapper<T> where T : clas
 /// <summary>Decides when JSON written by hand is the JSON the serializer would write.</summary>
 internal static class DirectJson
 {
-    private static JsonSerializerOptions? _checkedOptions;
-    private static bool _checkedResult;
+    private sealed class Eligibility(JsonSerializerOptions options, bool result)
+    {
+        public JsonSerializerOptions Options { get; } = options;
+        public bool Result { get; } = result;
+    }
+
+    private static Eligibility? _eligibility;
+
+    private static readonly Type[] HandwrittenModelTypes =
+    [
+        typeof(BlockForRpc),
+        typeof(BlockTransactions),
+        typeof(Withdrawal),
+        typeof(Withdrawal[]),
+        typeof(TransactionForRpc),
+        typeof(LegacyTransactionForRpc),
+        typeof(AccessListTransactionForRpc),
+        typeof(EIP1559TransactionForRpc),
+        typeof(BlobTransactionForRpc),
+        typeof(SetCodeTransactionForRpc),
+        typeof(FrameTransactionForRpc),
+        typeof(AccessListForRpc),
+        typeof(AccessListForRpc.Item),
+        typeof(IEnumerable<AccessListForRpc.Item>),
+        typeof(IEnumerable<UInt256>),
+        typeof(AuthorizationListForRpc),
+        typeof(AuthorizationListForRpc.RpcAuthTuple),
+        typeof(IEnumerable<AuthorizationListForRpc.RpcAuthTuple>),
+        typeof(List<AuthorizationListForRpc.RpcAuthTuple>),
+        typeof(FrameForRpc),
+        typeof(FrameForRpc[]),
+        typeof(ReceiptForRpc),
+        typeof(ReceiptsForRpc<ReceiptForRpc>),
+        typeof(IEnumerable<ReceiptForRpc>),
+        typeof(FrameReceiptForRpc),
+        typeof(FrameReceiptForRpc[]),
+        typeof(LogEntryForRpc),
+        typeof(LogEntryForRpc[]),
+        typeof(IReadOnlyList<LogEntryForRpc>),
+    ];
 
     /// <summary>Whether values may be written by hand with <paramref name="options"/>.</summary>
     /// <remarks>
@@ -80,16 +125,70 @@ internal static class DirectJson
             return false;
         }
 
-        if (ReferenceEquals(Volatile.Read(ref _checkedOptions), options))
+        Eligibility? eligibility = Volatile.Read(ref _eligibility);
+        if (eligibility is not null && ReferenceEquals(eligibility.Options, options))
         {
-            return _checkedResult;
+            return eligibility.Result;
         }
 
-        bool result = HasDefaultConverters(options);
-        _checkedResult = result;
-        Volatile.Write(ref _checkedOptions, options);
+        bool result = IsEligibleOptions(options);
+        Volatile.Write(ref _eligibility, new Eligibility(options, result));
         return result;
     }
+
+    internal static bool IsEligibleOptions(JsonSerializerOptions options) =>
+        HasDefaultConverters(options) && HasAllowedConverters(options) && HasAllowedResolvers(options);
+
+    private static bool HasAllowedConverters(JsonSerializerOptions options)
+    {
+        foreach (JsonConverter converter in options.Converters)
+        {
+            if (converter.GetType().Assembly == typeof(EthereumJsonSerializer).Assembly || converter.GetType() == typeof(TxReceiptConverter)) continue;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasAllowedResolvers(JsonSerializerOptions options)
+    {
+        if (options.TypeInfoResolverChain.Count == 0) return false;
+
+        foreach (Type modelType in HandwrittenModelTypes)
+        {
+            bool foundContract = false;
+            foreach (IJsonTypeInfoResolver resolver in options.TypeInfoResolverChain)
+            {
+                try
+                {
+                    if (resolver.GetTypeInfo(modelType, options) is null) continue;
+                }
+                catch (Exception e) when (e is NotSupportedException or InvalidOperationException)
+                {
+                    return false;
+                }
+
+                foundContract = true;
+                if (!IsAllowedResolver(resolver)) return false;
+                break;
+            }
+
+            if (!foundContract) return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsAllowedResolver(IJsonTypeInfoResolver resolver) =>
+        resolver is IGeneratedJsonWriterResolver
+        || resolver.GetType() == typeof(SerializationJsonContext)
+        || resolver.GetType() == typeof(FacadeJsonContext)
+        || resolver.GetType() == typeof(EthRpcJsonContext)
+        || resolver.GetType() == typeof(JsonRpcResponseJsonContext)
+        || resolver is JsonSerializerContext
+            && resolver.GetType().Assembly == typeof(DirectJson).Assembly
+            && resolver.GetType().Name == "GeneratedRpcJsonContext"
+        || resolver.GetType() == typeof(DefaultJsonTypeInfoResolver) && ((DefaultJsonTypeInfoResolver)resolver).Modifiers.Count == 0;
 
     private static bool HasDefaultConverters(JsonSerializerOptions options) =>
         Uses<Hash256, Hash256Converter>(options)

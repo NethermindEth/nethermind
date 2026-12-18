@@ -5,6 +5,9 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
@@ -15,7 +18,7 @@ using Nethermind.Evm;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
-using Nethermind.JsonRpc.Data;
+using Nethermind.JsonRpc.Converters;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -35,8 +38,30 @@ public class DirectResultSerializationTests
         public ulong? GetTimestampMs(BlockHeader header) => header.Timestamp * 1000 + 123;
     }
 
+    private sealed class CustomBlockConverter : JsonConverter<BlockForRpc>
+    {
+        public override BlockForRpc Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new JsonException();
+
+        public override void Write(Utf8JsonWriter writer, BlockForRpc value, JsonSerializerOptions options) => writer.WriteNullValue();
+    }
+
+    private sealed class DerivedReceiptConverter : TxReceiptConverter;
+
+    private sealed class CustomResolver(bool handlesBlock) : IJsonTypeInfoResolver
+    {
+        private readonly DefaultJsonTypeInfoResolver _fallback = new();
+
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options)
+        {
+            if (!handlesBlock || type != typeof(BlockForRpc)) return null;
+
+            return _fallback.GetTypeInfo(type, options);
+        }
+    }
+
     public static IEnumerable<TestCaseData> SpecProviders()
     {
+        yield return new TestCaseData(new TestSpecProvider(Amsterdam.Instance) { ChainId = ChainId }).SetArgDisplayNames("Amsterdam, never merges");
         yield return new TestCaseData(new TestSpecProvider(Osaka.Instance) { ChainId = ChainId }).SetArgDisplayNames("osaka, never merges");
         yield return new TestCaseData(new TestSpecProvider(Prague.Instance) { ChainId = ChainId, TerminalTotalDifficulty = 0 }).SetArgDisplayNames("prague, merged");
         yield return new TestCaseData(new TestSpecProvider(London.Instance) { ChainId = 5 }).SetArgDisplayNames("london");
@@ -55,6 +80,72 @@ public class DirectResultSerializationTests
     [Test]
     public void Direct_path_is_taken_with_the_response_options() =>
         Assert.That(DirectJson.CanWrite(EthereumJsonSerializer.JsonOptions), Is.True);
+
+    [Test]
+    public void Direct_path_rejects_custom_result_converter()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.Converters.Add(new CustomBlockConverter());
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+    }
+
+    [Test]
+    public void Direct_path_accepts_the_runner_receipt_converter()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.Converters.Add(new TxReceiptConverter());
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.True);
+    }
+
+    [Test]
+    public void Direct_path_rejects_derived_runner_receipt_converter()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.Converters.Add(new DerivedReceiptConverter());
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+    }
+
+    [Test]
+    public void Direct_path_rejects_modified_default_resolver()
+    {
+        DefaultJsonTypeInfoResolver resolver = new();
+        resolver.Modifiers.Add(static _ => { });
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions) { TypeInfoResolver = resolver };
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+    }
+
+    [Test]
+    public void Direct_path_accepts_unrelated_resolver()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.TypeInfoResolverChain.Insert(0, new CustomResolver(handlesBlock: false));
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.True);
+    }
+
+    [Test]
+    public void Direct_path_rejects_resolver_for_a_handwritten_model()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.TypeInfoResolverChain.Insert(0, new CustomResolver(handlesBlock: true));
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+    }
+
+    [Test]
+    public void Direct_path_accepts_unmodified_default_resolver()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions)
+        {
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        };
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.True);
+    }
 
     [TestCaseSource(nameof(SpecProviders))]
     public void Block_matches_its_model(ISpecProvider specProvider)
@@ -188,7 +279,8 @@ public class DirectResultSerializationTests
         Transaction[] transactions = AllTransactions();
         yield return Build.A.Block.WithNumber(25_000_000).WithTimestamp(1_700_000_000).WithBaseFeePerGas(7).WithTransactions(transactions)
             .WithWithdrawals(Build.A.Withdrawal.WithIndex(1).WithValidatorIndex(2).WithRecipient(TestItem.AddressB).WithAmount(3).TestObject, Build.A.Withdrawal.TestObject)
-            .WithBlobGasUsed(131072).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakE).WithRequestsHash(TestItem.KeccakF).TestObject;
+            .WithBlobGasUsed(131072).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakE).WithRequestsHash(TestItem.KeccakF)
+            .WithBlockAccessListHash(TestItem.KeccakA).WithSlotNumber(7).TestObject;
         yield return Build.A.Block.WithNumber(1).WithDifficulty(17).WithTotalDifficulty(17L).WithNonce(ulong.MaxValue).WithExtraData([1, 2, 3])
             .WithUncles(Build.A.BlockHeader.TestObject, Build.A.BlockHeader.WithNumber(3).TestObject).WithTransactions(transactions[..3]).TestObject;
         yield return Build.A.Block.WithNumber(2).WithTransactions([]).WithWithdrawals([]).TestObject;
