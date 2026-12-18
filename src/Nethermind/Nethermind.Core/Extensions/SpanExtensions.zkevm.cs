@@ -128,7 +128,7 @@ namespace Nethermind.Core.Extensions
         /// One NH sum over the address' three words and the index's four, so an address kept summed costs only its
         /// index. The address words are keyed apart from the index words, which NH's bound requires.
         /// </remarks>
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static ulong MixSlot(ulong addressSum, ref byte index)
         {
             ulong i0 = ReadIndexLane(ref index);

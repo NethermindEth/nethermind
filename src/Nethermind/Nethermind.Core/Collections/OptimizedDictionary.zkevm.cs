@@ -143,6 +143,9 @@ public sealed class OptimizedDictionary<TKey, TValue> : IEnumerable<KeyValuePair
     }
 
     /// <inheritdoc cref="CollectionsMarshal.GetValueRefOrAddDefault{TKey,TValue}(Dictionary{TKey,TValue},TKey,out bool)"/>
+    /// <remarks>In line, as SLOAD and the account and slot caches call it once for each access: on ZisK 0.16% less cost on
+    /// mainnet blocks, for 2% more ROM.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TValue? GetValueRefOrAddDefault(scoped in TKey key, out bool exists)
     {
         ulong hashCode = GetHashCode(in key);
