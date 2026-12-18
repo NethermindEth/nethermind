@@ -194,6 +194,14 @@ public class BloomFilterTests
     }
 
     [Test]
+    public void A_disposed_filter_cannot_be_copied()
+    {
+        BloomFilter source = NewBloom(capacity: 200);
+        source.Dispose();
+        Assert.That(() => new BloomFilter(source), Throws.TypeOf<ObjectDisposedException>());
+    }
+
+    [Test]
     public void A_copy_holds_the_keys_and_count_of_its_source_and_changes_on_its_own()
     {
         using BloomFilter source = NewBloom(capacity: 200);

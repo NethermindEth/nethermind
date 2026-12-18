@@ -535,6 +535,18 @@ public class ReadOnlySnapshotBundleFilterTests
     }
 
     [Test]
+    public void Empty_heads_do_not_grow_the_seed_history_indefinitely()
+    {
+        using SlotFilterSeed seed = new(RealBitsPerKey);
+        for (int i = 0; i < 32; i++)
+        {
+            using SnapshotPooledList head = new(2) { MakeSnapshot(i), MakeSnapshot(i + 1) };
+            using BloomFilter filter = seed.Build(head);
+            Assert.That(seed.HeldCount, Is.LessThanOrEqualTo(3 * head.Count));
+        }
+    }
+
+    [Test]
     public void Seed_starts_over_once_its_headroom_is_used()
     {
         Snapshot first = MakeSnapshot(0, c =>

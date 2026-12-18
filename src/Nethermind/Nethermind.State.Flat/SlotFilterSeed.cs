@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
-using System.Collections.Generic;
 using Nethermind.Core.Collections;
 
 namespace Nethermind.State.Flat;
@@ -24,6 +22,9 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
 
     private readonly Lock _lock = new();
     private readonly Dictionary<StateId, List<StateId>> _held = [];
+    private readonly Stack<StateId> _pending = new();
+    private readonly HashSet<StateId> _visited = [];
+    internal int HeldCount { get; private set; }
     private BloomFilter? _filter;
     private bool _disposed;
 
@@ -40,11 +41,13 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
                 if (!Holds(snapshots[i].From, snapshots[i].To)) missing += snapshots[i].StoragesCount;
             }
 
-            if (_filter is null || _filter.Count + missing > _filter.Capacity)
+            // Empty snapshots and competing forks can grow the graph without using any filter capacity.
+            if (_filter is null || _filter.Count + missing > _filter.Capacity || HeldCount > 2L * snapshots.Count)
             {
                 _filter?.Dispose();
                 _filter = null;
                 _held.Clear();
+                HeldCount = 0;
 
                 long capacity = 0;
                 for (int i = 0; i < snapshots.Count; i++) capacity += snapshots[i].StoragesCount;
@@ -59,6 +62,7 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
                 snapshot.AddStorageKeysTo(_filter);
                 if (!_held.TryGetValue(snapshot.From, out List<StateId>? to)) _held[snapshot.From] = to = [];
                 to.Add(snapshot.To);
+                HeldCount++;
             }
 
             return new BloomFilter(_filter);
@@ -67,19 +71,20 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
 
     private bool Holds(StateId from, StateId to)
     {
-        if (!_held.ContainsKey(from)) return false;
+        if (!_held.TryGetValue(from, out List<StateId>? first)) return false;
+        if (first.Contains(to)) return true;
 
-        Stack<StateId> pending = new();
-        HashSet<StateId> visited = [];
-        pending.Push(from);
-        while (pending.TryPop(out StateId state))
+        _pending.Clear();
+        _visited.Clear();
+        _pending.Push(from);
+        while (_pending.TryPop(out StateId state))
         {
-            if (state == to) return true;
-            if (!visited.Add(state) || !_held.TryGetValue(state, out List<StateId>? next)) continue;
+            if (!_visited.Add(state) || !_held.TryGetValue(state, out List<StateId>? next)) continue;
 
             foreach (StateId step in next)
             {
-                if (step.BlockNumber <= to.BlockNumber) pending.Push(step);
+                if (step == to) return true;
+                if (step.BlockNumber < to.BlockNumber) _pending.Push(step);
             }
         }
 
