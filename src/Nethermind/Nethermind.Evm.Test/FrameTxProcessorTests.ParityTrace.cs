@@ -52,6 +52,17 @@ public partial class FrameTxProcessorTests
         TxFrame[] frames;
         switch (scenario)
         {
+            case "proof":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(TestItem.AddressD, Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done);
+                frames =
+                [
+                    FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7),
+                    FrameTxTestFrames.Proof(TestItem.AddressD, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000),
+                    SelfVerifyFrame(),
+                    Frame(FrameMode.Sender, target: Observer)
+                ];
+                break;
             case "sponsored":
                 DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
                 DeployContract(ParitySponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
@@ -146,6 +157,7 @@ public partial class FrameTxProcessorTests
     }
 
     [TestCase("nested", new[] { 0, 1, 2 }, new[] { 1, 0 })]
+    [TestCase("proof", new[] { 1, 2, 3 }, new[] { 3, 0 })]
     [TestCase("skipped", new[] { 0, 1, 3 }, new[] { 3, 0 })]
     [TestCase("undispatched", new[] { 0, 2 }, new[] { 2, 0 })]
     [TestCase("codelessTarget", new[] { 0, 2 }, new[] { 2, 0 })]
@@ -184,7 +196,7 @@ public partial class FrameTxProcessorTests
             for (int i = 0; i < root.Subtraces.Count; i++)
             {
                 ParityTraceAction frame = root.Subtraces[i];
-                bool isStatic = frames[i].Mode is FrameMode.Verify or FrameMode.Assert;
+                bool isStatic = frames[i].Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
                 Assert.That(frame.TraceAddress, Is.SequenceEqualTo(new[] { i }), $"frame {i} address");
                 Assert.That(frame.CallType, Is.EqualTo(isStatic ? "staticcall" : "call"), $"frame {i} call type");
                 Assert.That(frame.From, Is.EqualTo(frames[i].Mode == FrameMode.Sender ? Sender : Eip8141Constants.EntryPointAddress), $"frame {i} from");
@@ -228,7 +240,7 @@ public partial class FrameTxProcessorTests
             using JsonDocument vmTrace = JsonDocument.Parse(JsonSerializer.Serialize(trace.VmTrace, EthereumJsonSerializer.JsonOptions));
             JsonElement[] rootOperations = [.. vmTrace.RootElement.GetProperty("ops").EnumerateArray()];
             Assert.That(rootOperations.Select(static o => o.GetProperty("op").GetString()),
-                Is.EqualTo(framesInVm.Select(i => frames[i].Mode is FrameMode.Verify or FrameMode.Assert ? "STATICCALL" : "CALL")), "a root operation names its frame's call");
+                Is.EqualTo(framesInVm.Select(i => frames[i].Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof ? "STATICCALL" : "CALL")), "a root operation names its frame's call");
             Assert.That(rootOperations.Select(static o => o.GetProperty("ex").GetProperty("push").GetRawText()), Is.All.EqualTo("[]"), "a root operation pushes nothing");
             Assert.That(rootOperations.SelectMany(static o => o.GetProperty("sub").GetProperty("ops").EnumerateArray()).Select(static o => o.TryGetProperty("op", out _)),
                 Is.All.True, "a frame operation names its opcode");

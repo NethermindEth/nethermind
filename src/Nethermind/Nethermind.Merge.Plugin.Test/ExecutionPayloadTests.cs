@@ -17,6 +17,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
@@ -824,6 +825,37 @@ public class ExecutionPayloadTests
             Assert.That(result, Is.False);
             Assert.That(latestValidHash, Is.EqualTo(expected switch { "parent" => TestItem.KeccakA, "zero" => Keccak.Zero, _ => null }));
         }
+    }
+
+    [Test]
+    public void Names_an_ancestor_only_for_the_canonical_hash_of_a_zero_base_fee_payload([Values] bool baseFeeEncoded)
+    {
+        ExecutionPayload payload = ExecutionPayload.Create(Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).TestObject);
+        payload.BlockHash = payload.TryGetBlock().Data!.Header.CalculateHash(baseFeeEncoded ? RlpBehaviors.Eip1559Header : RlpBehaviors.None);
+
+        Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.EqualTo(baseFeeEncoded ? TestItem.KeccakA : null));
+    }
+
+    [Test]
+    public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction)
+    {
+        byte[] transaction = malformedTransaction ? [0xC0] : TxDecoder.Instance.Encode(Build.A.Transaction.SignedAndResolved().TestObject, RlpBehaviors.SkipTypedWrapping);
+        DecodeProbePayload payload = DecodeProbePayload.From(Build.A.Block.WithNumber(1).TestObject);
+        payload.Transactions = [transaction];
+        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IExecutionPayloadParams.NameIfWellFormed(payload, TestItem.KeccakA), Is.EqualTo(malformedTransaction ? null : TestItem.KeccakA));
+            Assert.That(payload.KeepsDecodedTransactions, Is.False, "A rejected payload must not keep its decoded transactions.");
+        }
+    }
+
+    private sealed class DecodeProbePayload : ExecutionPayload
+    {
+        public static DecodeProbePayload From(Block block) => Create<DecodeProbePayload>(block);
+
+        public bool KeepsDecodedTransactions => _transactions is not null;
     }
 
     private static readonly IReleaseSpec[] MinTransactionGasForks = [Frontier.Instance, London.Instance, Amsterdam.Instance, Eip8141Prototype.Instance];
