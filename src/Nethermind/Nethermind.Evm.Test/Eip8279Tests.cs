@@ -492,6 +492,36 @@ public class Eip8279Tests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void SetSelfDelegate_meters_a_created_indicator_only_at_its_deposit([Values] bool redelegates)
+    {
+        Address target = redelegates ? Callee : SelfDelegatingWallet;
+        ulong baseline = RunCreatedSelfDelegatingWallet(Prepare.EvmCode.STOP().Done, salt: 1).GasSpent;
+
+        (ulong gasSpent, CallOutputTracer tracer, Address created) = RunCreatedSelfDelegatingWallet(Prepare.EvmCode.SETSELFDELEGATE(target).Done, salt: 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(gasSpent, Is.EqualTo(baseline));
+            Assert.That(TestState.GetCode(created).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(target)));
+        }
+    }
+
+    private (ulong GasSpent, CallOutputTracer Tracer, Address Created) RunCreatedSelfDelegatingWallet(byte[] walletCode, byte salt)
+    {
+        TestState.CreateAccount(SelfDelegatingWallet, 0);
+        TestState.InsertCode(SelfDelegatingWallet, walletCode, Spec7851);
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(SelfDelegatingWallet).Done;
+        byte[] saltBytes = new byte[32];
+        saltBytes[^1] = salt;
+        Address created = ContractAddress.From(Executing, saltBytes, initCode);
+        byte[] code = Prepare.EvmCode.Create2(initCode, saltBytes, UInt256.Zero).POP().Call(created, 100_000).POP().STOP().Done;
+        (Block block, Transaction tx) = PrepareFloorBindingTx(code, GasLimit);
+        (ulong gasSpent, CallOutputTracer tracer, _, _) = Execute(block, tx, Spec7851);
+        return (gasSpent, tracer, created);
+    }
+
     /// <summary>
     /// Wallet code that calls its account once per delegate, passing it as calldata; a call carrying a delegate runs
     /// <c>SETSELFDELEGATE</c> with it, or only stops when <paramref name="redelegate"/> is off. The transaction's own
