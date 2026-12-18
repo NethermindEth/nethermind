@@ -755,10 +755,10 @@ public static partial class EvmInstructions
     /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, unless the executing account is being created.
     /// Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the
     /// indicator differs from the pending one, or from the code if none is pending, and the account is not being
-    /// created: its creation deposits the indicator and charges the deposit. The pending indicator reverts with its
-    /// frame and is written when the top-level frame ends successfully, so every observer sees the old indicator until
-    /// then. It replaces one indicator with
-    /// another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than being specialized
+    /// created: its creation deposits the indicator and charges the deposit. A creation's indicator is visible as soon
+    /// as its code is deposited. A later indicator stays pending, reverts with its frame and is written when the
+    /// top-level frame ends successfully, so until then every observer sees the code the account held. It replaces one
+    /// indicator with another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than being specialized
     /// on them, which a rare opcode does not need.
     /// </remarks>
     [SkipLocalsInit]
