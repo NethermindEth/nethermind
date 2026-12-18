@@ -1031,14 +1031,15 @@ public class HistoryPrunerTests
         }
     }
 
-    [TestCase(false, 100u, 40UL)]
-    [TestCase(true, 100u, 40UL)]
+    [TestCase(false, 100u, 1UL)]
+    [TestCase(true, 100u, 1UL)]
     [TestCase(true, 1u, 136UL)] // BAL pruning advances independently to head - two epochs.
     public async Task A_lowered_barrier_backfill_moves_the_oldest_block_down_after_restart(bool firstPassPrunes, uint balRetentionEpochs, ulong expectedBalPointer)
     {
         HistoryConfig historyConfig = new() { Pruning = PruningModes.UseAncientBarriers, PruningInterval = 0, BalRetentionEpochs = balRetentionEpochs };
+        IBlockAccessListStore accessLists = Substitute.For<IBlockAccessListStore>();
         using BasicTestBlockchain chain = await CreateBlockchainWithBlocks(historyConfig, 200, syncPivot: 200,
-            blockAccessListStore: Substitute.For<IBlockAccessListStore>(), enableBlockAccessLists: true);
+            blockAccessListStore: accessLists, enableBlockAccessLists: true);
         List<Block> backfill = [];
         for (ulong n = 40; n < 60; n++) backfill.Add(chain.BlockTree.FindBlock(n, BlockTreeLookupOptions.None)!);
         chain.BlockTree.DeleteOldBlockRange(1, 60);
@@ -1064,6 +1065,15 @@ public class HistoryPrunerTests
         {
             Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(40UL));
             Assert.That(restarted.BalsDeletePointer, Is.EqualTo(expectedBalPointer));
+        }
+
+        if (expectedBalPointer == 1)
+        {
+            syncConfig.AncientBodiesBarrier = 80;
+            syncConfig.AncientReceiptsBarrier = 80;
+            HistoryPruner raised = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+            raised.TryPruneHistory(CancellationToken.None);
+            accessLists.Received().DeleteRange(1, 40);
         }
     }
 
@@ -1833,7 +1843,7 @@ public class HistoryPrunerTests
             Assert.DoesNotThrow(action);
     }
 
-    private static HistoryPruner CreatePruner(IBlockTree blockTree, ISpecProvider specProvider, IHistoryConfig historyConfig, ILogManager logManager = null, ISyncConfig syncConfig = null)
+    private static HistoryPruner CreatePruner(IBlockTree blockTree, ISpecProvider specProvider, IHistoryConfig historyConfig, ILogManager logManager = null, ISyncConfig syncConfig = null, IChainLevelInfoRepository chainLevels = null)
     {
         IDbProvider dbProvider = Substitute.For<IDbProvider>();
         dbProvider.MetadataDb.Returns(new TestMemDb());
@@ -1843,7 +1853,7 @@ public class HistoryPrunerTests
             Substitute.For<IReceiptPruner>(),
             Substitute.For<IBlockAccessListStore>(),
             specProvider,
-            Substitute.For<IChainLevelInfoRepository>(),
+            chainLevels ?? Substitute.For<IChainLevelInfoRepository>(),
             Substitute.For<IHeaderStore>(),
             dbProvider,
             historyConfig,
@@ -1887,18 +1897,26 @@ public class HistoryPrunerTests
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(Build.A.Block.WithNumber(head).TestObject);
-        blockTree.GetLowestBlock().Returns(lowestBlock);
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsWarn.Returns(true);
         ILogger wrappedLogger = new(logger);
         ILogManager logManager = Substitute.For<ILogManager>();
         logManager.GetClassLogger<HistoryPruner>().Returns(wrappedLogger);
 
-        CreatePruner(
+        blockTree.SyncPivot.Returns((head, Keccak.Zero));
+        blockTree.GetLowestBlock().Returns(0UL);
+        Block oldest = Build.A.Block.WithNumber(ulong.Max(1, lowestBlock)).TestObject;
+        blockTree.FindBlock(Arg.Any<Hash256>(), Arg.Any<ulong?>()).Returns(oldest);
+        IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+        levels.LoadLevel(Arg.Is<ulong>(n => n >= lowestBlock)).Returns(new ChainLevelInfo(true, new BlockInfo(oldest.Hash!, 0)));
+        HistoryPruner pruner = CreatePruner(
             blockTree,
             new TestSpecProvider(new ReleaseSpec { MinHistoryRetentionEpochs = 33024 }),
             new HistoryConfig { Pruning = PruningModes.Rolling },
-            logManager);
+            logManager, new SyncConfig { FastSync = true, PivotNumber = head, DownloadBodiesInFastSync = false }, levels);
+
+        logger.DidNotReceive().Warn(Arg.Is<string>(m => m.Contains("History.RetentionEpochs is not set")));
+        _ = pruner.OldestBlockHeader;
 
         logger.Received(warns ? 1 : 0).Warn(Arg.Is<string>(m => m.Contains("History.RetentionEpochs is not set")));
     }
