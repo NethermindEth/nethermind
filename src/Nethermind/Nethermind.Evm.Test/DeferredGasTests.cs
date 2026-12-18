@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Evm.State;
+using Nethermind.Int256;
 using Nethermind.Specs;
 using NUnit.Framework;
 
