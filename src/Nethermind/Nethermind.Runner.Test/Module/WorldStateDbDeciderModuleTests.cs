@@ -77,6 +77,9 @@ public class WorldStateDbDeciderModuleTests
         {
             Assert.That(worldStateManager is FlatWorldStateManager, Is.EqualTo(expectFlat));
             Assert.That(container.Resolve<ISnapStateServer>() is SnapFlatStateServer, Is.EqualTo(expectFlat));
+            Assert.That(container.ResolveKeyed<ITunableDb>(DbNames.State), expectFlat
+                ? Is.SameAs(container.ResolveKeyed<ITunableDb>(DbNames.Flat))
+                : Is.Not.SameAs(container.ResolveKeyed<ITunableDb>(DbNames.Flat)));
         }
     }
 
