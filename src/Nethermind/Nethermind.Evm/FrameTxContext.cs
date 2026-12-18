@@ -145,13 +145,20 @@ public sealed class FrameTxContext(
     /// and <c>resolve_claim</c> of its data equals <paramref name="claim"/> byte for byte, both length bytes included.</summary>
     /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup.
     /// A literal claim is a slice of the immutable frame data; only a claim over the signature hash gets its own buffer.
+    /// Validation admits only well-formed proof frames, all leading, so a transaction without a leading proof frame or a
+    /// <paramref name="claim"/> that is not exactly one well-formed claim misses without building the set.
     /// As in a proof frame, a <c>msg</c> of exactly 32 or 40 zero bytes in <paramref name="claim"/> stands for the signature
     /// hash of that length.</remarks>
     [SkipLocalsInit]
     public bool HasClaim(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
     {
+        if (Frames is not [{ IsProof: true }, ..] || !TxFrame.TryGetClaimLength(claim, out int length) || length != claim.Length)
+        {
+            return false;
+        }
+
         HashSet<FrameClaim> claims = _claims ??= ResolveClaims();
-        if (!TxFrame.TryGetClaimLength(claim, out int length) || length != claim.Length || !TxFrame.IsSigHashMsg(claim[(length - claim[1])..]))
+        if (!TxFrame.IsSigHashMsg(claim[(length - claim[1])..]))
         {
             return claims.GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, claim));
         }
