@@ -17,6 +17,10 @@ GUEST_ARCH := riscv32
 # again whenever the pin of Nethermind.OpenVM.Runtime or OPENVM_IMAGE moves.
 GUEST_PACKAGE := Nethermind.OpenVM.Runtime
 
+ifneq ($(filter -O0,$(OPT_FLAGS)),)
+$(error OpenVM RV32 mul.S requires the optimized handler calling convention. Remove -O0 from OPT_FLAGS)
+endif
+
 # MUL on the bigint extension without the frame a call from managed code takes.
 GUEST_OBJECTS := mul.o
 GUEST_ASFLAGS := --target=riscv32-unknown-elf -march=rv32im -mabi=ilp32
