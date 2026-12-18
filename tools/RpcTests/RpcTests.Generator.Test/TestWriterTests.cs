@@ -37,9 +37,21 @@ public class TestWriterTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ReadResults(firstPath), Is.EqualTo(new[] { 1, 3, 4 }));
-            Assert.That(ReadResults(secondPath), Is.EqualTo(new[] { 2, 5 }));
+            Assert.That(File.ReadAllText(firstPath), Is.EqualTo(FormatTests(("A.json", 1), ("./A.json", 3), ("a.json", 4))));
+            Assert.That(File.ReadAllText(secondPath), Is.EqualTo(FormatTests(("B.json", 2), ("B.json", 5))));
         }
+    }
+
+    [Test]
+    public async Task Output_failure_is_reported_on_dispose_not_while_writing()
+    {
+        ExecutionArgs args = CreateArgs();
+        TestWriter writer = new(new Filter(args), args.OutputPath);
+
+        await writer.WriteAsync(CreateTest(Path.Join("missing", "A.json"), 1));
+        await writer.WriteAsync(CreateTest(Path.Join("missing", "A.json"), 2));
+
+        Assert.That(async () => await writer.DisposeAsync(), Throws.InstanceOf<DirectoryNotFoundException>());
     }
 
     [Test]
@@ -74,6 +86,17 @@ public class TestWriterTests
     private static TestCase CreateTest(string id, int result) => new(
         new TestInfo(new FilePos("requests.jsonl", 0), 0, new JsonObject { ["id"] = id }),
         new JsonObject { ["id"] = id, ["result"] = result });
+
+    /// <summary>Formats the tests the way one indented writer over the whole array does.</summary>
+    private static string FormatTests(params (string Id, int Result)[] tests)
+    {
+        JsonArray array = [.. tests.Select(test => (JsonNode)new JsonObject
+        {
+            ["request"] = new JsonObject { ["id"] = test.Id },
+            ["response"] = new JsonObject { ["id"] = test.Id, ["result"] = test.Result }
+        })];
+        return array.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
 
     private static int[] ReadResults(string path)
     {
