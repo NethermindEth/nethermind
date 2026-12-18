@@ -43,7 +43,7 @@ public class StorageTrieBucketsTests
     }
 
     [Test]
-    public void Block_batch_stores_every_non_leaf_node([Values(16, 60, 300)] int slots)
+    public void Block_batch_leaves_out_bucket_nodes_and_keeps_larger_ones([Values(16, 60, 300)] int slots)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         IPersistence persistence = CreatePersistence(db);
@@ -54,7 +54,7 @@ public class StorageTrieBucketsTests
             WriteNodes(batch, Contract, nodes);
         }
 
-        Assert.That(StoredNodeCount(db), Is.EqualTo(nodes.Count(n => !LeafRlp.IsLeaf(n.Rlp))));
+        Assert.That(StoredNodeCount(db), Is.EqualTo(ExpectedStored(nodes, slots)));
         AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
     }
 
