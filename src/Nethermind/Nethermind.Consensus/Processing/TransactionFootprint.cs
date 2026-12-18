@@ -10,6 +10,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.State;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -149,6 +150,8 @@ internal struct AccountPrecondition
         AccountFields fields = Fields;
         if (fields == AccountFields.None) return true;
         Address address = Address;
+        if (state is WorldState worldState) return IsMet(state, worldState.GetAccount(address), fields);
+
         if ((fields & AccountFields.Existence) != 0 && state.AccountExists(address) != Exists) return false;
         if ((fields & AccountFields.Liveness) != 0 && state.IsDeadAccount(address) != IsDead) return false;
         if ((fields & AccountFields.Nonce) != 0 && state.GetNonce(address) != Nonce) return false;
@@ -159,6 +162,21 @@ internal struct AccountPrecondition
         }
 
         if ((fields & AccountFields.Code) != 0 && state.GetCodeHash(address) != CodeHash) return false;
+        return true;
+    }
+
+    /// <remarks>
+    /// Checks every field against one read of the account. A missing account reads as <see cref="Account.TotallyEmpty"/>,
+    /// and so does an account created empty, so only that case asks the state whether the account exists.
+    /// </remarks>
+    private readonly bool IsMet(IWorldState state, Account account, AccountFields fields)
+    {
+        if ((fields & AccountFields.Existence) != 0 && (!ReferenceEquals(account, Account.TotallyEmpty) || state.AccountExists(Address)) != Exists) return false;
+        if ((fields & AccountFields.Liveness) != 0 && account.IsEmpty != IsDead) return false;
+        if ((fields & AccountFields.Nonce) != 0 && account.Nonce != Nonce) return false;
+        if ((fields & (AccountFields.Balance | AccountFields.MinimumBalance)) != 0
+            && (((fields & AccountFields.Balance) != 0 && account.Balance != Balance) || account.Balance < MinimumBalance)) return false;
+        if ((fields & AccountFields.Code) != 0 && account.CodeHash.ValueHash256 != CodeHash) return false;
         return true;
     }
 }

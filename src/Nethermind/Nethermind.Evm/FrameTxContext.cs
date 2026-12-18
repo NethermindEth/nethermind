@@ -70,7 +70,7 @@ public sealed class FrameTxContext(
     /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
     /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and <c>TXPARAM(0x08)</c>
     /// need it.</remarks>
-    public ValueHash256 SigHash => _sigHash ??= new ValueHash256(SigHash40[..ValueHash256.MemorySize]);
+    public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.GetValue(transaction);
 
     private ValueHash256? _sigHash = sigHash;
 
