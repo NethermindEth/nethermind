@@ -347,6 +347,30 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         /// <remarks>
+        /// A typed transaction signs its chain id in the payload and its signature's v is 27 + yParity, so the
+        /// EIP-155 decoding of v yields no chain id. Its chain id is the explicit field, the same one
+        /// eth_getTransactionByHash reports.
+        /// </remarks>
+        [TestCase(TxType.AccessList)]
+        [TestCase(TxType.EIP1559)]
+        public async Task parity_pendingTransactions_reports_the_chain_id_of_a_typed_transaction(TxType type)
+        {
+            Transaction typed = Build.A.Transaction.WithType(type).WithChainId(MainnetSpecProvider.Instance.ChainId)
+                .WithMaxFeePerGas(2).WithMaxPriorityFeePerGas(1)
+                .Signed(_ethereumEcdsa, TestItem.PrivateKeyD).WithSenderAddress(TestItem.AddressD).TestObject;
+
+            ITxPool txPool = Substitute.For<ITxPool>();
+            txPool.GetPendingTransactions().Returns([typed]);
+
+            string serialized = await RpcTest.TestSerializedRequest(CreateParityRpcModule(txPool: txPool), "parity_pendingTransactions");
+
+            using JsonDocument document = JsonDocument.Parse(serialized);
+            JsonElement result = document.RootElement.GetProperty("result")[0];
+            string? chainId = result.TryGetProperty("chainId", out JsonElement value) ? value.GetString() : null;
+            Assert.That(chainId, Is.EqualTo("0x1"), serialized);
+        }
+
+        /// <remarks>
         /// An EIP-8141 frame transaction is accepted with no envelope signature, and every pending transaction
         /// is mapped through the same constructor, so one of them in the pool used to throw the whole request.
         /// </remarks>
