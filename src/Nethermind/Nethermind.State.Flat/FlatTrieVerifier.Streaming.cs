@@ -52,9 +52,14 @@ public partial class FlatTrieVerifier
             new HashVerifyingTrieStore(new PersistenceReaderTrieStore(nodeReader, null), null, this), cancellationToken);
 
         StreamPartition[] partitions = new StreamPartition[StreamPartitionCount];
-        RunParallel(StreamPartitionCount, partition => partitions[partition] = VerifyStreamPartition(partition, context), cancellationToken);
+        RunParallel(StreamPartitionCount, partition =>
+        {
+            if (context.FallbackRequired) return;
+            partitions[partition] = VerifyStreamPartition(partition, context);
+            if (!partitions[partition].StateMatches) context.FallbackRequired = true;
+        }, cancellationToken);
         bool tooManyWalks = context.StorageWalks > StorageChannelCapacity;
-        if (tooManyWalks || !JoinStateTrie(partitions, context, stateRoot))
+        if (context.FallbackRequired || !JoinStateTrie(partitions, context, stateRoot))
         {
             if (_logger.IsWarn) _logger.Warn(tooManyWalks
                 ? "Too many pending storage checks. Checking accounts and storage against the trie."
@@ -62,6 +67,10 @@ public partial class FlatTrieVerifier
             ResetCounters(_verifyCode);
             return false;
         }
+
+        foreach (string warning in context.CodeWarnings) _logger.Warn(warning);
+        if (_logger.IsWarn && _missingCode > StorageChannelCapacity)
+            _logger.Warn($"Only the first {StorageChannelCapacity} code verification failures are shown.");
 
         long accounts = 0;
         foreach (StreamPartition partition in partitions) accounts += partition.Accounts;
@@ -112,6 +121,7 @@ public partial class FlatTrieVerifier
             while (flatIter.MoveNext())
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (context.FallbackRequired) return default;
                 accounts++;
                 ValueHash256 accountKey = flatIter.CurrentKey;
                 AccountStruct account;
@@ -132,10 +142,7 @@ public partial class FlatTrieVerifier
                 AccountDecoder.Instance.Encode(account, ref writer, contentLength);
                 if (!stateBuilder.AddLeaf(accountKey, accountRlp[..length])) return default;
 
-                if (_verifyCode && account.HasCode && !IsCodeValid(account.CodeHash, cancellationToken))
-                {
-                    Interlocked.Increment(ref _missingCode);
-                }
+                if (_verifyCode && account.HasCode) VerifyCodeHash(account.CodeHash, cancellationToken, context);
 
                 slots += VerifyStorageStreaming(storage, accountKey, account.StorageRoot);
             }
@@ -196,6 +203,8 @@ public partial class FlatTrieVerifier
         // Bound pending diagnostics even when an entire column is corrupt.
         if (Interlocked.Increment(ref context.StorageWalks) <= StorageChannelCapacity)
             context.PendingStorage.Enqueue(new StorageVerificationJob(accountKey, new Hash256(accountKey), new Hash256(storageRoot), IsPreimageMode: false));
+        else
+            context.FallbackRequired = true;
         return 0;
     }
 
@@ -332,6 +341,8 @@ public partial class FlatTrieVerifier
         public long AccountsDone;
         public readonly ConcurrentQueue<StorageVerificationJob> PendingStorage = new();
         public int StorageWalks;
+        public volatile bool FallbackRequired;
+        public readonly ConcurrentQueue<string> CodeWarnings = new();
     }
 
     private struct StreamPartition
@@ -381,7 +392,11 @@ public partial class FlatTrieVerifier
             {
                 while (MoveNextFlat(flatIter, endExclusive, end))
                 {
-                    if ((build.Slots & 1023) == 0) Context.CancellationToken.ThrowIfCancellationRequested();
+                    if ((build.Slots & 1023) == 0)
+                    {
+                        Context.CancellationToken.ThrowIfCancellationRequested();
+                        if (Context.FallbackRequired) return build;
+                    }
                     build.Slots++;
                     ReadOnlySpan<byte> value = flatIter.CurrentValue.WithoutLeadingZeros();
                     // A zero-valued slot is not in the trie.
