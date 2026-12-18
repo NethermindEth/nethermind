@@ -169,12 +169,35 @@ runs:
         prometheus-username: ${{ inputs.prometheus_username }}
         prometheus-password: ${{ inputs.prometheus_password }}
 
+    - name: Start snap profiler
+      shell: bash
+      run: |
+        echo "SNAP_PROFILE_DIR=$RUNNER_TEMP/snap-profile" >> "$GITHUB_ENV"
+        setsid nohup bash "${GITHUB_ACTION_PATH}/profile-snap.sh" "$RUNNER_TEMP/snap-profile" >/dev/null 2>&1 < /dev/null &
+
     - name: Wait for ${{ inputs.network }} to sync
       shell: bash
       env:
         NETWORK: ${{ inputs.network }}
         SYNC_MODE: ${{ inputs.mode }}
       run: dotnet run --file scripts/wait-for-sync.cs
+
+    - name: Collect snap profile
+      if: always()
+      shell: bash
+      run: |
+        for _ in $(seq 1 30); do [ -f "$SNAP_PROFILE_DIR/done" ] && break; sleep 10; done
+        rm -rf "$SNAP_PROFILE_DIR/tools"
+        ls -la "$SNAP_PROFILE_DIR" || true
+        cat "$SNAP_PROFILE_DIR/profiler.log" || true
+
+    - name: Upload snap profile
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: snap-profile-${{ inputs.network }}-${{ inputs.mode }}-${{ github.run_id }}
+        path: ${{ env.SNAP_PROFILE_DIR }}
+        retention-days: 7
 
     - name: Collect Nethermind debug logs
       if: failure() || cancelled()
