@@ -865,11 +865,13 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
         Hash256 transactionHash = receipts[0].TxHash!;
 
-        Assert.That(_storage.FindBlockHash(transactionHash), Is.EqualTo(block.Hash));
-        Assert.That(((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration([transactionHash]), Is.True);
+        Hash256? warmedBlockHash = _storage.FindBlockHash(transactionHash);
+        bool indexDeleted = ((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration([transactionHash]);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(warmedBlockHash, Is.EqualTo(block.Hash));
+            Assert.That(indexDeleted, Is.True);
             Assert.That(_storage.FindBlockHash(transactionHash), Is.Null);
             Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
             Assert.That(_storage.Get(block), Is.Not.Empty);
