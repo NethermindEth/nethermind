@@ -22,6 +22,7 @@ using Nethermind.Blockchain.Tracing.GethStyle.Custom;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -2511,8 +2512,9 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     }
 
     /// <remarks>
-    /// The transaction funds the reservoir with 20 gas less than one new slot costs. The first child drains it, so the
-    /// second child enters with an empty reservoir.
+    /// The transaction funds the reservoir with 20 gas less than one new slot costs. A value call the balance check
+    /// rejects and a precompile call leave it whole, the next child drains it, so the last child enters with an empty
+    /// reservoir.
     /// </remarks>
     [Test]
     public void Call_trace_reports_the_state_gas_reservoir_at_frame_entry([Values] bool amsterdam)
@@ -2523,7 +2525,13 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         TestState.InsertCode(TestItem.AddressC, Prepare.EvmCode.PushData(1).PushData(1).Op(Instruction.SSTORE).Op(Instruction.STOP).Done, spec);
         TestState.CreateAccount(TestItem.AddressD, 0);
         TestState.InsertCode(TestItem.AddressD, Prepare.EvmCode.Op(Instruction.STOP).Done, spec);
-        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, 200_000).Call(TestItem.AddressD, 1000).Op(Instruction.STOP).Done;
+        byte[] code = Prepare.EvmCode
+            .CallWithValue(TestItem.AddressD, 1000, UInt256.MaxValue)
+            .Call(IdentityPrecompile.Address, 1000)
+            .Call(TestItem.AddressC, 200_000)
+            .Call(TestItem.AddressD, 1000)
+            .Op(Instruction.STOP)
+            .Done;
         (Block block, Transaction tx) = PrepareTx(activation, Eip7825Constants.DefaultTxGasLimitCap + (ulong)GasCostOf.SSetState - 20, code,
             blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
         using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
@@ -2533,14 +2541,15 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         using GethLikeTxTrace result = tracer.BuildResult();
         using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(result.CustomTracerResult!.Value, SerializerOptions));
         JsonElement root = json.RootElement;
-        JsonElement[] frames = [root, root.GetProperty("calls")[0], root.GetProperty("calls")[1]];
+        JsonElement[] frames = [root, .. root.GetProperty("calls").EnumerateArray()];
         string?[] reservoirs = [.. frames.Select(static f => f.TryGetProperty("stateGasReservoir", out JsonElement r) ? r.GetString() : null)];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(root.TryGetProperty("error", out _), Is.False);
+            Assert.That(frames[1].GetProperty("error").GetString(), Is.EqualTo("insufficient balance for transfer"));
             Assert.That(reservoirs, Is.EqualTo(amsterdam
-                ? new[] { $"0x{GasCostOf.SSetState - 20:x}", $"0x{GasCostOf.SSetState - 20:x}", "0x0" }
-                : new string?[] { null, null, null }));
+                ? [.. Enumerable.Repeat($"0x{GasCostOf.SSetState - 20:x}", 4), "0x0"]
+                : new string?[5]));
         }
     }
 

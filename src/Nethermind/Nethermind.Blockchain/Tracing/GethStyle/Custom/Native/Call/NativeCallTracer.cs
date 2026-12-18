@@ -448,6 +448,9 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
                 // execution dimension net of the pre-dispatch charges.
                 frameCallFrame.Gas = _frames[i].ExecutionGasLimit;
                 frameCallFrame.GasUsed = frameReceipt.ExecutionGasUsed;
+                // Each frame is a top-level invocation, so only its receipt has its state gas.
+                frameCallFrame.StateGasUsed = (long)frameReceipt.StateGasUsed;
+                frameCallFrame.RegularGasUsed = frameReceipt.ExecutionGasUsed;
 
                 if (_config.WithLog && frameReceipt.Logs.Length == 0)
                 {
