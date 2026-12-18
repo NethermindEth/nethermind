@@ -1254,6 +1254,15 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, (UInt256)expected);
     }
 
+    [Test]
+    public void Execute_TxParamStateGasLeftWithoutEip8250_ExposesTheReservoir()
+    {
+        _spec.IsEip8250Enabled = false;
+        Transaction tx = TxParamObserverTx(0x0B);
+        Assert.That(Process(tx).TransactionExecuted, Is.True);
+        AssertStorage(Observer, 0, (UInt256)DefaultFrameStateGasLimit);
+    }
+
     /// <summary><c>TXPARAM_LEGACY_NONCE</c> (0x0C) belongs to EIP-8250, so without it the index is undefined and halts.</summary>
     [Test]
     public void Execute_TxParamLegacyNonceIndexWithoutEip8250_ExceptionallyHalts()
