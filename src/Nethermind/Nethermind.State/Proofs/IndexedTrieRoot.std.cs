@@ -247,47 +247,62 @@ internal static partial class IndexedTrieRoot
             using ArrayPoolList<int>? valueLengths = _valueLengths.IsEmpty ? null : new(_valueLengths);
             using ArrayPoolList<NodeReference> references = new(_items.Length, _items.Length);
             TEncoder leafEncoder = _encoder;
-            ParallelUnbalancedWork.For(0, (_items.Length - 1) / LeafBatchSize + 1, RuntimeInformation.ParallelOptionsLogicalCores, batch =>
+            ParallelUnbalancedWork.For(0, (_items.Length - 1) / LeafBatchSize + 1, RuntimeInformation.ParallelOptionsLogicalCores,
+                batch => CalculateLeafBatch(inputs.AsSpan(), leafEncoder, batch, references.AsSpan(),
+                    valueLengths is null ? default : valueLengths.AsSpan()));
+            return CalculateBranches<TProof>(references.AsSpan(), valueLengths is null ? default : valueLengths.AsSpan(), ref proof);
+        }
+
+        [SkipLocalsInit]
+        internal static void CalculateLeafBatch(ReadOnlySpan<T> inputs, TEncoder leafEncoder, int batch,
+            Span<NodeReference> references, Span<int> valueLengths = default)
+        {
+            int count = inputs.Length;
+            int start = batch * LeafBatchSize;
+            int end = start + Math.Min(LeafBatchSize, count - start);
+            leafEncoder.PreparePositions(inputs, start, end);
+            Span<int> batchLengths = stackalloc int[leafEncoder.Batching == LeafBatching.MultiBlock && valueLengths.IsEmpty ? LeafBatchSize : 0];
+            batchLengths.Fill(-1);
+            Calculator<T, TEncoder> calculator = new(inputs, leafEncoder,
+                valueLengths: valueLengths.IsEmpty ? batchLengths : valueLengths,
+                valueLengthsStart: valueLengths.IsEmpty ? start : 0);
+            if (KeccakHash.MaxBatchWidth != 0 && leafEncoder.Batching == LeafBatching.MultiBlock
+                && calculator.GetLength(start) is > MaxSingleBlockValueLength and <= MaxMultiBlockValueLength)
             {
-                int count = inputs.Count;
-                int start = batch * LeafBatchSize;
-                int end = start + Math.Min(LeafBatchSize, count - start);
-                leafEncoder.PreparePositions(inputs.AsSpan(), start, end);
-                Span<int> batchLengths = stackalloc int[leafEncoder.Batching == LeafBatching.MultiBlock && valueLengths is null ? LeafBatchSize : 0];
-                batchLengths.Fill(-1);
-                Calculator<T, TEncoder> calculator = new(inputs.AsSpan(), leafEncoder,
-                    valueLengths: valueLengths is null ? batchLengths : valueLengths.AsSpan(),
-                    valueLengthsStart: valueLengths is null ? start : 0);
-                if (KeccakHash.MaxBatchWidth != 0 && leafEncoder.Batching == LeafBatching.MultiBlock
-                    && calculator.GetLength(start) is > MaxSingleBlockValueLength and <= MaxMultiBlockValueLength)
-                {
-                    calculator.CalculateMultiBlockLeafBatch(start, end, references.AsSpan());
-                    return;
-                }
-                if (KeccakHash.MaxBatchWidth != 0 && leafEncoder.Batching == LeafBatching.Encoded)
-                {
-                    for (int position = start; position < end; position++)
-                    {
-                        if (leafEncoder.GetEncodedValue(inputs[GetIndex(position, count)]).Length is <= MaxSingleBlockValueLength or > MaxMultiBlockValueLength) continue;
-                        calculator.CalculateMultiBlockLeafBatch(start, end, references.AsSpan());
-                        return;
-                    }
-                    calculator.CalculateEncodedLeafBatch(start, end, references.AsSpan());
-                    return;
-                }
+                calculator.CalculateMultiBlockLeafBatch(start, end, references);
+                return;
+            }
+            if (KeccakHash.MaxBatchWidth != 0 && leafEncoder.Batching == LeafBatching.Encoded)
+            {
                 for (int position = start; position < end; position++)
                 {
-                    Key key = GetKey(position, count);
-                    references[position] = calculator.Leaf(key, GetLeafDepth(key, position, count), position);
+                    if (leafEncoder.GetEncodedValue(inputs[GetIndex(position, count)]).Length is <= MaxSingleBlockValueLength or > MaxMultiBlockValueLength) continue;
+                    calculator.CalculateMultiBlockLeafBatch(start, end, references);
+                    return;
                 }
-            });
+                calculator.CalculateEncodedLeafBatch(start, end, references);
+                return;
+            }
+            for (int position = start; position < end; position++)
+            {
+                Key key = GetKey(position, count);
+                references[position] = calculator.Leaf(key, GetLeafDepth(key, position, count), position);
+            }
+        }
+
+        internal Hash256 CalculateBranches(Span<NodeReference> references) =>
+            CalculateBranches<OffFlag>(references, default, ref Unsafe.NullRef<ProofState>());
+
+        private Hash256 CalculateBranches<TProof>(Span<NodeReference> references, Span<int> valueLengths, ref ProofState proof)
+            where TProof : struct, IFlag
+        {
             // Indices 0-15 never form a batchable branch, so this is the smallest root holding a batch.
             // Avoid scanning tiny-value tries when the first full branch is already ineligible.
             bool batchBranches = KeccakHash.MaxBatchWidth != 0 && _items.Length >= (MinimumBranchBatch + 1) * BranchChildCount
                 && references[BranchChildCount - 1].Length == Keccak.Size;
-            if (batchBranches) BatchTerminalBranches(references.AsSpan());
-            return new Calculator<T, TEncoder>(_items, _encoder, references.AsSpan(),
-                valueLengths is null ? default : valueLengths.AsSpan(), 0, _proofTarget).CalculateSequential<TProof>(ref proof, batchBranches);
+            if (batchBranches) BatchTerminalBranches(references);
+            return new Calculator<T, TEncoder>(_items, _encoder, references,
+                valueLengths, 0, _proofTarget).CalculateSequential<TProof>(ref proof, batchBranches);
         }
 
         [SkipLocalsInit]

@@ -54,6 +54,60 @@ public class ReceiptTrieTests
         AssertRootMatches(spec, receipts, new ReceiptMessageDecoder(skipStateAndStatus));
     }
 
+    [Test]
+    public void BackgroundRoot_WithDeferredBlooms_MatchesMutableTrie(
+        [Values(17, 32, 33, 64, 65, 127, 128, 129, 144, 145, 255, 256, 257, 4096)] int count,
+        [Values(1, 2)] int workers)
+    {
+        using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(workers);
+        TxReceipt[] receipts = Enumerable.Range(0, count).Select(CreateReceipt).ToArray();
+        using ReceiptTrie.BackgroundRoot root = new(receipts, Osaka.Instance, _decoder);
+        (Bloom bloom, Hash256 actual) = root.WaitForCompletion();
+
+        TxReceipt[] reference = new TxReceipt[count];
+        Bloom expectedBloom = new();
+        for (int i = 0; i < count; i++)
+        {
+            reference[i] = CreateReceipt(i);
+            reference[i].CalculateBloom();
+            expectedBloom.Accumulate(reference[i].Bloom);
+        }
+
+        using TrackingCappedArrayPool pool = new();
+        ReceiptTrie expected = new(Osaka.Instance, reference, _decoder, pool, canBeParallel: false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bloom, Is.EqualTo(expectedBloom));
+            Assert.That(actual, Is.EqualTo(expected.RootHash));
+            Assert.That(receipts.Select(static r => r.Bloom), Is.EqualTo(reference.Select(static r => r.Bloom)));
+        }
+
+        static TxReceipt CreateReceipt(int index) => new()
+        {
+            GasUsedTotal = (ulong)(index + 1) * 21000,
+            StatusCode = (byte)(index & 1),
+            TxType = (TxType)(index % 5),
+            Logs = index % 3 == 1 ? [] : [new LogEntry(TestItem.AddressA, new byte[index % 2176], [TestItem.KeccakA])]
+        };
+    }
+
+    [Test]
+    public void BackgroundRoot_ReportsEncodingErrorsAndCanProcessAnotherBlock()
+    {
+        using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(2);
+        TxReceipt[] receipts = Enumerable.Range(0, 129).Select(static _ => Build.A.Receipt.TestObject).ToArray();
+        receipts[^1].Logs = null;
+        using (ReceiptTrie.BackgroundRoot invalid = new(receipts, Osaka.Instance, _decoder))
+        {
+            Assert.That(() => invalid.WaitForCompletion(), Throws.TypeOf<RlpReaderException>());
+        }
+
+        receipts[^1] = Build.A.Receipt.TestObject;
+        using ReceiptTrie.BackgroundRoot next = new(receipts, Osaka.Instance, _decoder);
+        Hash256 actual = next.WaitForCompletion().ReceiptsRoot;
+        Assert.That(actual, Is.EqualTo(ReceiptTrie.CalculateRoot(Osaka.Instance, receipts, _decoder)));
+    }
+
     [Test, NonParallelizable]
     public void Direct_root_matches_at_three_byte_index_boundary([Values(65535, 65536, 65537)] int count)
     {

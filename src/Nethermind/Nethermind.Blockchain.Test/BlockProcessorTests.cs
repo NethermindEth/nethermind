@@ -269,18 +269,24 @@ public partial class BlockProcessorTests
         scope.Component.Processor.Process(block, TraceProcessingOptions.ReadOnlyReplay, tracer, CancellationToken.None);
     }
 
-    [Test]
-    public async Task Eip7668_ProducedBlock_HasZeroLengthBloomsAndLogsStayFindable([Values] bool eip7668)
+    [TestCase(false, 1)]
+    [TestCase(true, 1)]
+    [TestCase(true, 65)]
+    public async Task Eip7668_ProducedBlock_HasZeroLengthBloomsAndLogsStayFindable(bool eip7668, int count)
     {
         IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(spec) { AllowTestChainOverride = false }));
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(spec) { AllowTestChainOverride = false })
+            .WithGenesisPostProcessor(static (genesis, _) => genesis.Header.GasLimit = 30_000_000));
         byte[] logInInitCode = Prepare.EvmCode.PushData(TestItem.KeccakA.Bytes.ToArray()).PushData(0).PushData(0).Op(Instruction.LOG1).Done;
         Transaction deploy = Build.A.Transaction.WithCode(logInInitCode).WithTo(null).WithGasLimit(1_000_000)
             .SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         Address contract = ContractAddress.From(TestItem.AddressB, deploy.Nonce);
+        Transaction[] transactions = [deploy, .. Enumerable.Range(1, count - 1).Select(i => Build.A.Transaction
+            .WithNonce((ulong)i).WithTo(TestItem.AddressA).WithGasLimit(100_000)
+            .SignedAndResolved(TestItem.PrivateKeyB).TestObject)];
 
-        Block block = await chain.AddBlock(deploy);
+        Block block = await chain.AddBlock(transactions);
         TxReceipt[] receipts = chain.ReceiptStorage.Get(block);
         FilterLog[] logs = chain.LogFinder.FindLogs(FilterBuilder.New().FromBlock(block.Number).ToBlock(block.Number).WithAddress(contract).Build()).ToArray();
 
@@ -292,6 +298,7 @@ public partial class BlockProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(receipts, Has.Length.EqualTo(count));
             Assert.That(block.Header.Bloom!.IsZeroLength, Is.EqualTo(eip7668));
             Assert.That(block.Header.Bloom, Is.EqualTo(expectedHeaderBloom));
             Assert.That(block.Header.Bloom.Matches(contract), Is.True);
@@ -1956,18 +1963,30 @@ public partial class BlockProcessorTests
     [TestCase(1, 1)]
     [TestCase(1, 64)]
     [TestCase(16, 1)]
+    [TestCase(17, 1)]
+    [TestCase(64, 1)]
     [TestCase(65, 1)]
+    [TestCase(129, 1)]
     public async Task Block_processing_preserves_receipt_logs_without_a_log_tracer(int count, int logCount)
     {
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false }));
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
+            .WithGenesisPostProcessor(static (genesis, _) => genesis.Header.GasLimit = 30_000_000));
         byte[] code = Enumerable.Repeat(Prepare.EvmCode.Log(32, 0, [TestItem.KeccakA]).Done, logCount)
             .SelectMany(bytes => bytes).ToArray();
         Transaction[] transactions = Enumerable.Range(0, count).Select(i => Build.A.Transaction.WithTo(null)
             .WithNonce((ulong)i).WithCode(code)
             .WithGasLimit(logCount > 1 ? 250_000ul : 100_000ul).SignedAndResolved(TestItem.PrivateKeyB).TestObject).ToArray();
 
+        BlockHeader parent = chain.BlockTree.Head!.Header;
         Block block = await chain.AddBlock(transactions);
+        int observed = 0;
+        chain.MainProcessingContext.TransactionProcessed += (_, args) =>
+        {
+            args.TxReceipt.Bloom = Bloom.Empty;
+            observed++;
+        };
+        Block replay = chain.BranchProcessor.Process(parent, [Historical(block)], ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance)[0];
 
         TxReceipt[] receipts = chain.ReceiptStorage.Get(block);
         Assert.That(receipts, Has.Length.EqualTo(count));
@@ -1989,6 +2008,9 @@ public partial class BlockProcessorTests
             canBeParallel: false).RootHash;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(observed, Is.EqualTo(count));
+            Assert.That(replay.Header.Bloom, Is.EqualTo(expectedBloom));
+            Assert.That(replay.Header.ReceiptsRoot, Is.EqualTo(expectedRoot));
             Assert.That(block.Header.Bloom, Is.EqualTo(expectedBloom));
             Assert.That(block.Header.ReceiptsRoot, Is.EqualTo(expectedRoot));
         }

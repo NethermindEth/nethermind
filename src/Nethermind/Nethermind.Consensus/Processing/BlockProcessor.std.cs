@@ -3,19 +3,28 @@
 
 using System.Runtime.CompilerServices;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
+using Nethermind.State.Proofs;
 
 namespace Nethermind.Consensus.Processing;
 
 public partial class BlockProcessor
 {
+    private partial ReceiptTrie.IBackgroundRoot? StartBackgroundRoot(TxReceipt[] receipts, IReleaseSpec spec) =>
+        this is StandardBlockProcessor && receipts.Length > IndexedTrieRoot.MinReceiptsForParallelRootHash &&
+        spec.ValidateReceipts && ReceiptsRootCalculator.Decoder is ReceiptMessageDecoder decoder
+            ? new ReceiptTrie.BackgroundRoot(receipts, spec, decoder)
+            : null;
+
     private const int BackgroundReceiptCountThreshold = 16;
     private const int BackgroundLogCountThreshold = 64;
 

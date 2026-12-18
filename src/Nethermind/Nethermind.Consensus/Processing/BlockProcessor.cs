@@ -32,6 +32,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.State;
+using Nethermind.State.Proofs;
 using static Nethermind.Consensus.Processing.IBlockProcessor;
 
 namespace Nethermind.Consensus.Processing;
@@ -285,10 +286,13 @@ public partial class BlockProcessor(
         int firstNewReceipt = ZkEvmFlag.IsActive ? 0 : (block as BlockToProduce)?.ReusedReceiptCount ?? 0;
         bool inBackground = TComputesCommitments.IsActive && ShouldCalculateReceiptsInBackground(receipts);
         // Receipts are immutable apart from their blooms now; overlap with the first state commit too.
-        using ParallelUnbalancedWork.BackgroundWork? bloomWork = inBackground && !bloomsRemoved ? StartBloomComputation(receipts, firstNewReceipt) : null;
+        using ReceiptTrie.IBackgroundRoot? backgroundRoot = inBackground && !bloomsRemoved && firstNewReceipt == 0
+            ? StartBackgroundRoot(receipts, spec) : null;
+        using ParallelUnbalancedWork.BackgroundWork? bloomWork = inBackground && !bloomsRemoved && backgroundRoot is null
+            ? StartBloomComputation(receipts, firstNewReceipt) : null;
         using ParallelUnbalancedWork.BackgroundWork? receiptWork = bloomWork is not null
             ? bloomWork.ContinueWith(() => receiptResults = (AccumulateBlockBloom(receipts), CalculateReceiptsRoot(receipts, spec, block)))
-            : inBackground
+            : inBackground && bloomsRemoved
                 ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => receiptResults = (Bloom.ZeroLength, CalculateReceiptsRoot(receipts, spec, block)))
                 : null;
 
@@ -299,7 +303,7 @@ public partial class BlockProcessor(
             header.BlobGasUsed = BlobGasCalculator.CalculateBlobGas(block.Transactions);
         }
 
-        if (receiptWork is null && TComputesCommitments.IsActive)
+        if (!inBackground && TComputesCommitments.IsActive)
         {
             if (!bloomsRemoved)
             {
@@ -318,7 +322,7 @@ public partial class BlockProcessor(
 
         _systemContractHandler.ProcessExecutionRequests(block, _stateProvider, receipts, spec);
 
-        ReceiptsTracer.EndBlockTrace(accumulateBlockBloom: receiptWork is null && TComputesCommitments.IsActive && !bloomsRemoved);
+        ReceiptsTracer.EndBlockTrace(accumulateBlockBloom: !inBackground && TComputesCommitments.IsActive && !bloomsRemoved);
 
         // The last system call has finished the producer's BAL. Join its encoder before the next build can reset the list.
         BlockAccessListManager? producerBal = !ZkEvmFlag.IsActive && inBackground && block is BlockToProduce { PayloadRound: not null }
@@ -350,7 +354,11 @@ public partial class BlockProcessor(
             ComputeStateRoot(header);
         }
 
-        if (receiptWork is not null)
+        if (backgroundRoot is not null)
+        {
+            (header.Bloom, header.ReceiptsRoot) = backgroundRoot.WaitForCompletion();
+        }
+        else if (receiptWork is not null)
         {
             receiptWork.WaitForCompletion();
             (header.Bloom, header.ReceiptsRoot) = receiptResults;
@@ -399,6 +407,8 @@ public partial class BlockProcessor(
         }
         header.StateRoot = _stateProvider.StateRoot;
     }
+
+    private partial ReceiptTrie.IBackgroundRoot? StartBackgroundRoot(TxReceipt[] receipts, IReleaseSpec spec);
 
     private static partial bool ShouldCalculateReceiptsInBackground(TxReceipt[] receipts);
 
