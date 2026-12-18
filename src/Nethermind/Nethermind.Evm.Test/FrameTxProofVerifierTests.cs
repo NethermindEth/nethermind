@@ -17,6 +17,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -185,6 +186,27 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         TxFrame proof = new(FrameMode.Proof, FrameFlags.None, verifier, VerifierGas(verifier) + Eip8038Constants.WarmAccess, UInt256.Zero, input);
         AssertDoesNotHold(FrameTxTestFrames.FrameTx(TestItem.AddressA, proof, FrameTxTestFrames.SelfVerify()));
+    }
+
+    /// <summary>A protocol verifier gets the signature hash of that length for a <c>msg</c> of 32 or 40 zero bytes, and a zero
+    /// <c>msg</c> of any other length as is.</summary>
+    [Test]
+    public void VerifyProtocolVerifierClaims_ZeroMsg_ResolvesOnlyAt32Or40Bytes([Values(32, 33, 39, 40, 41, 64)] int msgLength)
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            FrameTxTestFrames.Proof(Eip8141Constants.P256VerifierAddress, TestItem.AddressA.Bytes, new byte[msgLength], [0xde, 0xad], TxGasLimit),
+            FrameTxTestFrames.SelfVerify());
+        byte[] expected = new byte[msgLength];
+        if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, expected);
+        MsgRecordingVerifier recording = new();
+
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out _, out string? error, protocolVerifiers: _ => recording);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(holds, Is.True, error);
+            Assert.That(recording.Msg, Is.EqualTo(expected));
+        }
     }
 
     /// <summary>A contract verifier's claim depends on state, so only execution can evaluate it.</summary>
@@ -426,6 +448,24 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             Fault is null
                 ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(LeanMessage) && signature.SequenceEqual(LeanSignature)
                 : throw Fault;
+    }
+
+    /// <summary>Accepts every claim and keeps the resolved <c>msg</c> it was last given.</summary>
+    private sealed class MsgRecordingVerifier : IProtocolVerifier
+    {
+        public byte[]? Msg { get; private set; }
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0;
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => Array.Empty<byte>();
+
+        public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
+        {
+            Msg = msg.ToArray();
+            return true;
+        }
     }
 
     private sealed class FixedPrecompileProvider(FrozenDictionary<AddressAsKey, CodeInfo> precompiles) : IPrecompileProvider

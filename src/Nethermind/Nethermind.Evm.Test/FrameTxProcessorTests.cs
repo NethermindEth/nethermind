@@ -411,20 +411,25 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>A contract verifier's claim holds if and only if the call succeeds; it is called by <c>ENTRY_POINT</c>
-    /// with <c>k || m || key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    /// with <c>k || m || key || msg || proof</c>, the signature hash of that length standing in for a <c>msg</c> of 32 or 40
+    /// zero bytes and a zero <c>msg</c> of any other length passed as is.</summary>
     [Test]
-    public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata([Values] bool succeeds)
+    public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata(
+        [Values] bool succeeds, [Values(32, 33, 40, 41, 64)] int msgLength)
     {
         Address verifier = TestItem.AddressD;
         byte[] proofBytes = [0xde, 0xad];
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, proofBytes, 50_000), SelfVerifyFrame());
-        UInt256 sigHash = new(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, new byte[msgLength], proofBytes, 50_000), SelfVerifyFrame());
+        byte[] msg = new byte[msgLength];
+        if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, msg);
+        int msgOffset = TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength;
         byte[] calldataMatches = Prepare.EvmCode
             .PushData(TxFrame.ClaimHeaderLength).Op(Instruction.CALLDATALOAD).PushData(AddressAsWord(Sender)).Op(Instruction.EQ)
-            .PushData(TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength).Op(Instruction.CALLDATALOAD).PushData(sigHash).Op(Instruction.EQ).Op(Instruction.AND)
-            .PushData(0).Op(Instruction.CALLDATALOAD).PushData(240).Op(Instruction.SHR).PushData(0x2020).Op(Instruction.EQ).Op(Instruction.AND)
-            .Op(Instruction.CALLDATASIZE).PushData(TxFrame.MinClaimLength + proofBytes.Length).Op(Instruction.EQ).Op(Instruction.AND)
+            .PushData(msgOffset).Op(Instruction.CALLDATALOAD).PushData(new UInt256(msg.AsSpan(0, 32), isBigEndian: true)).Op(Instruction.EQ).Op(Instruction.AND)
+            .PushData(msgOffset + msgLength - 32).Op(Instruction.CALLDATALOAD).PushData(new UInt256(msg.AsSpan(msgLength - 32), isBigEndian: true)).Op(Instruction.EQ).Op(Instruction.AND)
+            .PushData(0).Op(Instruction.CALLDATALOAD).PushData(240).Op(Instruction.SHR).PushData(0x2000 + msgLength).Op(Instruction.EQ).Op(Instruction.AND)
+            .Op(Instruction.CALLDATASIZE).PushData(msgOffset + msgLength + proofBytes.Length).Op(Instruction.EQ).Op(Instruction.AND)
             .Op(Instruction.CALLVALUE).Op(Instruction.ISZERO).Op(Instruction.AND).Done;
         DeployContract(verifier, BranchOnStackTop(calldataMatches,
             succeeds ? Prepare.EvmCode.Op(Instruction.STOP).Done : RevertWithWord(1),
@@ -1776,6 +1781,38 @@ public partial class FrameTxProcessorTests
             .Op(Instruction.STOP).Done);
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        AssertStorage(Observer, 0, zeroMsg ? UInt256.Zero : UInt256.One);
+    }
+
+    /// <summary>A claim over the 40-byte signature hash matches <c>TXPARAM(0x08)</c> and <c>TXPARAM(0x10)</c> laid over each
+    /// other; 40 zero bytes are the digest zero, not a sentinel for it.</summary>
+    [Test]
+    public void Execute_HasClaim_WideSigHashClaim_MatchesTheWideSigHashNotZero([Values] bool zeroMsg)
+    {
+        Address verifier = TestItem.AddressD;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        Prepare claim = Prepare.EvmCode.PushData(AddressAsWord(TestItem.AddressB)).PushData(2).Op(Instruction.MSTORE);
+        if (!zeroMsg)
+        {
+            claim = claim.PushData(0x08).Op(Instruction.TXPARAM).PushData(34).Op(Instruction.MSTORE)
+                .PushData(0x10).Op(Instruction.TXPARAM).PushData(42).Op(Instruction.MSTORE);
+        }
+
+        DeployContract(Observer, claim
+            .PushData(32).PushData(0).Op(Instruction.MSTORE8)
+            .PushData(40).PushData(1).Op(Instruction.MSTORE8)
+            .PushData(74).PushData(0).PushData(AddressAsWord(verifier)).Op(Instruction.HASCLAIM)
+            .PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, TestItem.AddressB.Bytes, new byte[40], [0xde, 0xad], 50_000),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Default, target: Observer));
 
         TransactionResult result = Process(tx);
 
