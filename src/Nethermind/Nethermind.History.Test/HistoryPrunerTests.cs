@@ -1073,7 +1073,20 @@ public class HistoryPrunerTests
             syncConfig.AncientReceiptsBarrier = 80;
             HistoryPruner raised = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
             raised.TryPruneHistory(CancellationToken.None);
-            accessLists.Received().DeleteRange(1, 40);
+            accessLists.DidNotReceive().DeleteRange(Arg.Any<ulong>(), Arg.Is<ulong>(static to => to > 0));
+
+            HistoryPruner restored = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored.OldestBlockHeader?.Number, Is.EqualTo(80UL));
+                Assert.That(restored.BalsDeletePointer, Is.EqualTo(1UL));
+                Assert.That(restored.BalCutoffBlockNumber, Is.LessThanOrEqualTo(1UL));
+            }
+
+            historyConfig.BalRetentionEpochs = 1;
+            HistoryPruner expired = CreatePrunerWithSpyBlocksDb(chain, historyConfig, out _, syncConfig: syncConfig);
+            expired.TryPruneHistory(CancellationToken.None);
+            accessLists.Received(1).DeleteRange(1, 136);
         }
     }
 
