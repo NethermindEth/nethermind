@@ -369,73 +369,73 @@ internal sealed partial class SegmentCompiler
         switch (o)
         {
             case Opcodes.Add:
-            {
-                string r0 = Temp(), c0 = Temp();
-                Emit($"ulong {r0} = {A[0]} + {B[0]}; ulong {c0} = {r0} < {B[0]} ? 1UL : 0UL;");
-                List<string> output = [r0];
-                string carry = c0;
-                for (int k = 1; k <= 2; k++)
                 {
-                    string s = Temp(), r = Temp(), cn = Temp();
-                    Emit($"ulong {s} = {A[k]} + {B[k]}; ulong {r} = {s} + {carry}; ulong {cn} = ({s} < {B[k]} ? 1UL : 0UL) | ({r} < {s} ? 1UL : 0UL);");
-                    output.Add(r);
-                    carry = cn;
-                }
+                    string r0 = Temp(), c0 = Temp();
+                    Emit($"ulong {r0} = {A[0]} + {B[0]}; ulong {c0} = {r0} < {B[0]} ? 1UL : 0UL;");
+                    List<string> output = [r0];
+                    string carry = c0;
+                    for (int k = 1; k <= 2; k++)
+                    {
+                        string s = Temp(), r = Temp(), cn = Temp();
+                        Emit($"ulong {s} = {A[k]} + {B[k]}; ulong {r} = {s} + {carry}; ulong {cn} = ({s} < {B[k]} ? 1UL : 0UL) | ({r} < {s} ? 1UL : 0UL);");
+                        output.Add(r);
+                        carry = cn;
+                    }
 
-                string r3 = Temp();
-                Emit($"ulong {r3} = {A[3]} + {B[3]} + {carry};");
-                output.Add(r3);
-                Push(new Limbs(output.ToArray()));
-                break;
-            }
+                    string r3 = Temp();
+                    Emit($"ulong {r3} = {A[3]} + {B[3]} + {carry};");
+                    output.Add(r3);
+                    Push(new Limbs(output.ToArray()));
+                    break;
+                }
             case Opcodes.Sub:
-            {
-                string r0 = Temp(), b0 = Temp();
-                Emit($"ulong {r0} = {A[0]} - {B[0]}; ulong {b0} = {A[0]} < {B[0]} ? 1UL : 0UL;");
-                List<string> output = [r0];
-                string borrow = b0;
-                for (int k = 1; k <= 2; k++)
                 {
-                    string s = Temp(), r = Temp(), bn = Temp();
-                    Emit($"ulong {s} = {A[k]} - {B[k]}; ulong {r} = {s} - {borrow}; ulong {bn} = ({A[k]} < {B[k]} ? 1UL : 0UL) | ({s} < {borrow} ? 1UL : 0UL);");
-                    output.Add(r);
-                    borrow = bn;
-                }
+                    string r0 = Temp(), b0 = Temp();
+                    Emit($"ulong {r0} = {A[0]} - {B[0]}; ulong {b0} = {A[0]} < {B[0]} ? 1UL : 0UL;");
+                    List<string> output = [r0];
+                    string borrow = b0;
+                    for (int k = 1; k <= 2; k++)
+                    {
+                        string s = Temp(), r = Temp(), bn = Temp();
+                        Emit($"ulong {s} = {A[k]} - {B[k]}; ulong {r} = {s} - {borrow}; ulong {bn} = ({A[k]} < {B[k]} ? 1UL : 0UL) | ({s} < {borrow} ? 1UL : 0UL);");
+                        output.Add(r);
+                        borrow = bn;
+                    }
 
-                string r3 = Temp();
-                Emit($"ulong {r3} = {A[3]} - {B[3]} - {borrow};");
-                output.Add(r3);
-                Push(new Limbs(output.ToArray()));
-                break;
-            }
+                    string r3 = Temp();
+                    Emit($"ulong {r3} = {A[3]} - {B[3]} - {borrow};");
+                    output.Add(r3);
+                    Push(new Limbs(output.ToArray()));
+                    break;
+                }
             case Opcodes.And or Opcodes.Or or Opcodes.Xor:
-            {
-                string symbol = o == Opcodes.And ? "&" : o == Opcodes.Or ? "|" : "^";
-                string[] output = new string[4];
-                for (int k = 0; k < 4; k++)
                 {
-                    string x = A[k], y = B[k];
-                    output[k] = o == Opcodes.And
-                        ? x == Zero || y == Zero ? Zero : x == Ones ? y : y == Ones ? x : $"{x} & {y}"
-                        : x == Zero ? y : y == Zero ? x : $"{x} {symbol} {y}";
-                }
+                    string symbol = o == Opcodes.And ? "&" : o == Opcodes.Or ? "|" : "^";
+                    string[] output = new string[4];
+                    for (int k = 0; k < 4; k++)
+                    {
+                        string x = A[k], y = B[k];
+                        output[k] = o == Opcodes.And
+                            ? x == Zero || y == Zero ? Zero : x == Ones ? y : y == Ones ? x : $"{x} & {y}"
+                            : x == Zero ? y : y == Zero ? x : $"{x} {symbol} {y}";
+                    }
 
-                Push(Var(output));
-                break;
-            }
+                    Push(Var(output));
+                    break;
+                }
             case Opcodes.Eq:
                 Push(Bool($"(({A[0]} ^ {B[0]}) | ({A[1]} ^ {B[1]}) | ({A[2]} ^ {B[2]}) | ({A[3]} ^ {B[3]})) == 0"));
                 break;
             default:
-            {
-                // LT and SLT compare a < b, GT and SGT b < a; a is the top.
-                (string[] L, string[] R) = o is Opcodes.Lt or Opcodes.Slt ? (A, B) : (B, A);
-                string top = o is Opcodes.Slt or Opcodes.Sgt
-                    ? $"unchecked((long){L[3]}) < unchecked((long){R[3]})"
-                    : $"{L[3]} < {R[3]}";
-                Push(Bool($"{L[3]} != {R[3]} ? {top} : {L[2]} != {R[2]} ? {L[2]} < {R[2]} : {L[1]} != {R[1]} ? {L[1]} < {R[1]} : {L[0]} < {R[0]}"));
-                break;
-            }
+                {
+                    // LT and SLT compare a < b, GT and SGT b < a; a is the top.
+                    (string[] L, string[] R) = o is Opcodes.Lt or Opcodes.Slt ? (A, B) : (B, A);
+                    string top = o is Opcodes.Slt or Opcodes.Sgt
+                        ? $"unchecked((long){L[3]}) < unchecked((long){R[3]})"
+                        : $"{L[3]} < {R[3]}";
+                    Push(Bool($"{L[3]} != {R[3]} ? {top} : {L[2]} != {R[2]} ? {L[2]} < {R[2]} : {L[1]} != {R[1]} ? {L[1]} < {R[1]} : {L[0]} < {R[0]}"));
+                    break;
+                }
         }
     }
 
