@@ -23,4 +23,10 @@
     <Compile Include="..\Nethermind.Merge.Plugin\Data\PayloadTransactionCountGuard.cs" Link="IO\EngineApiDto\PayloadTransactionCountGuard.cs" />
   </ItemGroup>
 
+  <!-- A zkVM guest build with a guest profile compiles the rendered known-codes instead of the stub. -->
+  <PropertyGroup>
+    <ZkGuestProfilePart>known-codes</ZkGuestProfilePart>
+    <ZkGuestProfileStub>IO/KnownCodeTable.zkevm.cs</ZkGuestProfileStub>
+  </PropertyGroup>
+  <Import Project="../Nethermind.Stateless.AotGenerator/GuestProfile.targets" />
 </Project>

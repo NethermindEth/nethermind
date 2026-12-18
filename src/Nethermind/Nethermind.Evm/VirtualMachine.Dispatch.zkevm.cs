@@ -108,7 +108,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>The table <see cref="GetCheckedPairedHandlers"/> paired last.</summary>
     private static PairedHandlers? _checkedPairedHandlers;
 
-    private static CodeInfo.HandlerCaches HandlerCaches => field ??= new(writableSlot: RawCalliHelper.InitialSlot(false), readOnlySlot: RawCalliHelper.InitialSlot(true));
+    private static CodeInfo.HandlerCaches HandlerCaches => field ??= new(writableSlot: RawCalliHelper.InitialSlot(false), readOnlySlot: RawCalliHelper.InitialSlot(true))
+    {
+        // Only ZisK is measured with compiled segments; they come from the build's guest profile.
+        InstallCompiledSegments = ZiskFlag.IsActive && AotSegments.CodeLengths.Length != 0 ? &RawCalliHelper.InstallCompiledSegments : null
+    };
 
     /// <summary>Whether the chain <see cref="RunDispatchLoop{TTracingInst, TCancelable}"/> entered last runs on <see cref="GetCheckedPairedHandlers"/>.</summary>
     private bool _chainTestsEveryCharge;
@@ -210,7 +214,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 CodeInfo.HandlerCaches caches = HandlerCaches;
                 nint[] cache = testsEveryCharge
                     ? caches.ReadOnly((int)stack.CodeLength)
-                    : stack.GetHandlerCache(handlers, caches, out readOnly);
+                    : stack.GetHandlerCache(handlers, caches, compiled: !TTracingInst.IsActive && !TCancelable.IsActive, out readOnly);
                 outerUncached = RawCalliHelper.ResolveEmptySlots(readOnly, out uncached);
                 carried = RawCalliHelper.HandlerCacheBias(cache, ref stack.Code);
             }

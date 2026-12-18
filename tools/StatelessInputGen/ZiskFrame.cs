@@ -9,7 +9,7 @@ namespace Nethermind.StatelessInputGen;
 /// The Zisk input frame: the data length as a little-endian <see cref="ulong"/>,
 /// followed by the data, zero-padded to a multiple of 8 bytes.
 /// </summary>
-internal static class ZiskFrame
+public static class ZiskFrame
 {
     internal const int HeaderLength = sizeof(ulong);
 
@@ -36,7 +36,7 @@ internal static class ZiskFrame
     }
 
     /// <summary>Wraps the data in a newly allocated frame.</summary>
-    internal static byte[] Wrap(ReadOnlySpan<byte> data)
+    public static byte[] Wrap(ReadOnlySpan<byte> data)
     {
         byte[] frame = new byte[GetFrameLength(data.Length)];
 

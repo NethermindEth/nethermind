@@ -43,12 +43,12 @@ public class GuestCodeCacheTests
         nint[] otherTable = new nint[1];
 
         CodeInfo.HandlerCaches caches = new(0, 0);
-        nint[]? cache = codeInfo.GetHandlerCache(table, caches);
+        nint[]? cache = codeInfo.GetHandlerCache(table, caches, compiled: true);
         Assert.That(cache, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(codeInfo.GetHandlerCache(otherTable, caches), Is.Null);
-            Assert.That(codeInfo.GetHandlerCache(table, caches), Is.SameAs(cache));
+            Assert.That(codeInfo.GetHandlerCache(otherTable, caches, compiled: true), Is.Null);
+            Assert.That(codeInfo.GetHandlerCache(table, caches, compiled: true), Is.SameAs(cache));
         }
     }
 

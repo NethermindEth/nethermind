@@ -175,8 +175,13 @@ public sealed partial class WitnessCode
     private ValueHash256? _hash;
 
     /// <summary>The Keccak-256 hash of <see cref="Code"/>.</summary>
-    /// <remarks>Set where <see cref="MoveToFront"/> places the code, which hashes it as it copies it.</remarks>
-    internal ValueHash256 Hash => _hash ??= ValueKeccak.Compute(Code.Span);
+    /// <remarks>Set where <see cref="MoveToFront"/> places the code, which hashes it as it copies it. A code the
+    /// guest profile knows takes its hash from there, as equal bytes have equal hashes.</remarks>
+    internal ValueHash256 Hash => _hash ??= TryGetKnownHash(Code.Span, out ValueHash256 known) ? known : ValueKeccak.Compute(Code.Span);
+
+    /// <summary>Gets the hash of <paramref name="code"/> when the build's guest profile holds the same bytes.</summary>
+    /// <remarks>See <c>WitnessCode.std.cs</c> and <c>.zkevm.cs</c>.</remarks>
+    private static partial bool TryGetKnownHash(ReadOnlySpan<byte> code, out ValueHash256 hash);
 
     private static partial ReadOnlyMemory<byte> Hold(ReadOnlySpan<byte> code);
 

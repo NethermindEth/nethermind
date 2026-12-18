@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../tests.props" />
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
+    <ProjectReference Include="..\Nethermind.Stateless.AotGenerator\Nethermind.Stateless.AotGenerator.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The programs of the zkEVM tests' guest profile, which a test here checks the profile against. -->
+    <Compile Include="..\Nethermind.Evm.ZkEvm.Test\CompiledSegmentPrograms.cs" Link="CompiledSegmentPrograms.cs" />
+    <None Include="..\Nethermind.Evm.ZkEvm.Test\compiled-segments.nmgp" Link="compiled-segments.nmgp" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

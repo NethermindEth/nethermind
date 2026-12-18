@@ -1,0 +1,40 @@
+<Project>
+
+  <!--
+    Renders a part of the zkVM guest profile into the importing project before it compiles, in place of the project's
+    stub for that part. Set by the importer:
+      ZkGuestProfilePart  segments or known-codes
+      ZkGuestProfileStub  the file the rendered part replaces
+    and by the build: ZkGuestProfile, the profile (see Nethermind.Stateless.AotGenerator). Without it, the stub builds.
+  -->
+  <PropertyGroup>
+    <_UsesGuestProfile Condition="'$(EnableZkEvm)' == 'true' and '$(ZkGuestProfile)' != ''">true</_UsesGuestProfile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_UsesGuestProfile)' == 'true'">
+    <!-- OutputItemType carries the generator's path out of the reference, as for the RPC JSON context generator. -->
+    <ProjectReference Include="$(MSBuildThisFileDirectory)Nethermind.Stateless.AotGenerator.csproj" OutputItemType="_GuestProfileGenerator" ReferenceOutputAssembly="false" PrivateAssets="all" GlobalPropertiesToRemove="EnableZkEvm;ZkGuestProfile;GuestInput;RuntimeIdentifier;SelfContained;PublishSingleFile" UndefineProperties="EnableZkEvm;ZkGuestProfile;GuestInput;RuntimeIdentifier;SelfContained;PublishSingleFile" />
+    <Compile Remove="$(ZkGuestProfileStub)" />
+    <None Include="$(ZkGuestProfileStub)" />
+    <CustomAdditionalCompileInputs Include="$(ZkGuestProfile)" />
+  </ItemGroup>
+
+  <Target Name="_RenderGuestProfile" BeforeTargets="CoreCompile" DependsOnTargets="ResolveReferences" Condition="'$(_UsesGuestProfile)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('$(ZkGuestProfile)')" Text="The guest profile $(ZkGuestProfile) does not exist." />
+    <Error Condition="'@(_GuestProfileGenerator->Count())' != '1'" Text="Expected exactly one guest profile generator." />
+
+    <PropertyGroup>
+      <_GuestProfileOutput>$(IntermediateOutputPath)GuestProfile/$(ZkGuestProfilePart).g.cs</_GuestProfileOutput>
+      <_GuestProfileDotnet Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</_GuestProfileDotnet>
+      <_GuestProfileDotnet Condition="'$(_GuestProfileDotnet)' == ''">dotnet</_GuestProfileDotnet>
+    </PropertyGroup>
+
+    <Exec Command="&quot;$(_GuestProfileDotnet)&quot; &quot;%(_GuestProfileGenerator.FullPath)&quot; &quot;$(ZkGuestProfile)&quot; $(ZkGuestProfilePart) &quot;$(_GuestProfileOutput)&quot;" />
+
+    <ItemGroup>
+      <Compile Include="$(_GuestProfileOutput)" />
+      <FileWrites Include="$(_GuestProfileOutput)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

@@ -465,3 +465,4 @@ keystore/
 
 # Native objects built for the zkVM guests
 src/Nethermind/Nethermind.Stateless.*/*.o
+src/Nethermind/Nethermind.Stateless.ZiskGuest/known-codes.bin
