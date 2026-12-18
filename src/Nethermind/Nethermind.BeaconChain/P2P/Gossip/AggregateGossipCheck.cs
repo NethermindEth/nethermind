@@ -12,7 +12,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 
 /// <summary>Decodes and checks <c>beacon_aggregate_and_proof</c> messages, as the aggregate type of the topic's fork.</summary>
 /// <param name="headers">Tells whether a voted block descends from the finalized checkpoint.</param>
-public sealed class AggregateGossipCheck(BeaconChainSpec spec, SlotClock slotClock, ColumnGossipRouter headers, GossipSeen seen, GossipRules rules)
+public sealed class AggregateGossipCheck(BeaconChainSpec spec, SlotClock slotClock, ColumnGossipRouter headers, GossipSeen seen, GossipRules rules,
+    Lazy<IGossipConsumer> consumer)
     : IGossipMessageCheck<SignedAggregateAndProof>, IGossipMessageCheck<SignedAggregateAndProofGloas>
 {
     // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
@@ -36,6 +37,10 @@ public sealed class AggregateGossipCheck(BeaconChainSpec spec, SlotClock slotClo
 
     GossipCheck? IGossipMessageCheck<SignedAggregateAndProofGloas>.Check(SignedAggregateAndProofGloas aggregate, PeerId? source) =>
         ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Gloas);
+
+    bool IGossipMessageCheck<SignedAggregateAndProof>.Handle(SignedAggregateAndProof aggregate, GossipVerdict verdict) => consumer.Value.TryQueueAggregateAndProof(aggregate, verdict);
+
+    bool IGossipMessageCheck<SignedAggregateAndProofGloas>.Handle(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict) => consumer.Value.TryQueueGloasAggregateAndProof(aggregate, verdict);
 
     // validate_beacon_aggregate_and_proof_gossip: the index and committee-bit REJECTs come first, then the two seen-set IGNOREs.
     // A nonzero committee index needs the head registry before the clock can decide an IGNORE.

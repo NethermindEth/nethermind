@@ -25,4 +25,8 @@ public interface IGossipMessageCheck<T> where T : class
     /// <param name="source">The authenticated delivering peer, or <see langword="null"/> for a local call.</param>
     /// <returns><see langword="null"/> when it passes and its verdict is the consumer's to give.</returns>
     GossipCheck? Check(T message, PeerId? source);
+
+    /// <summary>Hands <paramref name="message"/>, which passed <see cref="Check"/>, to the <see cref="IGossipConsumer"/>.</summary>
+    /// <returns><see langword="false"/> when the consumer refuses it for local load.</returns>
+    bool Handle(T message, GossipVerdict verdict);
 }

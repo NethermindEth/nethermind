@@ -18,7 +18,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// Checks a Fulu block's header against the published fork-choice snapshot, lookahead and key cache, so the block is accepted, and forwarded,
 /// before its data and execution payload are.
 /// </param>
-public sealed class BeaconBlockGossipCheck(BeaconChainSpec spec, BeaconChainStore store, ColumnGossipRouter headers, GossipSeen seen, GossipRules rules)
+public sealed class BeaconBlockGossipCheck(BeaconChainSpec spec, BeaconChainStore store, ColumnGossipRouter headers, GossipSeen seen, GossipRules rules,
+    Lazy<IGossipConsumer> consumer)
     : IGossipMessageCheck<ForkedSignedBeaconBlock.OfFulu>, IGossipMessageCheck<ForkedSignedBeaconBlock.OfGloas>
 {
     private const int SeenProposalCacheSize = 1024;
@@ -41,6 +42,10 @@ public sealed class BeaconBlockGossipCheck(BeaconChainSpec spec, BeaconChainStor
     GossipCheck? IGossipMessageCheck<ForkedSignedBeaconBlock.OfFulu>.Check(ForkedSignedBeaconBlock.OfFulu block, PeerId? source) => ValidateBlock(block, gloasTopic: false);
 
     GossipCheck? IGossipMessageCheck<ForkedSignedBeaconBlock.OfGloas>.Check(ForkedSignedBeaconBlock.OfGloas block, PeerId? source) => ValidateBlock(block, gloasTopic: true);
+
+    bool IGossipMessageCheck<ForkedSignedBeaconBlock.OfFulu>.Handle(ForkedSignedBeaconBlock.OfFulu block, GossipVerdict verdict) => consumer.Value.TryQueueBeaconBlock(block, verdict);
+
+    bool IGossipMessageCheck<ForkedSignedBeaconBlock.OfGloas>.Handle(ForkedSignedBeaconBlock.OfGloas block, GossipVerdict verdict) => consumer.Value.TryQueueBeaconBlock(block, verdict);
 
     // ethereum/consensus-specs fulu and gloas/p2p-interface.md: parent IGNOREs precede field REJECTs.
     private GossipCheck? ValidateBlock(ForkedSignedBeaconBlock block, bool gloasTopic)

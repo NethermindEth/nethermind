@@ -24,7 +24,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// <param name="store">Where an envelope's block and bid are read from.</param>
 /// <param name="failedBlocks">Roots known to have failed block validation.</param>
 public sealed class ExecutionPayloadEnvelopeGossipCheck(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store,
-    FailedBlockRoots failedBlocks, GossipSeen seen, GossipRules rules) : IGossipMessageCheck<SignedExecutionPayloadEnvelope>
+    FailedBlockRoots failedBlocks, GossipSeen seen, GossipRules rules, Lazy<IGossipConsumer> consumer) : IGossipMessageCheck<SignedExecutionPayloadEnvelope>
 {
     private const int EnvelopeBlockCacheSize = 1024;
 
@@ -50,6 +50,9 @@ public sealed class ExecutionPayloadEnvelopeGossipCheck(BeaconChainSpec spec, Sl
 
     /// <inheritdoc/>
     public GossipCheck? Check(SignedExecutionPayloadEnvelope envelope, PeerId? source) => ValidateEnvelope(envelope);
+
+    /// <inheritdoc/>
+    public bool Handle(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => consumer.Value.TryQueueExecutionPayloadEnvelope(envelope, verdict);
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md). verify_execution_requests_limits MAY run at
     // deserialization, so it rejects first. Known invalid blocks reject; other unheld roots MAY be queued until retrieved.

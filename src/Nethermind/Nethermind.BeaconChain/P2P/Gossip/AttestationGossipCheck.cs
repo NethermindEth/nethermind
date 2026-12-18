@@ -21,7 +21,7 @@ public sealed record GossipAttestation(SingleAttestation Message, ulong Subnet)
 /// Decodes and checks <c>beacon_attestation_{subnet_id}</c> messages. Every rule runs in <see cref="SingleAttestationValidator"/> against
 /// the published head, so an attestation is accepted or refused here, and its vote handed on already accepted.
 /// </summary>
-public sealed class AttestationGossipCheck(SingleAttestationValidator attestations) : IGossipMessageCheck<GossipAttestation>
+public sealed class AttestationGossipCheck(SingleAttestationValidator attestations, Lazy<IGossipConsumer> consumer) : IGossipMessageCheck<GossipAttestation>
 {
     // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
     private const int SingleAttestationSize = 240;
@@ -49,5 +49,13 @@ public sealed class AttestationGossipCheck(SingleAttestationValidator attestatio
             MessageValidity.Rejected => GossipCheck.Reject(check.Reason),
             _ => GossipCheck.Ignore(check.Reason),
         };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Its verdict is given already, so the consumer always takes it.</remarks>
+    public bool Handle(GossipAttestation attestation, GossipVerdict verdict)
+    {
+        consumer.Value.OnAcceptedAttestation(attestation.Vote!);
+        return true;
     }
 }

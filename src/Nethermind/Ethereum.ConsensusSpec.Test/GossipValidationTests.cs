@@ -252,16 +252,16 @@ public partial class GossipValidationTests
         GossipSeen seen, IGossipConsumer consumer)
     {
         GossipRules rules = new(clock, LimboLogs.Instance, store, status, failedBlocks);
-        BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules);
-        AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules);
-        AttesterSlashingGossipCheck slashings = new(seen);
+        Lazy<IGossipConsumer> lazyConsumer = new(consumer);
+        BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules, lazyConsumer);
+        AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
+        AttesterSlashingGossipCheck slashings = new(seen, lazyConsumer);
         return new GossipRouter(spec, LimboLogs.Instance, rules, blocks, blocks, aggregates, aggregates, slashings, slashings,
-            new ExecutionPayloadEnvelopeGossipCheck(spec, clock, LimboLogs.Instance, store, failedBlocks, seen, rules),
-            new PayloadAttestationGossipCheck(spec, clock, seen, rules),
-            new AttestationGossipCheck(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock))),
+            new ExecutionPayloadEnvelopeGossipCheck(spec, clock, LimboLogs.Instance, store, failedBlocks, seen, rules, lazyConsumer),
+            new PayloadAttestationGossipCheck(spec, clock, seen, rules, lazyConsumer),
+            new AttestationGossipCheck(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
             seen,
-            new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")),
-            new Lazy<IGossipConsumer>(consumer));
+            new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")));
     }
 
     // gossip_validation.md: offset_ms counts from the vector's current_time_ms; a message's own current_time_ms, which the vectors also use, is absolute.

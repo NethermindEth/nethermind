@@ -18,7 +18,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// member's index would cost fork choice a BLS verify: a pair from each peer is raised at most <see cref="GossipSeen.PayloadAttestationVerifyAttempts"/> times
 /// until <see cref="GossipSeen.MarkPayloadAttestationVerified"/> records a vote that verified, and none once <see cref="GossipSeen.MarkPayloadAttestationRejected"/> records a vote of the peer for the slot.
 /// </remarks>
-public sealed class PayloadAttestationGossipCheck(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, GossipRules rules) : IGossipMessageCheck<PayloadAttestationMessage>
+public sealed class PayloadAttestationGossipCheck(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, GossipRules rules, Lazy<IGossipConsumer> consumer)
+    : IGossipMessageCheck<PayloadAttestationMessage>
 {
     // Fixed-size SSZ: validator_index (8), PayloadAttestationData (32 + 8 + 1 + 1) and the BLS signature (96).
     private const int PayloadAttestationMessageSize = 146;
@@ -64,6 +65,9 @@ public sealed class PayloadAttestationGossipCheck(BeaconChainSpec spec, SlotCloc
 
         return seen.ClaimPayloadAttestationPair(vote, source) is { } drop ? new GossipCheck(drop.Reason, drop.Validity) : null;
     }
+
+    /// <inheritdoc/>
+    public bool Handle(PayloadAttestationMessage vote, GossipVerdict verdict) => consumer.Value.TryQueuePayloadAttestationMessage(vote, verdict);
 
     // altair p2p is_current_slot: start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY <= now <= start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY.
     private GossipCheck? CheckCurrentSlot(ulong slot)
