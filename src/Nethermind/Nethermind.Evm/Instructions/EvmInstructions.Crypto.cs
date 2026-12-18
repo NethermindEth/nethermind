@@ -72,6 +72,14 @@ public static partial class EvmInstructions
         where TTracingInst : struct, IFlag
     {
         if (!stack.PopUInt256(out UInt256 offset)) return EvmExceptionType.StackUnderflow;
+        if (TTracingInst.IsActive)
+        {
+            if (TGasPolicy.GetRemainingGas(in gas) < GasCostOf.KeccakF1600)
+                vm.TraceOperationGasCost(GasCostOf.KeccakF1600);
+            else
+                vm.TraceMemoryOperationGasCost(in offset, (UInt256)KeccakF1600StateSize, GasCostOf.KeccakF1600);
+        }
+
         if (!TGasPolicy.UpdateGas(ref gas, GasCostOf.KeccakF1600)) return EvmExceptionType.OutOfGas;
 
         VmState<TGasPolicy> vmState = vm.VmState;

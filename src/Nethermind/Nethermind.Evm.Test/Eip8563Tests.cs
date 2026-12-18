@@ -204,6 +204,16 @@ public class Eip8563Tests : VirtualMachineTestsBase
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Trace_reports_memory_expansion_in_operation_cost(bool streaming)
+    {
+        IReadOnlyList<(ulong Cost, bool HasSubtrace, int Pushes)> operations = TraceVmOperations(
+            Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).STOP().Done, streaming);
+
+        Assert.That(operations[1].Cost, Is.EqualTo(81));
+    }
+
     [Test]
     public void Runs_inside_STATICCALL()
     {

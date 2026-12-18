@@ -56,6 +56,7 @@ public static class ExecutionFailureText
         new(0x1d, "SAR", 2, 1),
         new(0x1e, "CLZ", 1, 1),
         new(0x20, "KECCAK256", 2, 1),
+        new(0x21, "KECCAKF1600", 1, 0),
         new(0x30, "ADDRESS", 0, 1),
         new(0x31, "BALANCE", 1, 1),
         new(0x32, "ORIGIN", 0, 1),
