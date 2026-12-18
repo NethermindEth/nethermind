@@ -215,6 +215,8 @@ public class BlockValidatorTests
         {
             Assert.That(valid, Is.False);
             Assert.That(error, Is.EqualTo($"malformed {first}"));
+            int expectedChecks = transactionCount == 100 && !Core.Cpu.RuntimeInformation.IsSingleProcessor ? 1 : 0;
+            txValidator.Received(expectedChecks).IsWellFormed(transactions[second], Arg.Any<IReleaseSpec>(), Arg.Any<ulong>());
         }
     }
 
@@ -485,8 +487,10 @@ public class BlockValidatorTests
         using (Assert.EnterMultipleScope())
         {
             AssertValidation(excessTransactions == 0, isValid, error, "Block gas limit exceeded");
-            // Every transaction is checked once side by side; the block-order loop checks none again.
-            txValidator.Received(txCount).IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), gasLimit);
+            int expectedValidated = Core.Cpu.RuntimeInformation.IsSingleProcessor && excessTransactions > 0
+                ? txCount - excessTransactions + 1
+                : txCount;
+            txValidator.Received(expectedValidated).IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>(), gasLimit);
         }
     }
 

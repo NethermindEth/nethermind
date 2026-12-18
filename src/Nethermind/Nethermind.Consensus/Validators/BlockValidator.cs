@@ -350,43 +350,37 @@ public class BlockValidator(
     protected virtual bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
     {
         Transaction[] transactions = block.Transactions;
-        bool isEip2780Enabled = spec.IsEip2780Enabled;
-        bool isEip7778Enabled = spec.IsEip7778Enabled;
-        ulong minimumBlockGas = 0;
-        bool[]? wellFormed = transactions.Length >= MinParallelWellFormedChecks && !Core.Cpu.RuntimeInformation.IsSingleProcessor
-            ? CheckWellFormedSideBySide(transactions, spec, block.Header.GasLimit)
-            : null;
+        if (transactions.Length < MinParallelWellFormedChecks || Core.Cpu.RuntimeInformation.IsSingleProcessor)
+            return ValidateTransactionsInOrder(block, spec, null, ref errorMessage);
+
+        bool[] wellFormed = ArrayPool<bool>.Shared.Rent(transactions.Length);
         try
         {
-            return ValidateTransactions(block, spec, transactions, wellFormed, isEip2780Enabled, isEip7778Enabled, ref minimumBlockGas, ref errorMessage);
+            // Each worker writes its own position. Validation reads the results only after all workers finish.
+            ParallelUnbalancedWork.For(0, transactions.Length, (validator: _txValidator, transactions, spec, block.Header.GasLimit, wellFormed), static (i, state) =>
+            {
+                state.wellFormed[i] = state.validator.IsWellFormed(state.transactions[i], state.spec, state.GasLimit);
+                return state;
+            });
+            return ValidateTransactionsInOrder(block, spec, wellFormed, ref errorMessage);
         }
         finally
         {
-            if (wellFormed is not null) ArrayPool<bool>.Shared.Return(wellFormed);
+            ArrayPool<bool>.Shared.Return(wellFormed);
         }
     }
 
     // Below this many transactions a parallel pass costs more to start than the checks it takes off the request thread.
     private const int MinParallelWellFormedChecks = 64;
 
-    /// <summary>Whether each transaction is well formed, checked side by side.</summary>
-    /// <remarks>The validator only reads the transaction, and the txpool already calls it from many threads at once.</remarks>
-    private bool[] CheckWellFormedSideBySide(Transaction[] transactions, IReleaseSpec spec, ulong gasLimit)
+    /// <param name="wellFormed">Only successful checks can be skipped. Failures are retried in order because the sender may now be known.</param>
+    private bool ValidateTransactionsInOrder(Block block, IReleaseSpec spec, bool[]? wellFormed, ref string? errorMessage)
     {
-        // Every position is written, so a rented array needs no clearing.
-        bool[] wellFormed = ArrayPool<bool>.Shared.Rent(transactions.Length);
-        ParallelUnbalancedWork.For(0, transactions.Length, (validator: _txValidator, transactions, spec, gasLimit, wellFormed), static (i, state) =>
-        {
-            state.wellFormed[i] = state.validator.IsWellFormed(state.transactions[i], state.spec, state.gasLimit);
-            return state;
-        });
-        return wellFormed;
-    }
+        Transaction[] transactions = block.Transactions;
+        bool isEip2780Enabled = spec.IsEip2780Enabled;
+        bool isEip7778Enabled = spec.IsEip7778Enabled;
+        ulong minimumBlockGas = 0;
 
-    /// <param name="wellFormed">Per transaction, whether a side-by-side check found it well formed; one that did not is checked again in block order, so the first failure still decides the error.</param>
-    private bool ValidateTransactions(Block block, IReleaseSpec spec, Transaction[] transactions, bool[]? wellFormed, bool isEip2780Enabled,
-        bool isEip7778Enabled, ref ulong minimumBlockGas, ref string? errorMessage)
-    {
         for (int txIndex = 0; txIndex < transactions.Length; txIndex++)
         {
             Transaction transaction = transactions[txIndex];

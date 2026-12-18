@@ -622,6 +622,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
     public async Task ValidateBlockAndProcess_answers_on_the_verdict_without_waiting_for_removal()
     {
         Block block = PostMergeBlock();
+        ParallelUnbalancedWork.WorkerGroup? validationWorkers = null;
 
         IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
         HeldVerdicts verdicts = new(processingQueue);
@@ -632,7 +633,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             wasProcessed: false,
             validateSuggestedBlock: true,
             processingQueue: processingQueue,
-            timeoutMs: LongRequestBudgetMs);
+            timeoutMs: LongRequestBudgetMs,
+            onValidation: workers => validationWorkers = workers);
 
         TrackingExecutionPayload payload = TrackingExecutionPayload.Create(block);
         ParallelUnbalancedWork.WorkerGroup? decodingWorkers = null;
@@ -646,6 +648,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(copy.Workers, Is.Not.Null.And.SameAs(decodingWorkers));
+            Assert.That(validationWorkers, Is.SameAs(decodingWorkers));
             Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
         }
     }
@@ -1429,7 +1432,8 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         ISpecProvider? specProvider = null,
         ILogManager? logManager = null,
         IInvalidChainTracker? invalidChainTracker = null,
-        string? suggestedBlockError = "invalid")
+        string? suggestedBlockError = "invalid",
+        Action<ParallelUnbalancedWork.WorkerGroup?>? onValidation = null)
     {
         IPayloadPreparationService payloadPreparationService = Substitute.For<IPayloadPreparationService>();
         IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
@@ -1471,6 +1475,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         blockValidator.ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>(), false)
             .Returns(callInfo =>
             {
+                onValidation?.Invoke(ParallelUnbalancedWork.GetCurrentGroup());
                 callInfo[2] = validateSuggestedBlock ? null : suggestedBlockError;
                 return validateSuggestedBlock;
             });

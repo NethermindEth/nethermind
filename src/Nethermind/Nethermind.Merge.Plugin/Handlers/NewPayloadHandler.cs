@@ -1027,11 +1027,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     private bool ValidateWhileRecoveringInclusionList(Block block, BlockHeader parent, ParallelUnbalancedWork.WorkerGroup workers, out string? message)
     {
+        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
         if (block.InclusionListTransactions is not { Length: > 0 } il || workers.Concurrency == 1
             || block.MatchingInclusionListPrefix(il) == il.Length)
             return ValidateWithBlockValidator(block, parent, out message);
 
-        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
         using ParallelUnbalancedWork.BackgroundWork recovery = ParallelUnbalancedWork.BackgroundFor(0, 1,
             ParallelUnbalancedWork.DefaultOptions, _ => _senderRecovery.RecoverInclusionList(block, _specProvider.GetSpec(block.Header)));
         if (!ValidateWithBlockValidator(block, parent, out message)) return false;
