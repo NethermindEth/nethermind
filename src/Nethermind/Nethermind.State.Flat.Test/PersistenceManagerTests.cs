@@ -2090,7 +2090,7 @@ public class PersistenceManagerTests
     }
 
     [Test]
-    public async Task Blob_read_ahead_releases_the_base_leases_even_if_the_previous_drop_failed([Values] bool failed)
+    public async Task Blob_read_ahead_releases_the_base_leases_even_if_the_previous_drop_failed([Values] bool failed, [Values] bool writeFails)
     {
         StateId to = CreateStateId(1);
         using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
@@ -2098,9 +2098,14 @@ public class PersistenceManagerTests
         PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
         using (persisted)
         {
-            _persistence.CreateWriteBatch(Block0, to).Returns(new FakeWriteBatch());
+            FakeWriteBatch batch = new();
+            if (writeFails) batch.ThrowOn(nameof(IPersistence.IWriteBatch.SetStorage), new InvalidOperationException("write failed"));
+            _persistence.CreateWriteBatch(Block0, to).Returns(batch);
             Task previous = failed ? Task.FromException(new InvalidOperationException("previous drop failed")) : Task.CompletedTask;
-            await _persistenceManager.WriteWithBlobReadAhead(persisted, previous);
+            if (writeFails)
+                Assert.Throws<InvalidOperationException>(() => _persistenceManager.WriteWithBlobReadAhead(persisted, previous));
+            else
+                await _persistenceManager.WriteWithBlobReadAhead(persisted, previous);
         }
 
         _snapshotRepository.RemovePersistedStatesUntil(to.BlockNumber + 1);
