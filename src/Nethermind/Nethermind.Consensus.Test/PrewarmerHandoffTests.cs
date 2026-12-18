@@ -981,6 +981,38 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             writes?.Length ?? 0, default, default, default);
 
     [Test]
+    public void Missing_current_footprint_still_exposes_the_next_one_only_for_the_same_block()
+    {
+        Block block = ThreeIndependentTransactions();
+        BlockFootprints footprints = new(block);
+        TransactionFootprint second = Footprint(block.Transactions[1]);
+        footprints.Store(1, second);
+        BlockHeader other = BuildBlock(Parent, 30_020_045, block.Transactions).Header;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprints.Find(0, block.Transactions[0], block.Header, true, out TransactionFootprint? next), Is.Null);
+            Assert.That(next, Is.SameAs(second));
+            footprints.Find(0, block.Transactions[0], other, true, out next);
+            Assert.That(next, Is.Null);
+            footprints.Find(0, block.Transactions[0], block.Header, false, out next);
+            Assert.That(next, Is.Null);
+        }
+    }
+
+    [TestCase(1, 15, 1)]
+    [TestCase(15, 15, 1)]
+    [TestCase(16, 16, 0)]
+    public void Prefetch_budget_includes_slots_in_replay_order(int accountsBefore, int expectedAccounts, int expectedSlots)
+    {
+        AccountPrecondition[] accounts = [.. Enumerable.Repeat(new AccountPrecondition { Address = TestItem.AddressA }, 20)];
+        SlotPrecondition slot = new() { Cell = new StorageCell(TestItem.AddressA, 1), AccountsBefore = accountsBefore };
+        TransactionFootprint footprint = new(new Transaction(), accounts, [slot], [], 0, default, default, default);
+
+        Assert.That(PreWarmer.PrefetchPreconditions(footprint), Is.EqualTo((expectedAccounts, expectedSlots)));
+    }
+
+    [Test]
     public void A_run_stops_once_block_processing_starts_its_transaction_and_is_undone()
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
