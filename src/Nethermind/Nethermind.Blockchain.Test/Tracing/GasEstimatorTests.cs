@@ -534,6 +534,25 @@ public class GasEstimatorTests
         }
     }
 
+    [Test]
+    public void Estimate_returns_an_executed_successful_bound_for_a_gas_sensitive_execution()
+    {
+        ScriptedTransactionProcessor processor = new(
+            gasUsed: 30_000,
+            peakGas: 60_000,
+            requiredGasLimit: 60_000,
+            successPredicate: static gas => gas is >= 60_000 and <= 61_000 || gas >= RequestedGas);
+
+        GasEstimation estimation = Estimate(processor, CreateCall(), CreateStateProvider(UInt256.Zero, isContract: true));
+
+        int resultIndex = processor.GasLimits.LastIndexOf(estimation.Gas);
+        Assert.That(resultIndex, Is.GreaterThanOrEqualTo(0), "the returned upper bound was executed");
+        if ((uint)resultIndex < (uint)processor.RunSucceeded.Count)
+        {
+            Assert.That(processor.RunSucceeded[resultIndex], Is.True, "the returned upper bound succeeded");
+        }
+    }
+
     /// <summary>The search as it always ran: the optimistic guess, then bisection, running every step.</summary>
     private static ulong ReferenceSearch(ulong lo, ulong hi, ulong optimistic, double errorRatio, ulong required)
     {
@@ -593,12 +612,14 @@ public class GasEstimatorTests
         TransactionResult? rejection = null,
         bool reportsFrameFailure = true,
         string? failureDescription = null,
-        ulong rejectedBelow = ulong.MaxValue) : ITransactionProcessor
+        ulong rejectedBelow = ulong.MaxValue,
+        Func<ulong, bool>? successPredicate = null) : ITransactionProcessor
     {
         public List<ulong> GasLimits { get; } = [];
         public List<UInt256?> MaxFeesPerBlobGas { get; } = [];
         public List<Transaction> Transactions { get; } = [];
         public List<bool> OutputReads { get; } = [];
+        public List<bool> RunSucceeded { get; } = [];
 
         public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options)
         {
@@ -608,15 +629,23 @@ public class GasEstimatorTests
             OutputReads.Add(txTracer is not ITxOutputTracingFilter { IsTracingOutput: false });
 
             if (rejection is { } rejected && transaction.GasLimit < rejectedBelow)
+            {
+                RunSucceeded.Add(false);
                 return rejected;
+            }
 
             if (transaction.GasLimit < GasCostOf.Transaction)
+            {
+                RunSucceeded.Add(false);
                 return TransactionResult.GasLimitBelowIntrinsicGas;
+            }
 
             if (txTracer.IsTracingActions)
                 txTracer.ReportAction(transaction.GasLimit, transaction.Value, transaction.SenderAddress!, transaction.To ?? Address.Zero, transaction.Data, ExecutionType.CREATE);
 
-            if (transaction.GasLimit < requiredGasLimit)
+            bool succeeds = successPredicate?.Invoke(transaction.GasLimit) ?? transaction.GasLimit >= requiredGasLimit;
+            RunSucceeded.Add(succeeds);
+            if (!succeeds)
             {
                 if (txTracer.IsTracingActions && reportsFrameFailure)
                     txTracer.ReportActionError(failure);

@@ -130,13 +130,30 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
         ulong optimistic = (probe.MaxUsedGas + GasCostOf.CallStipend) * 64 / 63;
         double errorRatio = errorMargin / BasisPointsDivisor;
 
-        SearchRuns runs = new(execution, failsAtOrBelow: lo, succeedsAtOrAbove: hi);
+        SearchRuns runs = new(execution, failsAtOrBelow: lo, succeedsAtOrAbove: hi, inferKnownBounds: SettlesSearchAhead);
         if (SettlesSearchAhead)
             SettleSearchAt(ref runs, probe.MaxUsedGas, lo, hi, optimistic, errorRatio);
 
-        return Search(ref runs, lo, hi, optimistic, errorRatio, out ulong gasLimit, out _) == SearchStep.Rejected
-            ? GasEstimation.Rejected(runs.RejectionError!, gasLimit)
-            : GasEstimation.Success(gasLimit);
+        SearchStep searchStep = Search(ref runs, lo, hi, optimistic, errorRatio, out ulong gasLimit, out _);
+        if (searchStep == SearchStep.Rejected)
+            return GasEstimation.Rejected(runs.RejectionError!, gasLimit);
+
+        if (SettlesSearchAhead && !runs.WasSuccessfulRun(gasLimit))
+        {
+            Run verification = execution.Run(gasLimit);
+            if (verification.Status == RunStatus.Succeeded)
+                return GasEstimation.Success(gasLimit);
+
+            // A speculative bound relies on monotonic success. If the bound does not hold for this transaction,
+            // restart the original search and execute each candidate so a gas-sensitive program is handled safely.
+            SearchRuns fallback = new(execution, failsAtOrBelow: lo, succeedsAtOrAbove: hi, inferKnownBounds: false);
+            SearchStep fallbackStep = Search(ref fallback, lo, hi, optimistic, errorRatio, out ulong fallbackGasLimit, out _);
+            return fallbackStep == SearchStep.Rejected
+                ? GasEstimation.Rejected(fallback.RejectionError!, fallbackGasLimit)
+                : GasEstimation.Success(fallbackGasLimit);
+        }
+
+        return GasEstimation.Success(gasLimit);
     }
 
     /// <summary>Whether the search is settled ahead from a guess of the gas needed; off, every step of it runs.</summary>
@@ -175,7 +192,7 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
     }
 
     /// <summary>The outcome of one gas limit the search tries.</summary>
-    internal enum SearchStep
+    private enum SearchStep
     {
         Succeeded,
         Failed,
@@ -183,7 +200,7 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
     }
 
     /// <summary>Tells the search how the transaction fares at a gas limit.</summary>
-    internal interface ISearchRuns
+    private interface ISearchRuns
     {
         SearchStep Try(ulong gasLimit);
     }
@@ -195,7 +212,7 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
     /// </remarks>
     /// <param name="gasLimit">The estimate, or the gas limit the transaction was rejected at.</param>
     /// <param name="lowerBound">The lower bound the search ended with.</param>
-    internal static SearchStep Search<TRuns>(ref TRuns runs, ulong lo, ulong hi, ulong optimistic, double errorRatio, out ulong gasLimit, out ulong lowerBound)
+    private static SearchStep Search<TRuns>(ref TRuns runs, ulong lo, ulong hi, ulong optimistic, double errorRatio, out ulong gasLimit, out ulong lowerBound)
         where TRuns : struct, ISearchRuns
     {
         if (optimistic < hi)
@@ -250,13 +267,15 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
     }
 
     /// <summary>Runs the transaction at the gas limits whose outcome does not follow from the runs before.</summary>
-    private struct SearchRuns(Execution execution, ulong failsAtOrBelow, ulong succeedsAtOrAbove) : ISearchRuns
+    private struct SearchRuns(Execution execution, ulong failsAtOrBelow, ulong succeedsAtOrAbove, bool inferKnownBounds) : ISearchRuns
     {
         /// <summary>The highest gas limit known to fail; the search starts above it.</summary>
         public ulong FailsAtOrBelow { get; private set; } = failsAtOrBelow;
 
         /// <summary>The lowest gas limit known to succeed.</summary>
         public ulong SucceedsAtOrAbove { get; private set; } = succeedsAtOrAbove;
+
+        private bool InferKnownBounds { get; } = inferKnownBounds;
 
         /// <summary>The error of the run the search met rejected.</summary>
         public string? RejectionError { get; private set; }
@@ -273,11 +292,16 @@ public partial class GasEstimator(ITransactionProcessor transactionProcessor, IR
         /// <returns><see cref="SearchStep.Rejected"/> when the run was rejected, which records nothing.</returns>
         public SearchStep Learn(ulong gasLimit) => Learn(gasLimit, out _);
 
+        public bool WasSuccessfulRun(ulong gasLimit) => SucceedsAtOrAbove == gasLimit;
+
         private SearchStep Learn(ulong gasLimit, out string? rejection)
         {
             rejection = null;
-            if (gasLimit >= SucceedsAtOrAbove) return SearchStep.Succeeded;
-            if (gasLimit <= FailsAtOrBelow) return SearchStep.Failed;
+            if (InferKnownBounds)
+            {
+                if (gasLimit >= SucceedsAtOrAbove) return SearchStep.Succeeded;
+                if (gasLimit <= FailsAtOrBelow) return SearchStep.Failed;
+            }
 
             Run run = execution.Run(gasLimit);
             switch (run.Status)
