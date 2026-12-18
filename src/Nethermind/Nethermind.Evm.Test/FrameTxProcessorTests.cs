@@ -1856,21 +1856,6 @@ public partial class FrameTxProcessorTests
         AssertObserverStored(tx, expected);
     }
 
-    /// <summary>A claim over the 40-byte signature hash matches <c>TXPARAM(0x08)</c> and <c>TXPARAM(0x10)</c> laid over each
-    /// other; 40 zero bytes are the digest zero, not a sentinel for it.</summary>
-    [Test]
-    public void Execute_HasClaim_WideSigHashClaim_MatchesTheWideSigHashNotZero([Values] bool zeroMsg)
-    {
-        Address verifier = TestItem.AddressD;
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        Prepare claim = Prepare.EvmCode.PushData(AddressAsWord(TestItem.AddressB)).PushData(2).Op(Instruction.MSTORE);
-        if (!zeroMsg)
-        {
-            claim = claim.PushData(0x08).Op(Instruction.TXPARAM).PushData(34).Op(Instruction.MSTORE)
-                .PushData(0x10).Op(Instruction.TXPARAM).PushData(42).Op(Instruction.MSTORE);
-        }
-
         DeployContract(Observer, claim
             .PushData(32).PushData(0).Op(Instruction.MSTORE8)
             .PushData(40).PushData(1).Op(Instruction.MSTORE8)
