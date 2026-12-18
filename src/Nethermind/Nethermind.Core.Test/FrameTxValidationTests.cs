@@ -47,6 +47,49 @@ public class FrameTxValidationTests
         }
     }
 
+    [TestCase(32, 32, 66, ExpectedResult = 66)]
+    [TestCase(32, 40, 139, ExpectedResult = 74)]
+    [TestCase(64, 64, 130, ExpectedResult = 130)]
+    [TestCase(31, 32, 200, ExpectedResult = -1)]
+    [TestCase(32, 31, 200, ExpectedResult = -1)]
+    [TestCase(65, 32, 200, ExpectedResult = -1)]
+    [TestCase(32, 65, 200, ExpectedResult = -1)]
+    [TestCase(32, 32, 0, ExpectedResult = -1)]
+    [TestCase(32, 32, 1, ExpectedResult = -1)]
+    [TestCase(40, 32, 41, ExpectedResult = -1)]
+    [TestCase(32, 40, 73, ExpectedResult = -1)]
+    public int TryGetClaimLength_FieldLengthsInRangeAndBothFieldsPresent(int keyLength, int msgLength, int dataLength)
+    {
+        byte[] data = new byte[dataLength];
+        if (dataLength > 0) data[0] = (byte)keyLength;
+        if (dataLength > 1) data[1] = (byte)msgLength;
+
+        return TxFrame.TryGetClaimLength(data, out int length) ? length : -1;
+    }
+
+    [Test]
+    public void ProvesSigHash_OnlyAZeroMsgOf32Or40Bytes([Range(32, 64)] int msgLength, [Values] bool zeroMsg)
+    {
+        byte[] msg = new byte[msgLength];
+        if (!zeroMsg) msg[^1] = 1;
+        TxFrame frame = FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressB.Bytes, msg, [0xde, 0xad], 50_000);
+
+        Assert.That(frame.ProvesSigHash, Is.EqualTo(zeroMsg && msgLength is 32 or 40));
+    }
+
+    [Test]
+    public void ResolveClaim_ZeroMsgOf40Bytes_TakesTheWholeWideSigHash()
+    {
+        byte[] sigHash40 = new byte[40];
+        for (int i = 0; i < sigHash40.Length; i++) sigHash40[i] = (byte)(i + 1);
+        TxFrame frame = FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressB.Bytes, new byte[40], [0xde, 0xad], 50_000);
+        byte[] resolved = new byte[frame.ClaimLength];
+
+        frame.ResolveClaim(sigHash40, resolved);
+
+        Assert.That(resolved, Is.EqualTo([.. frame.GetClaim()[..34].ToArray(), .. sigHash40]));
+    }
+
     private static IEnumerable<TestCaseData> ConstraintCases()
     {
         yield return Case("MinimalSelfVerifyFrame_Valid",
