@@ -1856,23 +1856,6 @@ public partial class FrameTxProcessorTests
         AssertObserverStored(tx, expected);
     }
 
-        DeployContract(Observer, claim
-            .PushData(32).PushData(0).Op(Instruction.MSTORE8)
-            .PushData(40).PushData(1).Op(Instruction.MSTORE8)
-            .PushData(74).PushData(0).PushData(AddressAsWord(verifier)).Op(Instruction.HASCLAIM)
-            .PushData(0).Op(Instruction.SSTORE)
-            .Op(Instruction.STOP).Done);
-        Transaction tx = FrameTx(nonce: 0,
-            FrameTxTestFrames.Proof(verifier, TestItem.AddressB.Bytes, new byte[40], [0xde, 0xad], 50_000),
-            SelfVerifyFrame(),
-            Frame(FrameMode.Default, target: Observer));
-
-        TransactionResult result = Process(tx);
-
-        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AssertStorage(Observer, 0, zeroMsg ? UInt256.Zero : UInt256.One);
-    }
-
     /// <summary>EIP-8141 § HASCLAIM: 3 plus 3 per word and memory expansion for a <c>length</c> a claim can have, a flat 3
     /// and no memory touched for any other.</summary>
     [TestCase(0, 3, 0)]
