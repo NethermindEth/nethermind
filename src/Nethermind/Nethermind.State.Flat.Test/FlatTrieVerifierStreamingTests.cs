@@ -96,6 +96,23 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     }
 
     [Test]
+    public void Verify_TooManyStorageDisagreements_FallsBackWithoutReportingAStateRootMismatch()
+    {
+        SeedState(1025, static _ => 0);
+        foreach (Address address in _addresses) WriteFlatSlot(address, 0, [1]);
+
+        (bool isOk, FlatTrieVerifier.VerificationStats stats, TestLogger logger) = VerifyStreaming();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(stats.MissingInTrie, Is.EqualTo(_addresses.Length));
+            Assert.That(logger.GetSnapshot(), Has.Some.Contains("Too many pending storage checks"));
+            Assert.That(logger.GetSnapshot(), Has.None.Contains("differs from the stored one"));
+        }
+    }
+
+    [Test]
     public void Verify_SingleAccountWithOneSlot_Succeeds()
     {
         SeedState(1, _ => 1);

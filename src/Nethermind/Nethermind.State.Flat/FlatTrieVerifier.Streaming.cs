@@ -68,9 +68,12 @@ public partial class FlatTrieVerifier
 
         StreamPartition[] partitions = new StreamPartition[StreamPartitionCount];
         RunParallel(StreamPartitionCount, partition => partitions[partition] = VerifyStreamPartition(partition, context), cancellationToken);
-        if (!JoinStateTrie(partitions, context, stateRoot) || context.StorageWalks > StorageChannelCapacity)
+        bool tooManyWalks = context.StorageWalks > StorageChannelCapacity;
+        if (tooManyWalks || !JoinStateTrie(partitions, context, stateRoot))
         {
-            if (_logger.IsWarn) _logger.Warn("The state rebuilt from flat differs from the stored one. Checking accounts and storage against the trie.");
+            if (_logger.IsWarn) _logger.Warn(tooManyWalks
+                ? "Too many pending storage checks. Checking accounts and storage against the trie."
+                : "The state rebuilt from flat differs from the stored one. Checking accounts and storage against the trie.");
             ResetCounters(_verifyCode);
             return false;
         }
@@ -116,7 +119,6 @@ public partial class FlatTrieVerifier
         stateBuilder.Reset(new StateNodeSink(context));
         StorageStream storage = new(context);
 
-        bool stateMatches = true;
         long accounts = 0;
         long slots = 0;
         Span<byte> accountRlp = stackalloc byte[StreamingTrieBuilder.MaxValueLength];
@@ -131,22 +133,19 @@ public partial class FlatTrieVerifier
                 try
                 {
                     if (!AccountDecoder.Slim.TryDecodeStruct(flatIter.CurrentValue, out account))
-                        return new StreamPartition { StateMatches = false };
+                        return default;
                 }
                 catch (RlpReaderException)
                 {
                     // Only the trie walk can distinguish an extra flat row from a damaged matching account.
-                    return new StreamPartition { StateMatches = false };
+                    return default;
                 }
 
-                if (stateMatches)
-                {
-                    int contentLength = AccountDecoder.Instance.GetContentLength(account);
-                    int length = Rlp.LengthOfSequence(contentLength);
-                    RlpWriter writer = RlpWriter.ContentWriter(accountRlp[..length]);
-                    AccountDecoder.Instance.Encode(account, ref writer, contentLength);
-                    stateMatches = stateBuilder.AddLeaf(accountKey, accountRlp[..length]);
-                }
+                int contentLength = AccountDecoder.Instance.GetContentLength(account);
+                int length = Rlp.LengthOfSequence(contentLength);
+                RlpWriter writer = RlpWriter.ContentWriter(accountRlp[..length]);
+                AccountDecoder.Instance.Encode(account, ref writer, contentLength);
+                if (!stateBuilder.AddLeaf(accountKey, accountRlp[..length])) return default;
 
                 if (_verifyCode && account.HasCode && !IsCodeValid(account.CodeHash, cancellationToken))
                 {
@@ -159,8 +158,8 @@ public partial class FlatTrieVerifier
 
         Interlocked.Add(ref _slotCount, slots);
 
-        StreamPartition result = new() { Accounts = accounts, StateMatches = stateMatches };
-        if (stateMatches) result.StateMatches = stateBuilder.TryFinish(out result.IsEmpty, out result.Top);
+        StreamPartition result = new() { Accounts = accounts };
+        result.StateMatches = stateBuilder.TryFinish(out result.IsEmpty, out result.Top);
 
         int done = Interlocked.Increment(ref context.PartitionsDone);
         if (done % (StreamPartitionCount / 16) == 0 && _logger.IsInfo)
@@ -197,7 +196,7 @@ public partial class FlatTrieVerifier
         StreamContext context = storage.Context;
         if (storageRoot == Keccak.EmptyTreeHash.ValueHash256)
         {
-            StorageBuild empty = CheckNoStorage(context.Reader, accountKey);
+            StorageBuild empty = CheckNoStorage(context.Reader, accountKey, context.CancellationToken);
             if (empty.Completed) return empty.Slots;
         }
         else
@@ -216,11 +215,12 @@ public partial class FlatTrieVerifier
     }
 
     /// <summary>Checks that an account with an empty storage root has no non-zero flat slot.</summary>
-    private static StorageBuild CheckNoStorage(IPersistence.IPersistenceReader reader, in ValueHash256 accountKey)
+    private static StorageBuild CheckNoStorage(IPersistence.IPersistenceReader reader, in ValueHash256 accountKey, CancellationToken cancellationToken)
     {
         using IPersistence.IFlatIterator flatIter = reader.CreateStorageIterator(accountKey, ValueKeccak.Zero, ValueKeccak.MaxValue);
         while (flatIter.MoveNext())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!IsZeroValue(flatIter.CurrentValue)) return default;
         }
 
