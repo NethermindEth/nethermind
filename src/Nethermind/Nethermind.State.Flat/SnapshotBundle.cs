@@ -7,6 +7,7 @@ using System.Diagnostics;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
@@ -62,6 +63,9 @@ public sealed class SnapshotBundle : IDisposable
 
     internal ResourcePool.Usage _usage;
 
+    /// <summary>Whether the bundle was created for main block processing; unlike <see cref="_usage"/> it stays so after the first block.</summary>
+    internal bool IsMainBlockProcessing { get; }
+
     // Slot reads that reach the wrapped bundle go through its negative filter. Only read-only execution opts in;
     // block processing keeps the plain loop, so its reads do not depend on the filter.
     private readonly bool _filterInMemorySlotReads;
@@ -86,6 +90,7 @@ public sealed class SnapshotBundle : IDisposable
         _nodeRecordBuffer = _ownsNodeRecordBuffer ? new OverlayNodeRecordBuffer(nodeRecordBuffer!) : nodeRecordBuffer;
         _resourcePool = resourcePool;
         _usage = usage;
+        IsMainBlockProcessing = usage == ResourcePool.Usage.MainBlockProcessing;
         // A bundle that can never have a filter would only pay GetSlotFiltered's extra checks on every read.
         _filterInMemorySlotReads = filterInMemorySlotReads && readOnlySnapshotBundle.MayFilterSlots;
 
@@ -290,7 +295,15 @@ public sealed class SnapshotBundle : IDisposable
         GuardDispose();
 
         if (!_transientResource.WarmedNodeBuffer.TryGet(address, path, out NodeRecord record, out _))
-            return _readOnlySnapshotBundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+        {
+            if (!IsMainBlockProcessing || !TrieCommitMetrics.IsEnabled)
+                return _readOnlySnapshotBundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+
+            long start = Stopwatch.GetTimestamp();
+            bool found = _readOnlySnapshotBundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+            TrieCommitMetrics.AddSyncLoad(storage: address is not null, Stopwatch.GetElapsedTime(start).Ticks);
+            return found;
+        }
 
         action(record.Span, arg);
         return true;
