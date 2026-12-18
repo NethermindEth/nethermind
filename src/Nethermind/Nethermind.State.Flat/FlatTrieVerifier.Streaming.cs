@@ -112,10 +112,16 @@ public partial class FlatTrieVerifier
                 cancellationToken.ThrowIfCancellationRequested();
                 accounts++;
                 ValueHash256 accountKey = flatIter.CurrentKey;
-                if (!AccountDecoder.Slim.TryDecodeStruct(flatIter.CurrentValue, out AccountStruct account))
+                AccountStruct account;
+                try
                 {
-                    stateMatches = false;
-                    continue;
+                    if (!AccountDecoder.Slim.TryDecodeStruct(flatIter.CurrentValue, out account))
+                        return new StreamPartition { StateMatches = false };
+                }
+                catch (RlpReaderException)
+                {
+                    // Only the trie walk can distinguish an extra flat row from a damaged matching account.
+                    return new StreamPartition { StateMatches = false };
                 }
 
                 if (stateMatches)
