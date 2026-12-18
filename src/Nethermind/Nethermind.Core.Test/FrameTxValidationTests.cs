@@ -800,7 +800,7 @@ public class FrameTxValidationTests
             .SetName("CalldataFloor_ProtocolVerifierProofAtProofRate");
         yield return new TestCaseData(Eip8141Constants.LeanSphincsVerifierAddress, 65 * 48UL + 97 * 64UL)
             .SetName("CalldataFloor_LeanSphincsVerifierProofAtProofRate");
-        yield return new TestCaseData(Eip8141Constants.P256VerifierAddress, 162 * 64UL)
+        yield return new TestCaseData(new Address("0x00000000000000000000000000000000000081a2"), 162 * 64UL)
             .SetName("CalldataFloor_VerifierOfAnotherEipAtFloorRate");
         yield return new TestCaseData(TestItem.AddressC, 162 * 64UL)
             .SetName("CalldataFloor_ContractVerifierProofAtFloorRate");
@@ -858,7 +858,7 @@ public class FrameTxValidationTests
             .SetName("EncodedLength_DataOfFiftyFiveBytes");
         yield return new TestCaseData(new TxFrame(FrameMode.Default, FrameFlags.None, null, 0, 0, UInt256.Zero, new byte[56]), 67)
             .SetName("EncodedLength_DataOfFiftySixBytes");
-        yield return new TestCaseData(new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress, 0, 0, UInt256.Zero, new byte[TxFrame.ClaimLength + 5682]), 5779)
+        yield return new TestCaseData(new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress, 0, 0, UInt256.Zero, new byte[TxFrame.MinClaimLength + 5682]), 5781)
             .SetName("EncodedLength_LeanSphincsProofFrame");
     }
 
