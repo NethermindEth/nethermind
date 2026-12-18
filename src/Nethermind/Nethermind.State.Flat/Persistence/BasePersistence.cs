@@ -965,12 +965,14 @@ public static class BasePersistence
     }
 
     /// <param name="trieLayout">The trie nodes the DB leaves out of its trie columns, rebuilt here from flat; every node is stored when null.</param>
+    /// <param name="bucketCounts">Receives the slot counts of the buckets rebuilt here, for block persistence; null for none.</param>
     public class Reader<TFlatReader, TTrieReader>(
         TFlatReader flatReader,
         TTrieReader trieReader,
         StateId currentState,
         IDisposable disposer,
-        FlatTrieLayout? trieLayout = null)
+        FlatTrieLayout? trieLayout = null,
+        StorageBucketCounts? bucketCounts = null)
         : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader, IStoredTrieNodeReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
@@ -1052,7 +1054,7 @@ public static class BasePersistence
 
             return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
                 || (hash is { } expected && StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, expected, action, arg))
-                || StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, _bucketSlots, hash, action, arg);
+                || StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, _bucketSlots, hash, bucketCounts, action, arg);
         }
 
         public int CopyStoredStateNode(in TreePath path, Span<byte> buffer)

@@ -176,6 +176,40 @@ public class StorageTrieBucketsTests
     }
 
     /// <summary>
+    /// A block that changes one slot writes only the nodes on its path. They are left out when the reads of the block rebuilt
+    /// their bucket, which tells the slot counts of the siblings, and stored otherwise; every node loads either way.
+    /// </summary>
+    [Test]
+    public void Block_batch_leaves_out_a_changed_bucket_its_reads_rebuilt([Values] bool readFirst)
+    {
+        const int slots = 60;
+        const int changedSlot = 7;
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        SnapWholeStorage(persistence, slots);
+        if (readFirst) AssertNodesLoad(persistence, Contract, BuildStorageTrie(slots), slots, storedNonBuckets: true);
+
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots, changedSlot);
+        TreePath changed = new(SlotKey(changedSlot), 64);
+        List<(TreePath Path, byte[] Rlp)> written = [.. nodes.Where(n => changed.Truncate(n.Path.Length) == n.Path)];
+        using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
+        {
+            batch.SetStorage(TestItem.AddressA, (UInt256)changedSlot, ChangedValue);
+            WriteNodes(batch, Contract, written);
+        }
+
+        int storedInBuckets = written.Count(n => !LeafRlp.IsLeaf(n.Rlp) && SlotsUnder(n.Path, slots) <= BucketSize && IsStored(db, n.Path));
+        Assert.That(storedInBuckets, readFirst ? Is.Zero : Is.Positive);
+        AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
+    }
+
+    private static bool IsStored(SnapshotableMemColumnsDb<FlatDbColumns> db, in TreePath path)
+    {
+        using IPersistence.IPersistenceReader reader = CreatePersistence(db).CreateReader();
+        return ((IStoredTrieNodeReader)reader).CopyStoredStorageNode(Contract, path, new byte[StorageTrieBuckets.MaxNodeLength]) != IStoredTrieNodeReader.NotStored;
+    }
+
+    /// <summary>
     /// A slot whose leaf holds its word with a leading zero byte, which flat cannot reproduce, keeps its leaf and every node
     /// above it stored, whether snap sync, the conversion or a block writes the storage; every node still loads.
     /// </summary>

@@ -93,8 +93,9 @@ internal static class StorageTrieBuckets
     /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
     /// <returns>Whether one to <paramref name="maxSlots"/> non-zero slots are under the path and, when <paramref name="hash"/> is given, the rebuilt node hashes to it.</returns>
     [SkipLocalsInit]
+    /// <param name="counts">Receives the slot count of every node of the rebuilt bucket, for block persistence; null for none.</param>
     public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, int maxSlots,
-        ValueHash256? hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        ValueHash256? hash, StorageBucketCounts? counts, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
     {
         Bucket bucket = _lastBucket ??= new Bucket();
         bucket.ReaderId = 0;
@@ -103,9 +104,12 @@ internal static class StorageTrieBuckets
         if (count == 0 || count > maxSlots) return false;
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
-        int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
-        if (hash is { } expected && ValueKeccak.Compute(rlp[..length]) != expected) return false;
+        CountSink sink = new(counts);
+        int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp, ref sink);
+        ValueHash256 rebuilt = ValueKeccak.Compute(rlp[..length]);
+        if (hash is { } expected && rebuilt != expected) return false;
 
+        counts?.Record(rebuilt, count);
         bucket.ReaderId = readerId;
         bucket.Address = address;
         bucket.Root = path;
@@ -158,6 +162,19 @@ internal static class StorageTrieBuckets
     [SkipLocalsInit]
     internal static int WriteNode(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination)
     {
+        CountSink none = default;
+        return WriteNode(slots, depth, destination, ref none);
+    }
+
+    /// <summary>Records the slot count of every node below a rebuilt node that its parent references by hash.</summary>
+    private readonly struct CountSink(StorageBucketCounts? counts)
+    {
+        public void Add(in ValueHash256 hash, int slots) => counts?.Record(hash, slots);
+    }
+
+    [SkipLocalsInit]
+    private static int WriteNode(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination, ref CountSink sink)
+    {
         ref readonly Slot first = ref slots[0];
         if (slots.Length == 1)
         {
@@ -174,7 +191,7 @@ internal static class StorageTrieBuckets
         if (common > 0)
         {
             for (int i = 0; i < common; i++) nibbles[i] = (byte)Nibble(first.Key, depth + i);
-            ChildRef child = ChildOf(slots, depth + common);
+            ChildRef child = ChildOf(slots, depth + common, ref sink);
             return NodeRlp.WriteExtension(nibbles[..common], child, destination);
         }
 
@@ -186,7 +203,7 @@ internal static class StorageTrieBuckets
             int nibble = Nibble(slots[start].Key, depth);
             int end = start + 1;
             while (end < slots.Length && Nibble(slots[end].Key, depth) == nibble) end++;
-            children[nibble] = ChildOf(slots[start..end], depth + 1);
+            children[nibble] = ChildOf(slots[start..end], depth + 1, ref sink);
             start = end;
         }
 
@@ -262,12 +279,14 @@ internal static class StorageTrieBuckets
     }
 
     [SkipLocalsInit]
-    private static ChildRef ChildOf(ReadOnlySpan<Slot> slots, int depth)
+    private static ChildRef ChildOf(ReadOnlySpan<Slot> slots, int depth, ref CountSink sink)
     {
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
-        int length = WriteNode(slots, depth, rlp);
-        return length < ValueHash256.MemorySize
-            ? ChildRef.ForInline(rlp[..length])
-            : ChildRef.ForHash(ValueKeccak.Compute(rlp[..length]), 0);
+        int length = WriteNode(slots, depth, rlp, ref sink);
+        if (length < ValueHash256.MemorySize) return ChildRef.ForInline(rlp[..length]);
+
+        ValueHash256 hash = ValueKeccak.Compute(rlp[..length]);
+        sink.Add(hash, slots.Length);
+        return ChildRef.ForHash(hash, 0);
     }
 }
