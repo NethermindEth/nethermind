@@ -35,9 +35,15 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         && (to.ElideStateLeaves || !from.ElideStateLeaves);
 
     /// <summary>Rewrites the trie columns to <paramref name="to"/>, compacts the columns it changed, and records <paramref name="to"/>.</summary>
+    /// <remarks>
+    /// The conversion is recorded as pending until the scans and the compaction finish, so a startup after a crash or a
+    /// cancellation can complete it; see <see cref="BasePersistence.ReadTrieLayoutConversion"/>.
+    /// </remarks>
     public void Convert(FlatTrieLayout from, FlatTrieLayout to, CancellationToken cancellationToken = default)
     {
         if (!CanConvert(from, to)) throw new ArgumentException($"Cannot convert the flat DB trie layout from {from} to {to}.", nameof(to));
+        // Refuse a DB this version cannot read before it is changed.
+        _ = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), _logger);
         if (_logger.IsInfo) _logger.Info($"Converting flat DB trie layout from {from} to {to}");
         long start = Stopwatch.GetTimestamp();
 
@@ -45,7 +51,12 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         // Recorded first: reads in the new layout use a node still stored as it is, so a DB left half converted by a crash is
         // still consistent, only larger.
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
-        BasePersistence.WriteTrieLayout(metadata, to);
+        using (IWriteBatch batch = metadata.StartWriteBatch())
+        {
+            BasePersistence.WriteTrieLayout(batch, to);
+            BasePersistence.WriteTrieLayoutConversion(batch, from);
+        }
+
         metadata.FlushOrThrow();
 
         if (to.ElideStorageLeaves && !from.ElideStorageLeaves)
@@ -59,6 +70,8 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             Run("state leaves", StubStateLeaves, cancellationToken, FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes);
         }
 
+        BasePersistence.WriteTrieLayoutConversion(metadata, null);
+        metadata.FlushOrThrow();
         if (_logger.IsInfo) _logger.Info($"Converted flat DB trie layout to {to} in {Stopwatch.GetElapsedTime(start)}");
     }
 

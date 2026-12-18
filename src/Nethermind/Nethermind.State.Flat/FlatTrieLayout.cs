@@ -32,7 +32,8 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// <remarks>
     /// A DB holding state but no record was created before the layout was configurable, so it is <see cref="Full"/>. A config
     /// that differs from the layout in use is ignored, unless <see cref="IFlatDbConfig.ConvertTrieLayout"/> asks to convert
-    /// the DB to a layout that elides more; otherwise changing the layout needs a resync from an empty DB. A wipe for a
+    /// the DB to a layout that elides more; otherwise changing the layout needs a resync from an empty DB. The same setting
+    /// completes a conversion that a crash or a cancellation stopped part-way. A wipe for a
     /// resync keeps the record, like the other format markers. Only the <see cref="FlatLayout.Flat"/> key layout
     /// implements elision; any other is <see cref="Full"/>.
     /// </remarks>
@@ -52,8 +53,23 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         BasePersistence.ValidateLayout(db, FlatLayout.Flat);
         FlatTrieLayout configured = FromConfig(config);
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
+        FlatTrieLayout? existing = BasePersistence.ReadTrieLayout(metadata) ?? (IsEmpty(db) ? null : Full);
+        bool canConvert = config.ConvertTrieLayout && !config.TrieNodeLogEnabled && BasePersistence.ReadMigrationCursor(metadata) is null;
+        if (existing is not null && BasePersistence.ReadTrieLayoutConversion(metadata) is { } pendingFrom)
+        {
+            if (canConvert)
+            {
+                new FlatTrieLayoutConverter(db, logManager).Convert(pendingFrom, existing, cancellationToken);
+            }
+            else if (logger.IsWarn)
+            {
+                logger.Warn($"The conversion of the flat DB trie layout from {pendingFrom} to {existing} did not finish, so the DB keeps trie nodes " +
+                    $"its layout does not need. FlatDb.{nameof(IFlatDbConfig.ConvertTrieLayout)}=true finishes it.");
+            }
+        }
+
         FlatTrieLayout layout;
-        if ((BasePersistence.ReadTrieLayout(metadata) ?? (IsEmpty(db) ? null : Full)) is not { } existing)
+        if (existing is null)
         {
             layout = configured;
             BasePersistence.WriteTrieLayout(metadata, layout);
@@ -64,7 +80,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             if (existing != configured && logger.IsWarn)
                 logger.Warn($"Flat DB keeps its trie layout {existing}; the configured {configured} stores more trie nodes and needs a resync from an empty DB.");
         }
-        else if (config.ConvertTrieLayout && !config.TrieNodeLogEnabled && BasePersistence.ReadMigrationCursor(metadata) is null)
+        else if (canConvert)
         {
             new FlatTrieLayoutConverter(db, logManager).Convert(existing, configured, cancellationToken);
             layout = configured;

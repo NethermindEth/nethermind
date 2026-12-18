@@ -88,6 +88,49 @@ public class FlatTrieLayoutTests
 
         Assert.That(() => converter.Convert(FlatTrieLayout.Full, storageOnly, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
         columns.Received(1).GetColumnDb(FlatDbColumns.StorageNodes);
+        Assert.That(BasePersistence.ReadTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(FlatTrieLayout.Full), "the conversion is still pending");
+    }
+
+    [Test]
+    public void Conversion_stopped_part_way_completes_at_the_next_startup([Values] bool convert)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FlatTrieLayout.Full);
+        IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
+        BasePersistence.WriteTrieLayout(metadata, AllElided);
+        BasePersistence.WriteTrieLayoutConversion(metadata, FlatTrieLayout.Full);
+
+        FlatDbConfig config = Config(true, true);
+        config.ConvertTrieLayout = convert;
+        (FlatTrieLayout layout, TestLogger logger) = ResolveLogged(db, config);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(layout, Is.EqualTo(AllElided));
+            Assert.That(CountStoredLeaves(db), convert ? Is.Zero : Is.Positive);
+            Assert.That(BasePersistence.ReadTrieLayoutConversion(metadata), convert ? Is.Null : Is.EqualTo(FlatTrieLayout.Full));
+            Assert.That(logger.GetSnapshot().Any(line => line.Contains("did not finish")), Is.EqualTo(!convert));
+        }
+
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout), state, storage);
+    }
+
+    [Test]
+    public void Conversion_refuses_an_unknown_slot_encoding()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        WriteState(db, FlatTrieLayout.Full);
+        int storedLeaves = CountStoredLeaves(db);
+        BasePersistence.SetSlotEncoding(db.GetColumnDb(FlatDbColumns.Metadata), 0x7f);
+
+        FlatDbConfig config = Config(true, true);
+        config.ConvertTrieLayout = true;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => Resolve(db, config), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+            Assert.That(CountStoredLeaves(db), Is.EqualTo(storedLeaves));
+            Assert.That(BasePersistence.ReadTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        }
     }
 
     [Test]
@@ -174,8 +217,15 @@ public class FlatTrieLayoutTests
     [TestCase(new byte[] { 1, 4, 0 })]
     [TestCase(new byte[] { 2, 3, 0 })]
     [TestCase(new byte[] { 1, 3 })]
-    public void Unknown_record_is_refused(byte[] record) =>
-        Assert.That(() => FlatTrieLayout.Decode(record), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+    [TestCase(new byte[0])]
+    public void Unknown_record_is_refused(byte[] record)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        WriteState(db, FlatTrieLayout.Full);
+        db.GetColumnDb(FlatDbColumns.Metadata).Set(Keccak.Compute("TrieLayout").Bytes, record);
+
+        Assert.That(() => Resolve(db, Config(true, true)), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+    }
 
     [Test]
     public void Padded_storage_words_keep_their_original_leaf([Values] bool convert)
@@ -280,6 +330,57 @@ public class FlatTrieLayoutTests
             Assert.That(reader.LoadStateRlp(path, ReadFlags.None), Is.Not.Null.And.Not.EqualTo(leaf), "rebuilt from the changed account");
             Assert.That(adapter.TryLoadRlp(path, Keccak.Compute(leaf)), Is.Null);
         }
+    }
+
+    /// <summary>A read by hash does not serve a storage leaf rebuilt from a slot that changed.</summary>
+    [Test]
+    public void Storage_read_by_hash_refuses_a_leaf_rebuilt_from_a_changed_slot()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        Address contract = TestItem.AddressA;
+        ValueHash256 slotKey = ValueKeccak.Zero;
+        StorageTree.ComputeKeyWithLookup(UInt256.One, ref slotKey);
+        TreePath path = new TreePath(slotKey, 64).Truncate(1);
+        byte[] leaf = new byte[128];
+        leaf = leaf[..LeafRlp.Write(slotKey, path.Length, Rlp.Encode(new byte[] { 5 }), leaf)];
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
+        {
+            batch.SetStorage(contract, UInt256.One, 5);
+            batch.SetStorageTrieNode(contract.ToAccountPath, path, leaf);
+        }
+
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
+        {
+            batch.SetStorage(contract, UInt256.One, 6);
+        }
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        bool called = false;
+        bool found = reader.TryLoadStorageRlp(contract.ToAccountPath, path, ValueKeccak.Compute(leaf), ReadFlags.None,
+            static (_, result) => result[0] = true, new Span<bool>(ref called));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.LoadStorageRlp(contract.ToAccountPath.ToHash256(), path, ReadFlags.None), Is.Not.Null.And.Not.EqualTo(leaf), "rebuilt from the changed slot");
+            Assert.That(found, Is.False);
+            Assert.That(called, Is.False);
+        }
+    }
+
+    /// <summary>The flat account key with the highest bytes under a path is the last key of the range the rebuild scans.</summary>
+    [Test]
+    public void State_leaf_rebuild_finds_the_last_account_under_its_path([Values(2, 40)] int depth)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        byte[] flatKey = [0xab, .. Enumerable.Repeat((byte)0xff, 19)];
+        db.GetColumnDb(FlatDbColumns.Account).PutSpan(flatKey, AccountDecoder.Slim.Encode(new Account(1, 1)));
+        ValueHash256 key = default;
+        flatKey.CopyTo(key.BytesAsSpan);
+
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        Assert.That(StateLeafElision.TryRebuild(reader, new TreePath(key, depth), new byte[StateLeafElision.KeySuffixLength], null,
+            static (_, _) => { }, 0), Is.True);
     }
 
     private static FlatDbConfig Config(bool storageLeaves, bool stateLeaves) => new()

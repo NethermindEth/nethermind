@@ -80,6 +80,7 @@ public static class BasePersistence
     // Older clients reject unknown layout bytes before they can interpret stubs as RLP.
     private const byte ElidedFlatLayout = 0x80;
     private static readonly byte[] TrieLayoutKey = Keccak.Compute("TrieLayout").BytesToArray();
+    private static readonly byte[] TrieLayoutConversionKey = Keccak.Compute("TrieLayoutConversion").BytesToArray();
     private static readonly byte[] WipedForSyncKey = Keccak.Compute("WipedForSync").BytesToArray();
     private static readonly byte[] SnapCheckpointKey = Keccak.Compute("SnapCheckpoint").BytesToArray();
     private static readonly byte[] MigrationCursorKey = Keccak.Compute("HalfPathMigrationCursor").BytesToArray();
@@ -188,13 +189,24 @@ public static class BasePersistence
 
     /// <summary>Reads the <see cref="FlatTrieLayout"/> recorded by <see cref="WriteTrieLayout"/>, or <c>null</c> when the DB has none.</summary>
     internal static FlatTrieLayout? ReadTrieLayout(IReadOnlyKeyValueStore kv) =>
-        kv.Get(TrieLayoutKey) is { Length: > 0 } record ? FlatTrieLayout.Decode(record) : null;
+        kv.Get(TrieLayoutKey) is { } record ? FlatTrieLayout.Decode(record) : null;
 
     /// <summary>Records the <see cref="FlatTrieLayout"/> of the DB; a wipe keeps it, like the other format markers.</summary>
     internal static void WriteTrieLayout(IWriteOnlyKeyValueStore kv, FlatTrieLayout layout)
     {
         if (layout != FlatTrieLayout.Full) kv.PutSpan(LayoutKey, [ElidedFlatLayout]);
         kv.PutSpan(TrieLayoutKey, layout.Encode());
+    }
+
+    /// <summary>Reads the layout a conversion that did not finish started from, or <c>null</c> when no conversion is pending.</summary>
+    internal static FlatTrieLayout? ReadTrieLayoutConversion(IReadOnlyKeyValueStore kv) =>
+        kv.Get(TrieLayoutConversionKey) is { } record ? FlatTrieLayout.Decode(record) : null;
+
+    /// <summary>Records the layout a conversion starts from, or clears the record when <paramref name="from"/> is <c>null</c>.</summary>
+    internal static void WriteTrieLayoutConversion(IWriteOnlyKeyValueStore kv, FlatTrieLayout? from)
+    {
+        if (from is null) kv.Remove(TrieLayoutConversionKey);
+        else kv.PutSpan(TrieLayoutConversionKey, from.Encode());
     }
 
     internal static byte? ReadSlotEncoding(IReadOnlyKeyValueStore kv)
