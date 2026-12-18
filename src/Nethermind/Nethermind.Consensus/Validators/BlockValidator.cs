@@ -350,7 +350,8 @@ public class BlockValidator(
     protected virtual bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
     {
         Transaction[] transactions = block.Transactions;
-        if (transactions.Length < MinParallelWellFormedChecks || Core.Cpu.RuntimeInformation.IsSingleProcessor)
+        if (transactions.Length < MinParallelWellFormedChecks ||
+            ParallelUnbalancedWork.GetWorkerCount(0, transactions.Length, ParallelUnbalancedWork.DefaultOptions) <= 1)
             return ValidateTransactionsInOrder(block, spec, null, ref errorMessage);
 
         bool[] wellFormed = ArrayPool<bool>.Shared.Rent(transactions.Length);

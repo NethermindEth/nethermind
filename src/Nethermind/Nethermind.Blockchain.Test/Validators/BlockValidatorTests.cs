@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -193,9 +194,12 @@ public class BlockValidatorTests
         }
     }
 
-    [Test]
-    public void The_first_malformed_transaction_decides_the_error([Values(10, 100)] int transactionCount)
+    [TestCase(10, false)]
+    [TestCase(100, false)]
+    [TestCase(100, true)]
+    public void The_first_malformed_transaction_decides_the_error(int transactionCount, bool singleWorker)
     {
+        using ParallelUnbalancedWork.WorkerScope? scope = singleWorker ? ParallelUnbalancedWork.BeginLimitedWorkerScope(1) : null;
         int first = transactionCount / 2, second = transactionCount - 1;
         Transaction[] transactions = new Transaction[transactionCount];
         for (int i = 0; i < transactions.Length; i++) transactions[i] = Build.A.Transaction.WithNonce((ulong)i).TestObject;
@@ -215,7 +219,7 @@ public class BlockValidatorTests
         {
             Assert.That(valid, Is.False);
             Assert.That(error, Is.EqualTo($"malformed {first}"));
-            int expectedChecks = transactionCount == 100 && !Core.Cpu.RuntimeInformation.IsSingleProcessor ? 1 : 0;
+            int expectedChecks = transactionCount == 100 && !singleWorker && !Core.Cpu.RuntimeInformation.IsSingleProcessor ? 1 : 0;
             txValidator.Received(expectedChecks).IsWellFormed(transactions[second], Arg.Any<IReleaseSpec>(), Arg.Any<ulong>());
         }
     }
