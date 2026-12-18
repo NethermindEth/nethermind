@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Db;
 using Nethermind.Trie;
 
 namespace Nethermind.State.Flat.Persistence;
@@ -122,6 +123,16 @@ public static class BaseTriePersistence
         path.EncodeWith8Byte(buffer[StoragePrefixPortion..]);
         addr.Bytes[StoragePrefixPortion..StorageHashPrefixLength].CopyTo(buffer[(StoragePrefixPortion + ShortenedPathLength)..]);
         return buffer[..ShortenedStorageNodesKeyLength];
+    }
+
+    /// <summary>The key of the storage trie node at <paramref name="path"/>, in the column <paramref name="column"/>.</summary>
+    /// <param name="buffer">At least <see cref="FullStorageNodesKeyLength"/> bytes.</param>
+    internal static ReadOnlySpan<byte> EncodeStorageNodeKey(Span<byte> buffer, in ValueHash256 address, in TreePath path, out FlatDbColumns column)
+    {
+        column = path.Length <= ShortenedPathThreshold ? FlatDbColumns.StorageNodes : FlatDbColumns.FallbackNodes;
+        return path.Length <= ShortenedPathThreshold
+            ? EncodeShortenedStorageNodeKey(buffer, address, path)
+            : EncodeFullStorageNodeKey(buffer, address, path);
     }
 
     private static ReadOnlySpan<byte> EncodeFullStorageNodeKey(Span<byte> buffer, in ValueHash256 address, in TreePath path)
@@ -251,8 +262,16 @@ public static class BaseTriePersistence
             }
         }
 
+        /// <summary>Whether this batch's snapshot holds a storage node at <paramref name="path"/>.</summary>
         [SkipLocalsInit]
-        private void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
+        internal bool IsStorageTrieNodeStored(in ValueHash256 address, in TreePath path)
+        {
+            ReadOnlySpan<byte> key = EncodeStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, path, out FlatDbColumns column);
+            return (column == FlatDbColumns.StorageNodes ? storageNodesSnap : fallbackNodesSnap).KeyExists(key);
+        }
+
+        [SkipLocalsInit]
+        internal void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
         {
             if (path.Length <= ShortenedPathThreshold)
             {

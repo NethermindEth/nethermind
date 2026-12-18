@@ -9,8 +9,34 @@ using Nethermind.State.Flat.Persistence.TrieNodeLog;
 namespace Nethermind.State.Flat.Persistence;
 
 /// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns; every node is stored when null.</param>
-public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null) : IPersistence
+/// <param name="disposeStack">Stops the storage bucket cleanup before the DB is disposed; without it the cleanup thread is left running.</param>
+public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null,
+    IDisposableStack? disposeStack = null) : IPersistence
 {
+    // Shared by the readers, which record the buckets they rebuild, and the block batches, which decide buckets from them.
+    private readonly StorageBucketCounts? _bucketCounts = trieLayout is { StorageTrieBucketSize: > 1 } ? new StorageBucketCounts() : null;
+
+    // Taken by every batch commit, so the bucket cleanup can check a node and delete it with no commit in between.
+    private readonly Lock _commitLock = new();
+    private StorageBucketCleanup? _bucketCleanup;
+
+    /// <summary>The cleanup of the nodes block batches store without knowing their slot counts; null without buckets.</summary>
+    internal StorageBucketCleanup? BucketCleanup
+    {
+        get
+        {
+            if (_bucketCleanup is not null || trieLayout is not { StorageTrieBucketSize: > 1 } || trieNodeLog is not NullTrieNodeLog) return _bucketCleanup;
+            lock (_commitLock)
+            {
+                if (_bucketCleanup is not null) return _bucketCleanup;
+                StorageBucketCleanup cleanup = new(db, () => CreateReader(), _commitLock, trieLayout.StorageTrieBucketSize,
+                    logManager.GetClassLogger<StorageBucketCleanup>());
+                disposeStack?.Push(cleanup);
+                return _bucketCleanup = cleanup;
+            }
+        }
+    }
+
     private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
     private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
@@ -57,7 +83,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 trieReader,
                 currentState,
                 view,
-                trieLayout
+                trieLayout,
+                _bucketCounts
             );
         }
         catch
@@ -155,7 +182,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     if (_rlpWrapSlots)
                         BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat, trieLayout is not null && trieLayout != FlatTrieLayout.Full);
                     batchWritten = true;
-                    batch.Dispose();
+                    lock (_commitLock) batch.Dispose();
                     if (!flags.HasFlag(WriteFlags.DisableWAL))
                     {
                         // A log-backed batch needs the sync to throw, so a version RocksDB did not make durable is never confirmed;
@@ -179,7 +206,20 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 }
             })
         );
-        return writeBatch;
+        // A sync or import batch writes flat ranges and nodes out of order, and the trie node log holds nodes the snapshot
+        // does not show, so neither can tell a bucket; they store the nodes, which reads use as they are.
+        if (activeLayout is not { StorageTrieBucketSize: > 1 } || bypass || trieNodeLog is not NullTrieNodeLog) return writeBatch;
+
+        return new StorageBucketWriteBatch(
+            writeBatch,
+            new BaseFlatPersistence.Reader(
+                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),
+                (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Storage),
+                rlpWrapSlots: _rlpWrapSlots),
+            trieWriteBatch,
+            activeLayout.StorageTrieBucketSize,
+            _bucketCounts!,
+            BucketCleanup);
     }
 
 }
