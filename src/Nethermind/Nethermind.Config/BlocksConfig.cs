@@ -76,6 +76,8 @@ namespace Nethermind.Config
 
         public bool PreWarmHandoff { get; set; } = true;
 
+        public bool BalFootprintReuse { get; set; } = true;
+
         public bool PreWarmInFlightReadAhead { get; set; } = true;
 
         public int PreWarmInFlightReadAheadColdReads { get; set; } = 32;
