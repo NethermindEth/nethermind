@@ -867,6 +867,42 @@ public class ReadOnlySnapshotBundleFilterTests
     }
 
     [Test]
+    public async Task Flat_db_manager_reuses_the_seed_when_the_previous_head_is_compacted()
+    {
+        Address address = Addresses[0];
+        StateId persisted = CreateStateId(5);
+        StateId firstHead = CreateStateId(10);
+        StateId nextHead = CreateStateId(11);
+        using LayerStack first = new();
+        for (ulong i = 5; i < 10; i++)
+            first.AddInMemory(MakeSnapshot(i, c => c.Storages[(address, i)] = 1));
+
+        using LayerStack next = new();
+        using (SnapshotPooledList sources = first.LeaseInMemory())
+            next.AddInMemory(_compactor.CompactSnapshotBundle(sources));
+        next.AddInMemory(MakeSnapshot(10, c => c.Storages[(address, 10)] = 2));
+
+        using CancellationTokenSource cts = new();
+        await using IContainer container = BuildFlatDbManagerContainer(first, firstHead, persisted, RealBitsPerKey, cts.Token);
+        container.Resolve<ISnapshotRepository>().AssembleSnapshots(nextHead, persisted, Arg.Any<int>())
+            .Returns(_ => new AssembledSnapshotResult(next.LeaseInMemory(), PersistedSnapshotList.Empty()));
+        IFlatDbManager manager = container.Resolve<IFlatDbManager>();
+
+        using ReadOnlySnapshotBundle previous = manager.GatherReadOnlySnapshotBundle(firstHead);
+        previous.GetSlotFiltered(-1, (address, (UInt256)5), out _);
+        using ReadOnlySnapshotBundle current = manager.GatherReadOnlySnapshotBundle(nextHead);
+        current.GetSlotFiltered(-1, (address, (UInt256)10), out UInt256? value);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(previous.SlotFilter?.Capacity, Is.EqualTo((long)(5 * SlotFilterSeed.Headroom)));
+            Assert.That(current.SlotFilter?.Capacity, Is.EqualTo(previous.SlotFilter?.Capacity));
+            Assert.That(current.SlotFilter?.Count, Is.EqualTo(6));
+            Assert.That(value, Is.EqualTo((UInt256?)2));
+        }
+    }
+
+    [Test]
     public async Task Flat_db_manager_enables_the_filter_only_on_shared_bundles([Values(0.0, RealBitsPerKey)] double bitsPerKey)
     {
         Address address = Addresses[0];

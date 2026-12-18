@@ -45,8 +45,10 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
                 missing += snapshot.StoragesCount;
             }
 
-            // Empty snapshots and competing forks can grow the graph without using any filter capacity.
-            if (_filter is null || _filter.Count + missing > _filter.Capacity || HeldCount > 2L * snapshots.Count)
+            // Empty blocks and forks can grow the graph without filling the filter. Compaction reduces
+            // the number of snapshots but leaves the block span unchanged.
+            long blockSpan = snapshots.Count == 0 ? 0 : (long)snapshots[^1].To.BlockNumber - (long)snapshots[0].From.BlockNumber;
+            if (_filter is null || _filter.Count + missing > _filter.Capacity || HeldCount > 2 * blockSpan)
             {
                 _filter?.Dispose();
                 _filter = null;
