@@ -22,9 +22,11 @@ public class AccountPreconditionTests
     // Not a WorldState, so the precondition reads each field on its own.
     private sealed class FieldByField(IWorldState state) : WorldStateDecorator(state);
 
+    private const int Combined = (int)(AccountFields.Existence | AccountFields.Balance | AccountFields.Code);
+
     [Test]
     public void One_read_of_the_account_decides_as_reads_of_each_field(
-        [Values] Kind kind, [Values(1, 2, 4, 8, 16, 32, (int)(AccountFields.Existence | AccountFields.Balance | AccountFields.Code))] int field, [Values] bool held)
+        [Values] Kind kind, [Values(1, 2, 4, 8, 16, 32, Combined)] int field, [Values] bool held)
     {
         WorldState state = (WorldState)TestWorldStateFactory.CreateForTest();
         using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
@@ -46,15 +48,17 @@ public class AccountPreconditionTests
 
         IWorldState fieldByField = new FieldByField(state);
         UInt256 balance = fieldByField.GetBalance(address);
+        // A failing combined case differs only in its code hash, so a check that stops at an earlier field fails.
+        bool earlierFieldsHeld = held || field == Combined;
         AccountPrecondition precondition = new()
         {
             Address = address,
             Fields = (AccountFields)field,
-            Exists = fieldByField.AccountExists(address) == held,
+            Exists = fieldByField.AccountExists(address) == earlierFieldsHeld,
             IsDead = fieldByField.IsDeadAccount(address) == held,
             Nonce = fieldByField.GetNonce(address) + (held ? 0UL : 1UL),
-            Balance = held ? balance : balance + 1,
-            MinimumBalance = held ? balance : balance + 1,
+            Balance = earlierFieldsHeld ? balance : balance + 1,
+            MinimumBalance = earlierFieldsHeld ? balance : balance + 1,
             CodeHash = held ? fieldByField.GetCodeHash(address) : TestItem.KeccakA.ValueHash256
         };
 
