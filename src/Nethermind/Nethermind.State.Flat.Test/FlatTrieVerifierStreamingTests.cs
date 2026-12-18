@@ -183,6 +183,41 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         AssertStreamingFails();
     }
 
+    /// <summary>
+    /// After the reader rebuilt the elided buckets of a storage, a stale node stored at the path of another bucket is still
+    /// read and compared, and fails the verification.
+    /// </summary>
+    [Test]
+    public void Verify_Stored_node_at_an_elided_bucket_path_is_still_checked()
+    {
+        Assume.That(_layout.StorageTrieBucketSize, Is.GreaterThan(1));
+        SeedState(1, _ => 300);
+        TreePath stale = default;
+        bool found = false;
+        for (int slot = 0; slot < 300 && !found; slot++)
+        {
+            TreePath key = new(SlotKey((UInt256)slot), 64);
+            for (int depth = 1; depth <= 15; depth++)
+            {
+                TreePath path = key.Truncate(depth);
+                int slots = SlotsUnder(path, 300);
+                if (slots > _layout.StorageTrieBucketSize) continue;
+                // A bucket of more than one slot whose path sorts late, so the reader has rebuilt others first.
+                if (slots >= 2 && path.Path.Bytes[0] >= 0x80)
+                {
+                    stale = path;
+                    found = true;
+                }
+
+                break;
+            }
+        }
+
+        Assume.That(found, "a bucket of two or more slots");
+        WriteStorageNode(_addresses[0], stale, FlatTestHelpers.BranchRlp([FlatTestHelpers.LeafRlp(1), FlatTestHelpers.LeafRlp(2)]));
+        AssertStreamingFails();
+    }
+
     /// <summary>A stub stored in place of a state leaf on a layout that stores state leaves is not rebuilt by the reader.</summary>
     [Test]
     public void Verify_StateLeafStubOnALayoutWithoutStubs_Fails()
