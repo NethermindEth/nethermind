@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -29,9 +30,9 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     {
         try
         {
-            // The hash is not that of the encoding (EIP-8141 § Transaction Hash), so it is computed here instead.
+            // The hash is not that of the encoding (EIP-8141 § Transaction Hash, EIPs#12974), so it is computed here instead.
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!);
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!, Keccak.Compute(transactionSequence));
             else transaction!.FrameSigHash = null;
         }
         catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)

@@ -15,6 +15,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V64;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Synchronization;
 using Nethermind.TxPool;
@@ -276,7 +277,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
 
                 if (tx.Hash is not null)
                 {
-                    hashes.Add(tx.Hash);
+                    hashes.Add(FrameTxHash.GetFullHash(tx));
                     TxPool.Metrics.PendingTransactionsHashesSent++;
                 }
             }

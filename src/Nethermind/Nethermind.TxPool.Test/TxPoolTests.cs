@@ -7004,7 +7004,7 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
             IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
-            if (announced) Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.RequestRequired));
+            if (announced) Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
@@ -7015,9 +7015,9 @@ namespace Nethermind.TxPool.Test
                 // The push was not requested, so it owes nothing until a later announcement makes the one request.
                 IMessageHandler<PooledTransactionRequestMessage> laterPeer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
-                Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.RequestRequired));
+                Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
 #pragma warning restore NUnit2045
-                Assert.That(_txPool.NotifyAboutTx(tx.Hash!, laterPeer), Is.EqualTo(AnnounceResult.Delayed));
+                Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), laterPeer), Is.EqualTo(AnnounceResult.Delayed));
                 Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
                 Assert.That(_txPool.IsKnown(tx.Hash), Is.False);
             }
@@ -7032,7 +7032,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That(simulator.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IFrameTxPrefixSimulator.Simulate)),
                     Is.EqualTo(expectedSimulations));
                 Assert.That(_txPool.IsKnown(tx.Hash), Is.True);
-                Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.Delayed));
+                Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.Delayed));
             }
         }
 
@@ -7048,7 +7048,7 @@ namespace Nethermind.TxPool.Test
                 FrameTxTestFrames.DigestProof(TestItem.PrivateKeyD, 3), .. tx.Frames!];
             tx.Hash = tx.CalculateHash();
             IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
-            if (announced) Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.RequestRequired));
+            if (announced) Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
             long before = Metrics.FrameTxProofVerificationsPreempted;
             _blockProcessing.IsProcessingBlock = true;
 
@@ -7067,7 +7067,7 @@ namespace Nethermind.TxPool.Test
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
                 Assert.That(_txPool.IsKnown(tx.Hash), Is.True);
                 // A yielded push waits for its first announcement to refetch it; an announced one spent its retry.
-                Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(announced ? AnnounceResult.Delayed : AnnounceResult.RequestRequired));
+                Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(announced ? AnnounceResult.Delayed : AnnounceResult.RequestRequired));
             }
         }
 
@@ -7091,7 +7091,7 @@ namespace Nethermind.TxPool.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(simulator.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IFrameTxPrefixSimulator.Simulate)), Is.EqualTo(1));
-                Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.RequestRequired));
+                Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.RequestRequired));
             }
         }
 

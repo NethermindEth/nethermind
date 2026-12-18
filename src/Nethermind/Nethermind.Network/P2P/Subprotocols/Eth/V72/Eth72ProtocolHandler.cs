@@ -587,7 +587,7 @@ public class Eth72ProtocolHandler(
             }
 
             while (requestedIndex < requestedHashes.Length
-                && requestedHashes[requestedIndex] != hash.ValueHash256)
+                && requestedHashes[requestedIndex] != FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256)
             {
                 requestedIndex++;
             }
@@ -1813,7 +1813,7 @@ public class Eth72ProtocolHandler(
             return false;
         }
 
-        if (TryTakeTxShape(tx.Hash!, out (int Size, TxType Type) txShape)
+        if (TryTakeTxShape(FrameTxHash.GetFullHash(tx.Transaction), out (int Size, TxType Type) txShape)
             && (!MatchesAnnouncedTransactionSize(tx, txShape.Size) || tx.Type != txShape.Type))
         {
             return false;
@@ -1989,7 +1989,7 @@ public class Eth72ProtocolHandler(
 
             types.Add((byte)tx.Type);
             sizes.Add(announcementSize);
-            hashes.Add(tx.Hash!.ValueHash256);
+            hashes.Add(FrameTxHash.GetFullHash(tx).ValueHash256);
             TxPool.Metrics.PendingTransactionsHashesSent++;
         }
 

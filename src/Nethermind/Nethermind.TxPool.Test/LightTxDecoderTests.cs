@@ -435,8 +435,8 @@ public class LightTxDecoderTests
     public void A_group_carrying_a_slot_this_build_does_not_know_still_decodes()
     {
         byte[] bare = FrameRecordWithoutGroup();
-        // [keys: [], payer: absent, exposure: 0, paymaster: AddressC, max_fee: 5, key set: yes, one slot this build has no name for]
-        byte[] group = [0xDB, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x01, 0x02];
+        // [keys: [], payer: absent, exposure: 0, paymaster: AddressC, max_fee: 5, key set: yes, full hash, one slot this build has no name for]
+        byte[] group = [0xF8, 0x3C, 0xC0, 0x80, 0x80, 0x94, .. TestItem.AddressC.Bytes, 0x05, 0x01, 0xA0, .. TestItem.KeccakB.Bytes, 0x02];
 
         MempoolTransaction decodedRecord = LightTxDecoder.Decode([.. bare, .. group]);
         LightTransaction decoded = (LightTransaction)decodedRecord.Transaction;
@@ -447,6 +447,24 @@ public class LightTxDecoderTests
             Assert.That(decoded.PersistedPaymaster, Is.EqualTo(TestItem.AddressC));
             Assert.That(decodedRecord.PayerAddress, Is.Null);
             Assert.That(decoded.MaxFee, Is.EqualTo((UInt256)5));
+            Assert.That(FrameTxHash.GetFullHash(decoded), Is.EqualTo(TestItem.KeccakB));
+        }
+    }
+
+    [Test]
+    public void A_frame_record_round_trips_its_full_hash()
+    {
+        LightTransaction record = new(
+            TestItem.AddressA, nonce: 7, TestItem.KeccakA, value: 5, gasLimit: 1_000_000,
+            gasPrice: 1, maxFeePerGas: 2, maxFeePerBlobGas: 3, [new byte[32]], size: 100,
+            ProofVersion.V1, BlobCellMask.Full, sparseBlobNetworkSize: 100, TxType.FrameTx, fullHash: TestItem.KeccakC);
+
+        LightTransaction decoded = (LightTransaction)LightTxDecoder.Decode(LightTxDecoder.Encode(new MempoolTransaction(record, null))).Transaction;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.Hash, Is.EqualTo(TestItem.KeccakA));
+            Assert.That(FrameTxHash.GetFullHash(decoded), Is.EqualTo(TestItem.KeccakC));
         }
     }
 
@@ -477,7 +495,7 @@ public class LightTxDecoderTests
 
         int grownBy = LightTxDecoder.Encode(Record(TestItem.AddressC)).Length - LightTxDecoder.Encode(Record(null)).Length;
 
-        Assert.That(grownBy, Is.EqualTo(21 - 1));
+        Assert.That(grownBy, Is.EqualTo(21));
     }
 
     // A zero price is what the decoder hands back as absent, as the placeholder is.
@@ -513,7 +531,7 @@ public class LightTxDecoderTests
 
         int grownBy = LightTxDecoder.Encode(withPayer).Length - LightTxDecoder.Encode(bare).Length;
 
-        Assert.That(grownBy, Is.EqualTo(21 - 1));
+        Assert.That(grownBy, Is.EqualTo(21));
     }
 
     // A record of any other type carries no group, so its layout is the one every earlier build wrote.

@@ -4064,6 +4064,40 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        private MempoolTransaction FrameTxWithProof(byte proofFill)
+        {
+            Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 0).Transaction;
+            tx.Frames = [FrameTxTestFrames.Proof(TestItem.AddressB, [0x01], [0xab], new byte[65].Select(_ => proofFill).ToArray(), gasLimit: 40_000), .. tx.Frames!];
+            tx.Hash = tx.CalculateHash();
+            return new MempoolTransaction(tx, null);
+        }
+
+        [Test]
+        public void should_reject_a_proof_swapped_twin_as_already_known_and_serve_the_first_by_full_hash()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction first = FrameTxWithProof(0x11);
+            MempoolTransaction twin = FrameTxWithProof(0x22);
+            Hash256 firstFullHash = FrameTxHash.GetFullHash(first.Transaction);
+            Hash256 twinFullHash = FrameTxHash.GetFullHash(twin.Transaction);
+
+            AcceptTxResult accepted = _txPool.SubmitTx(first, TxHandlingOptions.None);
+            AcceptTxResult twinResult = _txPool.SubmitTx(twin, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(twin.Hash, Is.EqualTo(first.Hash));
+                Assert.That(twinFullHash, Is.Not.EqualTo(firstFullHash));
+                Assert.That(accepted, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(twinResult, Is.EqualTo(AcceptTxResult.AlreadyKnown));
+                Assert.That(_txPool.IsKnown(firstFullHash), Is.True);
+                Assert.That(_txPool.TryGetPendingTransaction(firstFullHash.ValueHash256, out MempoolTransaction served), Is.True);
+                Assert.That(served.Hash, Is.EqualTo(first.Hash));
+                Assert.That(_txPool.TryGetPendingTransaction(twinFullHash.ValueHash256, out _), Is.False);
+            }
+        }
+
         [Test]
         public void should_not_request_blob_tx_with_nonce_gap_again_while_the_gap_is_open()
         {

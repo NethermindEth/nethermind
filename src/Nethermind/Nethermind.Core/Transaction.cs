@@ -190,6 +190,7 @@ namespace Nethermind.Core
                     ClearPreHash();
                     IntrinsicGasMemo = null;
                     FrameSigHash = null;
+                    FullHash = null;
                     _hash = value;
                 }
             }
@@ -216,6 +217,7 @@ namespace Nethermind.Core
             _hash = null;
             IntrinsicGasMemo = null;
             FrameSigHash = null;
+            FullHash = null;
 
             int size = transactionSequence.Length;
             _preHashMemoryOwner = MemoryPool<byte>.Shared.Rent(size);
@@ -229,6 +231,7 @@ namespace Nethermind.Core
             _hash = null;
             IntrinsicGasMemo = null;
             FrameSigHash = null;
+            FullHash = null;
             _preHash = transactionSequence;
             _preHashMemoryOwner = preHashMemoryOwner;
         }
@@ -292,6 +295,7 @@ namespace Nethermind.Core
             public TxFrame[]? Frames;
             public UInt256[]? NonceKeys;
             public Hash256? SigHash;
+            public Hash256? FullHash;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
@@ -321,6 +325,17 @@ namespace Nethermind.Core
             internal set
             {
                 if (value is not null || _frameData is not null) (_frameData ??= new()).SigHash = value;
+            }
+        }
+
+        /// <summary>The EIP-8141 full hash, <c>keccak(FRAME_TX_TYPE || rlp(payload))</c>, memoized once computed.</summary>
+        /// <remarks>Dropped with <see cref="FrameSigHash"/>. Read it through <c>FrameTxHash.GetFullHash</c>, which computes it when absent.</remarks>
+        public Hash256? FullHash
+        {
+            get => _frameData?.FullHash;
+            internal set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).FullHash = value;
             }
         }
 
@@ -509,7 +524,11 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx._frameData = _frameData?.Copy();
-            if (!copyHash) tx.FrameSigHash = null;
+            if (!copyHash)
+            {
+                tx.FrameSigHash = null;
+                tx.FullHash = null;
+            }
         }
 
         /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>
