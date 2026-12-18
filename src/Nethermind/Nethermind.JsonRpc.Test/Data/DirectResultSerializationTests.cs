@@ -67,6 +67,30 @@ public class DirectResultSerializationTests
         }
     }
 
+    private sealed class FormattingBlockResolver : IJsonTypeInfoResolver
+    {
+        private readonly DefaultJsonTypeInfoResolver _fallback = new();
+
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options)
+        {
+            if (type != typeof(BlockForRpc)) return null;
+
+            JsonTypeInfo? info = _fallback.GetTypeInfo(type, options);
+            if (info is null) return null;
+
+            foreach (JsonPropertyInfo property in info.Properties)
+            {
+                if (property.Name == "number")
+                {
+                    property.Name = "formattedNumber";
+                    break;
+                }
+            }
+
+            return info;
+        }
+    }
+
     public static IEnumerable<TestCaseData> SpecProviders()
     {
         yield return new TestCaseData(new TestSpecProvider(Amsterdam.Instance) { ChainId = ChainId }).SetArgDisplayNames("Amsterdam, never merges");
@@ -160,6 +184,36 @@ public class DirectResultSerializationTests
         };
 
         Assert.That(DirectJson.IsEligibleOptions(options), Is.True);
+    }
+
+    [Test]
+    public void Direct_path_rejects_resolver_after_generated_writer()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        int generatedWriterIndex = -1;
+        for (int i = 0; i < options.TypeInfoResolverChain.Count; i++)
+        {
+            if (options.TypeInfoResolverChain[i] is IGeneratedJsonWriterResolver resolver && resolver.WrittenType == typeof(BlockForRpc))
+            {
+                generatedWriterIndex = i;
+                break;
+            }
+        }
+
+        Assert.That(generatedWriterIndex, Is.GreaterThanOrEqualTo(0));
+        options.TypeInfoResolverChain.Insert(generatedWriterIndex + 1, new FormattingBlockResolver());
+
+        BlockForRpc model = new() { Number = 7 };
+        JsonSerializerOptions metadataOptions = GeneratedJsonWriters.CreateMetadataOptions(options);
+        byte[] actual = TypeInfoJsonSerializer.SerializeToUtf8Bytes(model, typeof(BlockForRpc), options);
+        byte[] expected = TypeInfoJsonSerializer.SerializeToUtf8Bytes(model, typeof(BlockForRpc), metadataOptions);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(Encoding.UTF8.GetString(actual), Does.Contain("\"formattedNumber\""));
+            Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+        }
     }
 
     [Test]

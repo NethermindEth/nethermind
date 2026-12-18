@@ -137,7 +137,10 @@ internal static class DirectJson
     }
 
     internal static bool IsEligibleOptions(JsonSerializerOptions options) =>
-        HasDefaultConverters(options) && HasAllowedConverters(options) && HasAllowedResolvers(options);
+        HasDefaultConverters(options)
+        && HasAllowedConverters(options)
+        && HasAllowedResolvers(options)
+        && HasAllowedResolvers(GeneratedJsonWriters.CreateMetadataOptions(options));
 
     private static bool HasAllowedConverters(JsonSerializerOptions options)
     {
