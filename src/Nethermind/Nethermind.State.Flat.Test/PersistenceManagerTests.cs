@@ -2060,6 +2060,36 @@ public class PersistenceManagerTests
     }
 
     [Test]
+    public async Task Synchronous_lease_failure_preserves_the_write_result([Values] bool writeFails)
+    {
+        StateId from = CreateStateId(1);
+        StateId to = CreateStateId(2);
+        using Snapshot empty = CreateSnapshot(Block0, from);
+        PersistedSnapshot released = _tier.ConvertToPersistedBase(empty);
+        released.Dispose();
+        _snapshotRepository.RemovePersistedStatesUntil(to.BlockNumber);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(released.BlobRange.IsEmpty, Is.True);
+            Assert.That(released.TryAcquire(), Is.False);
+        }
+
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        using Snapshot snapshot = CreateSnapshotToPersist(buffer, from, to);
+        using PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
+        ISnapshotRepository repository = Substitute.For<ISnapshotRepository>();
+        repository.LeaseBaseSnapshotsInRange(from, to).Returns(new PersistedSnapshotList(1) { released });
+        using PersistenceManager manager = CreatePersistenceManager(_persistence, repository);
+        InvalidOperationException failure = new("write failed");
+        _persistence.CreateWriteBatch(from, to).Returns(_ => writeFails ? throw failure : new FakeWriteBatch());
+
+        if (writeFails)
+            Assert.That(await Assert.ThrowsAsync<InvalidOperationException>(() => manager.WriteWithBlobReadAhead(persisted, Task.CompletedTask)), Is.SameAs(failure));
+        else
+            await manager.WriteWithBlobReadAhead(persisted, Task.CompletedTask);
+    }
+
+    [Test]
     public async Task Blob_read_ahead_releases_the_base_leases_even_if_the_previous_drop_failed([Values] bool failed)
     {
         StateId to = CreateStateId(1);
@@ -2201,12 +2231,12 @@ public class PersistenceManagerTests
         return reader.TryGetSlot(address, slot, ref value) ? value : null;
     }
 
-    private PersistenceManager CreatePersistenceManager(IPersistence persistence) => new(
+    private PersistenceManager CreatePersistenceManager(IPersistence persistence, ISnapshotRepository? repository = null) => new(
         _config,
         _tier.Resolve<ICompactionSchedule>(),
         _finalizedStateProvider,
         persistence,
-        _snapshotRepository,
+        repository ?? _snapshotRepository,
         NullStatePersistenceBarrier.Instance,
         LimboLogs.Instance,
         _persistedSnapshotCompactor,

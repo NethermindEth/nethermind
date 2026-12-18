@@ -864,7 +864,18 @@ public class PersistenceManager(
         }
         finally
         {
-            if (!handedOff) bases.Dispose();
+            if (!handedOff)
+            {
+                try
+                {
+                    bases.Dispose();
+                }
+                catch (Exception e)
+                {
+                    // Cleanup must neither mask a write failure nor turn a committed batch into a failed persist.
+                    if (_logger.IsError) _logger.Error("Failed to release base blob ranges", e);
+                }
+            }
         }
     }
 
