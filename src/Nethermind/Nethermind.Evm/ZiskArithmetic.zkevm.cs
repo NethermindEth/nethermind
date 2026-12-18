@@ -14,8 +14,9 @@ namespace Nethermind.Evm;
 /// bflat lists both precompile P/Invokes in the JIT's <c>JitZkCsrPInvokes</c>, so each call below is the single CSR
 /// write that runs the precompile, which changes no register. The library wrappers they replace are calls, around
 /// which every handler saved and reloaded the state it carries. Only code behind <c>ZiskFlag</c> reaches this.
-/// Every operand is a 256-bit integer as four 64-bit limbs, least significant first; a result must not alias an
-/// operand, and the modulus must not be zero.
+/// Every operand is a 256-bit integer as four 64-bit limbs, least significant first. The results of the modular
+/// operations and <see cref="Exp"/> must not alias an operand, and the modulus must not be zero; the other results
+/// may alias either operand.
 /// </remarks>
 internal static unsafe class ZiskArithmetic
 {

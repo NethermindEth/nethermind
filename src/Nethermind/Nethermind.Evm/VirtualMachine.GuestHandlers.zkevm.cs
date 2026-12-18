@@ -4,7 +4,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
@@ -4454,13 +4453,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
                 else if (ZiskFlag.IsActive)
                 {
-                    // The divisor's set bits: none for zero, which leaves the zero its slot holds, and one for a
-                    // power of two. The count holds one register, where the exponent's search holds the limbs.
-                    int bits = BitOperations.PopCount(quotient) + BitOperations.PopCount(divisor1) +
-                        BitOperations.PopCount(divisor2) + BitOperations.PopCount(divisor3);
-                    if ((uint)bits < 2)
+                    // Zero, which leaves the zero its slot holds, has no nonzero limb, and a power of two has one
+                    // limb with one set bit. rv64im has no cpop, so each limb's lowest set bit is cleared instead.
+                    ulong divisor0 = quotient;
+                    ulong cleared = (divisor0 & (divisor0 - 1)) | (divisor1 & (divisor1 - 1)) |
+                        (divisor2 & (divisor2 - 1)) | (divisor3 & (divisor3 - 1));
+                    int limbs = (divisor0 != 0 ? 1 : 0) + (divisor1 != 0 ? 1 : 0) + (divisor2 != 0 ? 1 : 0) +
+                        (divisor3 != 0 ? 1 : 0);
+                    if (cleared == 0 && limbs < 2)
                     {
-                        if (bits != 0)
+                        if (limbs != 0)
                         {
                             nint shifted = Entry(&ExecuteDivByPowerOfTwo);
                             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shifted);
