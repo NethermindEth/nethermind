@@ -1669,9 +1669,9 @@ namespace Nethermind.Evm.TransactionProcessing
                 {
                     if (tx.IsContractCreation)
                     {
-                        bool reportsInstalledCode = substate.HasAdoptedCode
+                        bool hasInstalledCode = substate.HasAdoptedCode
                             || (SpecFlags.Eip7851(spec) && WorldState.GetCodeHash(env.ExecutingAccount) != ValueKeccak.OfAnEmptyString);
-                        bool deployed = substate.HasAdoptedCode || DeployContract(spec, env.ExecutingAccount, in substate, in accessedItems, ref gasAvailable, out deployException);
+                        bool deployed = substate.HasAdoptedCode || DeployContract(spec, env.ExecutingAccount, hasInstalledCode, in substate, in accessedItems, ref gasAvailable, out deployException);
                         if (_tracerFlags.IsTracingActions)
                         {
                             TraceCreationEnd(tracer, spec, env.ExecutingAccount, substate.Output, in gasAvailable, deployException);
@@ -1682,7 +1682,7 @@ namespace Nethermind.Evm.TransactionProcessing
                             goto FailContractCreate;
                         }
 
-                        if (reportsInstalledCode && _tracerFlags.IsTracingReceipt)
+                        if (hasInstalledCode && _tracerFlags.IsTracingReceipt)
                         {
                             substate = new(WorldState.GetCode(env.ExecutingAccount), substate.Refund, substate.DestroyList, substate.Logs, shouldRevert: false, logger: Logger)
                             {
@@ -1945,11 +1945,10 @@ namespace Nethermind.Evm.TransactionProcessing
             return new GasConsumed(spentGas, spentGas, blockGas, (ulong)blockStateGas, spentGas, gasRefund);
         }
 
-        protected bool DeployContract(IReleaseSpec spec, Address codeOwner, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas, out EvmExceptionType failure)
+        protected bool DeployContract(IReleaseSpec spec, Address codeOwner, bool hasDepositedIndicator, in TransactionSubstate substate, in StackAccessTracker accessedItems, ref TGasPolicy unspentGas, out EvmExceptionType failure)
         {
             failure = EvmExceptionType.None;
             byte[] code = substate.Output.AsReadOnlyArray();
-            bool hasDepositedIndicator = SpecFlags.Eip7851(spec) && WorldState.GetCodeHash(codeOwner) != ValueKeccak.OfAnEmptyString;
             if (hasDepositedIndicator)
             {
                 if (code.Length != 0)
