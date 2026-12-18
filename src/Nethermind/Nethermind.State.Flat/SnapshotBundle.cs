@@ -95,7 +95,7 @@ public sealed class SnapshotBundle : IDisposable
 
         ExpandCurrentPooledContent();
 
-        Metrics.ActiveSnapshotBundle++;
+        Metrics.IncrementActiveSnapshotBundle();
     }
 
     /// <summary>The buffer the trie nodes written through this bundle are recorded in, also resolving the nodes warmed for the current block; <c>null</c> for a trie-less bundle.</summary>
@@ -630,6 +630,6 @@ public sealed class SnapshotBundle : IDisposable
         // The scope's pins and the snapshots' pins keep the private records readable until they are released.
         if (_ownsNodeRecordBuffer) _nodeRecordBuffer!.Dispose();
 
-        Metrics.ActiveSnapshotBundle--;
+        Metrics.DecrementActiveSnapshotBundle();
     }
 }

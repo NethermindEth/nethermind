@@ -236,6 +236,29 @@ public class FlatWorldStateScopeProviderTests
         overridable.Dispose();
     }
 
+    [Test]
+    [NonParallelizable]
+    public void ActiveSnapshotBundle_ReturnsToItsLevelAfterConcurrentBundlesAreDisposed()
+    {
+        using TestContext context = new();
+        ResourcePool resourcePool = context.ResourcePool;
+        INodeRecordBuffer nodeRecordBuffer = context.NodeRecordBuffer;
+        long before = Metrics.ActiveSnapshotBundle;
+        SnapshotBundle held = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+
+        Parallel.For(0, 20_000, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(8, Environment.ProcessorCount) },
+            _ =>
+            {
+                SnapshotBundle bundle = CreateSnapshotBundle(resourcePool, nodeRecordBuffer);
+                bundle.Dispose();
+                bundle.Dispose();
+            });
+
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before + 1));
+        held.Dispose();
+        Assert.That(Metrics.ActiveSnapshotBundle, Is.EqualTo(before));
+    }
+
     private static Exception CreateStateUnavailableException() => new StateUnavailableException("state removed during acquisition");
 
     private static SnapshotBundle CreateSnapshotBundle(ResourcePool resourcePool, INodeRecordBuffer nodeRecordBuffer, IPersistence.IPersistenceReader? persistenceReader = null)

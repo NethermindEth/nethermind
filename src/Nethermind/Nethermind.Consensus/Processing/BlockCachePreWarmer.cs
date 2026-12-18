@@ -234,7 +234,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // Transactions the mempool pass warmed run again unless a footprint it recorded holds in the block; those are
             // stored on the session alongside the warms. Where the caches did not carry over they run again to refill
             // them, and a footprint they record replaces the seeded one.
-            bool seeds = footprints is not null && recorded is not null;
+            bool seeds = footprints is not null && recorded is { Count: > 0 };
             (BlockState blockState, ParallelOptions parallelOptions, AddressWarmer addressWarmer) = PrepareWarm(
                 suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, _concurrencyLevel, token, warmSystemAccessLists: true,
                 warmCalldataAddresses: true, handColdChainsToDiscovery: true, readAhead: _readAhead);
@@ -265,7 +265,20 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 // The coordinator owns the caller slot; all nested fan-outs share the remaining workers.
                 using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginLimitedWorkerScope(_concurrencyLevel);
                 using ParallelUnbalancedWork.BackgroundWork? seedWork = seeds
-                    ? ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ => SeedWhereEmpty(recorded!, suggestedBlock, spec, footprints!, token))
+                    ? ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ =>
+                    {
+                        SeedWhereEmpty(recorded!, suggestedBlock, spec, footprints!, token);
+                        // Drain on the seeding helper. Parking here would take the only helper at concurrency two.
+                        if (!footprints!.HasWork || !blockState.TryClaimDrain()) return;
+                        try
+                        {
+                            RefreshInvalidated(blockState, footprints, token, waitForWork: false);
+                        }
+                        finally
+                        {
+                            if (blockState.ReleaseDrain()) StartRefreshing(blockState);
+                        }
+                    })
                     : null;
                 using ParallelUnbalancedWork.BackgroundWork addressWork = ParallelUnbalancedWork.BackgroundFor(
                     0, 1, HelperOptions, _ => ((IThreadPoolWorkItem)addressWarmer).Execute());
@@ -333,7 +346,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         try
         {
             // A run taken over has its writes hinted from here, so its replay finds most of their trie paths already queued.
-            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, token, _preBlockCaches.MainScope);
+            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, this, token, _preBlockCaches.MainScope);
         }
         catch (Exception ex)
         {
@@ -345,6 +358,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     /// <summary>For tests: runs on the thread that took the mempool pass's runs over, once it has stored them.</summary>
     internal Action? Seeded { get; set; }
+
+    /// <summary>For tests: runs before the seeding helper returns or the refresh worker waits.</summary>
+    internal Action<bool>? RefreshIdle { get; set; }
 
     /// <summary>For tests: runs on a block's warm pass before it groups the transactions and starts their workers.</summary>
     internal Action? BeforeTransactionWorkers { get; set; }
@@ -1456,7 +1472,32 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         BlockFootprints? footprints = Volatile.Read(ref _footprints);
         eligible = footprints is not null && BlockFootprints.IsRecordable(tx);
-        return footprints?.Find(_mainThreadTxIndex, tx, header);
+        if (footprints is null) return null;
+        TransactionFootprint? footprint = footprints.Find(_mainThreadTxIndex, tx, header,
+            System.Runtime.Intrinsics.X86.Sse.IsSupported, out TransactionFootprint? next);
+        if (next is not null) PrefetchPreconditions(next);
+        return footprint;
+    }
+
+    internal (int Accounts, int Slots) PrefetchPreconditions(TransactionFootprint footprint)
+    {
+        // Each key hints both ways. Follow Matches so the budget covers the first checks in replay order.
+        const int MaxPrefetchedPreconditions = 16;
+        ReadOnlySpan<AccountPrecondition> accounts = footprint.Accounts;
+        ReadOnlySpan<SlotPrecondition> slots = footprint.Slots;
+        int account = 0;
+        int slot = 0;
+        while (account + slot < MaxPrefetchedPreconditions)
+        {
+            if (slot < slots.Length && slots[slot].AccountsBefore <= account)
+                _preBlockCaches.StorageCache.Prefetch(in slots[slot++].Cell);
+            else if (account < accounts.Length)
+                _preBlockCaches.StateCache.Prefetch(accounts[account++].Address);
+            else
+                break;
+        }
+
+        return (account, slot);
     }
 
     /// <summary>The mempool runs the block being processed may take over in parallel execution with its block access list.</summary>
@@ -1779,7 +1820,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         {
             // The sender counters stay per original sender group; splitting below must not inflate them.
             if ((speculativelyWarmed is not null && AllSpeculativelyWarmed(group, speculativelyWarmed))
-                || (seeded is not null && AllSeeded(group, seeded)))
+                || (seeded is not null && AllSeeded(group, seeded, mainThreadTxIndex)))
             {
                 // Whole group already warmed speculatively or seeded from mempool runs — emit no jobs.
                 scratch.ReturnList(group);
@@ -1919,6 +1960,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         public int LastIndex => Transactions[^1].Index;
         public bool IsHoisted => GasEstimate > SplitSenderGroupGasThreshold;
+
+        public bool IsSeeded(BlockFootprints? seeded, BlockCachePreWarmer preWarmer) =>
+            seeded is not null && AllSeeded(Transactions, seeded, preWarmer.MainThreadTxIndex);
     }
 
     private static bool AllSpeculativelyWarmed(ArrayPoolList<(int Index, Transaction Tx)> group, ISet<Hash256> warmed)
@@ -1931,11 +1975,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return true;
     }
 
-    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded)
+    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded, int mainThreadTxIndex)
     {
         foreach ((int index, Transaction _) in group.AsSpan())
         {
-            if (seeded.Get(index) is null) return false;
+            if (index > mainThreadTxIndex && seeded.Get(index) is null) return false;
         }
 
         return true;
@@ -2054,12 +2098,12 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     }
 
     /// <summary>
-    /// Starts the block's refresh worker once its warm pass has handed out every job, so the refreshes take the capacity
-    /// the pass leaves idle rather than a share of the pass.
+    /// Starts the waiting refresh worker once the warm pass has handed out its jobs.
+    /// If the seeding helper is still draining, it starts the requested worker when it releases the drain.
     /// </summary>
     private void StartRefreshing(BlockState blockState)
     {
-        if (blockState.Footprints is not { } footprints || blockState.Token.IsCancellationRequested || !blockState.TryClaimRefreshing()) return;
+        if (blockState.Footprints is not { } footprints || blockState.Token.IsCancellationRequested || !blockState.TryRequestRefreshing()) return;
         CancellationToken token = blockState.Token;
         blockState.SetRefreshing(ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ => RefreshInvalidated(blockState, footprints, token)));
     }
@@ -2068,7 +2112,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// Refreshes the footprints the block's earlier transactions invalidate, nearest to block processing first, and takes
     /// the writes block processing reports, until block processing starts the block's last transaction.
     /// </summary>
-    private void RefreshInvalidated(BlockState blockState, BlockFootprints footprints, CancellationToken token)
+    private void RefreshInvalidated(BlockState blockState, BlockFootprints footprints, CancellationToken token, bool waitForWork = true)
     {
         try
         {
@@ -2080,11 +2124,12 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 {
                     // Held only while there are refreshes to run.
                     IPrewarmerEnv env = _envPool.Get();
+                    IReadOnlyTxProcessingScope? scope = null;
                     try
                     {
                         do
                         {
-                            Refresh(env, blockState, footprints, position, token);
+                            Refresh(env, ref scope, blockState, footprints, position, token);
                             if (token.IsCancellationRequested) return;
                             footprints.ApplyExecuted();
                         }
@@ -2092,10 +2137,19 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     }
                     finally
                     {
-                        _envPool.Return(env);
+                        try
+                        {
+                            scope?.Dispose();
+                        }
+                        finally
+                        {
+                            _envPool.Return(env);
+                        }
                     }
                 }
 
+                RefreshIdle?.Invoke(waitForWork);
+                if (!waitForWork) return;
                 int processing = MainThreadTxIndex;
                 // Checked only when the worker wakes: block processing moving on signals nothing, so after the last report
                 // the worker waits for the session to end, holding no env.
@@ -2116,7 +2170,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     }
 
     /// <summary>Runs the transaction at <paramref name="position"/> again on the slot values the footprints before it leave.</summary>
-    private static void Refresh(IPrewarmerEnv env, BlockState blockState, BlockFootprints footprints, int position, CancellationToken token)
+    /// <param name="scope">The block's scope on <paramref name="env"/>, opened by the first refresh of the batch and reset for each one after it.</param>
+    /// <remarks>A refresh commits only to the world state's block changes, which the reset drops, never to the scope's backend.</remarks>
+    private static void Refresh(IPrewarmerEnv env, ref IReadOnlyTxProcessingScope? scope, BlockState blockState, BlockFootprints footprints, int position, CancellationToken token)
     {
         Blockchain.Metrics.PrewarmRefreshes++;
         if (footprints.Get(position) is not { } invalidated || env.Recorder is not { } recorder || footprints.ReadsUntrackedSlot(invalidated))
@@ -2126,9 +2182,17 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         Transaction tx = invalidated.Transaction;
-        BlockHeader header = blockState.Block.Header;
-        using IReadOnlyTxProcessingScope scope = env.BuildAtTarget(header);
-        scope.TransactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(header, blockState.Spec));
+        if (scope is null)
+        {
+            BlockHeader header = blockState.Block.Header;
+            scope = env.BuildAtTarget(header);
+            scope.TransactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(header, blockState.Spec));
+        }
+        else
+        {
+            scope.WorldState.Reset();
+        }
+
         IWorldState state = scope.WorldState;
         bool running = false;
         try
@@ -2751,11 +2815,17 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// <summary>Whether the block may hand one more transaction to discovery.</summary>
         public bool TryClaimDiscoveryHandOff() => Interlocked.Increment(ref _handOffClaims) <= MaxDiscoveryCandidates;
 
-        private int _refreshingClaimed;
+        private const int Draining = 1;
+        private const int WorkerRequested = 2;
+        private int _refreshState;
         private ParallelUnbalancedWork.BackgroundWork? _refreshing;
 
-        /// <summary>Whether this caller starts the block's refresh worker; only the first does.</summary>
-        public bool TryClaimRefreshing() => Interlocked.Exchange(ref _refreshingClaimed, 1) == 0;
+        public bool TryClaimDrain() => Interlocked.CompareExchange(ref _refreshState, Draining, 0) == 0;
+
+        // A request racing the drain either starts the worker itself or leaves the request for the helper.
+        public bool TryRequestRefreshing() => Interlocked.Exchange(ref _refreshState, WorkerRequested) == 0;
+
+        public bool ReleaseDrain() => Interlocked.Exchange(ref _refreshState, 0) == WorkerRequested;
 
         public void SetRefreshing(ParallelUnbalancedWork.BackgroundWork work) => Volatile.Write(ref _refreshing, work);
 
@@ -3010,10 +3080,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         /// <summary>
-        /// Whether a mempool run is seeded for every transaction of <paramref name="job"/>, which the job's own warm would
+        /// Whether a mempool run is seeded for every remaining transaction of <paramref name="job"/>, which the job's own warm would
         /// otherwise be the first to store a footprint for.
         /// </summary>
-        public bool IsSeeded(in WarmupJob job) => _seeded is { } seeded && AllSeeded(job.Transactions, seeded);
+        public bool IsSeeded(in WarmupJob job) => job.IsSeeded(_seeded, PreWarmer);
 
         /// <summary>
         /// Takes the next initial job from the front - the heavy jobs, then block order, which is what the processing
@@ -3157,6 +3227,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 out int claimedCount,
                 _scratch,
                 _jobs.AsSpan(start, _txCount - start));
+
+            if (claimedCount > 0) BlockState.Footprints?.NotifySendersRecovered();
 
             // Publish _totalJobCount before lowering _remainingUnclaimed so a concurrent reader observing
             // _remainingUnclaimed == 0 is guaranteed to see the final wave's jobs when it re-checks the queue.
