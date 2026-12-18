@@ -47,13 +47,16 @@ public partial class FrameTxProcessorTests
     }
 
     /// <param name="maxFeePerMaxGas">The budget as a per-gas rate over <c>max_gas</c>, plus <paramref name="extra"/> wei.</param>
-    [TestCase(5ul, 8ul, 0ul, TestName = "Execute_MaxFee_UnusedGasHeadroomBacksTheTip")]
-    [TestCase(5ul, BudgetBaseFee, 0ul, TestName = "Execute_MaxFee_BudgetExactlyRequired_TipFromUnusedGas")]
-    [TestCase(1_000_000ul, BudgetBaseFee, 3ul, TestName = "Execute_MaxFee_TipCappedByBudget")]
-    public void Execute_MaxFee_BurnsBaseFeeAndPaysTipWithinBudget(ulong priorityFee, ulong maxFeePerMaxGas, ulong extra)
+    [TestCase(5ul, 8ul, 0ul, false, TestName = "Execute_MaxFee_UnusedGasHeadroomBacksTheTip")]
+    [TestCase(5ul, BudgetBaseFee, 0ul, false, TestName = "Execute_MaxFee_BudgetExactlyRequired_TipFromUnusedGas")]
+    [TestCase(1_000_000ul, BudgetBaseFee, 3ul, false, TestName = "Execute_MaxFee_TipCappedByBudget")]
+    [TestCase(5ul, 8ul, 0ul, true, TestName = "Execute_MaxFee_SystemAddressSenderPaysFees")]
+    public void Execute_MaxFee_BurnsBaseFeeAndPaysTipWithinBudget(ulong priorityFee, ulong maxFeePerMaxGas, ulong extra, bool systemSender)
     {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address sender = systemSender ? Address.SystemUser : Sender;
+        DeployContract(sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        tx.SenderAddress = sender;
         ulong maxGas = MaxGas(tx);
         UInt256 maxFee = (UInt256)maxGas * maxFeePerMaxGas + extra;
         WithMaxFee(tx, maxFee, priorityFee);
@@ -72,7 +75,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(gasUsed, Is.LessThan((UInt256)maxGas), "the case relies on unused gas");
             Assert.That(_stateProvider.GetBalance(Beneficiary), Is.EqualTo(tip), "coinbase gets priority_fee_paid");
-            Assert.That(_stateProvider.GetBalance(Sender), Is.EqualTo(1.Ether - baseFeePaid - tip), "payer is refunded the rest of max_cost");
+            Assert.That(_stateProvider.GetBalance(sender), Is.EqualTo(1.Ether - baseFeePaid - tip), "payer is refunded the rest of max_cost");
             Assert.That(fees.Fees, Is.EqualTo(tip));
             Assert.That(fees.BurntFees, Is.EqualTo(baseFeePaid));
         }

@@ -5885,17 +5885,19 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        [TestCase(1, false, TestName = "a funded sender")]
-        [TestCase(0, true, TestName = "a zero-balance sender")]
-        public void SubmitTx_LocalZeroFeeFrameTx_StillNeedsANonZeroSenderBalance(int balance, bool rejected)
+        [Test]
+        public void SubmitTx_LocalZeroFeeFrameTx_StillNeedsANonZeroSenderBalance(
+            [Values(0, 1)] int balance, [Values] bool systemSender)
         {
             // A local submission skips FeeTooLowFilter and a zero max cost clears every summed bound, so the
             // BalanceZeroFilter backstop is all that stands between a zero-fee prefix and a free pool slot.
-            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
-            EnsureSenderBalance(TestItem.PrivateKeyA.Address, (UInt256)balance);
+            Address sender = systemSender ? Address.SystemUser : TestItem.AddressA;
+            CreatePoolWithSimulator(FrameTxSimulationResult.Accept(sender));
+            EnsureSenderBalance(sender, (UInt256)balance);
+            Transaction tx = BuildFrameTx(nonce: 0, sender, deadline: null, maxPriorityFeePerGas: 0, maxFeePerGas: 0);
 
-            Assert.That(_txPool.SubmitTx(SelfPayingFrameTx(nonce: 0, feePerGas: 0), TxHandlingOptions.PersistentBroadcast),
-                Is.EqualTo(rejected ? AcceptTxResult.InsufficientFunds : AcceptTxResult.Accepted));
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast),
+                Is.EqualTo(balance == 0 ? AcceptTxResult.InsufficientFunds : AcceptTxResult.Accepted));
         }
 
         [TestCase(false, TestName = "account nonce")]
