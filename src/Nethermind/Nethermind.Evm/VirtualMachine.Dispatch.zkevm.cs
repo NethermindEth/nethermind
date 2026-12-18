@@ -214,7 +214,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 CodeInfo.HandlerCaches caches = HandlerCaches;
                 nint[] cache = testsEveryCharge
                     ? caches.ReadOnly((int)stack.CodeLength)
-                    : stack.GetHandlerCache(handlers, caches, out readOnly);
+                    : stack.GetHandlerCache(handlers, caches, compiled: !TTracingInst.IsActive && !TCancelable.IsActive, out readOnly);
                 outerUncached = RawCalliHelper.ResolveEmptySlots(readOnly, out uncached);
                 carried = RawCalliHelper.HandlerCacheBias(cache, ref stack.Code);
             }

@@ -7,7 +7,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.Consensus.Test" />
-    <InternalsVisibleTo Include="GuestProfile" />
   </ItemGroup>
 
   <ItemGroup>

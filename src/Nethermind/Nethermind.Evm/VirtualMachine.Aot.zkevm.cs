@@ -27,8 +27,19 @@ namespace Nethermind.Evm;
 public unsafe partial class VirtualMachine<TGasPolicy>
 {
     /// <summary>Records which fork-dependent opcodes the transaction's spec enables, for the segments installed during it.</summary>
-    partial void PrepareCompiledSegments(IReleaseSpec spec) =>
-        RawCalliHelper.CompiledSegmentForks = (byte)((spec.IncludePush0Instruction ? AotSegmentForks.Push0 : 0) | (spec.ShiftOpcodesEnabled ? AotSegmentForks.Shifts : 0));
+    partial void PrepareCompiledSegments(IReleaseSpec spec) => RawCalliHelper.CompiledSegmentForks = CompiledSegmentForksOf(spec);
+
+    private static byte CompiledSegmentForksOf(IReleaseSpec spec) =>
+        (byte)((spec.IncludePush0Instruction ? AotSegmentForks.Push0 : 0) | (spec.ShiftOpcodesEnabled ? AotSegmentForks.Shifts : 0));
+
+    /// <summary>Puts the compiled segments of the code with hash <paramref name="codeHash"/> that <paramref name="spec"/>
+    /// can run into <paramref name="cache"/>, by position, as a new handler cache gets them.</summary>
+    /// <remarks>For tests that run a segment against the interpreter.</remarks>
+    internal static void InstallCompiledSegments(IReleaseSpec spec, in ValueHash256 codeHash, int codeLength, nint[] cache)
+    {
+        RawCalliHelper.CompiledSegmentForks = CompiledSegmentForksOf(spec);
+        RawCalliHelper.InstallCompiledSegments(in codeHash, codeLength, cache);
+    }
 
     /// <summary>The opcodes a compiled segment holds that a fork after Frontier introduced.</summary>
     private static class AotSegmentForks
@@ -40,6 +51,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private static partial class RawCalliHelper
     {
         /// <summary>The <see cref="AotSegmentForks"/> the current spec enables; a segment that needs another is not installed.</summary>
+        /// <remarks>Read when a code's cache is created, not when its segments run: a cache made under one spec serves
+        /// later transactions under another. That holds only while a run executes one block, as a guest run does, since
+        /// every transaction of a block has its spec.</remarks>
         internal static byte CompiledSegmentForks;
 
         private static nint[]? s_compiledSegmentHandlers;

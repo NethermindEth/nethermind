@@ -190,7 +190,11 @@ jobs:
             # The emulator runs a guest past the ROM a proof holds, so only this catches a guest profile that
             # outgrew it (see tools/GuestProfile).
             rom=$(sed -nE 's/^ROM USAGE +[0-9,]+ +([0-9.]+)%.*/\1/p' "$RUNNER_TEMP/stats.log" | head -1)
-            if [ -n "$rom" ] && awk -v rom="$rom" 'BEGIN { exit !(rom >= 100) }'; then
+            if [ -z "$rom" ]; then
+              echo "::error::${input}: no ROM USAGE line in the emulator's output, so the ROM check cannot run"
+              exit 1
+            fi
+            if awk -v rom="$rom" 'BEGIN { exit !(rom >= 100) }'; then
               echo "::error::the guest takes ${rom}% of the ROM a proof holds; shrink its profile"
               exit 1
             fi
@@ -327,7 +331,11 @@ jobs:
             # The emulator runs a guest past the ROM a proof holds, so only this catches a guest profile that
             # outgrew it (see tools/GuestProfile).
             rom=$(sed -nE 's/^ROM USAGE +[0-9,]+ +([0-9.]+)%.*/\1/p' "$RUNNER_TEMP/stats.log" | head -1)
-            if [ -n "$rom" ] && awk -v rom="$rom" 'BEGIN { exit !(rom >= 100) }'; then
+            if [ -z "$rom" ]; then
+              echo "::error::${input}: no ROM USAGE line in the emulator's output, so the ROM check cannot run"
+              exit 1
+            fi
+            if awk -v rom="$rom" 'BEGIN { exit !(rom >= 100) }'; then
               echo "::error::the guest takes ${rom}% of the ROM a proof holds; shrink its profile"
               exit 1
             fi

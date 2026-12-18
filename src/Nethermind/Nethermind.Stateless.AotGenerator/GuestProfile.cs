@@ -70,6 +70,10 @@ internal static class GuestProfile
             }
 
             if (hash.Length != 32 || (flags & ~KnownFlag) != 0) throw new InvalidDataException($"{path}: code {i} is malformed");
+            // The guest takes a known code's hash from the profile and finds compiled segments by it, so a code filed
+            // under another hash would run under an account whose code it is not.
+            if (!Keccak256.Hash(code).AsSpan().SequenceEqual(hash))
+                throw new InvalidDataException($"{path}: code {Convert.ToHexString(hash)} does not hash to it");
             if (previous is not null && previous.AsSpan().SequenceCompareTo(hash) >= 0) throw new InvalidDataException($"{path}: codes are not in ascending hash order");
             for (int t = 0; t < traces.Length; t++)
             {

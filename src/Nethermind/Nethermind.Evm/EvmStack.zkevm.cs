@@ -130,11 +130,13 @@ public ref partial struct EvmStack
     /// <summary>The handler cache of <see cref="Code"/> for the paired table <paramref name="table"/>.</summary>
     /// <param name="table">The paired table.</param>
     /// <param name="caches">Caches initialized for the running gas policy.</param>
+    /// <param name="compiled">Whether the code's compiled segments may go into a new cache: not for a run that traces or
+    /// can be cancelled, which the segments do not do per instruction.</param>
     /// <param name="readOnly">Whether the cache is the shared one that dispatch must not write, past the caches' memory bound.</param>
     /// <remarks>Code without its code info gets a cache of its own on every call.</remarks>
-    internal readonly nint[] GetHandlerCache(nint[] table, CodeInfo.HandlerCaches caches, out bool readOnly)
+    internal readonly nint[] GetHandlerCache(nint[] table, CodeInfo.HandlerCaches caches, bool compiled, out bool readOnly)
     {
-        nint[]? cache = _codeInfo is null ? caches.TryCreate((int)CodeLength) : _codeInfo.GetHandlerCache(table, caches);
+        nint[]? cache = _codeInfo is null ? caches.TryCreate((int)CodeLength) : _codeInfo.GetHandlerCache(table, caches, compiled);
         readOnly = cache is null;
         return cache ?? caches.ReadOnly((int)CodeLength);
     }

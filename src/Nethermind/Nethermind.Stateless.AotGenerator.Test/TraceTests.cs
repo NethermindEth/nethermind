@@ -3,6 +3,7 @@
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Nethermind.Core.Crypto;
 using NUnit.Framework;
 
 namespace Nethermind.Stateless.AotGenerator.Test;
@@ -112,7 +113,7 @@ public class TraceTests
     {
         CodeMap map = new(Branch);
         Segment trace = Segments.Trace(map, 0, Segments.MaxTraceOps, _ => true);
-        ProfiledCode code = new(new byte[32], Branch, true, [new TraceSpec(0, trace.Ops.Length, [true])]);
+        ProfiledCode code = new(Keccak.Compute(Branch).BytesToArray(), Branch, true, [new TraceSpec(0, trace.Ops.Length, [true])]);
         string path = Path.GetTempFileName();
         try
         {
@@ -130,6 +131,35 @@ public class TraceTests
                 Assert.That(rebuilt.Ops, Is.EqualTo(trace.Ops));
                 Assert.That(rebuilt.Follow, Is.EqualTo(trace.Follow));
             }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(135)]
+    [TestCase(136)]
+    [TestCase(137)]
+    [TestCase(1000)]
+    public void Keccak_matches_the_node(int length)
+    {
+        byte[] data = [.. Enumerable.Range(0, length).Select(static i => (byte)(i * 131 + 7))];
+        Assert.That(Keccak256.Hash(data), Is.EqualTo(Keccak.Compute(data).BytesToArray()));
+    }
+
+    [Test]
+    public void Profile_with_a_code_under_another_hash_is_rejected()
+    {
+        byte[] hash = Keccak.Compute(Branch).BytesToArray();
+        hash[^1] ^= 1;
+        string path = Path.GetTempFileName();
+        try
+        {
+            GuestProfile.Write(path, [new ProfiledCode(hash, Branch, true, [])]);
+            Assert.That(() => GuestProfile.Read(path), Throws.InstanceOf<InvalidDataException>().With.Message.Contains("does not hash to it"));
         }
         finally
         {
@@ -214,7 +244,7 @@ public class TraceTests
         byte[] code = [0x60, 0x00, 0x35, 0x60, 0x08, 0x57, 0x00, 0x00, 0x5b, 0x60, 0x01, 0x60, 0x02, 0x03, 0x50, 0x00];
         CodeMap map = new(code);
         Segment trace = Segments.Trace(map, 0, Segments.MaxTraceOps, _ => true);
-        ProfiledCode profiled = new(new byte[32], code, true, [new TraceSpec(0, trace.Ops.Length, [true])]);
+        ProfiledCode profiled = new(Keccak.Compute(code).BytesToArray(), code, true, [new TraceSpec(0, trace.Ops.Length, [true])]);
 
         string source = Renderers.Segments([profiled], out _);
         IEnumerable<Diagnostic> diagnostics = CSharpSyntaxTree.ParseText(source).GetDiagnostics()

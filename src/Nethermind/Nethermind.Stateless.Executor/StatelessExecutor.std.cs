@@ -30,8 +30,9 @@ public static partial class StatelessExecutor
 
     /// <summary>Executes the stateless input <paramref name="data"/> as the guest does, reporting it to <paramref name="blockTracer"/>.</summary>
     /// <returns>Whether the block is valid.</returns>
-    /// <remarks>For host tools that study what the guest runs, such as the guest profile collector (<c>tools/GuestProfile</c>).</remarks>
-    internal static bool Trace(ReadOnlySpan<byte> data, IBlockTracer blockTracer)
+    /// <remarks>Host only: for tools that study what the guest runs, such as the guest profile collector
+    /// (<c>tools/GuestProfile</c>). The guest build has no tracing.</remarks>
+    public static bool Trace(ReadOnlySpan<byte> data, IBlockTracer blockTracer)
     {
         StatelessPayload payload = InputDecoder.Decode(data);
         Block block = payload.GetBlock();

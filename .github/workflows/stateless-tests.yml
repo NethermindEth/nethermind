@@ -64,7 +64,9 @@ jobs:
           dotnet test --project src/Nethermind/Nethermind.Core.ZkEvm.Test/Nethermind.Core.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
           dotnet test --project src/Nethermind/Nethermind.Trie.ZkEvm.Test/Nethermind.Trie.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
           dotnet test --project src/Nethermind/Nethermind.State.ZkEvm.Test/Nethermind.State.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
-          dotnet test --project src/Nethermind/Nethermind.Evm.ZkEvm.Test/Nethermind.Evm.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
+          # With the test guest profile, so the compiled segment tests run rather than skip.
+          dotnet test --project src/Nethermind/Nethermind.Evm.ZkEvm.Test/Nethermind.Evm.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true \
+            -p:ZkGuestProfile=$GITHUB_WORKSPACE/src/Nethermind/Nethermind.Evm.ZkEvm.Test/compiled-segments.nmgp
 
   build:
     # The Ssz build keeps the name master's required checks expect.

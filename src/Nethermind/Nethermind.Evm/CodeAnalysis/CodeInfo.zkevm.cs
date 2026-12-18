@@ -145,16 +145,19 @@ public sealed partial class CodeInfo
     /// The handlers guest dispatch has resolved for this code under the paired table <paramref name="table"/>, by
     /// position, or <see langword="null"/> once the caches have taken <see cref="HandlerCacheBudget"/>.
     /// </summary>
+    /// <param name="table">The paired table.</param>
+    /// <param name="caches">Caches initialized for the running gas policy.</param>
+    /// <param name="compiled">Whether a new cache gets the code's compiled segments.</param>
     /// <remarks>Another table, as a traced run uses, starts a new cache; one the budget refuses leaves the previous
     /// table's cache to the runs under that table.</remarks>
-    internal unsafe nint[]? GetHandlerCache(nint[] table, HandlerCaches caches)
+    internal unsafe nint[]? GetHandlerCache(nint[] table, HandlerCaches caches, bool compiled)
     {
         if (!ReferenceEquals(_handlerCacheTable, table))
         {
             nint[]? cache = caches.TryCreate(CodeLength);
             if (cache is null) return null;
             // Only a cached code carries its hash, so only it can have compiled segments.
-            if (caches.InstallCompiledSegments is not null && CodeHash is { } codeHash && codeHash != default)
+            if (compiled && caches.InstallCompiledSegments is not null && CodeHash is { } codeHash && codeHash != default)
                 caches.InstallCompiledSegments(in codeHash, CodeLength, cache);
             _handlerCache = cache;
             _handlerCacheTable = table;

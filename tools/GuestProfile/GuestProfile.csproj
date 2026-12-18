@@ -14,6 +14,7 @@
     <ProjectReference Include="..\..\src\Nethermind\Nethermind.Stateless.Executor\Nethermind.Stateless.Executor.csproj" />
     <Compile Include="..\..\src\Nethermind\Nethermind.Stateless.AotGenerator\GuestProfile.cs" Link="AotGenerator\GuestProfile.cs" />
     <Compile Include="..\..\src\Nethermind\Nethermind.Stateless.AotGenerator\Segments.cs" Link="AotGenerator\Segments.cs" />
+    <Compile Include="..\..\src\Nethermind\Nethermind.Stateless.AotGenerator\Keccak256.cs" Link="AotGenerator\Keccak256.cs" />
   </ItemGroup>
 
 </Project>
