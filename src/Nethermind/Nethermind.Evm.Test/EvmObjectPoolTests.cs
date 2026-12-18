@@ -117,19 +117,23 @@ public class EvmObjectPoolTests
     {
         EvmObjectPool<TItem> pool = new(localCapacity, maxShared);
 
-        for (int i = 0; i < returned; i++)
+        // Twice: the second pass only retains as much if renting the first one's items gave their room back.
+        for (int pass = 0; pass < 2; pass++)
         {
-            pool.Enqueue(create(i));
-        }
+            for (int i = 0; i < returned; i++)
+            {
+                pool.Enqueue(create(i));
+            }
 
-        int drained = 0;
-        while (pool.TryDequeue(out TItem? _))
-        {
-            drained++;
-        }
+            int drained = 0;
+            while (pool.TryDequeue(out TItem? _))
+            {
+                drained++;
+            }
 
-        // The local tier plus the shared tier and nothing more: excess returns are dropped for the GC.
-        Assert.That(drained, Is.EqualTo(localCapacity + maxShared));
+            // The local tier plus the shared tier and nothing more: excess returns are dropped for the GC.
+            Assert.That(drained, Is.EqualTo(localCapacity + maxShared), $"pass {pass}");
+        }
     }
 
     [Test]
