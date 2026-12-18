@@ -401,8 +401,9 @@ internal class XdcTransactionProcessorTests
     }
 
     [TestCase(ExecutionOptions.Commit, 1UL)]
-    [TestCase(ExecutionOptions.SkipValidationAndCommit, 0UL)]
-    public void Execute_SignTransaction_IncrementsTheNonceOnlyWhenValidating(ExecutionOptions opts, ulong expectedNonce)
+    [TestCase(ExecutionOptions.SkipValidationAndCommit, 1UL)]
+    [TestCase(ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees, 0UL)]
+    public void Execute_SignTransaction_IncrementsTheNonceUnlessSimulatedFromCallArguments(ExecutionOptions opts, ulong expectedNonce)
     {
         UseRealSpec(new XdcReleaseSpec { BlockSignerContract = TestItem.AddressF });
 
