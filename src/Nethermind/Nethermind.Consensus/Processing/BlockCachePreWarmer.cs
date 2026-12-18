@@ -66,6 +66,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private readonly bool _readAhead;
     private readonly int _readAheadColdReads;
     private BlockFootprints? _footprints;
+    // IBlocksConfig.BalFootprintReuse: the mempool runs a block with a block access list may take over.
+    private readonly bool _balFootprintReuse;
+    private BalFootprints? _balFootprints;
     private ISenderRecoveryProgress? _recovery;
 
     private const int MaxDiscoveryCandidates = 16;
@@ -130,6 +133,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         readAheadColdReads: blocksConfig.PreWarmInFlightReadAheadColdReads)
     {
         _parallelExecutionEnabled = blocksConfig.ParallelExecution;
+        _balFootprintReuse = blocksConfig.BalFootprintReuse && blocksConfig.ParallelExecution;
         _blockCodeCache = blockCodeCache;
         // Under All nothing is pinned, and the near workers are sized around where the processing thread is pinned.
         _coreSplit = blocksConfig.PreWarmCoreSplit ? PerformanceCores.PrewarmFor(blocksConfig.ProcessingCores) : null;
@@ -168,6 +172,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default)
     {
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _balFootprints, null);
         Volatile.Write(ref _recovery, null);
         // Join ahead of the gate: the session's spec comes from a synthetic next-block header, so it can enable warming
         // for a spec this block disables (a fork boundary), and no pass may run into execution.
@@ -189,6 +194,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         bool skipReactiveWarming = !ShouldPreWarm(spec) || ShouldSkipReactiveWarming(suggestedBlock, spec);
         // The marker's tx set only means anything while the entries it describes are still in the caches.
         WarmMarker? marker = TryConsumeWarmMarker(suggestedBlock.ParentHash, spec);
+        if (_balFootprintReuse) Volatile.Write(ref _balFootprints, AdaptForBalReuse(marker?.Footprints, suggestedBlock, spec));
         ISet<Hash256>? speculativelyWarmed = carried ? marker?.WarmedTxHashes : null;
         if (skipReactiveWarming) return null;
         return WarmCaches(suggestedBlock, parent, spec, speculativelyWarmed, marker?.Footprints, cancellationToken);
@@ -1203,7 +1209,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     public Task StartSpeculativePreWarm(BlockHeader head, IReleaseSpec spec, long generation, Func<CancellationToken, (Block Block, IReleaseSpec Spec)?> nextDelta, int idlePassDelayMs, CancellationToken cancellationToken)
     {
-        if (_preBlockCaches is null || !ShouldPreWarm(spec) || _concurrencyLevel <= 1) return Task.CompletedTask;
+        if (_preBlockCaches is null || _concurrencyLevel <= 1) return Task.CompletedTask;
+        if (!ShouldPreWarm(spec) && !(_handoff && RecordsForBalReuse(spec))) return Task.CompletedTask;
         if (head.Hash is not Hash256 headHash) return Task.CompletedTask;
 
         lock (_speculativeLock)
@@ -1260,7 +1267,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                         if (warmSystemAccessLists || delta.Transactions.Length > 0)
                         {
                             // Not for a block the footprints do not apply to: nothing recorded for it would be used.
-                            MempoolFootprints? recording = recorded is not null && BlockFootprints.AppliesTo(deltaSpec) ? recorded : null;
+                            MempoolFootprints? recording = recorded is not null && (BlockFootprints.AppliesTo(deltaSpec) || RecordsForBalReuse(deltaSpec)) ? recorded : null;
                             bool systemWarmed = WarmDeltaSync(delta, deltaSpec, warmSystemAccessLists, recording, token);
                             // Don't record a delta cancelled mid-warm, or the reactive pass would skip a half-warmed sender.
                             if (token.IsCancellationRequested) break;
@@ -1431,10 +1438,25 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return footprints?.Find(_mainThreadTxIndex, tx, header);
     }
 
+    /// <summary>The mempool runs the block being processed may take over in parallel execution with its block access list.</summary>
+    internal BalFootprints? BalFootprints => Volatile.Read(ref _balFootprints);
+
+    // Only a block that runs in parallel on its access list replays them, so the runs are recorded only for such a block.
+    private bool RecordsForBalReuse(IReleaseSpec spec) => _balFootprintReuse && spec.BlockLevelAccessListsEnabled;
+
+    private BalFootprints? AdaptForBalReuse(MempoolFootprints? recorded, Block block, IReleaseSpec spec)
+    {
+        if (recorded is null || block.BlockAccessList is null || !spec.BlockLevelAccessListsEnabled) return null;
+        if (recorded.AdaptTo(block, spec, _logger, out int count) is not { } adapted) return null;
+        Blockchain.Metrics.BalFootprintsAvailable += count;
+        return new BalFootprints(block, adapted);
+    }
+
     public void ClearCaches()
     {
         if (_logger.IsDebug) _logger.Debug("Clearing caches");
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _balFootprints, null);
         Volatile.Write(ref _recovery, null);
         CancelAndJoinSpeculative();
         ClearWarmMarker();

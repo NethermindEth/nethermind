@@ -1665,15 +1665,40 @@ public partial class BlockProcessorTests
     {
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
-        InlineChangesetCapture capture = new(index, new CapturePolicy(farFromTip), LimboLogs.Instance);
+        CapturePolicy policy = new(farFromTip);
+        InlineChangesetCapture capture = new(index, policy, LimboLogs.Instance);
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
-            .AddDecorator<IBlockProcessor>((_, inner) => new InlineCaptureBlockProcessor(inner, capture)));
+            .AddDecorator<IBlockProcessor>((_, inner) => new InlineCaptureBlockProcessor(inner, capture, policy)));
 
         Block block = await AddThreeTransferBlock(chain);
 
         Assert.That(index.HasRowsOf((ulong)block.Number, block.Hash!), Is.EqualTo(farFromTip),
             "a block executed by the node itself has its rows written for free while syncing, and is left to the durable builder at the tip");
+    }
+
+    /// <summary>
+    /// A block the policy declines is processed with the caller's own tracer, so a receipts-only tracer stays one and
+    /// the pre-warm handoff still applies.
+    /// </summary>
+    [Test]
+    public void InlineCapture_attaches_its_tracer_only_to_a_block_the_policy_captures([Values] bool captured, [Values] bool otherTracer)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        CapturePolicy policy = new(captured);
+        InlineChangesetCapture capture = new(index, policy, LimboLogs.Instance);
+        IBlockProcessor inner = Substitute.For<IBlockProcessor>();
+        IBlockTracer? passed = null;
+        inner.WhenForAnyArgs(static x => x.ProcessOne(null!, default, null!, null!, default)).Do(call => passed = call.ArgAt<IBlockTracer>(2));
+        IBlockTracer tracer = otherTracer ? Substitute.For<IBlockTracer>() : NullBlockTracer.Instance;
+
+        new InlineCaptureBlockProcessor(inner, capture, policy).ProcessOne(Build.A.Block.TestObject, ProcessingOptions.None, tracer, Prague.Instance);
+
+        if (captured && otherTracer)
+            Assert.That(passed, Is.InstanceOf<CompositeBlockTracer>());
+        else
+            Assert.That(passed, Is.SameAs(captured ? capture : tracer));
     }
 
     private sealed class CapturePolicy(bool capture) : IInlineCapturePolicy

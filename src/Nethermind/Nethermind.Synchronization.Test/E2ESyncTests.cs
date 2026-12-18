@@ -529,7 +529,7 @@ public class E2ESyncTests(bool isPostMerge)
             await client.Resolve<SyncTestContext>().SyncFromServer(server, cancellationToken);
 
             IBlockTree serverBlockTree = server.Resolve<IBlockTree>();
-            Hash256 processedHash = serverBlockTree.HeadHash;
+            Hash256 processedHash = serverBlockTree.HeadHash!;
             SyncTestContext serverContext = server.Resolve<SyncTestContext>();
             await serverContext.BuildBlockWithStorage(UnprocessedParentChainLength, cancellationToken);
             await serverContext.BuildBlockWithStorage(UnprocessedParentChainLength + 1, cancellationToken);

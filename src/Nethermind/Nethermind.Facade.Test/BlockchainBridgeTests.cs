@@ -253,7 +253,7 @@ public class BlockchainBridgeTests
     [Test]
     public void Pending_frame_transaction_lookup_reports_the_gas_it_has_once_included_in_the_next_block()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         OverridableReleaseSpec headSpec = new(Eip8141Prototype.Instance) { IsEip2780Enabled = false };

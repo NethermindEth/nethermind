@@ -246,7 +246,7 @@ public class DebugBridge : IDebugBridge
     }
 
     private static bool IsInitialSyncActive(SyncMode mode) => (mode &
-        (SyncMode.BeaconHeaders | SyncMode.StateNodes | SyncMode.FastSync | SyncMode.UpdatingPivot | SyncMode.DbLoad)) != 0;
+        (SyncMode.BeaconHeaders | SyncMode.StateNodes | SyncMode.UpdatingPivot | SyncMode.DbLoad)) != 0;
 
     private bool IsHistoricalSyncFinished() =>
         _syncProgressResolver.IsFastBlocksHeadersFinished() &&

@@ -73,6 +73,34 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("60003b15", 21706UL, 3).SetName("ExtCodeSize_IsZero_at_end"),
     ];
 
+    private const ulong FullWidthGasLimit = (ulong)long.MaxValue + GasCostOf.Transaction + 1;
+    private static readonly ulong[] FullWidthGasLimits = [FullWidthGasLimit, ulong.MaxValue];
+
+    private static IEnumerable<TestCaseData> FullWidthFailureCases()
+    {
+        foreach (ulong gasLimit in FullWidthGasLimits)
+        {
+            yield return new TestCaseData(gasLimit, Bytes.FromHexString("5f57"), nameof(EvmExceptionType.StackUnderflow))
+                .SetName($"Later_checked_JUMPI_stack_underflow_{gasLimit}");
+            yield return new TestCaseData(gasLimit, Bytes.FromHexString("57"), nameof(EvmExceptionType.StackUnderflow))
+                .SetName($"Checked_JUMPI_stack_underflow_{gasLimit}");
+            yield return new TestCaseData(gasLimit, Bytes.FromHexString("6001600657005bfe"), nameof(EvmExceptionType.BadInstruction))
+                .SetName($"JUMPI_to_invalid_opcode_{gasLimit}");
+        }
+
+        yield return new TestCaseData(GasCostOf.Transaction + 1, Bytes.FromHexString("57"), nameof(EvmExceptionType.OutOfGas))
+            .SetName("Checked_JUMPI_insufficient_gas_before_stack_check");
+    }
+
+    private static IEnumerable<TestCaseData> DeferredOverdrawCases()
+    {
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "600160015a").SetName("GAS_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "6001600057").SetName("JUMPI_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "60016001").SetName("Padding_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 2, "600101").SetName("Checked_ADD_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction, "01").SetName("Checked_ADD_without_execution_gas");
+    }
+
     // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
@@ -744,6 +772,112 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Untraced_dispatch_preserves_full_width_gas_for_gas_opcode(
+        [Values((ulong)long.MaxValue, FullWidthGasLimit, ulong.MaxValue)] ulong gasLimit)
+    {
+        byte[] code = Prepare.EvmCode
+            .Op(Instruction.GAS)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .Return(32, 0)
+            .Done;
+
+        TestAllTracerWithOutput receipt = ExecuteUntraced(MainnetSpecProvider.CancunActivation, gasLimit, code, blockGasLimit: gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(new UInt256(receipt.ReturnValue, true), Is.EqualTo((UInt256)(gasLimit - GasCostOf.Transaction - GasCostOf.Base)), "GAS result");
+            Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction + GasCostOf.Base + 4 * GasCostOf.VeryLow + GasCostOf.Memory), "gas");
+        }
+    }
+
+    [Test]
+    public void Untraced_full_width_call_forwards_gas_and_resumes_with_full_width_balance()
+    {
+        TestState.CreateAccountIfNotExists(TestItem.AddressC, 0);
+        byte[] childCode = [(byte)Instruction.JUMPDEST, (byte)Instruction.STOP];
+        TestState.InsertCode(TestItem.AddressC, childCode,
+            SpecProvider.GetSpec(MainnetSpecProvider.CancunActivation));
+        byte[] code = Prepare.EvmCode
+            .Call(TestItem.AddressC, long.MaxValue)
+            .Op(Instruction.POP)
+            .Op(Instruction.GAS)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .Return(32, 0)
+            .Done;
+
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, ulong.MaxValue, code, blockGasLimit: ulong.MaxValue, traceActions: true);
+        TestAllTracerWithOutput.ActionTrace action = receipt.Actions.Single(static a => a.To == TestItem.AddressC);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(action.Gas, Is.EqualTo((ulong)long.MaxValue), "child gas");
+            Assert.That(new UInt256(receipt.ReturnValue, true), Is.EqualTo((UInt256)(ulong.MaxValue - receipt.GasSpent + 4 * GasCostOf.VeryLow + GasCostOf.Memory)), "GAS result");
+        }
+    }
+
+    [Test]
+    public void Untraced_full_width_dispatch_preserves_padding_stop_and_push2_count()
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, FullWidthGasLimit, Bytes.FromHexString("61ff"), blockGasLimit: FullWidthGasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction + GasCostOf.VeryLow), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(1), "the padding STOP is not counted");
+        }
+    }
+
+    [TestCaseSource(nameof(FullWidthFailureCases))]
+    public void Untraced_checked_failures_consume_the_entire_gas_budget(ulong gasLimit, byte[] code, string expectedError)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, gasLimit, code, blockGasLimit: Math.Max(gasLimit, DefaultBlockGasLimit));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(expectedError), "failure");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halts consume all gas");
+        }
+    }
+
+    [Test]
+    public void Untraced_full_width_revert_preserves_partial_gas_usage(
+        [ValueSource(nameof(FullWidthGasLimits))] ulong gasLimit)
+    {
+        byte[] code = Prepare.EvmCode.Revert(0, 0).Done;
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, gasLimit, code, blockGasLimit: gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction + 2 * GasCostOf.VeryLow), "revert only consumes its execution gas");
+        }
+    }
+
+    [TestCaseSource(nameof(DeferredOverdrawCases))]
+    public void Untraced_deferred_overdraw_keeps_checked_failure_ordering(ulong gasLimit, string bytecode)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: DefaultBlockGasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "failure");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halts consume all gas");
+        }
+    }
+
     [TestCase(1023, true, Instruction.JUMPDEST)]
     [TestCase(1024, false, Instruction.JUMPDEST)]
     [TestCase(1024, true, Instruction.JUMPDEST)]
@@ -778,13 +912,24 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         "5b600161000057",   // JUMPDEST PUSH1 1 PUSH2 0 JUMPI
     ];
 
+    private static readonly byte[][] FiniteCancellationJumps =
+    [
+        CreateFiniteCancellationCode(pushSize: 1, conditional: false),
+        CreateFiniteCancellationCode(pushSize: 2, conditional: false),
+        CreateFiniteCancellationCode(pushSize: 1, conditional: true),
+        CreateFiniteCancellationCode(pushSize: 2, conditional: true),
+    ];
+
     [Test]
-    public void Cancellation_is_polled_at_a_taken_jump_once_the_loop_passes_the_interval(
-        [ValueSource(nameof(EndlessLoops))] string loop, [Values] bool traceInstructions)
+    public void Cancellation_is_polled_at_a_taken_jump_once_the_program_passes_the_interval(
+        [ValueSource(nameof(FiniteCancellationJumps))] byte[] code,
+        [Values] bool traceInstructions,
+        [Values(100_000UL, FullWidthGasLimit, ulong.MaxValue)] ulong gasLimit)
     {
         CountingCancellationTracer tracer = new(cancelAtPoll: 2, traceInstructions);
 
-        Assert.Throws<OperationCanceledException>(() => Execute(tracer, Bytes.FromHexString(loop)), "an endless loop must reach a cancellation poll");
+        Assert.Throws<OperationCanceledException>(() => ExecuteCancellation(tracer, gasLimit, code),
+            "a finite branch must reach a cancellation poll");
         Assert.That(tracer.PollCount, Is.EqualTo(2), "the first poll is at frame entry and the second at a taken jump");
     }
 
@@ -860,6 +1005,45 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             code[0] = (byte)opcode;
         if (appendStop)
             code[^1] = (byte)Instruction.STOP;
+        return code;
+    }
+
+    private static byte[] CreateFiniteCancellationCode(int pushSize, bool conditional)
+    {
+        const int stopDestination = 3;
+        const int prefixStart = 5;
+        int prefixLength = VirtualMachine<EthereumGasPolicy>.CancellationPollInterval;
+        // Keep one full polling interval of straight-line code before the bounded branch to STOP.
+        int branchLength = conditional ? pushSize + 4 : pushSize + 2;
+        int branchOffset = prefixStart + prefixLength;
+        byte[] code = new byte[branchOffset + branchLength];
+
+        code[0] = (byte)Instruction.PUSH1;
+        code[1] = prefixStart;
+        code[2] = (byte)Instruction.JUMP;
+        code[stopDestination] = (byte)Instruction.JUMPDEST;
+        code[stopDestination + 1] = (byte)Instruction.STOP;
+        code.AsSpan(prefixStart, prefixLength).Fill((byte)Instruction.JUMPDEST);
+
+        int offset = branchOffset;
+        if (conditional)
+        {
+            code[offset++] = (byte)Instruction.PUSH1;
+            code[offset++] = 1;
+        }
+
+        code[offset++] = (byte)((int)Instruction.PUSH1 + pushSize - 1);
+        if (pushSize == 1)
+        {
+            code[offset++] = stopDestination;
+        }
+        else
+        {
+            code[offset++] = 0;
+            code[offset++] = stopDestination;
+        }
+
+        code[offset] = (byte)(conditional ? Instruction.JUMPI : Instruction.JUMP);
         return code;
     }
 
@@ -1279,9 +1463,18 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false, bool traceActions = false)
+    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false, bool traceActions = false) =>
+        ExecuteUntraced(Activation, gasLimit, code, blockGasLimit, cancelable, traceActions);
+
+    private void ExecuteCancellation(CountingCancellationTracer tracer, ulong gasLimit, byte[] code)
     {
-        (Block block, Transaction transaction) = PrepareTx(Activation, gasLimit, code, blockGasLimit: blockGasLimit);
+        (Block block, Transaction transaction) = PrepareTx(Activation, gasLimit, code, blockGasLimit: gasLimit);
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+    }
+
+    private TestAllTracerWithOutput ExecuteUntraced(ForkActivation activation, ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false, bool traceActions = false)
+    {
+        (Block block, Transaction transaction) = PrepareTx(activation, gasLimit, code, blockGasLimit: blockGasLimit);
         TestAllTracerWithOutput tracer = cancelable
             ? new CountingCancellationTracer(traceActions: traceActions)
             : new NoInstructionTracer(traceActions: traceActions);

@@ -699,6 +699,75 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Transient_clear_keeps_the_older_slot_after_rollback([Values] bool indexBeforeRollback)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        provider.SetTransientState(first, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(new StorageCell(ctx.Address1, 2), 2);
+        if (indexBeforeRollback) provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+
+        provider.ClearStorage(ctx.Address1);
+
+        provider.GetTransientState(first, out UInt256 value);
+        Assert.That(value, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
+    public void Reset_transient_drops_links_to_reused_journal_positions()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        provider.SetTransientState(new StorageCell(ctx.Address1, 1), 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        provider.ClearStorage(ctx.Address1);
+        provider.ResetTransient();
+        StorageCell other = new(ctx.Address2, 5);
+        provider.SetTransientState(other, 5);
+
+        provider.ClearStorage(ctx.Address1);
+        provider.ClearStorage(ctx.Address1); // Exercise the new index after reset.
+
+        provider.GetTransientState(other, out UInt256 value);
+        Assert.That(value, Is.EqualTo((UInt256)5));
+    }
+
+    [Test]
+    public void Transient_clear_tracks_addresses_after_a_reverted_slot_is_reused()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell kept = new(ctx.Address1, 1);
+        StorageCell reverted = new(ctx.Address2, 2);
+        StorageCell added = new(ctx.Address1, 3);
+        provider.SetTransientState(kept, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(reverted, 2);
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.SetTransientState(added, 3);
+        provider.ClearStorage(ctx.Address2);
+        provider.GetTransientState(kept, out UInt256 first);
+        provider.GetTransientState(added, out UInt256 second);
+        provider.ClearStorage(ctx.Address1);
+        provider.GetTransientState(kept, out UInt256 clearedFirst);
+        provider.GetTransientState(added, out UInt256 clearedSecond);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(UInt256.One));
+            Assert.That(second, Is.EqualTo((UInt256)3));
+            Assert.That(clearedFirst, Is.EqualTo(UInt256.Zero));
+            Assert.That(clearedSecond, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
     public void Restored_call_that_grew_the_round_caches_past_the_trim_limit_leaves_them_trimmed()
     {
         const int Count = CoreCollectionExtensions.DefaultTrimAboveCapacity + 1_808;

@@ -20,7 +20,7 @@ public sealed class ColumnBackfill(
     BeaconChainStore store,
     DataColumnSidecarPool pool,
     RangeSync rangeSync,
-    IBeaconSyncPeerPool peerPool,
+    IBeaconPeerManager peerPool,
     SlotClock clock,
     BeaconChainSpec spec,
     IBeaconChainStatusSource status,
@@ -71,7 +71,7 @@ public sealed class ColumnBackfill(
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (_logger.IsError) _logger.Error($"Data column backfill stopped: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsError) _logger.Error($"Data column backfill stopped: {BeaconPeerManager.DescribeFailure(e)}");
         }
     }
 
@@ -181,7 +181,7 @@ public sealed class ColumnBackfill(
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (_logger.IsWarn) _logger.Warn($"Data column backfill could not read its stored progress and starts over: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsWarn) _logger.Warn($"Data column backfill could not read its stored progress and starts over: {BeaconPeerManager.DescribeFailure(e)}");
             return null;
         }
     }
@@ -198,7 +198,7 @@ public sealed class ColumnBackfill(
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
-                if (_logger.IsWarn) _logger.Warn($"Data column backfill could not store its progress at slot {floor}: {PeerManager.DescribeFailure(e)}");
+                if (_logger.IsWarn) _logger.Warn($"Data column backfill could not store its progress at slot {floor}: {BeaconPeerManager.DescribeFailure(e)}");
             }
         }
 
@@ -226,7 +226,7 @@ public sealed class ColumnBackfill(
         }
         catch (Exception e) when (e is not OperationCanceledException && e is not OutOfMemoryException)
         {
-            if (_logger.IsWarn) _logger.Warn($"Data column backfill failed below slot {floor} and retries in {RetryDelay.TotalSeconds:F0} s: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsWarn) _logger.Warn($"Data column backfill failed below slot {floor} and retries in {RetryDelay.TotalSeconds:F0} s: {BeaconPeerManager.DescribeFailure(e)}");
             return (floor, WindowOutcome.Incomplete);
         }
     }
@@ -453,7 +453,7 @@ public sealed class ColumnBackfill(
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
-                peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Blocks-by-range [{askFrom}, {until}) failed: {PeerManager.DescribeFailure(e)}");
+                peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Blocks-by-range [{askFrom}, {until}) failed: {BeaconPeerManager.DescribeFailure(e)}");
                 // BeaconBlocksByRange: a reply is in slot order, so what a failed one delivered is the lowest part of the range.
                 if (e is PartialBlocksException { Received: [.., { } last] received } && last.Slot >= askFrom && last.Slot < until - 1)
                 {
@@ -571,7 +571,7 @@ public sealed class ColumnBackfill(
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
-                peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Blocks-by-root for {root} failed: {PeerManager.DescribeFailure(e)}");
+                peer.ReportFailure(PeerFailureClassifier.Classify(e), $"Blocks-by-root for {root} failed: {BeaconPeerManager.DescribeFailure(e)}");
                 continue;
             }
 
@@ -618,7 +618,7 @@ public sealed class ColumnBackfill(
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            if (_logger.IsError) _logger.Error($"Data column backfill could not store the block at slot {block.Slot}: {PeerManager.DescribeFailure(e)}");
+            if (_logger.IsError) _logger.Error($"Data column backfill could not store the block at slot {block.Slot}: {BeaconPeerManager.DescribeFailure(e)}");
             return false;
         }
     }

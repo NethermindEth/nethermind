@@ -87,6 +87,14 @@ public class Eth72ProtocolHandlerTests
 
         _syncManager = Substitute.For<ISyncServer>();
         _transactionPool = Substitute.For<ITxPool>();
+        _transactionPool.NotifyAboutTx(
+            Arg.Any<ValueHash256>(),
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>()).Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.RequestRequired;
+            });
         _transactionPool.MergeBlobCells(Arg.Any<Hash256>(), Arg.Any<BlobCellMask>(), Arg.Any<byte[][]>())
             .Returns(BlobCellMergeResult.TransactionUnavailable);
         _gossipPolicy = Substitute.For<IGossipPolicy>();
@@ -814,7 +822,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(message, Eth72MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.DidNotReceive().NotifyAboutTx(rejectedHash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(rejectedHash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
         using (Assert.EnterMultipleScope())
         {
             Assert.That(WasPooledTransactionRequested(rejectedHash), Is.False);
@@ -1321,7 +1329,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.DidNotReceive().NotifyAboutTx(hash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(hash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
         Assert.That(WasPooledTransactionRequested(hash), Is.False);
     }
 
@@ -4878,32 +4886,6 @@ public class Eth72ProtocolHandlerTests
     }
 
     [Test]
-    public void registry_should_forget_invalid_blob_proofs_verdict_before_submitting_full_blob_tx()
-    {
-        MempoolTransaction tx = Build.A.Transaction
-            .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
-            .WithNonce(0UL)
-            .SignedAndResolved()
-            .MempoolTestObject;
-
-        using SparseBlobPoolPeerRegistry registry = new(_transactionPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
-        TestSparseBlobPeer peer = new(TestItem.PublicKeyC);
-        _transactionPool.ForgetInvalidBlobProofs(tx.Hash!).Returns(true);
-        _transactionPool.SubmitTx(tx, TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
-
-        registry.AddPeer(peer);
-        AcceptTxResult? result = registry.RecordTransaction(peer, tx);
-
-        Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
-        Received.InOrder(() =>
-        {
-            _transactionPool.ForgetInvalidBlobProofs(tx.Hash!);
-            _transactionPool.SubmitTx(tx, TxHandlingOptions.None);
-        });
-        _transactionPool.Received(1).SubmitTx(tx, TxHandlingOptions.None);
-    }
-
-    [Test]
     public void registry_should_reject_null_early_cell()
     {
         MempoolTransaction tx = BuildSparseBlobTransaction(out BlobCellMask cellMask, out _);
@@ -8091,7 +8073,6 @@ public class Eth72ProtocolHandlerTests
         Transaction tx = mempoolTx.Transaction;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
         return mempoolTx;
     }
