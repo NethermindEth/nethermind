@@ -1040,10 +1040,7 @@ public class HostMemoryFastPathTests
             _stackStart = alignment == 0 ? 0 : EvmStack.WordSize - alignment;
         }
 
-        public void Dispose()
-        {
-            _vm.Dispose();
-        }
+        public void Dispose() => _vm.Dispose();
 
         /// <summary>Runs <paramref name="code"/> through every table and records how each differs from the plain untraced one.</summary>
         public void Compare(byte[] code, ulong gas, Setup setup, byte[] input, List<string> mismatches, byte[]? stack = null)
