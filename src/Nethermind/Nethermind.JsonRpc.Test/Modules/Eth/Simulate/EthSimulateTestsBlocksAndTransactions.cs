@@ -284,9 +284,9 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
-    [TestCase("{" + ConflictingStorage + "}", ErrorCodes.InvalidInput, null, TestName = "Simulate rejects conflicting storage overrides in a block without calls")]
-    [TestCase("{" + ConflictingStorage + "," + Calls + "}", ErrorCodes.InvalidInput, null, TestName = "Simulate rejects conflicting storage overrides")]
-    [TestCase("{" + ConflictingStorage + "," + MixedFeeCalls + "}", ErrorCodes.InvalidInput, null, TestName = "Simulate rejects conflicting storage overrides before the calls of their block")]
+    [TestCase("{" + ConflictingStorage + "}", ErrorCodes.InvalidParams, null, TestName = "Simulate rejects conflicting storage overrides in a block without calls")]
+    [TestCase("{" + ConflictingStorage + "," + Calls + "}", ErrorCodes.InvalidParams, null, TestName = "Simulate rejects conflicting storage overrides")]
+    [TestCase("{" + ConflictingStorage + "," + MixedFeeCalls + "}", ErrorCodes.InvalidParams, null, TestName = "Simulate rejects conflicting storage overrides before the calls of their block")]
     [TestCase("{" + MixedFeeCalls + "},{" + ConflictingStorage + "}", ErrorCodes.InvalidInput, RpcTransactionErrors.GasPriceInEip1559, TestName = "Simulate rejects the calls of an earlier block before conflicting storage overrides")]
     [TestCase("{" + ConflictingStorage + "},{\"blockOverrides\":{\"number\":\"0x0\"}}", ErrorCodes.InvalidInputBlocksOutOfOrder, SimulateErrorMessages.BlockNumberNotIncreasing, TestName = "Simulate orders its blocks before rejecting conflicting storage overrides")]
     public async Task Simulate_rejects_conflicting_storage_overrides(string blockStateCalls, int expectedCode, string? expectedMessage)
@@ -304,6 +304,19 @@ public class EthSimulateTestsBlocksAndTransactions
             Assert.That(error.GetProperty("message").GetString(),
                 Is.EqualTo(expectedMessage ?? $"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'"), response);
         }
+    }
+
+    [Test]
+    public async Task Debug_and_trace_simulate_reject_conflicting_storage_overrides([Values("debug_simulateV1", "trace_simulateV1")] string method)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        JsonElement payload = SimulatePayloadJson("{" + ConflictingStorage + "," + Calls + "}");
+
+        string response = method == "debug_simulateV1"
+            ? await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, payload, "latest")
+            : await RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, payload, "latest");
+
+        AssertError(response, ErrorCodes.InvalidParams, $"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'");
     }
 
     [Test]

@@ -65,7 +65,7 @@ public static class FrameTxProofVerifier
             bool provesSigHash = frame.ProvesSigHash;
             if (provesSigHash && !sigHashComputed)
             {
-                sigHash = FrameTxSigHash.ComputeValue(tx);
+                sigHash = FrameTxSigHash.GetValue(tx);
                 sigHashComputed = true;
             }
 
