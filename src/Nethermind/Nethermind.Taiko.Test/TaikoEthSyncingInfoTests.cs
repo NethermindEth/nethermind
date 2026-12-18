@@ -83,8 +83,8 @@ public class TaikoEthSyncingInfoTests
             .Returns(SyncingResult.NotSyncing)
             .SetName("BeaconPivot_HeadCaughtUp_NotSyncing");
 
-        yield return new TestCaseData((ulong?)null, (ulong?)1000UL, (ulong?)500UL, SyncMode.FastSync)
-            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 500UL, HighestBlock = 1000UL, SyncMode = SyncMode.FastSync })
+        yield return new TestCaseData((ulong?)null, (ulong?)1000UL, (ulong?)500UL, SyncMode.Full | SyncMode.StateNodes)
+            .Returns(new SyncingResult { IsSyncing = true, CurrentBlock = 500UL, HighestBlock = 1000UL, SyncMode = SyncMode.Full | SyncMode.StateNodes })
             .SetName("BeaconPivot_HeadBehind_Syncing");
 
         yield return new TestCaseData((ulong?)null, (ulong?)null, (ulong?)null, SyncMode.None)

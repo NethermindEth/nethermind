@@ -25,6 +25,7 @@ public class NetworkReceiptTests
 {
     private static readonly ReceiptMessageDecoder Decoder = new();
     private static readonly ReceiptMessageDecoder69 Eth69Decoder = new();
+    private static readonly int[] LogDataLengths = [0, 60, 300, 3000];
 
     [Test]
     public void Root_and_sizes_match_the_decoded_receipts([Values] bool withBloom, [Values] bool eip658, [Values] bool eip7668)
@@ -310,10 +311,11 @@ public class NetworkReceiptTests
     [Test]
     public void Calculates_eth69_root_across_mixed_log_batches(
         [Values(0, 1, 17, 150)] int receiptCount,
-        [Values(0, 1)] int workers)
+        [Values(0, 1)] int workers,
+        [Values] bool eip7668)
     {
         using ParallelUnbalancedWork.WorkerScope? scope = workers == 0 ? null : ParallelUnbalancedWork.BeginWorkerScope(workers);
-        ReleaseSpec spec = new() { IsEip658Enabled = true };
+        ReleaseSpec spec = new() { IsEip658Enabled = true, IsEip7668Enabled = eip7668 };
         TxReceipt[] receipts = new TxReceipt[receiptCount];
         ulong gasUsedTotal = 0;
         for (int i = 0; i < receiptCount; i++)
@@ -332,7 +334,7 @@ public class NetworkReceiptTests
                 logs[l] = Build.A.LogEntry
                     .WithAddress(TestItem.Addresses[(i + l) % TestItem.Addresses.Length])
                     .WithTopics(topics)
-                    .WithData(new byte[(i * 7 + l) % 80])
+                    .WithData(new byte[LogDataLengths[(i + l) % LogDataLengths.Length]])
                     .TestObject;
             }
 

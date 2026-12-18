@@ -80,9 +80,10 @@ public class FrameTxMempoolDosMeasurement
     /// <summary>Small frame budget reserved by the signature-stuffing shape.</summary>
     private const ulong MinimalFrameGas = 400;
 
-    /// <summary>Maximum secp256k1 entries that fit after reserving <see cref="MinimalFrameGas"/>.</summary>
-    private static int StuffedSignatureCount(ulong ceiling) =>
-        (int)((ceiling - MinimalFrameGas) / Eip8141Constants.Secp256k1VerificationGasCost);
+    /// <summary>Maximum secp256k1 proof frames that fit after reserving <see cref="MinimalFrameGas"/>, beside the
+    /// VERIFY frame within <see cref="Eip8141Constants.MaxFrames"/>.</summary>
+    private static int StuffedProofCount(ulong ceiling) =>
+        (int)Math.Min((ceiling - MinimalFrameGas) / FrameTxTestFrames.Secp256k1ProofGas, Eip8141Constants.MaxFrames - 1);
 
     /// <summary>Hardware-relative floor used to detect accidentally cached signature recovery.</summary>
     private const double MinRecoveryFractionForCredibleWork = 0.5;
@@ -193,7 +194,7 @@ public class FrameTxMempoolDosMeasurement
     private ulong _frameExecutionGasLimit = VerifyGas;
     private ulong _verifyGasCeiling = VerifyGas;
 
-    private TxFrameSignature[] _frameSignatures = [];
+    private TxFrame[] _proofFrames = [];
 
     private byte[] _frameCalldataPrefix = [];
 
@@ -206,7 +207,7 @@ public class FrameTxMempoolDosMeasurement
         _simulateMicros = [with(Warmup + Samples + 1)];
         _frameExecutionGasLimit = VerifyGas;
         _frameCalldataPrefix = [];
-        _frameSignatures = [];
+        _proofFrames = [];
 
         _txPool = null!;
         _realSimulator = null;
@@ -419,51 +420,52 @@ public class FrameTxMempoolDosMeasurement
     [TestCaseSource(nameof(CeilingCases))]
     public async Task Reject_cost_of_a_signature_stuffed_prefix(ulong ceiling)
     {
-        int count = StuffedSignatureCount(ceiling);
+        int count = StuffedProofCount(ceiling);
 
         await BuildHarness(PrefixCode("banned-opcode"), ceiling);
         _frameExecutionGasLimit = MinimalFrameGas;
-        _frameSignatures = FrameTxTestFrames.RecoveredSecp256k1Signatures(_ethereumEcdsa, count);
+        _proofFrames = FrameTxTestFrames.RecoveredSecp256k1Proofs(count);
 
         ulong declaredGas = FrameTxValidation.ValidationWorkGas(FrameTx(0));
         Assert.That(declaredGas, Is.LessThanOrEqualTo(ceiling),
             "the declared budget must fit the ceiling it claims, or the row is labelled with a budget the "
             + "transaction never asked for");
 
+        // The frame count can bind before the ceiling does, so the probe one gas over it widens the VERIFY frame.
         long gasRefusalsBefore = Metrics.PendingTransactionsFrameTxVerifyGasTooHigh;
-        _frameSignatures = FrameTxTestFrames.RecoveredSecp256k1Signatures(_ethereumEcdsa, count + 1);
+        _frameExecutionGasLimit = MinimalFrameGas + ceiling - declaredGas + 1;
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
         Assert.That(_txPool.SubmitTx(FrameTx(0), TxHandlingOptions.None),
             Is.EqualTo(AcceptTxResult.FrameTxVerifyGasTooHigh),
-            $"{count + 1} entries declare more than {ceiling} and must be refused by the declared-gas gate; "
+            $"{count} proof frames behind a prefix one gas over {ceiling} must be refused by the declared-gas gate; "
             + "if they are not, the pool is not enforcing the ceiling this row claims");
 #pragma warning restore NUnit2045
         Assert.That(Metrics.PendingTransactionsFrameTxVerifyGasTooHigh, Is.EqualTo(gasRefusalsBefore + 1));
-        _frameSignatures = FrameTxTestFrames.RecoveredSecp256k1Signatures(_ethereumEcdsa, count);
+        _frameExecutionGasLimit = MinimalFrameGas;
 
-        long signatureFailuresBefore = Metrics.PendingTransactionsFrameTxSignatureInvalid;
+        long signatureFailuresBefore = Metrics.PendingTransactionsFrameTxProofInvalid;
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
         Assert.That(_txPool.SubmitTx(FrameTx(0), TxHandlingOptions.None),
             Is.Not.EqualTo(AcceptTxResult.Accepted), "the probe was admitted");
 #pragma warning restore NUnit2045
-        Assert.That(Metrics.PendingTransactionsFrameTxSignatureInvalid, Is.EqualTo(signatureFailuresBefore + 1),
-            "the refusal must come from the signature filter, or this measures a cheaper upstream one");
+        Assert.That(Metrics.PendingTransactionsFrameTxProofInvalid, Is.EqualTo(signatureFailuresBefore + 1),
+            "the refusal must come from the proof filter, or this measures a cheaper upstream one");
         Assert.That(_simulateMicros, Is.Empty,
             "the EVM must not run: this cost is charged before simulation, which is the point");
 
         SubmitWarmup(BuildFrameSamples(1, Warmup));
 
         Transaction[] samples = BuildFrameSamples(1 + Warmup, Samples);
-        long sampledFailuresBefore = Metrics.PendingTransactionsFrameTxSignatureInvalid;
+        long sampledFailuresBefore = Metrics.PendingTransactionsFrameTxProofInvalid;
         List<double> submitMicros = TimeSamples(samples,
             result => result != AcceptTxResult.Accepted,
             (i, _) => $"sample {i} was admitted");
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Metrics.PendingTransactionsFrameTxSignatureInvalid,
+            Assert.That(Metrics.PendingTransactionsFrameTxProofInvalid,
                 Is.EqualTo(sampledFailuresBefore + Samples),
-                "every timed submission must have been refused by the signature filter");
+                "every timed submission must have been refused by the proof filter");
             Assert.That(_simulateMicros, Is.Empty, "the EVM must not run for any sample");
         }
 
@@ -733,9 +735,7 @@ public class FrameTxMempoolDosMeasurement
             ChainId = _specProvider.ChainId,
             Nonce = 0,
             SenderAddress = Sender,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
-            // Its own entries, so no transaction inherits another's cached recoveries.
-            FrameSignatures = FrameTxTestFrames.Fresh(_frameSignatures),
+            Frames = [.. _proofFrames, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
@@ -886,7 +886,7 @@ public class FrameTxMempoolDosMeasurement
     {
         public FrameTxSimulationResult Simulate(
             Transaction tx,
-            bool signaturesPreValidated = false,
+            bool proofsPreVerified = false,
             bool local = false,
             CancellationToken token = default,
             Func<bool>? preempt = null)
@@ -894,7 +894,7 @@ public class FrameTxMempoolDosMeasurement
             long start = Stopwatch.GetTimestamp();
             try
             {
-                return inner.Simulate(tx, signaturesPreValidated: signaturesPreValidated, local: local, token: token, preempt: preempt);
+                return inner.Simulate(tx, proofsPreVerified: proofsPreVerified, local: local, token: token, preempt: preempt);
             }
             finally
             {

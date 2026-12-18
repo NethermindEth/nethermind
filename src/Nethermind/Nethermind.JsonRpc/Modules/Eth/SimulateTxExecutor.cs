@@ -99,6 +99,7 @@ public class SimulateTxExecutor<TTrace>(
                             // The block checks the gas as requested, before the conversion clamped it to the RPC gas cap.
                             GasLimitToFitBlock = !callSemantics && hadGasLimitInRequest ? asLegacy!.Gas : null,
                             HadNonceInRequest = hadNonceInRequest,
+                            FrameRequest = callTransactionModel as FrameTransactionForRpc,
                             TipAboveFeeCap = tipAboveFeeCap,
                             Transaction = tx
                         };
@@ -121,6 +122,16 @@ public class SimulateTxExecutor<TTrace>(
             ReturnFullTransactionObjects = call.ReturnFullTransactionObjects,
             BlockStateCalls = blockStateCalls
         };
+    }
+
+    private static bool HasNullWithdrawal(Withdrawal?[] withdrawals)
+    {
+        foreach (Withdrawal? withdrawal in withdrawals)
+        {
+            if (withdrawal?.Address is null) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -148,6 +159,9 @@ public class SimulateTxExecutor<TTrace>(
             if (block is null || block.Calls is { } calls && Array.IndexOf(calls, null) >= 0)
                 return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
                     block is null ? SimulateErrorMessages.NullBlock : SimulateErrorMessages.NullCall, ErrorCodes.InvalidParams);
+
+            if (block.BlockOverrides?.Withdrawals is { } withdrawals && HasNullWithdrawal(withdrawals))
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(SimulateErrorMessages.NullWithdrawal, ErrorCodes.InvalidParams);
 
             if (block.BlockOverrides?.GasLimit > long.MaxValue)
                 return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
@@ -403,4 +417,10 @@ internal static class SimulateErrorMessages
     /// (error code <see cref="ErrorCodes.InvalidParams"/>).
     /// </summary>
     public const string NullCall = "Simulated calls must not be null.";
+
+    /// <summary>
+    /// Returned when an entry of a block's <c>withdrawals</c> override, or its address, is <c>null</c>
+    /// (error code <see cref="ErrorCodes.InvalidParams"/>).
+    /// </summary>
+    public const string NullWithdrawal = "Simulated withdrawals and their addresses must not be null.";
 }

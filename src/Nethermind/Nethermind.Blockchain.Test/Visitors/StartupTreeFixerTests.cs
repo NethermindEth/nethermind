@@ -183,6 +183,60 @@ public class StartupTreeFixerTests
         Assert.That(result, Is.EqualTo(BlockVisitOutcome.None));
     }
 
+    [TestCase(false, false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, true)]
+    [MaxTime(Timeout.MaxTestTime)]
+    public async Task Fixer_should_not_suggest_beacon_blocks(bool headerOnly, bool onlyBeaconBody, bool ordinaryFirst)
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead;
+        BlockTree tree = builder.TestObject;
+        Block block0 = Build.A.Block.WithNumber(0).WithDifficulty(1).TestObject;
+        Block block1 = Build.A.Block.WithNumber(1).WithDifficulty(2).WithParent(block0).TestObject;
+        Block block2 = Build.A.Block.WithNumber(2).WithDifficulty(3).WithParent(block1).TestObject;
+        Block fork1 = Build.A.Block.WithNumber(1).WithDifficulty(2).WithParent(block0).WithExtraData([1]).TestObject;
+        Block block3 = Build.A.Block.WithNumber(3).WithDifficulty(3).WithParent(block2).TestObject;
+        Block beaconBlock2 = Build.A.Block.WithNumber(2).WithDifficulty(3).WithParent(fork1).WithExtraData([1]).TestObject;
+
+        tree.SuggestBlock(block0);
+        tree.SuggestBlock(block1);
+        if (!onlyBeaconBody) tree.SuggestBlock(fork1);
+        BlockTreeInsertHeaderOptions options = headerOnly
+            ? BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded | BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.NotOnMainChain
+            : BlockTreeInsertHeaderOptions.BeaconBlockInsert;
+        if (ordinaryFirst) tree.SuggestBlock(block2);
+        tree.Insert(beaconBlock2, BlockTreeInsertBlockOptions.SaveHeader, options);
+        if (onlyBeaconBody)
+        {
+            tree.SuggestHeader(block2.Header);
+            tree.SuggestBlock(block3);
+        }
+        else if (!ordinaryFirst)
+        {
+            tree.SuggestBlock(block2);
+        }
+        tree.TryUpdateMainChain(block0.Header, true, preloadedBlocks: [block0]);
+        tree.TryUpdateMainChain(block1.Header, true, preloadedBlocks: [block1]);
+
+        tree = Build.A.BlockTree().WithoutSettingHead.WithDatabaseFrom(builder).TestObject;
+        List<Hash256> suggested = [];
+        tree.NewBestSuggestedBlock += (_, e) => suggested.Add(e.Block.Hash!);
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Hash != fork1.Hash);
+
+        using StartupBlockTreeFixer fixer = new(new SyncConfig(), tree, stateReader, NoErrorLimboLogs.Instance);
+        await tree.Accept(fixer, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(suggested, Is.EqualTo(new[] { onlyBeaconBody ? block3.Hash! : block2.Hash! }));
+            Assert.That(tree.FindLevel(2), Is.Not.Null);
+            if (onlyBeaconBody) Assert.That(tree.FindLevel(3), Is.Not.Null);
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task Fixer_should_not_suggest_block_with_null_block()
     {
@@ -201,9 +255,9 @@ public class StartupTreeFixerTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task Fixer_suggests_only_the_main_chain_block_of_a_level()
+    public async Task Fixer_suggests_only_the_main_chain_block_of_a_level([Values] bool removeSiblingBeforeWalk)
     {
-        TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         await testRpc.BlockProcessingQueue.StopAsync();
         IBlockTree tree = testRpc.BlockTree;
         Block head = tree.Head!;
@@ -215,14 +269,44 @@ public class StartupTreeFixerTests
 
         using IBlockTreeVisitor fixer = new StartupBlockTreeFixer(new SyncConfig(), tree, testRpc.StateReader, NoErrorLimboLogs.Instance, 5);
         await fixer.VisitLevelStart(level, mainChainBlock.Number, CancellationToken.None);
-        BlockVisitOutcome siblingOutcome = await fixer.VisitBlock(sibling, CancellationToken.None);
+        if (removeSiblingBeforeWalk) level.BlockInfos = [level.BlockInfos[0]];
         BlockVisitOutcome mainChainOutcome = await fixer.VisitBlock(mainChainBlock, CancellationToken.None);
+        if (!removeSiblingBeforeWalk)
+        {
+            BlockVisitOutcome siblingOutcome = await fixer.VisitBlock(sibling, CancellationToken.None);
+            Assert.That(siblingOutcome, Is.EqualTo(BlockVisitOutcome.None));
+        }
+        LevelVisitOutcome end = await fixer.VisitLevelEnd(level, mainChainBlock.Number, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(siblingOutcome, Is.EqualTo(BlockVisitOutcome.None));
+            Assert.That(end, Is.EqualTo(LevelVisitOutcome.None));
             Assert.That(mainChainOutcome, Is.EqualTo(BlockVisitOutcome.Suggest));
         }
+    }
+
+    [Test]
+    public async Task Accept_visits_the_sibling_after_the_first_suggested_block_is_deleted()
+    {
+        using TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        await testRpc.BlockProcessingQueue.StopAsync();
+        IBlockTree tree = testRpc.BlockTree;
+        Block head = tree.Head ?? throw new AssertionException("Expected a chain head.");
+        Block first = Build.A.Block.WithParent(head).WithNumber(head.Number + 1).WithDifficulty(head.Difficulty + 1).TestObject;
+        Block sibling = Build.A.Block.WithParent(head).WithNumber(head.Number + 1).WithDifficulty(head.Difficulty + 1).WithExtraData([1]).TestObject;
+        tree.SuggestBlock(first);
+        tree.SuggestBlock(sibling);
+        List<Hash256?> suggested = [];
+        tree.NewBestSuggestedBlock += (_, e) =>
+        {
+            suggested.Add(e.Block.Hash);
+            if (suggested.Count == 1) tree.DeleteInvalidBlock(e.Block);
+        };
+
+        using StartupBlockTreeFixer fixer = new(new SyncConfig(), tree, testRpc.StateReader, NoErrorLimboLogs.Instance, 5);
+        await tree.Accept(fixer, CancellationToken.None);
+
+        Assert.That(suggested, Is.EqualTo(new[] { first.Hash, sibling.Hash }));
     }
 
     private static void SuggestNumberOfBlocks(IBlockTree blockTree, ulong blockAmount)

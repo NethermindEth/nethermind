@@ -3188,6 +3188,64 @@ public class BlockTreeTests
         Assert.That(info, Is.Null);
     }
 
+    private sealed class PartialKeyDb : MemDb, IDb
+    {
+        long IDbMeta.EstimatedCount => 0;
+        IEnumerable<byte[]> IDb.GetAllKeys(bool ordered) => [];
+    }
+
+    [TestCase(4097UL, false, false, true)]
+    [TestCase(7UL, false, false)]
+    [TestCase(4097UL, false, false)]
+    [TestCase(4097UL, true, false)]
+    [TestCase(4097UL, false, true)]
+    [TestCase(65_535UL, false, false)]
+    [TestCase(65_536UL, false, false)]
+    [TestCase(65_537UL, false, false)]
+    [TestCase(0x090000UL, false, false)]
+    public void Beacon_reorg_clears_stored_levels_across_gaps(ulong high, bool unsorted, bool dense, bool partial = false)
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead;
+        using MemDb? unsortedDb = partial ? new PartialKeyDb() : unsorted ? new() : null;
+        if (unsortedDb is not null) builder.WithBlockInfoDb(unsortedDb);
+        BlockTree tree = builder.TestObject;
+        Block[] chain = SuggestProcessedPostMergeChain(tree);
+        Block previous = chain[^1];
+        BlockInfo[] kept = chain.Skip(1).Select(static b =>
+            new BlockInfo(b.Hash ?? throw new AssertionException("Missing block hash."), b.TotalDifficulty.GetValueOrDefault()) { BlockNumber = b.Number }).ToArray();
+        tree.UpdateBeaconMainChain(kept, previous.Number);
+        if (dense)
+        {
+            for (int i = 0; i < 8192; i++) builder.BlockInfoDb[Keccak.Compute(BitConverter.GetBytes(i)).Bytes] = [1];
+        }
+
+        Block block5 = Build.A.Block.WithParent(previous).WithNumber(5).WithDifficulty(0).TestObject;
+        const BlockTreeInsertHeaderOptions options = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
+        tree.Insert(block5, BlockTreeInsertBlockOptions.SaveHeader, options);
+        // Two 1024-level chunks after height 4 put the first key of the sparse scan at 2053.
+        if (high > 2053) Insert(2053);
+        Insert(high);
+        Insert(high + 1);
+        Assert.That(tree.FindLevel(high)?.BlockInfos[0].IsBeaconMainChain, Is.True);
+
+        tree.UpdateBeaconMainChain([kept[^1]], high);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (BlockInfo info in kept) Assert.That(tree.FindLevel(info.BlockNumber)?.BlockInfos[0].IsBeaconMainChain, Is.True);
+            Assert.That(tree.FindLevel(5)?.BlockInfos[0].IsBeaconMainChain, Is.False);
+            if (high > 2053) Assert.That(tree.FindLevel(2053)?.BlockInfos[0].IsBeaconMainChain, Is.False);
+            Assert.That(tree.FindLevel(high)?.BlockInfos[0].IsBeaconMainChain, Is.False);
+            Assert.That(tree.FindLevel(high + 1)?.BlockInfos[0].IsBeaconMainChain, Is.True);
+        }
+
+        void Insert(ulong number)
+        {
+            Block block = Build.A.Block.WithParent(block5).WithNumber(number).WithDifficulty(0).TestObject;
+            tree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader, options);
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Level_range_updates_reach_past_one_level_read_chunk()
     {
@@ -5513,7 +5571,59 @@ public class BlockTreeTests
     }
 
     [Test]
-    public void RecalculateTreeLevels_WhenKnownHeadersSitBelowLowestInsertedBeaconHeader_MovesPointerToSuggestedChainBoundary()
+    public void RecalculateTreeLevels_WhenKnownHeadersSitBelowLowestInsertedBeaconHeader_MovesPointerOnlyOverStoredLevels([Values] bool levelsStored)
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(5);
+        BlockTree tree = builder.TestObject;
+        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+
+        BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
+        BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
+        BlockHeader header7 = Build.A.BlockHeader.WithNumber(7).WithParent(header6).TestObject;
+        foreach (BlockHeader header in (BlockHeader[])[header5, header6])
+        {
+            if (levelsStored)
+            {
+                tree.Insert(header, beaconInsert);
+            }
+            else
+            {
+                // An interrupted bulk insert stores headers without their levels.
+                builder.HeaderStore.Insert(header);
+            }
+        }
+        tree.Insert(header7, beaconInsert);
+        // An interrupted backfill persists the pointer above headers it already inserted.
+        tree.LowestInsertedBeaconHeader = header7;
+
+        tree.RecalculateTreeLevels();
+
+        Assert.That(tree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(levelsStored ? 5UL : 7UL));
+    }
+
+    [Test]
+    public void Insert_WhenLevelWriteFails_KeepsLowestInsertedBeaconHeader([Values] bool bulk)
+    {
+        TestMemDb blockInfoDb = new();
+        BlockTree tree = Build.A.BlockTree().WithBlockInfoDb(blockInfoDb).OfChainLength(5).TestObject;
+        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+
+        BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
+        BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
+        tree.Insert(header6, beaconInsert);
+        blockInfoDb.WriteFunc = static (_, _) => throw new System.IO.IOException("Simulated crash before the level write");
+
+        Assert.Throws<System.IO.IOException>(() =>
+        {
+            if (bulk) tree.BulkInsertHeader([header5], beaconInsert);
+            else tree.Insert(header5, beaconInsert);
+        });
+
+        Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header6));
+    }
+
+    [Test]
+    public void BulkInsertHeader_MovesLowestInsertedBeaconHeaderOnlyDownToBatchMinimum()
     {
         BlockTree tree = Build.A.BlockTree().OfChainLength(5).TestObject;
         BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
@@ -5521,15 +5631,77 @@ public class BlockTreeTests
         BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
         BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
         BlockHeader header7 = Build.A.BlockHeader.WithNumber(7).WithParent(header6).TestObject;
-        tree.Insert(header5, beaconInsert);
-        tree.Insert(header6, beaconInsert);
+        BlockHeader header8 = Build.A.BlockHeader.WithNumber(8).WithParent(header7).TestObject;
         tree.Insert(header7, beaconInsert);
-        // An interrupted backfill persists the pointer above headers it already inserted.
-        tree.LowestInsertedBeaconHeader = header7;
 
-        tree.RecalculateTreeLevels();
+        tree.BulkInsertHeader([header6, header5], beaconInsert);
+        Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header5));
 
-        Assert.That(tree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(5UL));
+        tree.BulkInsertHeader([header8], beaconInsert);
+        Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header5));
+    }
+
+    [Test]
+    public void BulkInsertHeader_KeepsLowerLowestInsertedBeaconHeaderStoredDuringLevelWrite()
+    {
+        TestMemDb blockInfoDb = new();
+        BlockTree tree = Build.A.BlockTree().WithBlockInfoDb(blockInfoDb).OfChainLength(5).TestObject;
+        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+
+        BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
+        BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
+        BlockHeader header7 = Build.A.BlockHeader.WithNumber(7).WithParent(header6).TestObject;
+        tree.Insert(header7, beaconInsert);
+        blockInfoDb.WriteFunc = (_, _) =>
+        {
+            blockInfoDb.WriteFunc = null;
+            tree.Insert(header5, beaconInsert);
+            return true;
+        };
+
+        tree.BulkInsertHeader([header6], beaconInsert);
+
+        Assert.That(tree.LowestInsertedBeaconHeader, Is.SameAs(header5));
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task LowestInsertedBeaconHeader_ConcurrentUpdates_KeepMemoryAndMetadataEqual()
+    {
+        using ManualResetEventSlim writePaused = new();
+        using ManualResetEventSlim releaseWrite = new();
+        PausingMetadataDb metadataDb = new(writePaused, releaseWrite);
+        BlockTree tree = Build.A.BlockTree().WithMetadataDb(metadataDb).OfChainLength(5).TestObject;
+        BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
+        BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
+
+        metadataDb.PauseNextWrite = true;
+        Task first = Task.Run(() => tree.LowestInsertedBeaconHeader = header6);
+        Assert.That(writePaused.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Task second = Task.Run(() => tree.LowestInsertedBeaconHeader = header5);
+        await Task.WhenAny(second, Task.Delay(200));
+        releaseWrite.Set();
+        await Task.WhenAll(first, second);
+
+        Assert.That(metadataDb.Get(MetadataDbKeys.LowestInsertedBeaconHeaderHash),
+            Is.EqualTo(Rlp.Encode(tree.LowestInsertedBeaconHeader!.Hash)));
+    }
+
+    /// <summary>A metadata db that can pause one write without holding a lock of its own.</summary>
+    private sealed class PausingMetadataDb(ManualResetEventSlim writePaused, ManualResetEventSlim releaseWrite) : MemDb
+    {
+        public volatile bool PauseNextWrite;
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (PauseNextWrite)
+            {
+                PauseNextWrite = false;
+                writePaused.Set();
+                releaseWrite.Wait(TimeSpan.FromSeconds(10));
+            }
+
+            base.Set(key, value, flags);
+        }
     }
 
     [Test]

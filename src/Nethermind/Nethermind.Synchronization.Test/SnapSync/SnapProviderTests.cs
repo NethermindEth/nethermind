@@ -81,7 +81,7 @@ public partial class SnapProviderTests
     }
 
     [Test]
-    public void AddAccountRange_ResponseHasEmptyListOfAccountsAndOneProof_ReturnsExpiredRootHash()
+    public void AddAccountRange_ResponseHasEmptyListOfAccountsAndNoProof_ReturnsExpiredRootHash()
     {
         using IContainer container = CreateContainer();
 
@@ -90,9 +90,134 @@ public partial class SnapProviderTests
         using AccountsAndProofs accountsAndProofs = new();
         AccountRange accountRange = new(Keccak.Zero, Keccak.Zero, Keccak.MaxValue);
         accountsAndProofs.PathAndAccounts = new List<PathWithAccount>().ToPooledList();
-        accountsAndProofs.Proofs = new ByteArrayListAdapter(new List<byte[]> { new byte[] { 0x0 } }.ToPooledList());
 
         Assert.That(snapProvider.AddAccountRange(accountRange, accountsAndProofs), Is.EqualTo(AddRangeResult.ExpiredRootHash));
+    }
+
+    [Test]
+    public void AddStorageRange_EmptySlotDoesNotWriteFlatStorage([Values(0, 1, 6)] int index, [Values] bool reconstructProofNodes)
+    {
+        using TestRawTrieStore store = new(new MemDb());
+        (_, StorageTree storageTree, _) = TestItem.Tree.GetTrees(store);
+        PathWithAccount account = new(TestItem.Tree.AccountAddress0,
+            new Account(UInt256.Zero).WithChangedStorageRoot(storageTree.RootHash).ToStruct());
+        PathWithStorageSlot[] validSlots = TestItem.Tree.SlotsWithPaths;
+        ValueHash256 path = index == 0 ? validSlots[0].Path.DecrementPath() : validSlots[index - 1].Path.IncrementPath();
+        PathWithStorageSlot[] slots = [.. validSlots[..index], new(path, []), .. validSlots[index..]];
+
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        FlatSnapTrieFactory factory = CreateFlatSnapTrieFactory(db, new TestSyncConfig());
+
+        AddRangeResult rejected = AddRange(slots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rejected, Is.EqualTo(AddRangeResult.InvalidProof));
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll(), Is.Empty);
+        }
+
+        AddRangeResult accepted = AddRange(validSlots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.EqualTo(AddRangeResult.OK));
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll().Count(), Is.EqualTo(validSlots.Length));
+        }
+
+        AddRangeResult AddRange(PathWithStorageSlot[] range) => reconstructProofNodes
+            ? SnapProviderHelper.ReconstructStorageProofNodes(factory, account, range, Keccak.Zero, Keccak.MaxValue, EmptyByteArrayList.Instance)
+            : SnapProviderHelper.AddStorageRange(factory, account, range, Keccak.Zero, Keccak.Zero, Keccak.MaxValue).result;
+    }
+
+    [Test]
+    public void AddAccountRange_ResponseHasEmptyListOfAccountsAndAnInvalidProof_ReturnsInvalidProof()
+    {
+        using IContainer container = CreateContainer();
+
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+        using AccountsAndProofs accountsAndProofs = new();
+        AccountRange accountRange = new(Keccak.Zero, Keccak.Zero, Keccak.MaxValue, 0);
+        accountsAndProofs.PathAndAccounts = new List<PathWithAccount>().ToPooledList();
+        accountsAndProofs.Proofs = new ByteArrayListAdapter(new List<byte[]> { new byte[] { 0x0 } }.ToPooledList());
+
+        Assert.That(snapProvider.AddAccountRange(accountRange, accountsAndProofs), Is.EqualTo(AddRangeResult.InvalidProof));
+    }
+
+    [TestCase(2)]
+    [TestCase(8)]
+    public void AddAccountRange_ProofOfAbsenceForAnEmptyPartition_FinishesTheAccountRanges(int partitionCount)
+    {
+        // Every account lies below 0x80, so the partitions above them hold none: the last one, and with eight
+        // partitions also some before it.
+        (Hash256, Account)[] entries =
+        [
+            (new Hash256("0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), Build.An.Account.WithBalance(1).TestObject),
+            (new Hash256("2fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), Build.An.Account.WithBalance(2).TestObject),
+            (new Hash256("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00"), Build.An.Account.WithBalance(3).TestObject),
+        ];
+
+        (ISnapStateServer ss, Hash256 root) = BuildSnapServerFromEntries(entries);
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig()
+        {
+            SnapSyncAccountRangePartitionCount = partitionCount
+        })
+            .WithSuggestedHeaderOfStateRoot(root)
+            .Build();
+
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+        ProgressTracker progressTracker = container.Resolve<ProgressTracker>();
+
+        for (int i = 0; i < partitionCount; i++)
+        {
+            Assert.That(progressTracker.IsFinished(out SnapSyncBatch? batch), Is.False);
+            AccountRange request = batch!.AccountRangeRequest!;
+            (IOwnedReadOnlyList<PathWithAccount> accounts, IByteArrayList proofs) = ss.GetAccountRanges(
+                root, request.StartingHash, request.LimitHash, 1.MB, default);
+
+            using AccountsAndProofs accountsAndProofs = new();
+            accountsAndProofs.PathAndAccounts = accounts;
+            accountsAndProofs.Proofs = proofs;
+
+            Assert.That(snapProvider.AddAccountRange(request, accountsAndProofs), Is.EqualTo(AddRangeResult.OK));
+            snapProvider.ReleaseRequest(batch, responseHandled: true);
+        }
+
+        Assert.That(progressTracker.IsSnapGetRangesFinished(), Is.True);
+    }
+
+    [Test]
+    public void AddAccountRange_AccountWithCodeMissingFromTheCodeDb_QueuesItsCodeHash()
+    {
+        byte[] code = [0x60, 0x00];
+        (ISnapStateServer ss, Hash256 root) = BuildSnapServerFromEntries(
+        [
+            (TestItem.KeccakA, Build.An.Account.WithBalance(1).WithCode(code).TestObject),
+        ]);
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 })
+            .WithSuggestedHeaderOfStateRoot(root)
+            .Build();
+
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+        ProgressTracker progressTracker = container.Resolve<ProgressTracker>();
+
+        Assert.That(progressTracker.IsFinished(out SnapSyncBatch? batch), Is.False);
+        AccountRange request = batch!.AccountRangeRequest!;
+        (IOwnedReadOnlyList<PathWithAccount> accounts, IByteArrayList proofs) = ss.GetAccountRanges(
+            root, request.StartingHash, request.LimitHash, 1.MB, default);
+
+        using AccountsAndProofs accountsAndProofs = new();
+        accountsAndProofs.PathAndAccounts = accounts;
+        accountsAndProofs.Proofs = proofs;
+
+        Assert.That(snapProvider.AddAccountRange(request, accountsAndProofs), Is.EqualTo(AddRangeResult.OK));
+        snapProvider.ReleaseRequest(batch, responseHandled: true);
+
+        Assert.That(progressTracker.IsFinished(out SnapSyncBatch? codes), Is.False);
+        using (codes)
+        {
+            Assert.That(codes!.CodesRequest?.ToArray(), Is.EqualTo(new[] { Keccak.Compute(code).ValueHash256 }));
+        }
     }
 
     [Test]
@@ -109,10 +234,10 @@ public partial class SnapProviderTests
         };
         List<PathWithStorageSlot> slots =
         [
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000004"), []),
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000003"), []),
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000002"), []),
-            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000001"), []),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000004"), [0x01]),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000003"), [0x01]),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000002"), [0x01]),
+            new(new ValueHash256("0000000000000000000000000000000000000000000000000000000000000001"), [0x01]),
         ];
 
 #pragma warning disable NUnit2045 // Keep the state-changing response or range admission separate from dependent state checks.
@@ -1817,7 +1942,8 @@ public partial class SnapProviderTests
         Func<int, StateSyncBatch, int>? answeredCount = null, Func<ITreeSyncStore, ITreeSyncStore>? decorateStore = null, int maxRequestsPerRound = int.MaxValue,
         Action<int, StateSyncBatch>? beforeHandle = null)
     {
-        ITreeSyncStore store = new FlatTreeSyncStore(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance);
+        using FlatSyncState syncState = new();
+        ITreeSyncStore store = new FlatTreeSyncStore(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, syncState);
         TreeSync treeSync = new(new MemDb(), decorateStore?.Invoke(store) ?? store, Substitute.For<IBlockTree>(), pivot, syncConfig, LimboLogs.Instance);
         PeerInfo peer = new(Substitute.For<ISyncPeer>());
         int request = 0;
