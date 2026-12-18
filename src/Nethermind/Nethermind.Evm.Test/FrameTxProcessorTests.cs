@@ -930,6 +930,7 @@ public partial class FrameTxProcessorTests
     [Test]
     public void Execute_CreatedChildSelfDestructsInFrameTracedWithPrestateDiffMode_KeepsTheChildAndSkipsTheBeneficiary()
     {
+        _spec.IsEip8246Enabled = false;
         byte[] childInit = Prepare.EvmCode.ForInitOf(Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done).Done;
         byte[] salt = new byte[32];
         Address child = ContractAddress.From(Observer, salt, childInit);
