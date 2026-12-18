@@ -13,15 +13,18 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
-/// The canonical transactions of a Sync block, rebuilt from its effect entries: for each outbound call a
-/// <c>loadExecutionTable</c> system transaction followed by the user transaction that consumes it, then one
-/// <c>executeIncomingCrossChainCall</c> system transaction per inbound call. Each load replaces the execution
-/// table and resets its cursor, so every user transaction runs before the next load.
+/// The canonical transactions of a Sync block, rebuilt from its effect entries: for each outbound transaction a
+/// <c>loadExecutionTable</c> system transaction with one row per call, followed by the user transaction that consumes
+/// it, then one <c>executeIncomingCrossChainCall</c> system transaction per inbound call. Each load replaces the
+/// execution table and resets its cursor, so every user transaction runs before the next load.
 /// </summary>
 public static class SyncBlock
 {
-    /// <param name="outbound">Each outbound entry, as its DA sidecar carries it, and the user transaction that consumes it.</param>
-    internal static byte[][] BuildNativeTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
+    /// <param name="outbound">
+    /// Each outbound transaction's calls, one entry each in call order as their DA sidecars carry them, and the user
+    /// transaction that consumes them.
+    /// </param>
+    internal static byte[][] BuildNativeTransactions(IReadOnlyList<(ExecutionEntry[] Group, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
         ulong rollupId, ulong firstOrdinal, NativeLiveSource source, TxReceipt[]? receipts = null, ulong gasLimit = 0)
     {
         foreach (ExecutionEntry entry in inbound)
@@ -35,18 +38,26 @@ public static class SyncBlock
 
         List<byte[]> transactions = [with(2 * outbound.Count + inbound.Count)];
         ulong next = firstOrdinal;
-        foreach ((ExecutionEntry entry, byte[] userTransaction) in outbound)
+        foreach ((ExecutionEntry[] group, byte[] userTransaction) in outbound)
         {
-            EnsureLowerable(entry, "outbound");
-            if (entry.Calls is not [{ } call])
+            if (group.Length == 0) throw new EezSettlementException("An outbound transaction must make at least one call.");
+
+            L2ExecutionEntry[] rows = new L2ExecutionEntry[group.Length];
+            for (int i = 0; i < rows.Length; i++)
             {
-                throw new EezSettlementException("An outbound entry must carry exactly one call.");
+                ExecutionEntry entry = group[i];
+                EnsureLowerable(entry, "outbound");
+                if (entry.Calls is not [{ } call])
+                {
+                    throw new EezSettlementException("An outbound entry must carry exactly one call.");
+                }
+
+                ValueHash256 proxy = CrossChainCallHash.Compute(false, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
+                    call.Value, 0, call.Data);
+                rows[i] = new L2ExecutionEntry(proxy, [], [], RollingHash.SeedL2(proxy), true, entry.ReturnData);
             }
 
-            ValueHash256 proxy = CrossChainCallHash.Compute(false, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
-                call.Value, 0, call.Data);
-            L2ExecutionEntry table = new(proxy, [], [], RollingHash.SeedL2(proxy), true, entry.ReturnData);
-            transactions.Add(Encode(UInt256.Zero, EezCalldata.EncodeLoadExecutionTable(new ExecutionTable([table], []))));
+            transactions.Add(Encode(UInt256.Zero, EezCalldata.EncodeLoadExecutionTable(new ExecutionTable(rows, []))));
             transactions.Add(userTransaction);
         }
 
