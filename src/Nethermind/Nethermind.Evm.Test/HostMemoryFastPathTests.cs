@@ -57,6 +57,7 @@ public class HostMemoryFastPathTests
     private const byte PUSH32 = (byte)Instruction.PUSH32;
     private const byte DUP1 = (byte)Instruction.DUP1;
     private const byte DUP2 = (byte)Instruction.DUP2;
+    private const byte DUP3 = (byte)Instruction.DUP3;
     private const byte SWAP1 = (byte)Instruction.SWAP1;
     private const byte SSTORE = (byte)Instruction.SSTORE;
     private const byte RETURN = (byte)Instruction.RETURN;
@@ -451,6 +452,47 @@ public class HostMemoryFastPathTests
                 Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)opCodeCount), $"{table} opcode count");
             }
         }
+    }
+
+    private static IEnumerable<TestCaseData> DupZeroBranchCases()
+    {
+        foreach (byte dup in new[] { DUP1, DUP2, DUP3 })
+        {
+            byte[] taken = [dup, (byte)Instruction.ISZERO, PUSH2, 0, 9, JUMPI, STOP, STOP, STOP, JUMPDEST, STOP];
+            yield return new TestCaseData($"{InstructionNames.GetName((Instruction)dup)} taken", taken, AmpleGas, new byte[3 * EvmStack.WordSize]);
+
+            byte[] notTaken = [dup, (byte)Instruction.ISZERO, PUSH2, 0xff, 0xff, JUMPI, STOP];
+            byte[] nonZeroStack = new byte[3 * EvmStack.WordSize];
+            nonZeroStack[(3 - (dup - DUP1 + 1)) * EvmStack.WordSize] = 1;
+            yield return new TestCaseData($"{InstructionNames.GetName((Instruction)dup)} not taken", notTaken, AmpleGas, nonZeroStack);
+        }
+
+        yield return new TestCaseData("invalid taken destination", new byte[] { DUP1, (byte)Instruction.ISZERO, PUSH2, 0, 8, JUMPI, STOP }, AmpleGas, new byte[EvmStack.WordSize]);
+        yield return new TestCaseData("nonmatching PUSH1", new byte[] { DUP1, (byte)Instruction.ISZERO, PUSH1, 0, JUMPI, STOP }, AmpleGas, new byte[EvmStack.WordSize]);
+        yield return new TestCaseData("insufficient gas before JUMPI", new byte[] { DUP1, (byte)Instruction.ISZERO, PUSH2, 0, 6, JUMPI, JUMPDEST, STOP }, 18UL, new byte[EvmStack.WordSize]);
+        yield return new TestCaseData("insufficient gas before landed JUMPDEST", new byte[] { DUP1, (byte)Instruction.ISZERO, PUSH2, 0, 6, JUMPI, JUMPDEST, STOP }, 19UL, new byte[EvmStack.WordSize]);
+    }
+
+    [TestCaseSource(nameof(DupZeroBranchCases))]
+    public void Dup_zero_branch_tables_match_plain_handlers(string _, byte[] code, ulong gas, byte[] stack)
+    {
+        List<string> mismatches = [];
+        new Harness().Compare(code, gas, Setup.Fresh, [], mismatches, stack);
+        Assert.That(mismatches, Is.Empty);
+    }
+
+    [TestCase(EvmStack.MaxStackSize - 3)]
+    [TestCase(EvmStack.MaxStackSize - 2)]
+    [TestCase(EvmStack.MaxStackSize - 1)]
+    public void Dup_zero_branch_preserves_stack_growth_boundary(int depth)
+    {
+        byte[] code = [DUP1, (byte)Instruction.ISZERO, PUSH2, 0, 9, JUMPI, STOP, STOP, STOP, JUMPDEST, STOP];
+        byte[] stack = new byte[depth * EvmStack.WordSize];
+        List<string> mismatches = [];
+
+        new Harness().Compare(code, AmpleGas, Setup.Fresh, [], mismatches, stack);
+
+        Assert.That(mismatches, Is.Empty);
     }
 
     [Test]
