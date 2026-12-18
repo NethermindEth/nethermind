@@ -24,9 +24,8 @@ internal static class LeafRlp
         else if (first <= 0xb7) { pathStart = pos + 1; pathLength = first - 0x80; }
         else return false;
 
-        if (pathLength == 0 || pathStart >= rlp.Length || (rlp[pathStart] >> 4) < 2) return false;
+        if (pathLength == 0 || pathStart >= rlp.Length || (rlp[pathStart] >> 4) is not (2 or 3)) return false;
         int next = pathStart + pathLength;
-        if (first < 0x80) next = pos + 1;
         if (next >= rlp.Length) return false;
 
         byte second = rlp[next];

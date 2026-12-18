@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Nethermind.Core;
@@ -36,7 +37,7 @@ public partial class FlatTrieVerifier
     /// Verifies the state by rebuilding the tries from the flat columns in key order and comparing every node with the one
     /// stored at its path, so the trie is never walked node by node.
     /// </summary>
-    /// <returns>Whether the state was verified; false when the flat layout cannot be streamed in key order, and nothing was counted.</returns>
+    /// <returns>Whether the state was verified; false when the full trie walk is needed.</returns>
     /// <remarks>
     /// <para>
     /// The account key space is cut into <see cref="StreamPartitionCount"/> ranges built in parallel and joined into the
@@ -47,9 +48,8 @@ public partial class FlatTrieVerifier
     /// </para>
     /// <para>
     /// Rebuilt tries that agree with the stores prove what the trie walk would: every flat entry is in the trie, every leaf
-    /// is in flat, and every stored node on the way hashes to its parent's reference. A disagreement is counted by the walk
-    /// instead: a storage trie that disagrees is co-iterated alone, and a state trie that disagrees anywhere has its
-    /// accounts co-iterated whole, without their storage, which was verified already.
+    /// is in flat, and every stored node on the way hashes to its parent's reference. Storage diagnostics wait for
+    /// the state root to match, since a stale flat account can point at an entirely unrelated storage trie.
     /// </para>
     /// <para>
     /// The storage of a flat account is checked against the flat account's storage root, and its code against the flat
@@ -71,22 +71,23 @@ public partial class FlatTrieVerifier
 
         StreamPartition[] partitions = new StreamPartition[StreamPartitionCount];
         RunParallel(StreamPartitionCount, partition => partitions[partition] = VerifyStreamPartition(partition, context), cancellationToken);
-        if (_logger.IsInfo) _logger.Info($"Verify flat: rebuilt the storage of {Interlocked.Read(ref context.AccountsDone):N0} accounts from flat; {context.StorageWalks:N0} disagreed with the stored trie and were walked");
-
-        if (JoinStateTrie(partitions, context, stateRoot))
+        if (!JoinStateTrie(partitions, context, stateRoot) || context.StorageWalks > StorageChannelCapacity)
         {
-            long accounts = 0;
-            foreach (StreamPartition partition in partitions) accounts += partition.Accounts;
-            Interlocked.Add(ref _accountCount, accounts);
-        }
-        else
-        {
-            if (_logger.IsWarn) _logger.Warn("The state trie rebuilt from flat accounts differs from the stored one; comparing the accounts with the trie.");
-            VisitorProgressTracker progressTracker = new("Verify flat accounts", _logManager, printNodes: false);
-            VerifyHashedMode(reader, context.FallbackStore, stateRoot, storageWriter: null, progressTracker, cancellationToken);
-            progressTracker.Finish();
+            if (_logger.IsWarn) _logger.Warn("The state rebuilt from flat differs from the stored one. Checking accounts and storage against the trie.");
+            ResetCounters(_verifyCode);
+            return false;
         }
 
+        long accounts = 0;
+        foreach (StreamPartition partition in partitions) accounts += partition.Accounts;
+        Interlocked.Add(ref _accountCount, accounts);
+        foreach (StorageVerificationJob job in context.PendingStorage)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            VerifyStorageHashed(job, reader, context.FallbackStore, cancellationToken);
+        }
+
+        if (_logger.IsInfo) _logger.Info($"Verify flat: rebuilt storage for {accounts:N0} accounts from flat and walked {context.StorageWalks:N0} storage tries");
         return true;
     }
 
@@ -99,9 +100,12 @@ public partial class FlatTrieVerifier
         }
         catch (AggregateException ex)
         {
-            Exception first = ex.Flatten().InnerExceptions.FirstOrDefault(static e => e is not OperationCanceledException)
-                ?? ex.Flatten().InnerExceptions[0];
-            ExceptionDispatchInfo.Capture(first).Throw();
+            AggregateException flattened = ex.Flatten();
+            foreach (Exception error in flattened.InnerExceptions)
+            {
+                if (error is not OperationCanceledException) ExceptionDispatchInfo.Throw(error);
+            }
+            ExceptionDispatchInfo.Throw(flattened.InnerExceptions[0]);
         }
     }
 
@@ -184,7 +188,7 @@ public partial class FlatTrieVerifier
     }
 
     /// <summary>Verifies the storage of one flat account, counting a disagreement with the trie walk.</summary>
-    /// <returns>The slots counted when the storage matches; zero when the walk counted them.</returns>
+    /// <returns>The slots counted when the storage matches; zero when a walk is pending.</returns>
     private long VerifyStorageStreaming(StorageStream storage, in ValueHash256 accountKey, in ValueHash256 storageRoot)
     {
         StreamContext context = storage.Context;
@@ -202,8 +206,9 @@ public partial class FlatTrieVerifier
             if (build.Completed && build.Root == storageRoot) return build.Slots;
         }
 
-        Interlocked.Increment(ref context.StorageWalks);
-        VerifyStorageHashed(new StorageVerificationJob(accountKey, new Hash256(accountKey), new Hash256(storageRoot), IsPreimageMode: false), context.Reader, context.FallbackStore, context.CancellationToken);
+        // Bound pending diagnostics even when an entire column is corrupt.
+        if (Interlocked.Increment(ref context.StorageWalks) <= StorageChannelCapacity)
+            context.PendingStorage.Enqueue(new StorageVerificationJob(accountKey, new Hash256(accountKey), new Hash256(storageRoot), IsPreimageMode: false));
         return 0;
     }
 
@@ -223,7 +228,7 @@ public partial class FlatTrieVerifier
     /// Whether the storage trie is large enough to build in parts: its stored root and every child of it are branches
     /// with all sixteen children.
     /// </summary>
-    /// <remarks>The same size heuristic as <see cref="ShouldSplitStorage"/>, read from the store as it is.</remarks>
+    /// <remarks>Like <see cref="ShouldSplitStorage"/>, but also counts inline grandchildren.</remarks>
     private static bool IsLargeStorage(IStoredTrieNodeReader stored, Hash256 address, Span<byte> buffer)
     {
         int length = CopyStoredNode(stored, address, TreePath.Empty, buffer);
@@ -333,7 +338,8 @@ public partial class FlatTrieVerifier
         public CancellationToken CancellationToken { get; } = cancellationToken;
         public int PartitionsDone;
         public long AccountsDone;
-        public long StorageWalks;
+        public readonly ConcurrentQueue<StorageVerificationJob> PendingStorage = new();
+        public int StorageWalks;
     }
 
     private struct StreamPartition
@@ -383,6 +389,7 @@ public partial class FlatTrieVerifier
             {
                 while (MoveNextFlat(flatIter, endExclusive, end))
                 {
+                    if ((build.Slots & 1023) == 0) Context.CancellationToken.ThrowIfCancellationRequested();
                     build.Slots++;
                     ReadOnlySpan<byte> value = flatIter.CurrentValue.WithoutLeadingZeros();
                     // A zero-valued slot is not in the trie.

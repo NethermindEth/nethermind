@@ -119,16 +119,16 @@ public partial class FlatTrieVerifier
             stateId = reader.CurrentState;
         }
 
-        // FullScan on the bundle only: trie nodes are read through its persistence reader. `reader` just
-        // serves metadata and range iterators, which never take the readahead path, so it stays flagless
-        // on the shared cached reader. The run therefore pins three snapshots: that one, the bundle's, and the one
-        // the tries are rebuilt from.
+        // A concurrent persist can advance the scan reader beyond the bundle's state.
         using ReadOnlySnapshotBundle bundle = _flatDbManager.GatherReadOnlySnapshotBundle(stateId, ReaderFlags.FullScan);
         ReadOnlyStateTrieStoreAdapter trieStore = new(bundle);
-        using IPersistence.IPersistenceReader scanReader = _persistence.CreateReader(ReaderFlags.FullScan);
+        using (IPersistence.IPersistenceReader scanReader = _persistence.CreateReader(ReaderFlags.FullScan))
+        {
+            if (scanReader.CurrentState == stateId)
+                return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false, scanReader);
+        }
 
-        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false,
-            scanReader.CurrentState == stateId ? scanReader : null);
+        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false);
     }
 
     /// <summary>Verifies the trie physically written by sync against the requested state root.</summary>
@@ -336,12 +336,11 @@ public partial class FlatTrieVerifier
     /// <summary>
     /// Hashed mode: Parallelized single-pass co-iteration across partitions.
     /// </summary>
-    /// <param name="storageWriter">Where the storage of matched accounts is queued; null verifies the accounts alone.</param>
     private void VerifyHashedMode(
         IPersistence.IPersistenceReader reader,
         IScopedTrieStore trieStore,
         Hash256 stateRoot,
-        ChannelWriter<StorageVerificationJob>? storageWriter,
+        ChannelWriter<StorageVerificationJob> storageWriter,
         VisitorProgressTracker progressTracker,
         CancellationToken cancellationToken)
     {
@@ -362,7 +361,7 @@ public partial class FlatTrieVerifier
         IPersistence.IPersistenceReader reader,
         IScopedTrieStore trieStore,
         Hash256 stateRoot,
-        ChannelWriter<StorageVerificationJob>? storageWriter,
+        ChannelWriter<StorageVerificationJob> storageWriter,
         VisitorProgressTracker progressTracker,
         CancellationToken cancellationToken)
     {
@@ -581,7 +580,7 @@ public partial class FlatTrieVerifier
         in TreePath triePath,
         bool isPreimageMode,
         IScopedTrieStore trieStore,
-        ChannelWriter<StorageVerificationJob>? storageWriter,
+        ChannelWriter<StorageVerificationJob> storageWriter,
         CancellationToken cancellationToken)
     {
         ReadOnlySpan<byte> trieAccountRlp = trieLeaf.Value.AsSpan();
@@ -598,7 +597,7 @@ public partial class FlatTrieVerifier
             if (_logger.IsWarn) _logger.Warn($"Mismatched account. Path: {triePath}. Flat: {flatAccount}, Trie: {trieAccount}");
         }
 
-        if (trieAccount is not null && storageWriter is not null)
+        if (trieAccount is not null)
         {
             VerifyCode(trieAccount, cancellationToken);
             Hash256 fullPath = triePath.Path.ToCommitment();
