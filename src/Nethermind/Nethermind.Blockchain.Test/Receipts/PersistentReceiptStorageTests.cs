@@ -856,6 +856,27 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
+    public void Migration_index_deletion_drops_a_warmed_location_but_keeps_receipts()
+    {
+        _receiptConfig.TxLookupLimit = 10ul;
+        CreateStorage();
+        (Block block, TxReceipt[] receipts) = InsertBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+        Hash256 transactionHash = receipts[0].TxHash!;
+
+        Assert.That(_storage.FindBlockHash(transactionHash), Is.EqualTo(block.Hash));
+        Assert.That(((IReceiptMigrationStore)_storage).TryDeleteTransactionIndexForMigration([transactionHash]), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(transactionHash), Is.Null);
+            Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(_storage.Get(block), Is.Not.Empty);
+        }
+    }
+
+    [Test]
     public void FindBlockHash_does_not_cache_the_location_it_read()
     {
         (Block block, TxReceipt[] _) = InsertBlock();

@@ -171,7 +171,9 @@ namespace Nethermind.Blockchain.Receipts
             int cacheSize = Math.Max(1, receiptConfig.ReceiptsCacheSize);
             _receiptsCache = new(cacheSize, cacheSize, "receipts");
             _singleReceiptBlocks = new(cacheSize, cacheSize, "single receipt blocks");
-            int txLocationCacheSize = Math.Max(0, receiptConfig.TxLookupCacheSize);
+            int txLocationCacheSize = receiptConfig.TxLookupLimit == ulong.MaxValue
+                ? 0
+                : Math.Max(0, receiptConfig.TxLookupCacheSize);
             _txLocationCacheEnabled = txLocationCacheSize > 0;
             _txLocations = new(txLocationCacheSize);
             _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<PersistentReceiptStorage>();
@@ -1010,6 +1012,23 @@ namespace Nethermind.Blockchain.Receipts
 
         void IReceiptMigrationStore.InsertForMigration(Block block, TxReceipt[] receipts)
             => InsertCore(block, receipts, _specProvider.GetSpec(block.Header), ensureCanonical: true, WriteFlags.None, lastBlockNumber: null);
+
+        bool IReceiptMigrationStore.TryDeleteTransactionIndexForMigration(ReadOnlySpan<Hash256> transactionHashes)
+        {
+            if (transactionHashes.IsEmpty) return true;
+
+            lock (_writeLock)
+            {
+                using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
+                foreach (Hash256 transactionHash in transactionHashes)
+                {
+                    writeBatch[transactionHash.Bytes] = null;
+                    if (_txLocationCacheEnabled) _txLocations.Delete(in transactionHash.ValueHash256);
+                }
+            }
+
+            return true;
+        }
 
         public void InsertDeferred(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec)
         {
