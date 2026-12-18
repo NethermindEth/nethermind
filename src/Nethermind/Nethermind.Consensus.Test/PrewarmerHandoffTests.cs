@@ -2498,6 +2498,39 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     /// <summary>
+    /// With no recovery in flight, a sender that lands after grouping is still warmed when every sender known at grouping
+    /// was left to its mempool run.
+    /// </summary>
+    [Test]
+    public void A_sender_that_lands_after_every_known_sender_was_left_to_its_run_is_warmed()
+    {
+        Transaction late = Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei);
+        Block block = BuildBlock(Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 1.Wei), late, Unrelated());
+        // The mempool pass never saw the late transaction.
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(BuildBlock(block.Transactions[0], block.Transactions[2]), null),
+            () => PreWarmer.SpeculativeMarkerPublished);
+        late.SenderAddress = null;
+
+        PreWarmer.AfterTransactionGrouping = () => late.SenderAddress = TestItem.AddressB;
+        try
+        {
+            RunPreWarmCaches(PreWarmer, block);
+        }
+        finally
+        {
+            PreWarmer.AfterTransactionGrouping = null;
+        }
+
+        TransactionFootprint? warmed = PreWarmer.Footprints?.Get(1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PreWarmer.SenderRecovery?.GetInFlight(block.Transactions), Is.Null, "precondition: no recovery in flight");
+            Assert.That(PreWarmer.LastTransactionJobCount, Is.EqualTo(1), "only the late sender is grouped into a job");
+            Assert.That(warmed?.FromMempool, Is.False, "the late sender was not warmed");
+        }
+    }
+
+    /// <summary>
     /// A mempool run is adopted by the block's transaction of the same hash, which runs as the account its signature
     /// recovers; a run the pool made as another sender is executed instead of replayed.
     /// </summary>

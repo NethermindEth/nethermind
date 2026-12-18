@@ -352,6 +352,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// <summary>For tests: runs on a block's warm pass before it groups the transactions and starts their workers.</summary>
     internal Action? BeforeTransactionWorkers { get; set; }
 
+    /// <summary>For tests: runs on a block's warm pass once it has grouped the transactions, before it starts their workers.</summary>
+    internal Action? AfterTransactionGrouping { get; set; }
+
     /// <summary>For tests: runs on a block's warm pass once its transaction workers have returned, before it joins the seeding.</summary>
     internal Action? BeforeSeedingJoin { get; set; }
 
@@ -1574,6 +1577,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // worker could ever pick up, so no more workers than that are started: a block that groups into two
             // jobs must not queue a dozen pool items that each rent an env, find nothing and leave.
             int pending = queue.Load(blockState, txCount, parallelOptions);
+            AfterTransactionGrouping?.Invoke();
             if (pending > 0)
             {
                 // Each iteration is one worker that runs until the block has nothing left for it; the range only
@@ -2916,7 +2920,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             _waiter = 0;
             _active = 0;
             _helpers = 0;
-            return initialJobs + (recovery is null ? 0 : _remainingUnclaimed);
+            int pending = initialJobs + (recovery is null ? 0 : _remainingUnclaimed);
+            // Without a recovery in flight, only a worker's sweep finds a sender that lands after grouping. Where every
+            // known sender was left to a speculative warm or a mempool run, one worker still runs that sweep.
+            return pending == 0 && claimedCount > 0 && _remainingUnclaimed > 0 ? 1 : pending;
         }
 
         public void RunWorkers(int count)
