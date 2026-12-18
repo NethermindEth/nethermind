@@ -239,7 +239,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(Cases))]
     public void Fast_tables_match_the_plain_handlers_on_every_amount_of_gas(byte[] code, Setup setup)
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome ample = harness.Run(code, AmpleGas, Table.PlainNoTrace, setup);
         ulong gasUsed = IsFault(ample.Exception) ? 0 : AmpleGas - ample.GasLeft;
         List<string> mismatches = [];
@@ -292,7 +292,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(FallbackCases))]
     public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas)
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, setup);
         Outcome fast = harness.Run(code, gas, Table.NoTrace, setup);
         Outcome counted = harness.Run(code, gas, Table.NoTrace, setup, countFallbacks: true);
@@ -372,7 +372,7 @@ public class HostMemoryFastPathTests
             runGas = gas;
         }
 
-        Harness harness = new();
+        using Harness harness = new();
         Outcome plain = harness.Run(code, runGas, Table.PlainNoTrace, Setup.Fresh, input);
         Outcome fast = harness.Run(code, runGas, Table.NoTrace, Setup.Fresh, input);
 
@@ -432,7 +432,7 @@ public class HostMemoryFastPathTests
     [Test]
     public void Grown_dirty_array_scenario_spills_into_the_stale_array()
     {
-        Harness harness = new();
+        using Harness harness = new();
         Outcome outcome = harness.Run([PUSH2, 0x04, 0x00, MLOAD, PUSH2, 0x04, 0x20, MLOAD, STOP], AmpleGas, Table.NoTrace, Setup.GrownDirtyArray,
             inspect: static (ref EvmPooledMemory memory) =>
             {
@@ -456,7 +456,7 @@ public class HostMemoryFastPathTests
     [Test]
     public void Jump_counts_landed_destination_once_across_tables_and_runs()
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 3, JUMP, JUMPDEST, STOP];
 
         foreach (Table table in Tables)
@@ -480,7 +480,7 @@ public class HostMemoryFastPathTests
     [TestCase(16UL, EvmExceptionType.OutOfGas, 7, 4, TestName = "Unfused_taken_JumpI_runs_out_of_gas_on_landed_JumpDest")]
     public void Unfused_taken_jumpi_counts_landed_destination_across_tables(ulong gas, EvmExceptionType exception, int pc, int opCodeCount)
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 1, PUSH1, 6, JUMPI, STOP, JUMPDEST, STOP];
 
         foreach (Table table in Tables)
@@ -546,7 +546,7 @@ public class HostMemoryFastPathTests
     [Test]
     public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
     {
-        Harness harness = new();
+        using Harness harness = new();
         byte[] code = [PUSH1, 1, PUSH1, 2, ADD, PUSH1, 3, STOP];
         // A machine that observes halt gas checks each fixed-gas charge as it is made.
         Outcome outcome = harness.Run(code, 10, Table.ChargeCheckedNoTrace, Setup.Fresh);
@@ -584,7 +584,7 @@ public class HostMemoryFastPathTests
     public void Deferring_dispatch_notices_an_overdraw_where_the_run_ends(byte[] code, int pc, int opCodeCount, int head)
     {
         const ulong Gas = 2 * GasCostOf.VeryLow + 1;
-        Harness harness = new();
+        using Harness harness = new();
 
         foreach (Table table in Tables)
         {
@@ -613,7 +613,7 @@ public class HostMemoryFastPathTests
         [Values((ulong)long.MaxValue + 1, (ulong)long.MaxValue + 7, ulong.MaxValue)] ulong gas)
     {
         byte[] code = [PUSH1, 1, PUSH1, 2, ADD, DUP1, MLOAD, PUSH1, 1, PUSH1, 13, JUMPI, STOP, JUMPDEST, POP, STOP];
-        Harness harness = new();
+        using Harness harness = new();
         ulong used = AmpleGas - harness.Run(code, AmpleGas, Table.PlainNoTrace, Setup.Fresh).GasLeft;
 
         foreach (Table table in Tables)
@@ -636,7 +636,7 @@ public class HostMemoryFastPathTests
         stack[0] = 1;
         stack[EvmStack.WordSize] = 2;
         byte[] code = [ADD, STOP];
-        Harness harness = new();
+        using Harness harness = new();
 
         Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, Setup.Fresh, stack: stack);
         Outcome fast = harness.Run(code, gas, Table.NoTrace, Setup.Fresh, stack: stack);
@@ -663,7 +663,8 @@ public class HostMemoryFastPathTests
     public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
     {
         byte[] stack = new byte[depth * EvmStack.WordSize];
-        Outcome outcome = new Harness().Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
+        using Harness harness = new();
+        Outcome outcome = harness.Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
 
         using (Assert.EnterMultipleScope())
         {
@@ -707,7 +708,7 @@ public class HostMemoryFastPathTests
     private static (Outcome Fast, Outcome Plain) RunFastAndPlain(byte[] code, EthereumGasPolicy initial, bool withWorldState, bool checksEveryCharge)
     {
         Assert.That(StateGasSpec.IsEip8037Enabled, Is.True);
-        Harness harness = new(StateGasSpec);
+        using Harness harness = new(StateGasSpec);
         return checksEveryCharge
             ? (Run(Table.ChargeCheckedNoTrace), Run(Table.ChargeCheckedPlainNoTrace))
             : (Run(Table.NoTrace), Run(Table.PlainNoTrace));
@@ -753,7 +754,7 @@ public class HostMemoryFastPathTests
     [TestCaseSource(nameof(Forks))]
     public void Random_programs_match_the_plain_handlers(IReleaseSpec fork, int seed)
     {
-        Harness harness = new(fork);
+        using Harness harness = new(fork);
         List<string> mismatches = [];
         for (int i = 0; i < ProgramsPerFork && mismatches.Count < 5; i++)
         {
@@ -1008,7 +1009,7 @@ public class HostMemoryFastPathTests
         ObserveProductionFallback(_fastCopy, ref stack, gas, ref state, pc, opCodeCount);
 
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
-    private sealed unsafe class Harness
+    private sealed unsafe class Harness : IDisposable
     {
         public const int DirtyArrayLength = 8192;
         public const byte StaleByte = 0xa5;
@@ -1036,6 +1037,12 @@ public class HostMemoryFastPathTests
             _chargeCheckedPlainNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OnFlag>(resolvedSpec, checksEveryCharge: true);
             int alignment = (int)((nuint)Unsafe.AsPointer(ref _stackBytes[0]) & (EvmStack.WordSize - 1));
             _stackStart = alignment == 0 ? 0 : EvmStack.WordSize - alignment;
+        }
+
+        public void Dispose()
+        {
+            _vm.Dispose();
+            _chargeCheckedVm.Dispose();
         }
 
         /// <summary>Runs <paramref name="code"/> through every table and records how each differs from the plain untraced one.</summary>

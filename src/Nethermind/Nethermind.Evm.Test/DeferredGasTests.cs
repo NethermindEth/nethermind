@@ -66,6 +66,9 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
     }
 
     private static readonly byte[] Big = [0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78];
+    private static readonly byte[] SStoreProgram = new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Push1(0).Op(Instruction.SSTORE).Return(1);
+    private const ulong SStorePrefixGas = GasCostOf.Transaction + 4 * GasCostOf.VeryLow;
+    private const ulong SStoreColdWriteGas = GasCostOf.ColdSLoad + GasCostOf.SSet;
 
     private static IEnumerable<TestCaseData> Programs()
     {
@@ -161,7 +164,6 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
         yield return new TestCaseData(new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Op(Instruction.DUP1).Op(Instruction.MUL).Return(1)).SetName("run_implicit_end");
         yield return new TestCaseData(new byte[] { (byte)Instruction.PUSH1, 1, (byte)Instruction.PUSH1, 2, (byte)Instruction.ADD }).SetName("run_off_the_end");
         yield return new TestCaseData(new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Op(Instruction.GAS).Store(0).Return(1)).SetName("run_GAS");
-        yield return new TestCaseData(new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Push1(0).Op(Instruction.SSTORE).Return(1)).SetName("run_SSTORE");
         yield return new TestCaseData(new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Push1(0).Op(Instruction.MLOAD).Store(0).Return(1)).SetName("run_MLOAD");
         yield return new TestCaseData(new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Push1(1).Op(Instruction.EXP).Store(0).Return(1)).SetName("run_EXP");
         yield return new TestCaseData(new Asm().Push1(1).Push1(2).Op(Instruction.ADD).Op(Instruction.ADD).Return(1)).SetName("run_underflow");
@@ -206,6 +208,11 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
     [TestCaseSource(nameof(Programs))]
     public void Untraced_deferred_gas_matches_traced_execution(byte[] code) => AssertUntracedMatchesTraced(code, compareOpCodeCount: true);
 
+    [Test]
+    public void Untraced_deferred_sstore_matches_traced_execution() =>
+        AssertUntracedMatchesTraced(
+            SStoreProgram, compareOpCodeCount: true, isolateStorage: true);
+
     /// <remarks>
     /// The transaction succeeds, but its opcode count may differ: the untraced child may have run on to the end of its
     /// deferred run before it halted.
@@ -213,20 +220,24 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
     [TestCaseSource(nameof(ChildFramePrograms))]
     public void Untraced_child_overdraw_matches_traced_execution(byte[] code) => AssertUntracedMatchesTraced(code, compareOpCodeCount: false);
 
-    private void AssertUntracedMatchesTraced(byte[] code, bool compareOpCodeCount)
+    private void AssertUntracedMatchesTraced(byte[] code, bool compareOpCodeCount, bool isolateStorage = false)
     {
         _traced = true;
-        TestAllTracerWithOutput full = Execute(Activation, 1_000_000UL, code);
+        TestAllTracerWithOutput full = ExecuteForComparison(code, 1_000_000UL, isolateStorage);
+        if (isolateStorage)
+            Assert.That(full.StatusCode, Is.EqualTo(StatusCode.Success), "ample-gas SSTORE sizing run");
+
         // A program that fails spends the whole limit; its interesting limits all lie below the cost of a full stack.
         ulong needed = full.StatusCode == StatusCode.Success ? full.GasSpent : GasCostOf.Transaction + 3200;
-        // Every limit from the intrinsic gas up to what the program spends, so each charge in it runs out once.
-        for (ulong gasLimit = GasCostOf.Transaction; gasLimit <= needed + 1; gasLimit++)
+        // Generic programs cover every limit; the SSTORE case supplies only its charge boundaries.
+        IEnumerable<ulong> gasLimits = isolateStorage ? SStoreGasLimits(needed) : EveryGasLimitThrough(needed);
+        foreach (ulong gasLimit in gasLimits)
         {
             _traced = true;
-            TestAllTracerWithOutput traced = Execute(Activation, gasLimit, code);
+            TestAllTracerWithOutput traced = ExecuteForComparison(code, gasLimit, isolateStorage);
             int tracedCount = Machine.OpCodeCount;
             _traced = false;
-            TestAllTracerWithOutput untraced = Execute(Activation, gasLimit, code);
+            TestAllTracerWithOutput untraced = ExecuteForComparison(code, gasLimit, isolateStorage);
             int untracedCount = Machine.OpCodeCount;
 
             using (Assert.EnterMultipleScope())
@@ -240,5 +251,55 @@ public class DeferredGasTests(bool traceActions) : VirtualMachineTestsBase
                     Assert.That(untracedCount, Is.EqualTo(tracedCount), $"opcode count at {gasLimit}");
             }
         }
+    }
+
+    private static IEnumerable<ulong> EveryGasLimitThrough(ulong needed)
+    {
+        for (ulong gasLimit = GasCostOf.Transaction; gasLimit <= needed + 1; gasLimit++)
+            yield return gasLimit;
+    }
+
+    private static IEnumerable<ulong> SStoreGasLimits(ulong needed)
+    {
+        SortedSet<ulong> gasLimits = [];
+        // Two PUSH1s, ADD and the SSTORE key PUSH1 precede the storage operation.
+        for (int charge = 0; charge <= 4; charge++)
+            AddGasBoundary(gasLimits, GasCostOf.Transaction + (ulong)charge * GasCostOf.VeryLow);
+
+        // EIP-2200's sentry is checked before the cold access and zero-to-nonzero write charges.
+        AddGasBoundary(gasLimits, SStorePrefixGas + GasCostOf.CallStipend);
+        AddGasBoundary(gasLimits, SStorePrefixGas + SStoreColdWriteGas);
+        // RETURN charges two PUSH1s and memory expansion after SSTORE.
+        AddGasBoundary(gasLimits, SStorePrefixGas + SStoreColdWriteGas + GasCostOf.VeryLow);
+        AddGasBoundary(gasLimits, SStorePrefixGas + SStoreColdWriteGas + 2 * GasCostOf.VeryLow);
+        AddGasBoundary(gasLimits, SStorePrefixGas + SStoreColdWriteGas + 2 * GasCostOf.VeryLow + GasCostOf.Memory);
+        AddGasBoundary(gasLimits, needed);
+
+        return gasLimits;
+    }
+
+    private static void AddGasBoundary(SortedSet<ulong> gasLimits, ulong boundary)
+    {
+        if (boundary > GasCostOf.Transaction)
+            gasLimits.Add(boundary - 1);
+
+        gasLimits.Add(boundary);
+        gasLimits.Add(boundary + 1);
+    }
+
+    private TestAllTracerWithOutput ExecuteForComparison(byte[] code, ulong gasLimit, bool isolateStorage)
+    {
+        if (isolateStorage)
+        {
+            TestState.CreateAccountIfNotExists(Recipient, 0);
+            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+            TestState.Commit(Spec);
+        }
+
+        TestAllTracerWithOutput tracer = Execute(Activation, gasLimit, code);
+        if (isolateStorage)
+            AssertStorage(UInt256.Zero, tracer.StatusCode == StatusCode.Success ? (UInt256)3 : UInt256.Zero);
+
+        return tracer;
     }
 }

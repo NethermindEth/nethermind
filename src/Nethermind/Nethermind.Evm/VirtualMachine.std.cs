@@ -30,6 +30,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private static readonly ConditionalWeakTable<IReleaseSpec, OpcodeTable> _hookedChargeCheckedOpcodeTablesBySpec = [];
 
     private OpcodeTable? _cachedOpcodeTable;
+    private OpcodeTable? _cachedChargeCheckedOpcodeTable;
 
     /// <remarks>
     /// Remembers the current spec's table so a run of transactions on one fork skips the weak-table lookup.
@@ -37,6 +38,15 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private OpcodeTable GetOpcodeTable() => _cachedOpcodeTable ??= ResolveOpcodeTable();
+
+    /// <summary>Gets the same-fork table whose fixed-gas bodies check every charge.</summary>
+    /// <remarks>
+    /// The stock dispatcher uses this as a fallback once the remaining code-byte budget no longer proves a deferred
+    /// fallthrough run affordable. Hooked machines keep their hook-specialized table, and machines that already
+    /// observe halt gas reuse their ordinary table.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private OpcodeTable GetChargeCheckedOpcodeTable() => _cachedChargeCheckedOpcodeTable ??= ResolveChargeCheckedOpcodeTable();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private OpcodeTable ResolveOpcodeTable() => (HasOpcodeHooks, ObservesHaltGas) switch
@@ -47,9 +57,17 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         (true, true) => _hookedChargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true, checksEveryCharge: true)),
     };
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private OpcodeTable ResolveChargeCheckedOpcodeTable() => ObservesHaltGas
+        ? GetOpcodeTable()
+        : HasOpcodeHooks
+            ? _hookedChargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true, checksEveryCharge: true))
+            : _chargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: false, checksEveryCharge: true));
+
     partial void ResetSpecCaches()
     {
         _cachedOpcodeTable = null;
+        _cachedChargeCheckedOpcodeTable = null;
         _frameCodeBodies = null;
     }
 

@@ -101,6 +101,15 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         yield return new TestCaseData(GasCostOf.Transaction, "01").SetName("Checked_ADD_without_execution_gas");
     }
 
+    private static readonly TestCaseData[] ChargeCheckedAdmissionCases =
+    [
+        new TestCaseData("600100", GasCostOf.Transaction + GasCostOf.VeryLow - 1, 1)
+            .SetName("At_frame_entry"),
+        new TestCaseData("600160010a600100",
+            GasCostOf.Transaction + 2 * GasCostOf.VeryLow + GasCostOf.Exp + GasCostOf.ExpByteEip160 + GasCostOf.VeryLow - 1, 4)
+            .SetName("After_dynamic_EXP"),
+    ];
+
     // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
@@ -164,6 +173,20 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     {
         TestAllTracerWithOutput receipt = Execute((byte)Instruction.STOP);
         Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction));
+    }
+
+    [TestCaseSource(nameof(ChargeCheckedAdmissionCases))]
+    public void Stock_dispatch_stops_at_the_first_unaffordable_fixed_charge(string bytecode, ulong gasLimit, int expectedOpCodeCount)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "error");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halt consumes all gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpCodeCount), "opcode count");
+        }
     }
 
     [Test]

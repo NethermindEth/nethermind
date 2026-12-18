@@ -1101,6 +1101,9 @@ public unsafe class EvmOpcodesBenchmark
     private class BenchmarkVm(IBlockhashProvider bhp, ISpecProvider sp, ILogManager lm)
         : VirtualMachine<EthereumGasPolicy>(bhp, sp, lm)
     {
+        // Benchmark the stock untraced opcode costs, which defer fixed-gas checks.
+        protected override bool ObservesHaltGas => false;
+
         private static readonly FieldInfo CodeInfoRepositoryField =
             typeof(VirtualMachine<EthereumGasPolicy>)
                 .GetField("_codeInfoRepository", BindingFlags.Instance | BindingFlags.NonPublic)!;

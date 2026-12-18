@@ -706,12 +706,10 @@ public partial class VirtualMachine<TGasPolicy>(
     /// Whether the machine reads how much gas a frame had left when it halted exceptionally, or where it halted.
     /// </summary>
     /// <remarks>
-    /// Untraced dispatch charges the fixed cost of the simplest opcodes without checking it and leaves the check to the
-    /// next opcode that charges another way, to a JUMPI, or to the chain's exit. An exceptional halt consumes all of the
-    /// frame's gas, so Ethereum cannot tell which opcode ran out. A machine can: after such a halt
-    /// <see cref="EthereumGasPolicy.UnspentGasBeforeHalt"/> reads zero rather than the gas left at the failed charge, and
-    /// the frame may have run a few more fixed-cost opcodes, which change nothing but its own stack. A machine that reads
-    /// either sets this, and then dispatches to handlers that check every charge, cached apart from the ones the stock
+    /// Untraced stock dispatch carries eligible fixed charges only while the remaining code-byte budget proves the whole
+    /// fallthrough run affordable; it selects charge-checked handlers at frame entry, and again after a noneligible
+    /// boundary, once that proof no longer holds. A machine that reads either the halted frame's exact gas or where it
+    /// halted sets this, and then dispatches to handlers that check every charge, cached apart from the ones the stock
     /// machines share. A machine other than the stock ones sets it unless it says otherwise, so one that reads the halted
     /// frames <see cref="OnChildFrameCompleted"/> shows it keeps exact halts without opting in. Read when the machine
     /// resolves its dispatch table, so it must not change over the machine's lifetime. Traced runs and gas policies
