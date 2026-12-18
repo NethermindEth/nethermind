@@ -1855,6 +1855,8 @@ public partial class VirtualMachine<TGasPolicy>(
             byte[] data = success ? output.Data! : [];
             if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, callData.Span, ref data))
             {
+                // The access cost depends on whether the recovered account is warm, which the block's coinbase is (EIP-3651).
+                BlockContextReads |= BlockContextReads.OutOfGas;
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
 
@@ -1970,9 +1972,11 @@ public partial class VirtualMachine<TGasPolicy>(
 
     /// <summary>Finds the native load failure, if any, that must end the process instead of failing the call.</summary>
     /// <remarks>A node fault keeps the narrower rule it had before: a missing library, directly or one level down.
-    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>.</remarks>
+    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>. A missing native Lean backend is the
+    /// exception: it escapes as a node fault, so the block reaches no verdict and the node keeps running.</remarks>
     protected static Exception? GetFatalLoadFailure(Exception exception) =>
-        IsNodeFault(exception)
+        exception is LeanBackendException ? null
+        : IsNodeFault(exception)
             ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
             : FindNativeLoadFailure(exception);
 
@@ -1988,7 +1992,7 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     private static bool IsNodeFault(Exception exception) =>
-        exception is KzgSetupUnavailableException or OutOfMemoryException or { InnerException: OutOfMemoryException };
+        exception is KzgSetupUnavailableException or LeanBackendException or OutOfMemoryException or { InnerException: OutOfMemoryException };
 
     /// <summary>The error of a call whose precompile rejected its input: the precompile's own reason, as go-ethereum reports it.</summary>
     protected static string GetErrorString(string? error)

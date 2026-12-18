@@ -1250,6 +1250,45 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Disposing_tx_pool_waits_for_blob_warm_up_to_finish()
+        {
+            using BlockingReadBlobTxStorage storage = new();
+            TxPoolConfig config = new()
+            {
+                BlobsSupport = BlobsSupportMode.Storage,
+                BlobCacheSize = 2,
+                PersistentBlobStorageSize = 4
+            };
+            _txPool = CreatePool(config, GetOsakaSpecProvider(), txStorage: storage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressC, UInt256.MaxValue);
+
+            foreach (PrivateKey sender in new[] { TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC })
+            {
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state fail-fast.
+                Assert.That(_txPool.SubmitTx(CreateBlobTx(sender, releaseSpec: Osaka.Instance), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+            }
+
+            storage.BlockNextRead();
+            await AddEmptyBlock();
+            Assert.That(storage.WaitForBlockedRead(TimeSpan.FromSeconds(5)), Is.True);
+
+            Task disposal = _txPool.DisposeAsync().AsTask();
+            try
+            {
+                await Task.Yield();
+                Assert.That(disposal.IsCompleted, Is.False);
+            }
+            finally
+            {
+                storage.ReleaseBlockedRead();
+                await disposal;
+            }
+        }
+
+        [Test]
         public void should_avoid_repeated_full_sidecar_reads_when_getting_blob_tx_without_blobs([Values] bool legacyRecord)
         {
             (CountingBlobTxStorage blobTxStorage, PersistentBlobTxDistinctSortedPool blobPool, MempoolTransaction target) =
@@ -3727,7 +3766,7 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void should_keep_invalid_blob_proofs_known_until_explicitly_forgotten()
+        public void should_accept_valid_copy_after_invalid_blob_proofs()
         {
             _txPool = CreatePool(
                 new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, InMemoryBlobPoolSize = 4 },
@@ -3752,10 +3791,6 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.NotifyAboutTx(invalid.Hash!, alternatePeer), Is.EqualTo(AnnounceResult.Delayed));
             Assert.That(_txPool.SubmitTx(invalid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.InvalidBlobProofs));
             Assert.That(_txPool.NotifyAboutTx(invalid.Hash!, latePeer), Is.EqualTo(AnnounceResult.Delayed));
-            Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
-
-            _txPool.ForgetRejectedBlobTransaction(valid.Hash!);
-
             Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         }
 
@@ -3822,13 +3857,12 @@ namespace Nethermind.TxPool.Test
             Assert.That(invalid.Hash, Is.EqualTo(valid.Hash));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(invalid, TxHandlingOptions.None), Is.EqualTo(expected));
-            Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
+            Assert.That(_txPool.IsKnown(valid.Hash), Is.False);
 
-            Assert.That(_txPool.ForgetInvalidBlobProofs(valid.Hash!), Is.True);
             Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             Assert.That(_txPool.TryGetPendingBlobTransaction(valid.Hash!, out MempoolTransaction pending), Is.True);
             Assert.That(pending.NetworkWrapper, Is.InstanceOf<ShardBlobNetworkWrapper>());
-            Assert.That(_txPool.ForgetInvalidBlobProofs(valid.Hash!), Is.False, "a pooled transaction stays known");
+            Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown), "a pooled transaction stays known");
         }
 
         [Test]
@@ -3920,7 +3954,6 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(rejected, TxHandlingOptions.None), Is.EqualTo(expected));
 #pragma warning restore NUnit2045
-            Assert.That(_txPool.ForgetInvalidBlobProofs(rejected.Hash!), Is.False);
             Assert.That(_txPool.SubmitTx(rejected, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AlreadyKnown));
         }
 
@@ -7279,15 +7312,14 @@ namespace Nethermind.TxPool.Test
         [NonParallelizable]
         public void Blob_carrying_frame_tx_releases_its_payer_exposure_when_it_leaves_the_persistent_pool()
         {
-            // The prefix ceiling has to clear the verify frame plus its signature, or no payer resolves natively.
+            // The prefix ceiling has to clear the verify frame plus its proof frame, or no payer resolves natively.
             TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.StorageWithReorgs, FrameTxMaxVerifyGas = 200_000 };
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider());
 
             MempoolTransaction SignedBlobFrameTx(ulong? deadline)
             {
                 MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                tx.Transaction.FrameSignatures = [FrameSignature(tx.Transaction, FrameSignatureDefect.None)];
-                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                SignFrameTx(tx.Transaction);
                 return tx;
             }
 
@@ -7407,8 +7439,7 @@ namespace Nethermind.TxPool.Test
             MempoolTransaction SignedBlobFrameTx(ulong deadline)
             {
                 MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                tx.Transaction.FrameSignatures = [FrameSignature(tx.Transaction, FrameSignatureDefect.None)];
-                tx.Transaction.Hash = tx.Transaction.CalculateHash();
+                SignFrameTx(tx.Transaction);
                 return tx;
             }
 
@@ -7749,7 +7780,6 @@ namespace Nethermind.TxPool.Test
                 MaxFee = maxFee ?? (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob * (ulong)blobCount) * 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
                 Frames = [.. frames],
-                FrameSignatures = [],
                 BlobVersionedHashes = versionedHashes,
                 NonceKeys = nonceKeys,
             };

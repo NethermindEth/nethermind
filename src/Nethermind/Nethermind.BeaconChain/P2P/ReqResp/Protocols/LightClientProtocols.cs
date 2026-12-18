@@ -58,7 +58,7 @@ public abstract class LightClientProtocol<TRequest, TResponse>(BeaconChainSpec s
             }
 
             ulong slot = ResponseSlot(response);
-            byte[] expectedDigest = ForkDigest.Compute(spec, spec.GetEpoch(slot));
+            byte[] expectedDigest = ForkDigest.Compute(spec, spec.GetEpoch(slot)).ToArray();
             if (!chunk.ContextBytes.AsSpan().SequenceEqual(expectedDigest))
             {
                 throw new Eth2ReqRespException("Light-client response fork digest does not match its slot");

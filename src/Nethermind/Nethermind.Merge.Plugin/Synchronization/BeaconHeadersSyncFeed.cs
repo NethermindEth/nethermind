@@ -39,10 +39,12 @@ public sealed class BeaconHeadersSyncFeed(
     private readonly IPoSSwitcher _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
     private readonly IInvalidChainTracker _invalidChainTracker = invalidChainTracker;
     private readonly IPivot _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
+    private readonly IBeaconPivot? _beaconPivot = pivot as IBeaconPivot;
     private readonly Lock _pivotLock = (pivot as IBeaconPivot)?.HeaderSyncLock ?? new();
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconHeadersSyncFeed>();
     private bool _chainMerged;
     private Hash256? _pivotStartHash;
+    private int _headerSyncStarts;
 
     protected override ulong HeadersDestinationNumber => _pivot.PivotDestinationNumber;
 
@@ -54,8 +56,7 @@ public sealed class BeaconHeadersSyncFeed(
         get => _blockTree.LowestInsertedBeaconHeader;
         set
         {
-            // LowestInsertedBeaconHeader is set in blocktree when BeaconHeaderInsert is set.
-            // TODO: Probably should move that logic here so that `LowestInsertedBeaconHeader` is set only once per batch.
+            // LowestInsertedBeaconHeader is set in blocktree when BeaconHeaderInsert is set, once per batch after the levels are stored.
         }
     }
 
@@ -79,6 +80,7 @@ public sealed class BeaconHeadersSyncFeed(
     protected override void ResetPivot()
     {
         _chainMerged = false;
+        _headerSyncStarts = _beaconPivot?.HeaderSyncStarts ?? 0;
 
         // First, we assume pivot
         _pivotNumber = ExpectedPivotNumber;
@@ -137,7 +139,9 @@ public sealed class BeaconHeadersSyncFeed(
 
     private void ResetForChangedPivot()
     {
-        if (_pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash)
+        // A forced new sync for the same pivot moves the lowest inserted header back to the pivot. The feed must then
+        // start again, else a batch parked below the old lowest header is never drained.
+        if (_pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash || _headerSyncStarts != (_beaconPivot?.HeaderSyncStarts ?? 0))
         {
             base.InitializeFeed();
         }

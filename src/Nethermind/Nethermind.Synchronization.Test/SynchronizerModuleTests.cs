@@ -74,8 +74,8 @@ public class SynchronizerModuleTests
     [Test]
     public async Task Synchronizer_dispose_is_idempotent()
     {
-        ISyncFeed<BlocksRequest> fullSyncFeed = Substitute.For<ISyncFeed<BlocksRequest>>();
-        await using IContainer container = BuildSyncContainer(fullSyncFeed: fullSyncFeed);
+        ISyncFeed<BlocksRequest> forwardSyncFeed = Substitute.For<ISyncFeed<BlocksRequest>>();
+        await using IContainer container = BuildSyncContainer(forwardSyncFeed: forwardSyncFeed);
 
         ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
 
@@ -84,7 +84,7 @@ public class SynchronizerModuleTests
 
         // Container teardown can dispose this more than once, and a repeat run would wait on
         // the feed tasks again - with a stuck feed it would pay the full termination timeout twice.
-        _ = fullSyncFeed.Received(1).FeedTask;
+        _ = forwardSyncFeed.Received(1).FeedTask;
     }
 
     [Test, CancelAfter(30_000)]
@@ -196,25 +196,17 @@ public class SynchronizerModuleTests
         downloadTask.RunSynchronously();
         container.Resolve<BlockDownloader>().HandleResponse(new BlocksRequest { DownloadTask = downloadTask }, new PeerInfo(peer));
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(
-                container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed)).BlockDownloader,
-                Is.SameAs(container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FullSyncFeed)).BlockDownloader),
-                "the full and fast sync components share one downloader");
-            Assert.That(reported, Is.EqualTo(1));
-        }
+        Assert.That(reported, Is.EqualTo(1));
     }
 
     /// <summary>
     /// A production container: SynchronizerModule wires the feeds, their dispatchers and the lifetime scopes that own
     /// them, and the join added for #13154 relies on Autofac owning the concrete <see cref="Synchronizer"/>. Only the
-    /// collaborators a test drives are substituted, and a feed override is applied inside the keyed scope that owns it
-    /// rather than on the outer container, which cannot reach in.
+    /// collaborators a test drives are substituted.
     /// </summary>
     private static IContainer BuildSyncContainer(
         IStateSyncRunner? stateSyncRunner = null,
-        ISyncFeed<BlocksRequest>? fullSyncFeed = null,
+        ISyncFeed<BlocksRequest>? forwardSyncFeed = null,
         ILogManager? logManager = null,
         bool fastSync = true)
     {
@@ -226,12 +218,7 @@ public class SynchronizerModuleTests
             .AddSingleton(stateSyncRunner ?? Substitute.For<IStateSyncRunner>())
             .AddSingleton(Substitute.For<IWorldStateManager>());
 
-        if (fullSyncFeed is not null)
-        {
-            builder.RegisterNamedComponentInItsOwnLifetime<SyncFeedComponent<BlocksRequest>>(
-                nameof(FullSyncFeed), cfg => cfg.AddSingleton(fullSyncFeed));
-        }
-
+        if (forwardSyncFeed is not null) builder.AddSingleton(forwardSyncFeed);
         if (logManager is not null) builder.AddSingleton(logManager);
 
         return builder.Build();
@@ -249,8 +236,7 @@ public class SynchronizerModuleTests
             container.Resolve<ISyncPivotResolver>(),
             container.Resolve<ILogManager>(),
             container.Resolve<INodeStatsManager>(),
-            container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FullSyncFeed)),
-            container.ResolveNamed<SyncFeedComponent<BlocksRequest>>(nameof(FastSyncFeed)),
+            container.Resolve<SyncFeedComponent<BlocksRequest>>(),
             container.Resolve<IStateSyncRunner>(),
             container.ResolveNamed<SyncFeedComponent<HeadersSyncBatch>>(nameof(HeadersSyncFeed)),
             container.Resolve<SyncFeedComponent<BodiesSyncBatch>>(),

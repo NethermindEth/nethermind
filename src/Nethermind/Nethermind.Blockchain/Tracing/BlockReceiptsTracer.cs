@@ -151,7 +151,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         }
     }
 
-    protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string error, Hash256? stateRoot)
+    protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string? error, Hash256? stateRoot)
     {
         // EIP-7906: a failed assertion discards the body but keeps the validation prefix, whose logs
         // stay in the surviving frame receipts and so in the transaction's log set and bloom.

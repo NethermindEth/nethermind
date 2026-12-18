@@ -169,6 +169,12 @@ public class ForkchoiceUpdatedHandler(
 
             if (headBlockHeader is not null)
             {
+                if (headBlockHeader.IsGenesis && forkchoiceState.HeadBlockHash != _blockTree.Genesis?.Hash)
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid {simpleRequestStr} - head is numbered 0 but is not the genesis.");
+                    return ForkchoiceUpdatedV1Result.Invalid(null, "Invalid head: block number 0 is reserved for genesis.");
+                }
+
                 StartNewBeaconHeaderSync(forkchoiceState, headBlockHeader, simpleRequestStr);
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
@@ -213,7 +219,8 @@ public class ForkchoiceUpdatedHandler(
                 return errorResult;
             }
 
-            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, blockNumber: newHeadHeader.Number - 1);
+            // A lookup must not write a level: a level without beacon data hides a gap from beacon sync.
+            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, newHeadHeader.Number - 1);
             if (blockParent is null)
             {
                 if (_logger.IsInfo) _logger.Info($"Parent of block {newHeadHeader} not available. Starting new beacon header sync.");

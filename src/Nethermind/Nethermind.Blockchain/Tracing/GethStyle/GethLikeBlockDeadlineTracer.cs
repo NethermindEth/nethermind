@@ -40,7 +40,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
         return new GethLikeBlockDeadlineTracer(createTracer(options with { DeadlineScope = scope }), options, external, scope, transactionIndex);
     }
 
-    private static bool SupportsExecutionDeadline(string tracer, JsonElement? config)
+    private static bool SupportsExecutionDeadline(string? tracer, JsonElement? config)
     {
         if (tracer != "muxTracer")
             return !GethLikeNativeTracerFactory.IsNativeTracer(tracer)
