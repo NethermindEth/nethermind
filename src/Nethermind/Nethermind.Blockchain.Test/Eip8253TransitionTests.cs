@@ -214,6 +214,27 @@ public class Eip8253TransitionTests
         }
     }
 
+    /// <summary>
+    /// A number override clears <c>ParentHash</c> to skip EIP-2935 (#16673). ApplyIfForkBlock must not look that null
+    /// up through the header store.
+    /// </summary>
+    [Test]
+    public async Task ApplyIfForkBlock_skips_parent_lookup_when_parent_hash_is_null()
+    {
+        using BasicTestBlockchain chain = await CreateChain(BlockchainIds.Mainnet, MainnetList, forkBlockNumber: 0, parallelExecution: false);
+        BlockHeader header = (await chain.AddBlock()).Header.Clone();
+        header.ParentHash = null;
+
+        CountingHeaderFinder headerFinder = new(chain.Container.Resolve<IHeaderFinder>());
+        await using ILifetimeScope scope = chain.Container.BeginLifetimeScope(builder => builder.AddScoped<IHeaderFinder>(headerFinder));
+        ZeroNonceStorageAccountsTransition transition = scope.Resolve<ZeroNonceStorageAccountsTransition>();
+        IReleaseSpec spec = chain.SpecProvider.GetSpec(header);
+
+        using IDisposable stateScope = chain.MainWorldState.BeginScope(chain.BlockTree.Head!.Header);
+        Assert.DoesNotThrow(() => transition.ApplyIfForkBlock(header, spec, chain.MainWorldState));
+        Assert.That(headerFinder.Lookups, Is.EqualTo(0));
+    }
+
     private static async Task<BasicTestBlockchain> CreateChain(ulong chainId, Address[] accounts, ulong forkBlockNumber, bool parallelExecution)
     {
         IReleaseSpec eip8253 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8253Enabled = true, Eip8253Accounts = accounts };

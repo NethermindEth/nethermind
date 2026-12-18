@@ -40,6 +40,9 @@ public sealed class FrameTxValidationTracer(
     /// <see cref="Instruction.SLOAD"/> is included only so <c>_inRecentRootCode</c> is current before <c>LoadOperationStorage</c> reads it.</remarks>
     public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0080_0000_0000, 0xD477_0000_0000_0000);
 
+    // Only the pool's expiry check needs Keccak. Verifier address lookups also run in guest dispatch.
+    private static readonly ValueHash256 ExpiryVerifierCodeHash = ValueKeccak.Compute(Eip8141Constants.ExpiryVerifierCode);
+
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     private readonly long _deadline = Deadline(timeProvider ?? TimeProvider.System, timeout);
@@ -56,6 +59,9 @@ public sealed class FrameTxValidationTracer(
     /// carve-outs let it write state.</summary>
     private bool _inDeployFrame;
     private bool _inExpiryFrame;
+    private bool _inProofFrame;
+
+    /// <summary>The number of prefix frames other than proof frames started so far.</summary>
     private int _prefixFrameIndex;
 
     /// <summary>Set between a CREATE2 and the creation frame it is expected to open.</summary>
@@ -106,8 +112,8 @@ public sealed class FrameTxValidationTracer(
 
     public ulong MaxVerifyGas => maxVerifyGas;
 
-    /// <summary>Accounts the prefix relied on whose code could change: EIP-8298 targets reachable through DELEGATECALL or
-    /// CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
+    /// <summary>Accounts the prefix relied on whose code could change: EIP-7702 delegates of paymasters, EIP-8298
+    /// targets reachable through DELEGATECALL or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies => _codeDependencies ?? (IReadOnlyList<FrameTxCodeDependency>)[];
 
     private List<FrameTxCodeDependency>? _codeDependencies;
@@ -132,19 +138,63 @@ public sealed class FrameTxValidationTracer(
             }
         }
 
-        _inExpiryFrame = _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
+        _inProofFrame = frame.IsProof;
+        _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
         _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
         // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
         // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
-        // authority, which is the dependency that rule exists to close.
-        if (isDeployFrame && IsForbiddenCallTarget(target))
+        // authority, which is the dependency that rule exists to close. A protocol verifier runs no code.
+        bool runsTargetCode = isDeployFrame || (frame.IsProof && !Eip8141Constants.IsProtocolVerifier(target));
+        if (runsTargetCode && IsForbiddenCallTarget(target))
         {
-            Violate($"deploy frame target {target} is not an undelegated contract");
+            Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} is neither a precompile nor an undelegated contract");
         }
-        else if (isDeployFrame && HasMutableCode(target))
+        else if (runsTargetCode && HasMutableCode(target))
         {
-            Violate($"deploy frame target {target} has mutable code");
+            Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} has mutable code");
+        }
+        else if (!isDeployFrame && target != sender && !spec.IsPrecompile(target))
+        {
+            CheckPrefixFrameTarget(target);
+        }
+    }
+
+    /// <summary>Applies the CALL* target rules to a prefix frame target other than tx.sender or a precompile.</summary>
+    /// <remarks>
+    /// A codeless EOA may run default verify code. A paymaster may be an EIP-7702 delegated account: it then runs
+    /// its delegate under the EIP-8141 paymaster cap, so the delegate must be an undelegated contract satisfying the
+    /// EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/>. Any other target must not be delegated.
+    /// </remarks>
+    private void CheckPrefixFrameTarget(Address target)
+    {
+        ValueHash256 codeHash = state.GetCodeHash(target);
+        if (codeHash == ValueKeccak.OfAnEmptyString) return;
+
+        if (!spec.IsEip7702Enabled || !ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(in codeHash), out Address? delegateAddress))
+        {
+            if (HasMutableCode(target, codeHash)) Violate($"prefix frame target {target} has mutable code");
+            return;
+        }
+
+        if (!_inPaymasterFrame)
+        {
+            Violate($"prefix frame target {target} is a delegated account");
+            return;
+        }
+
+        ValueHash256 delegateCodeHash = state.GetCodeHash(delegateAddress);
+        if (spec.IsPrecompile(delegateAddress) || delegateCodeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in delegateCodeHash))
+        {
+            Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
+        }
+        else if (HasMutableCode(delegateAddress, delegateCodeHash))
+        {
+            Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
+        }
+        else if (delegateAddress != sender)
+        {
+            AddCodeDependency(delegateAddress, delegateCodeHash);
         }
     }
 
@@ -160,6 +210,9 @@ public sealed class FrameTxValidationTracer(
         switch (opcode)
         {
             case Instruction.GAS:
+                // A proof frame's gas depends only on the transaction.
+                if (_inProofFrame) break;
+
                 // Permitted only immediately before a *CALL, the gas-forwarding idiom that adds no
                 // mempool dependency. GAS has no immediate, so the next opcode is the byte at pc + 1.
                 ReadOnlySpan<byte> code = env.CodeInfo.CodeSpan;
@@ -172,7 +225,7 @@ public sealed class FrameTxValidationTracer(
             case Instruction.TIMESTAMP:
                 // EIP-8141 permits TIMESTAMP only in the leading canonical expiry frame.
                 if (!_inExpiryFrame || env.CallDepth != 0
-                    || state.GetCodeHash(expiryVerifier) != Eip8141Constants.ExpiryVerifierCodeHash)
+                    || state.GetCodeHash(expiryVerifier) != ExpiryVerifierCodeHash)
                 {
                     Violate("banned opcode TIMESTAMP in validation prefix");
                 }
@@ -209,9 +262,12 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SELFBALANCE:
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
-            case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
-                // EIP-8298 writes code outside both deploy-frame carve-outs, and copies whatever the source
-                // holds at inclusion, which its owner can change with SETCODEFROM.
+            // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            // case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
+            //     Violate($"banned opcode {opcode} in validation prefix");
+            //     break;
+            case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
+                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CREATE:
@@ -320,14 +376,16 @@ public sealed class FrameTxValidationTracer(
     /// code (it refuses an empty or 0xEF-prefixed source) and an EIP-7702 authorization cannot replace at all, so ecRecover
     /// keeps withholding it. A vouched account is returned but not recorded: a vouch adds no dependency, since it is a
     /// transient-storage write made inside the same transaction by the account itself or by a call target already checked.
-    /// Without EIP-8298 nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
+    /// Under EIP-7851 a delegated account can likewise turn its <c>0xef0100</c> delegation into the <c>0xef0101</c> form, which
+    /// EIP-8151 withholds, and that form is irreversible, so the same accounts are recorded.
+    /// Without either EIP nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
     /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but
     /// now applies to signing keys, so anyone holding one signature of a key can fill the slots that key has for verify
     /// frames; a paymaster's pay frame uses a separate set of slots. tx.sender is exempt, its code hash being tracked already.</remarks>
     public override void ReportPrecompileAccountRead(Address address)
     {
-        if (Violated || !spec.IsEip8298Enabled || address == sender) return;
+        if (Violated || !(spec.IsEip8298Enabled || spec.IsEip7851Enabled) || address == sender) return;
 
         ValueHash256 codeHash = state.GetCodeHash(address);
         if (codeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in codeHash)) AddCodeDependency(address, codeHash);
@@ -364,7 +422,8 @@ public sealed class FrameTxValidationTracer(
     {
         if (target == sender || spec.IsPrecompile(target)) return false;
         if (!state.IsContract(target)) return true;
-        return state.IsDelegatedCode(target);
+        // EIP-7851: an ECDSA-disabled delegation can still change its delegate, so it is as mutable as an EIP-7702 one.
+        return state.IsDelegatedCode(target) || (spec.IsEip7851Enabled && Eip7851Constants.IsEcdsaDisabledDelegatedCode(state.GetCodeSpan(target)));
     }
 
     /// <summary>Under EIP-8298, whether a contract other than tx.sender can rewrite its own code by running SETCODEFROM.</summary>
@@ -375,11 +434,15 @@ public sealed class FrameTxValidationTracer(
     /// implementation, is admitted but recorded in <see cref="CodeDependencies"/>, so the pool revalidates
     /// when its code changes and caps how many pending transactions rely on that account.
     /// </remarks>
-    private bool HasMutableCode(Address target)
-    {
-        if (!spec.IsEip8298Enabled || target == sender || spec.IsPrecompile(target)) return false;
+    private bool HasMutableCode(Address target) =>
+        spec.IsEip8298Enabled && target != sender && !spec.IsPrecompile(target) && HasMutableCode(target, state.GetCodeHash(target));
 
-        ValueHash256 codeHash = state.GetCodeHash(target);
+    /// <inheritdoc cref="HasMutableCode(Address)"/>
+    /// <param name="codeHash">The code hash of <paramref name="target"/>, already read by the caller; <paramref name="target"/> must not be a precompile.</param>
+    private bool HasMutableCode(Address target, in ValueHash256 codeHash)
+    {
+        if (!spec.IsEip8298Enabled || target == sender) return false;
+
         (ValueHash256, bool) key = (codeHash, spec.IsEip8024Enabled);
         if (!MutableCodeCache.TryGet(key, out CodeMutability mutability))
         {
@@ -436,8 +499,9 @@ public sealed class FrameTxValidationTracer(
             Instruction opcode = (Instruction)code[i];
             switch (opcode)
             {
-                case Instruction.SETCODEFROM:
-                    return CodeMutability.Direct;
+                // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+                // case Instruction.SETCODEFROM:
+                //     return CodeMutability.Direct;
                 case Instruction.DELEGATECALL or Instruction.CALLCODE:
                     mutability = CodeMutability.ViaDelegation;
                     break;

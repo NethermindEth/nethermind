@@ -222,6 +222,7 @@ namespace Nethermind.Synchronization.ParallelSync
             long dispatchTimeStart = Stopwatch.GetTimestamp();
             using (allocation)
             {
+                Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 1, static (_, count) => count + 1);
                 try
                 {
                     await Downloader.Dispatch(allocatedPeer, request, cancellationToken);
@@ -247,14 +248,20 @@ namespace Nethermind.Synchronization.ParallelSync
                 {
                     if (Logger.IsWarn) Logger.Warn($"Failure when executing request ({e.GetType().Name}) {e:hide}");
                 }
+                finally
+                {
+                    Metrics.SyncDispatcherDownloadingRequests.AddOrUpdate(_feedName, 0, static (_, count) => count - 1);
+                }
                 Metrics.SyncDispatcherDispatchTimeMicros.Observe(Stopwatch.GetElapsedTime(dispatchTimeStart).TotalMicroseconds, new StringLabel(_feedName));
 
                 try
                 {
                     if (Feed.IsMultiFeed)
                     {
+                        long waitTime = Stopwatch.GetTimestamp();
                         // Holding the allocation across this wait provides backpressure while responses queue for processing.
                         await _concurrentProcessingSemaphore.WaitAsync(cancellationToken);
+                        Metrics.SyncDispatcherProcessingWaitTimeMicros.Observe(Stopwatch.GetElapsedTime(waitTime).TotalMicroseconds, new StringLabel(_feedName));
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

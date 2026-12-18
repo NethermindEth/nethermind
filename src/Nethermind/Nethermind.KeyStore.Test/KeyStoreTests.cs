@@ -682,6 +682,12 @@ public class KeyStoreTests
         yield return Case("scrypt with dklen 1025", static crypto => (crypto.KDF, crypto.KDFParams.N, crypto.KDFParams.R, crypto.KDFParams.P, crypto.KDFParams.DkLen) = ("scrypt", 1024, 8, 1, 1025), "Unsupported dklen: 1025");
         yield return Case("dklen 64 with a MAC of neither layout", static crypto => (crypto.KDFParams.DkLen, crypto.MAC) = (64, new string('0', 64)), "Incorrect MAC");
 
+        yield return Case("no MAC", static crypto => crypto.MAC = null, "Incorrect key");
+        yield return Case("no cipher text", static crypto => crypto.CipherText = null, "Incorrect key");
+        yield return Case("no cipher", static crypto => crypto.Cipher = null, "Incorrect key");
+        yield return Case("no IV", static crypto => crypto.CipherParams.IV = null, "Incorrect key");
+        yield return Case("no salt", static crypto => crypto.KDFParams.Salt = null, "Incorrect key");
+
         static TestCaseData Case(string name, Action<Crypto> corrupt, string error)
         {
             KeyStoreItem keyFile = Parse(Pbkdf2Vector);
@@ -697,7 +703,7 @@ public class KeyStoreTests
     }
 
     [TestCaseSource(nameof(UnusableKeyFiles))]
-    public void Key_files_with_unusable_kdf_parameters_fail_without_throwing(KeyStoreItem keyFile, string error)
+    public void Unusable_key_files_fail_without_throwing(KeyStoreItem keyFile, string error)
     {
         (PrivateKey key, Result result) = Read(keyFile);
 

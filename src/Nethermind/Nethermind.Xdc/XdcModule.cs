@@ -27,6 +27,8 @@ using Nethermind.Network;
 using Nethermind.Network.Discovery.Discv4;
 using Nethermind.Network.Discovery.Discv4.Messages;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.Sync;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.TxPool;
@@ -100,6 +102,7 @@ public class XdcModule : Module
             .AddSingleton<IForensicsProcessor, NullForensicsProcessor>()
 
             // Validators
+            .AddDecorator<ITxValidator>(static (_, txValidator) => XdcTxValidator.Decorate(txValidator))
             .AddSingleton<IBlockValidator, XdcBlockValidator>()
             .AddSingleton<IHeaderValidator, XdcHeaderValidator>()
             .AddSingleton<ISealValidator, XdcSealValidator>()
@@ -122,6 +125,7 @@ public class XdcModule : Module
             .AddSingleton<IBeaconSyncStrategy, XdcBeaconSyncStrategy>()
             .AddSingleton<IXdcStateSyncSnapshotManager, XdcStateSyncSnapshotManager>()
             .AddSingleton<IStateSyncPivot, XdcStateSyncPivot>()
+            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>()
 
 
             //Network
@@ -208,6 +212,9 @@ public class XdcModule : Module
         IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnv)
     {
         IXdcReleaseSpec spec = (XdcReleaseSpec)specProvider.GetFinalSpec();
-        return new MasternodeVotingContract(spec.MasternodeVotingContract, readOnlyTxProcessingEnv);
+        return new MasternodeVotingContract(spec.MasternodeVotingContract, readOnlyTxProcessingEnv, VotingContractCandidatesSlot);
     }
+
+    /// <summary>The storage slot of the <c>candidates</c> array in this chain's validator contract.</summary>
+    protected virtual ulong VotingContractCandidatesSlot => MasternodeVotingContract.MainnetCandidatesSlot;
 }
