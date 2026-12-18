@@ -170,7 +170,7 @@ internal static class DirectJson
                 }
 
                 foundContract = true;
-                if (!IsAllowedResolver(resolver)) return false;
+                if (!IsAllowedResolver(resolver, modelType)) return false;
                 break;
             }
 
@@ -180,7 +180,7 @@ internal static class DirectJson
         return true;
     }
 
-    private static bool IsAllowedResolver(IJsonTypeInfoResolver resolver) =>
+    private static bool IsAllowedResolver(IJsonTypeInfoResolver resolver, Type modelType) =>
         resolver is IGeneratedJsonWriterResolver
         || resolver.GetType() == typeof(SerializationJsonContext)
         || resolver.GetType() == typeof(FacadeJsonContext)
@@ -189,7 +189,10 @@ internal static class DirectJson
         || resolver is JsonSerializerContext
             && resolver.GetType().Assembly == typeof(DirectJson).Assembly
             && resolver.GetType().Name == "GeneratedRpcJsonContext"
-        || resolver.GetType() == typeof(DefaultJsonTypeInfoResolver) && ((DefaultJsonTypeInfoResolver)resolver).Modifiers.Count == 0;
+        || resolver.GetType() == typeof(DefaultJsonTypeInfoResolver) && ((DefaultJsonTypeInfoResolver)resolver).Modifiers.Count == 0
+        || (modelType == typeof(Withdrawal) || modelType == typeof(Withdrawal[]))
+            && resolver.GetType().FullName == "Nethermind.Merge.Plugin.Data.EngineApiJsonContext"
+            && resolver.GetType().Assembly.GetName().Name == "Nethermind.Merge.Plugin";
 
     private static bool HasDefaultConverters(JsonSerializerOptions options) =>
         Uses<Hash256, Hash256Converter>(options)
