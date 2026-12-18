@@ -30,9 +30,8 @@ jobs:
             const previousSha = /([0-9a-f]{40})$/.exec(process.env.TRIGGER_TITLE ?? '')?.[1];
             const shas = new Set([process.env.HEAD_SHA, previousSha].filter(Boolean));
             const openPrs = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
-            const commits = [...shas]
-              .map(sha => ({ sha, prs: openPrs.filter(p => p.head.sha === sha).map(p => p.number) }))
-              .filter(c => c.prs.length > 0);
+            // Only skips commits; a PR that moves onto a skipped commit later triggers its own run for it.
+            const commits = [...shas].filter(sha => openPrs.some(p => p.head.sha === sha));
             core.info(JSON.stringify(commits));
             core.setOutput('commits', JSON.stringify(commits));
 
@@ -44,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.commits) }}
+        sha: ${{ fromJSON(needs.plan.outputs.commits) }}
     # Each run evaluates the live PR state, so serializing per evaluated commit lets the latest evaluation set its final status.
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sha }}
@@ -57,7 +56,6 @@ jobs:
         uses: actions/github-script@v8
         env:
           SHA: ${{ matrix.sha }}
-          PRS: ${{ toJSON(matrix.prs) }}
         with:
           script: |
             const statusContext = 'CI change guard';
@@ -72,10 +70,15 @@ jobs:
             });
 
             const headMoved = Symbol('headMoved');
+            const reviewsKey = reviews => reviews.map(r => `${r.id}:${r.state}:${r.commit_id}`).join();
+            const listReviews = pull_number => github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
+            // Review lists that approved a PR, so the verdict can be confirmed against the reviews right before it is written.
+            const approvedOn = new Map();
 
             async function evaluate(issue_number, headSha) {
               const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
               // The file, commit and review lists describe the live head, so they only prove anything about headSha while it is still the head.
+              // A move after this read is caught by the caller's final membership check, or by the run the move triggers.
               if (pr.state !== 'open' || pr.head.sha !== headSha) return headMoved;
 
               const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: issue_number, per_page: 100 });
@@ -144,7 +147,7 @@ jobs:
                 .map(e => Date.parse(e.created_at)));
 
               // A review's commit_id pins the approval to the exact head it covered, so new pushes cannot inherit it.
-              const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: issue_number, per_page: 100 });
+              const reviews = await listReviews(issue_number);
               const latestReviewByUser = new Map();
               for (const review of reviews) {
                 if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) || !review.user) continue;
@@ -165,32 +168,36 @@ jobs:
               }
 
               core.info(`#${issue_number}: CI definition changes approved by ${approvers.join(', ')}`);
+              approvedOn.set(issue_number, reviewsKey(reviews));
               return null;
             }
 
+            const openPrsAt = async sha =>
+              (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 }))
+                .filter(p => p.head.sha === sha).sort((a, b) => a.number - b.number);
+            const membershipKey = prs => prs.map(p => `${p.number}:${p.base.ref}`).join();
+
             // The status belongs to the commit, so every open PR whose head is that commit must pass, whatever branch it comes from.
-            async function checkCommit(sha, plannedPrs) {
+            // Every input is read inside this commit's concurrency slot, and every event that changes one queues another run here,
+            // so the last run sees the final state; only a change racing the last reads can briefly leave a stale success.
+            async function checkCommit(sha) {
+              // A run that dies before its verdict must not leave an older success in place.
+              await setStatus(sha, 'pending', 'Checking CI owner approval');
+              let prs = await openPrsAt(sha);
               for (let attempt = 1; attempt <= 3; attempt++) {
-                const prs = attempt === 1
-                  ? plannedPrs
-                  : (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 }))
-                    .filter(p => p.head.sha === sha).map(p => p.number);
                 if (prs.length === 0) {
                   core.info(`No open PR with head ${sha}; nothing to check.`);
                   return;
                 }
 
-                await setStatus(sha, 'pending', 'Checking CI owner approval');
-
                 const failures = [];
-                let moved = false;
-                for (const number of prs) {
-                  let failure = await evaluate(number, sha);
-                  const { data: current } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-                  if (current.state !== 'open' || current.head.sha !== sha) failure = headMoved;
+                let skipped = false;
+                approvedOn.clear();
+                for (const { number } of prs) {
+                  const failure = await evaluate(number, sha);
                   if (failure === headMoved) {
-                    core.info(`#${number} moved past ${sha} or closed during the check; its new head is checked separately.`);
-                    moved = true;
+                    core.info(`#${number} moved past ${sha} or closed during the check.`);
+                    skipped = true;
                   } else if (failure) {
                     failures.push(failure);
                   }
@@ -202,18 +209,27 @@ jobs:
                   core.setFailed(failures.join('\n'));
                   return;
                 }
-                // Success must cover exactly the PRs that still have this head, so re-list them after a move or close.
-                if (!moved) {
+
+                // Statuses cannot be written conditionally, so re-read every input that can revoke success just before writing it:
+                // the reviews behind each approval, then the PRs on the commit and their bases.
+                let changed = skipped;
+                for (const [number, key] of approvedOn) {
+                  if (!changed && reviewsKey(await listReviews(number)) !== key) changed = true;
+                }
+                const current = await openPrsAt(sha);
+                if (!changed && membershipKey(current) === membershipKey(prs)) {
                   await setStatus(sha, 'success', 'No unapproved CI definition changes');
                   return;
                 }
+                core.info(`PRs or reviews on ${sha} changed during the check; re-evaluating.`);
+                prs = current;
               }
-              core.info(`PRs kept moving off ${sha}; leaving its status pending.`);
+              core.info(`PRs on ${sha} kept changing; leaving its status pending.`);
             }
 
             const sha = process.env.SHA;
             try {
-              await checkCommit(sha, JSON.parse(process.env.PRS));
+              await checkCommit(sha);
             } catch (e) {
               await setStatus(sha, 'error', `Check errored: ${e.message}`);
               throw e;
