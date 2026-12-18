@@ -278,7 +278,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
 
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
-            if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateOrphanedBlock(block!, out error);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
                 RecordBadBlock(block, parentExecuted: false);
@@ -393,7 +396,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateSuggestedBlock(block, parentHeader, out error, validateHashes: false);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
                 RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });

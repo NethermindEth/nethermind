@@ -609,6 +609,34 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
     }
 
+    [Test]
+    public async Task Sync_validation_uses_the_payload_worker_group([Values] bool orphan)
+    {
+        Block block = PostMergeBlock();
+        ParallelUnbalancedWork.WorkerGroup? validationWorkers = null;
+        NewPayloadHandler handler = CreateHandler(block, AddBlockResult.Added, wasProcessed: false,
+            validateSuggestedBlock: false, timeoutMs: LongRequestBudgetMs,
+            configure: (tree, state) =>
+            {
+                if (orphan)
+                    tree.FindHeader(block.ParentHash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((BlockHeader?)null);
+                else
+                    state.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(false);
+            },
+            onValidation: workers => validationWorkers = workers);
+
+        TrackingExecutionPayload payload = TrackingExecutionPayload.Create(block);
+        ParallelUnbalancedWork.WorkerGroup? decodingWorkers = null;
+        payload.OnDecoding = workers => decodingWorkers = workers;
+        ResultWrapper<PayloadStatusV1> result = await handler.HandleAsync(payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(validationWorkers, Is.Not.Null.And.SameAs(decodingWorkers));
+        }
+    }
+
     /// <summary>
     /// The verdict is final once the block is executed and validated; the commit and the chain update that follow
     /// do not change it, so newPayload answers on the copy's verdict and does not wait for the copy to leave the queue.
@@ -1471,6 +1499,14 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         // The AlreadyKnown shortcut reads the block's own info and the state it committed, not just the flag.
         blockTree.GetInfo(block.Number, block.Hash!).Returns(_ =>
             (new BlockInfo(block.Hash!, UInt256.Zero) { WasProcessed = wasProcessedNow?.Invoke() ?? wasProcessed, BlockNumber = block.Number }, null));
+
+        blockValidator.ValidateOrphanedBlock(Arg.Any<Block>(), out Arg.Any<string?>())
+            .Returns(callInfo =>
+            {
+                onValidation?.Invoke(ParallelUnbalancedWork.GetCurrentGroup());
+                callInfo[1] = validateSuggestedBlock ? null : suggestedBlockError;
+                return validateSuggestedBlock;
+            });
 
         blockValidator.ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>(), false)
             .Returns(callInfo =>
