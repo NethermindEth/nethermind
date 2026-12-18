@@ -25,13 +25,16 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// EnsureInitialize/FinalizeSync are driven by the snap-sync runner at start/end of the run,
 /// so they don't need internal locking — they're never called concurrently with CreateXxxTree.
 /// </summary>
+/// <param name="trieLayout">The persisted trie layout; the storage trie node double-write check is off when it rebuilds storage
+/// leaves, as a leaf rebuilt from a slot an earlier range wrote reads as stored.</param>
 public class FlatSnapTrieFactory(
     IPersistence persistence,
     IPersistenceManager persistenceManager,
     IColumnsDb<FlatDbColumns> flatDb,
     [KeyFilter(DbNames.Code)] IDb codeDb,
     ISyncConfig syncConfig,
-    ILogManager logManager) : ISnapTrieFactory
+    ILogManager logManager,
+    FlatTrieLayout? trieLayout = null) : ISnapTrieFactory
 {
     private const int AccountKeyLength = 20;
     private const int MaxNodePathLength = 64;
@@ -186,13 +189,19 @@ public class FlatSnapTrieFactory(
 
     private static void DeleteNodesReachingInto(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch batch, Hash256? address, in TreePath boundary, in ValueHash256 from, in ValueHash256 to, bool wholePath)
     {
+        IStoredTrieNodeReader? stored = PersistenceTrieStoreAdapter.UnwrapOwnedReader(reader) as IStoredTrieNodeReader;
+        Span<byte> stub = stackalloc byte[StateLeafElision.StubLength];
         for (int length = 0; length < MaxNodePathLength; length++)
         {
             TreePath path = boundary.Truncate(length);
             TreePath keys = path;
+            // A rebuilt storage leaf has no key to delete. An incomplete sync may leave a stub that cannot yet be rebuilt.
             bool found = address is null
                 ? reader.TryLoadStateRlp(path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys))
-                : reader.TryLoadStorageRlp(address, path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys));
+                    || (stored?.CopyStoredStateNode(path, stub) == stub.Length && StateLeafElision.IsStub(stub))
+                : wholePath && stored is not null
+                    ? stored.CopyStoredStorageNode(address.ValueHash256, path, stub) != IStoredTrieNodeReader.NotStored
+                    : reader.TryLoadStorageRlp(address, path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys));
             if (!found) continue;
 
             if (!wholePath && (keys.ToUpperBoundPath().CompareTo(from) < 0 || keys.ToLowerBoundPath().CompareTo(to) > 0)) continue;
@@ -251,7 +260,8 @@ public class FlatSnapTrieFactory(
     {
         IPersistence.IPersistenceReader reader = new LazyReader(persistence, ReaderFlags.Sync);
         IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
-        return new FlatSnapStorageTree(reader, writeBatch, accountPath.ToCommitment(), syncConfig.EnableSnapDoubleWriteCheck);
+        return new FlatSnapStorageTree(reader, writeBatch, accountPath.ToCommitment(), syncConfig.EnableSnapDoubleWriteCheck,
+            syncConfig.EnableSnapDoubleWriteCheck && trieLayout is not { ElideStorageLeaves: true });
     }
 
     /// <summary>

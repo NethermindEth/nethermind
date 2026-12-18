@@ -64,21 +64,23 @@ namespace Nethermind.State.Flat.Persistence;
 public static class BaseTriePersistence
 {
     private const int StorageHashPrefixLength = 20; // Store prefix of the 32 byte of the storage. Reduces index size.
+    internal const byte StateFallbackPrefix = 0;
+    internal const byte StorageFallbackPrefix = 1;
     private const int FullPathLength = 32;
     private const int PathLengthLength = 1;
 
     private const int ShortenedPathThreshold = 15; // Must be odd
-    private const int ShortenedPathLength = 8; // ceil of ShortenedPathThreshold/2
+    internal const int ShortenedPathLength = 8; // ceil of ShortenedPathThreshold/2
 
     // Note to self: Splitting the storage tree have been shown to not improve block cache hit rate
     private const int StateNodesTopThreshold = 5;
-    private const int StateNodesTopPathLength = 3;
+    internal const int StateNodesTopPathLength = 3;
 
-    private const int FullStateNodesKeyLength = 1 + FullPathLength + PathLengthLength;
+    internal const int FullStateNodesKeyLength = 1 + FullPathLength + PathLengthLength;
 
     private const int StoragePrefixPortion = BasePersistence.StoragePrefixPortion;
-    private const int ShortenedStorageNodesKeyLength = StoragePrefixPortion + ShortenedPathLength + (StorageHashPrefixLength - StoragePrefixPortion);
-    private const int FullStorageNodesKeyLength = 1 + StorageHashPrefixLength + FullPathLength + PathLengthLength;
+    internal const int ShortenedStorageNodesKeyLength = StoragePrefixPortion + ShortenedPathLength + (StorageHashPrefixLength - StoragePrefixPortion);
+    internal const int FullStorageNodesKeyLength = 1 + StorageHashPrefixLength + FullPathLength + PathLengthLength;
 
     /// <summary>The trie column a node key of <paramref name="keyLength"/> bytes belongs to; the column key layouts have distinct lengths.</summary>
     internal static FlatDbColumns ColumnOfNodeKey(int keyLength) => keyLength switch
@@ -107,7 +109,7 @@ public static class BaseTriePersistence
     private static ReadOnlySpan<byte> EncodeFullStateNodeKey(Span<byte> buffer, in TreePath path)
     {
         // Looks like this <0-constant><32-byte-path><1-byte-length>
-        buffer[0] = 0;
+        buffer[0] = StateFallbackPrefix;
         path.Path.Bytes.CopyTo(buffer[1..]);
         buffer[(1 + FullPathLength)] = (byte)path.Length;
         return buffer[..FullStateNodesKeyLength];
@@ -125,7 +127,7 @@ public static class BaseTriePersistence
     private static ReadOnlySpan<byte> EncodeFullStorageNodeKey(Span<byte> buffer, in ValueHash256 address, in TreePath path)
     {
         // Looks like this <1-constant><4-byte-address-prefix><32-byte-path><1-byte-length><16-byte-remaining-address>
-        buffer[0] = 1;
+        buffer[0] = StorageFallbackPrefix;
         address.Bytes[..StoragePrefixPortion].CopyTo(buffer[1..]);
         path.Path.Bytes.CopyTo(buffer[(1 + StoragePrefixPortion)..]);
         buffer[(1 + StoragePrefixPortion + FullPathLength)] = (byte)path.Length;
@@ -133,6 +135,10 @@ public static class BaseTriePersistence
         return buffer[..FullStorageNodesKeyLength];
     }
 
+    /// <param name="elideStorageLeaves">Storage leaves are not written; a node stored at a leaf's path is deleted.</param>
+    /// <param name="elideStateLeaves">State leaves are written as their <see cref="StateLeafElision"/> stubs.</param>
+    /// <param name="nodesOutsideSnapshot">Nodes may be stored where the snapshots do not show them, as in the trie node log, so a
+    /// node at an elided leaf's path is deleted without checking that it is stored.</param>
     public readonly struct WriteBatch(
         ISortedKeyValueStore stateTopNodesSnap,
         ISortedKeyValueStore stateNodesSnap,
@@ -142,7 +148,10 @@ public static class BaseTriePersistence
         IWriteBatch stateNodes,
         IWriteBatch storageNodes,
         IWriteBatch fallbackNodes,
-        WriteFlags flags
+        WriteFlags flags,
+        bool elideStorageLeaves = false,
+        bool elideStateLeaves = false,
+        bool nodesOutsideSnapshot = false
     ) : BasePersistence.ITrieWriteBatch
     {
         [SkipLocalsInit]
@@ -200,6 +209,13 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
+            if (elideStateLeaves && LeafRlp.IsLeaf(rlp))
+            {
+                Span<byte> stub = stackalloc byte[StateLeafElision.StubLength];
+                StateLeafElision.WriteStub(path, rlp, stub);
+                rlp = stub;
+            }
+
             switch (path.Length)
             {
                 case <= StateNodesTopThreshold:
@@ -217,6 +233,13 @@ public static class BaseTriePersistence
         [SkipLocalsInit]
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
+            // Ordered block batches can skip absent keys. Concurrent sync batches can write after the snapshot.
+            if (elideStorageLeaves && LeafRlp.IsRebuildableStorageLeaf(rlp))
+            {
+                DeleteStorageTrieNodeIfStored(address, path);
+                return;
+            }
+
             switch (path.Length)
             {
                 case <= ShortenedPathThreshold:
@@ -225,6 +248,21 @@ public static class BaseTriePersistence
                 default:
                     fallbackNodes.PutSpan(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), rlp, flags);
                     break;
+            }
+        }
+
+        [SkipLocalsInit]
+        private void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
+        {
+            if (path.Length <= ShortenedPathThreshold)
+            {
+                ReadOnlySpan<byte> key = EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path);
+                if (nodesOutsideSnapshot || storageNodesSnap.KeyExists(key)) storageNodes.Set(key, null, flags);
+            }
+            else
+            {
+                ReadOnlySpan<byte> key = EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path);
+                if (nodesOutsideSnapshot || fallbackNodesSnap.KeyExists(key)) fallbackNodes.Set(key, null, flags);
             }
         }
 

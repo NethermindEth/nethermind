@@ -28,14 +28,14 @@ internal sealed class PersistenceTrieStoreAdapter(
 
     public override byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
         _ownedReader is not null
-            ? _ownedReader.TryLoadStateRlpOwned(in path, flags)
-            : TryLoadRlpFallback(in path, flags);
+            ? _ownedReader.TryLoadStateRlpOwned(in path, in hash.ValueHash256, flags)
+            : TryLoadRlpFallback(in path, hash, flags);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private byte[]? TryLoadRlpFallback(in TreePath path, ReadFlags flags)
+    private byte[]? TryLoadRlpFallback(in TreePath path, Hash256 hash, ReadFlags flags)
     {
         byte[]? rlp = null;
-        reader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+        reader.TryLoadStateRlp(path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
         return rlp;
     }
 
@@ -92,7 +92,7 @@ internal sealed class PersistenceStorageTrieStoreAdapter(
     public override byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
     {
         byte[]? rlp = null;
-        reader.TryLoadStorageRlp(addressHash, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+        reader.TryLoadStorageRlp(addressHash.ValueHash256, path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
         return rlp;
     }
 
@@ -131,7 +131,7 @@ internal sealed class StagingStorageTrieStoreAdapter(
 
     public override byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
         ownedReader is not null
-            ? ownedReader.TryLoadStorageRlpOwned(in _addressHash, in path, flags)
+            ? ownedReader.TryLoadStorageRlpOwned(in _addressHash, in path, in hash.ValueHash256, flags)
             : TryLoadRlpFallback(in path, hash, flags);
 
     [MethodImpl(MethodImplOptions.NoInlining)]

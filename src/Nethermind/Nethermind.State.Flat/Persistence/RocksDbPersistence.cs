@@ -8,7 +8,8 @@ using Nethermind.State.Flat.Persistence.TrieNodeLog;
 
 namespace Nethermind.State.Flat.Persistence;
 
-public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null) : IPersistence
+/// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns; every node is stored when null.</param>
+public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null) : IPersistence
 {
     private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
@@ -55,7 +56,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                 ),
                 trieReader,
                 currentState,
-                view
+                view,
+                trieLayout
             );
         }
         catch
@@ -74,6 +76,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
 
         IColumnDbSnapshot<FlatDbColumns> dbSnap = db.CreateSnapshot();
         StateId currentState = BasePersistence.ReadCurrentState(dbSnap.GetColumn(FlatDbColumns.Metadata));
+        // During a migration a moved leaf may not be in flat yet, so it is stored as it is; reads use a stored leaf as it is.
+        FlatTrieLayout? activeLayout = trieLayout != FlatTrieLayout.Full && trieLayout is not null &&
+            BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is null ? trieLayout : null;
         if (from != StateId.Sync && to != StateId.Sync && currentState != from)
         {
             dbSnap.Dispose();
@@ -110,7 +115,10 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             stateNodesBatch,
             storageNodesBatch,
             fallbackNodesBatch,
-            flags);
+            flags,
+            activeLayout?.ElideStorageLeaves == true,
+            activeLayout?.ElideStateLeaves == true,
+            nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog);
 
         StateId fromCopy = from;
         StateId toCopy = to;
@@ -145,7 +153,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
                         BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
                     if (_rlpWrapSlots)
-                        BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat);
+                        BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat, trieLayout is not null && trieLayout != FlatTrieLayout.Full);
                     batchWritten = true;
                     batch.Dispose();
                     if (!flags.HasFlag(WriteFlags.DisableWAL))

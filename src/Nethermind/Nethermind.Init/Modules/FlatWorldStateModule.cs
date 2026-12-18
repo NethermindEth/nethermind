@@ -68,7 +68,8 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<IFlatDbConfig>(),
                 ctx.Resolve<IBlocksConfig>(),
                 ctx.Resolve<ILogManager>(),
-                ctx.Resolve<IMetricsConfig>().EnableDetailedMetric))
+                ctx.Resolve<IMetricsConfig>().EnableDetailedMetric,
+                ctx.Resolve<FlatTrieLayout>()))
             .AddSingleton<FlatSyncState>()
             .AddSingleton<IResourcePool, ResourcePool>()
             .AddSingleton<INodeRecordBuffer, IFlatDbConfig>(c => new NodeRecordBuffer(c.TrieNodeLogEnabled ? 0 : c.CompressedNodeRecordBufferMemoryBudget, NodeRecordBuffer.DefaultGenerationBytes))
@@ -105,7 +106,8 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<ISyncConfig>().SnapServingMaxDepth))
             .AddSingleton<FlatTreeSyncStore, IPersistence, IPersistenceManager, ILogManager, FlatTrieVerifier, FlatSyncState, IComponentContext>(
                 (persistence, persistenceManager, logManager, trieVerifier, syncState, ctx) =>
-                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier, syncState))
+                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier, syncState,
+                        ctx.Resolve<IColumnsDb<FlatDbColumns>>()))
             .AddSingleton<FlatFullStateFinder>()
 
             // Persistences
@@ -128,6 +130,8 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                     ? new TrieNodeLog(basePath, fileSystem, db, cfg, logManager)
                     : NullTrieNodeLog.Instance;
             })
+            .AddSingleton<FlatTrieLayout, IColumnsDb<FlatDbColumns>, IFlatDbConfig, ILogManager, IProcessExitSource>(
+                static (db, config, logs, exit) => FlatTrieLayout.Resolve(db, config, logs, exit.Token))
             .AddSingleton<RocksDbPersistence>()
             .AddSingleton<FlatInTriePersistence>()
             .AddSingleton<HalfPathMigrationCursor>()

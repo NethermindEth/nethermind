@@ -43,10 +43,11 @@ public sealed class DictionaryNodeSource(IReadOnlyDictionary<TreePath, byte[]> n
     }
 
     /// <param name="buffer">The buffer holding the trie; transient pointers resolve in the warmed nodes.</param>
-    public void WarmUp(INodeRecordBuffer buffer, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete)
+    /// <param name="leafValue">The pre-block leaf value of <paramref name="key"/>, or empty when unknown.</param>
+    public void WarmUp(INodeRecordBuffer buffer, (ValueHash256 Hash, ulong Pointer) root, in ValueHash256 key, bool forDelete, byte[]? leafValue = null)
     {
         using ReadOnlySnapshotBundle reader = new(new SnapshotPooledList(0), new Persistence(this), false, PersistedSnapshotStack.Empty(), bufferPin: null);
-        BufferWarmUp.WarmUp(buffer, warmed, reader, address, root, key, forDelete);
+        BufferWarmUp.WarmUp(buffer, warmed, reader, address, root, key, forDelete, leafValue);
     }
 
     private byte[]? LoadRlp(in TreePath path)

@@ -666,7 +666,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
             {
                 // Note: tree root not changed after writing batch. Also, not cleared. So the result is not correct.
                 // this is just for warming up
-                _snapshotBundle.WarmUp(null, _initialTrieRoot, address.ToAccountPath, forDelete: false);
+                _snapshotBundle.WarmUp(null, _initialTrieRoot, address.ToAccountPath, forDelete: false, account: address);
 
                 return true;
             }
