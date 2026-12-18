@@ -547,6 +547,25 @@ public class ReadOnlySnapshotBundleFilterTests
     }
 
     [Test]
+    public void Seed_keeps_its_history_while_a_compacted_snapshot_covers_the_held_blocks()
+    {
+        using SlotFilterSeed seed = new(RealBitsPerKey);
+        using (SnapshotPooledList genesis = new(1) { MakeSnapshot(0) }) seed.Build(genesis).Dispose();
+
+        // Each head has few snapshots but covers all held blocks, so the seed must not start over.
+        for (ulong head = 1; head < 32; head++)
+        {
+            using SnapshotPooledList bundle = new(2)
+            {
+                _pool.CreateSnapshot(CreateStateId(0), CreateStateId(head), ResourcePool.Usage.MainBlockProcessing, _buffer),
+                MakeSnapshot(head),
+            };
+            seed.Build(bundle).Dispose();
+            Assert.That(seed.HeldCount, Is.EqualTo((int)head + 1));
+        }
+    }
+
+    [Test]
     public void Seed_starts_over_once_its_headroom_is_used()
     {
         Snapshot first = MakeSnapshot(0, c =>
