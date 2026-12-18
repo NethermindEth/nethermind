@@ -307,6 +307,19 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     [Test]
+    public async Task Debug_and_trace_simulate_reject_conflicting_storage_overrides([Values("debug_simulateV1", "trace_simulateV1")] string method)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        JsonElement payload = SimulatePayloadJson("{" + ConflictingStorage + "," + Calls + "}");
+
+        string response = method == "debug_simulateV1"
+            ? await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, payload, "latest")
+            : await RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, payload, "latest");
+
+        AssertError(response, ErrorCodes.InvalidParams, $"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'");
+    }
+
+    [Test]
     public async Task Simulate_applies_a_lone_storage_override([Values("state", "stateDiff")] string field)
     {
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();

@@ -239,7 +239,7 @@ public class DebugRpcModule(
                         return ResultWrapper<GethLikeTxTrace>.Fail(moveError, ErrorCodes.InvalidInput);
                 }
                 if (StateOverrideValidation.GetStorageConflictError(address, accountOverride) is { } storageError)
-                    return ResultWrapper<GethLikeTxTrace>.Fail(storageError, ErrorCodes.InvalidInput);
+                    return ResultWrapper<GethLikeTxTrace>.Fail(storageError, ErrorCodes.InvalidParams);
             }
         }
 
