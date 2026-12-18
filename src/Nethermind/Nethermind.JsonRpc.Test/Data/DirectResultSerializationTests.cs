@@ -46,6 +46,20 @@ public class DirectResultSerializationTests
         public override void Write(Utf8JsonWriter writer, BlockForRpc value, JsonSerializerOptions options) => writer.WriteNullValue();
     }
 
+    private sealed class CustomNullableBoolConverter : JsonConverter<bool?>
+    {
+        public override bool? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new JsonException();
+
+        public override void Write(Utf8JsonWriter writer, bool? value, JsonSerializerOptions options) => writer.WriteStringValue("custom");
+    }
+
+    private sealed class CustomNullableTxTypeConverter : JsonConverter<TxType?>
+    {
+        public override TxType? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new JsonException();
+
+        public override void Write(Utf8JsonWriter writer, TxType? value, JsonSerializerOptions options) => writer.WriteStringValue("custom");
+    }
+
     private sealed class ThrowingResult : DirectResultWrapper<BlockForRpc?>
     {
         protected override BlockForRpc? CreateData() => throw new InvalidOperationException();
@@ -125,6 +139,15 @@ public class DirectResultSerializationTests
     {
         JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
         options.Converters.Add(new CustomBlockConverter());
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+    }
+
+    [Test]
+    public void Direct_path_rejects_custom_nullable_transaction_type_converter()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.Converters.Add(new CustomNullableTxTypeConverter());
 
         Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
     }
@@ -280,6 +303,26 @@ public class DirectResultSerializationTests
     }
 
     [Test]
+    public void Receipt_with_custom_nullable_bool_converter_matches_before_and_after_data_is_read()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.Converters.Add(new CustomNullableBoolConverter());
+        Transaction transaction = AllTransactions()[0];
+        using DirectReceiptResult result = new(transaction.Hash!, Receipts(transaction).First(), 1_700_000_000, new TxGasInfo(7), 5, null);
+
+        string before = Write(result, options);
+        _ = result.Data;
+        string after = Write(result, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+            Assert.That(before, Is.EqualTo(after));
+            Assert.That(after, Does.Contain("\"removed\":\"custom\""));
+        }
+    }
+
+    [Test]
     public void Frame_receipt_matches_its_model()
     {
         LogEntry[] logs =
@@ -362,9 +405,12 @@ public class DirectResultSerializationTests
     }
 
     private static string Write(JsonRpcResponse response)
+        => Write(response, EthereumJsonSerializer.JsonOptions);
+
+    private static string Write(JsonRpcResponse response, JsonSerializerOptions options)
     {
         ArrayBufferWriter<byte> buffer = new();
-        JsonRpcResponseWriter.Write(buffer, response, EthereumJsonSerializer.JsonOptions);
+        JsonRpcResponseWriter.Write(buffer, response, options);
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
