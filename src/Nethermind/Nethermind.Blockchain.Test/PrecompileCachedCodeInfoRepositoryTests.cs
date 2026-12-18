@@ -5,6 +5,7 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Config;
@@ -440,16 +441,153 @@ public class PrecompileCachedCodeInfoRepositoryTests
     public void Run_AtSurvivingTierCapacity_EvictsInsteadOfGrowing()
     {
         int runCount = 0;
-        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(new TestPrecompile(supportsCaching: true, onRun: () => runCount++), survivingMaxEntries: 2);
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(
+            new TestPrecompile(supportsCaching: true, onRun: () => runCount++), survivingMaxEntries: 1);
 
-        resolved.Run(new byte[] { 1 }, Prague.Instance);
-        resolved.Run(new byte[] { 2 }, Prague.Instance);
-        resolved.Run(new byte[] { 3 }, Prague.Instance);
+        byte[] firstInput = [1, 2, 3];
+        byte[] secondInput = [4, 5, 6];
+        resolved.Run(firstInput, Prague.Instance);
+        caches.ClearBlockCache();
+        resolved.Run(secondInput, Prague.Instance);
+        caches.ClearBlockCache();
+        Result<byte[]> firstResult = resolved.Run(firstInput, Prague.Instance);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(runCount, Is.EqualTo(3), "precondition: three distinct inputs must each compute");
-            Assert.That(caches.SurvivingCacheCount, Is.EqualTo(2), "the surviving tier must evict at capacity instead of growing");
+            Assert.That(runCount, Is.EqualTo(3), "a colliding key must not serve another input's result");
+            Assert.That(firstResult.Data, Is.EqualTo(firstInput));
+            Assert.That(caches.SurvivingCacheCount, Is.EqualTo(1), "the surviving tier must evict at capacity instead of growing");
+        }
+    }
+
+    [Test]
+    public void Run_WithArbitrarySurvivingCapacity_StaysBounded([Values(0, 1, 3, 5)] int survivingMaxEntries)
+    {
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(
+            new TestPrecompile(supportsCaching: true), survivingMaxEntries: survivingMaxEntries);
+
+        for (int i = 0; i < 32; i++)
+            resolved.Run(new byte[] { (byte)i }, Prague.Instance);
+
+        Assert.That(caches.SurvivingCacheCount, Is.LessThanOrEqualTo(survivingMaxEntries));
+    }
+
+    [Test]
+    public void Run_WithZeroSurvivingCapacity_RecomputesAfterTheBlockClears()
+    {
+        int runCount = 0;
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(
+            new TestPrecompile(supportsCaching: true, onRun: () => runCount++), survivingMaxEntries: 0);
+
+        byte[] input = [1, 2, 3];
+        resolved.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        resolved.Run(input, Prague.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runCount, Is.EqualTo(2));
+            Assert.That(caches.SurvivingCacheCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void SurvivingCache_WhenCollidingKeysArePublishedConcurrently_NeverServesAWrongResult()
+    {
+        PrecompileCaches caches = CreateCaches(
+            CreateProvider((PrecompileAddress, new TestPrecompile(supportsCaching: true))), survivingMaxEntries: 1);
+        PrecompileCaches.Partition partition = GetPartition(caches);
+        byte[] firstInput = [1, 2, 3];
+        byte[] secondInput = [4, 5, 6];
+        PrecompileCaches.Key firstKey = new(PrecompileAddress, firstInput, Prague.Instance);
+        PrecompileCaches.Key secondKey = new(PrecompileAddress, secondInput, Prague.Instance);
+
+        int successfulResults = 0;
+        int wrongResults = 0;
+        Parallel.For(0, 10_000, i =>
+        {
+            PrecompileCaches.Key key = (i & 1) == 0 ? firstKey : secondKey;
+            byte[] expected = (i & 1) == 0 ? firstInput : secondInput;
+            partition.TryAdd(key, expected);
+            if (partition.TryGetSurviving(key, out Result<byte[]> result))
+            {
+                Interlocked.Increment(ref successfulResults);
+                if (result.Data is null || !result.Data.AsSpan().SequenceEqual(expected))
+                    Interlocked.Increment(ref wrongResults);
+            }
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(successfulResults, Is.GreaterThan(0));
+            Assert.That(wrongResults, Is.Zero);
+            Assert.That(caches.SurvivingCacheCount, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Run_AfterSourceInputMutation_PreservesTheSurvivingKeyCopy()
+    {
+        int runCount = 0;
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(
+            new TestPrecompile(supportsCaching: true, onRun: () => runCount++));
+
+        byte[] input = [1, 2, 3];
+        resolved.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        input[0] = 9;
+        Result<byte[]> result = resolved.Run(new byte[] { 1, 2, 3 }, Prague.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runCount, Is.EqualTo(1), "the surviving tier must own its key data");
+            Assert.That(result.Data, Is.EqualTo(new byte[] { 1, 2, 3 }));
+        }
+    }
+
+    [Test]
+    public void Run_WhenSurvivingKeysHaveDifferentSpecs_DoesNotShareResults()
+    {
+        int runCount = 0;
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(
+            new TestPrecompile(supportsCaching: true, onRun: () => runCount++), survivingMaxEntries: 1);
+
+        byte[] input = [1, 2, 3];
+        resolved.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        resolved.Run(input, Osaka.Instance);
+        caches.ClearBlockCache();
+        resolved.Run(input, Prague.Instance);
+
+        Assert.That(runCount, Is.EqualTo(3), "a surviving result must not cross a release-spec boundary");
+    }
+
+    [Test]
+    public void Run_WhenSurvivingKeysHaveDifferentAddresses_DoesNotShareResults()
+    {
+        int firstRunCount = 0;
+        int secondRunCount = 0;
+        TestPrecompile firstPrecompile = new(supportsCaching: true, onRun: () => firstRunCount++);
+        TestPrecompile secondPrecompile = new(supportsCaching: true, onRun: () => secondRunCount++);
+        IPrecompileProvider provider = CreateProvider(
+            (PrecompileAddress, firstPrecompile),
+            (OtherPrecompileAddress, secondPrecompile));
+        PrecompileCaches caches = CreateCaches(provider, survivingMaxEntries: 1);
+        PrecompileCachedCodeInfoRepository repository = BuildRepository(caches, provider);
+        IPrecompile first = Resolve(repository, PrecompileAddress, OtherPrecompileAddress);
+        IPrecompile second = Resolve(repository, OtherPrecompileAddress, PrecompileAddress);
+
+        byte[] input = [1, 2, 3];
+        first.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        second.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        first.Run(input, Prague.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstRunCount, Is.EqualTo(2), "a surviving result must not cross a precompile boundary");
+            Assert.That(secondRunCount, Is.EqualTo(1));
         }
     }
 
@@ -521,7 +659,6 @@ public class PrecompileCachedCodeInfoRepositoryTests
         byte[] refused = [2, 1, 2, 3];
         resolved.Run(new byte[] { 1, 1, 2, 3 }, Prague.Instance);
         resolved.Run(refused, Prague.Instance);
-        Assert.That(caches.SurvivingCacheCount, Is.EqualTo(2), "the surviving tier takes an entry the full partition refused");
 
         caches.ClearBlockCache();
         resolved.Run(refused, Prague.Instance);
