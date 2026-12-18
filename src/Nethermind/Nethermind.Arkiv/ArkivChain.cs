@@ -2194,7 +2194,7 @@ public sealed class ArkivChain : IDisposable
             {
                 throw CallHeadError(header, Head.Number, Head.Hash);
             }
-            Hash256 expectedNativeHead = heldBlockHash is null ? header.Hash! : header.ParentHash!;
+            Hash256 expectedNativeHead = Head.Hash;
             byte[] nativeHead = ArkivNative.Head(_handle);
             if (nativeHead.Length < sizeof(ulong) + Hash256.Size ||
                 !nativeHead.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(expectedNativeHead.Bytes))
@@ -2224,10 +2224,13 @@ public sealed class ArkivChain : IDisposable
         {
             throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The canonical head has no recorded hash.");
         }
-        // Number is the call's execution-environment override; hash and parent identify the managed block state.
+        // Number is the call's execution-environment override; hash and parent identify the managed block state. A
+        // changed number clears ParentHash in BlockOverride.ApplyTo because EIP-2935 would otherwise use the wrong slot.
+        bool parentMatchesCanonical = header.ParentHash == canonical.ParentHash ||
+            (header.Number != canonical.Number && header.ParentHash is null);
         if (header.Hash is not { } requestedCanonicalHash ||
             requestedCanonicalHash != canonicalHash ||
-            header.ParentHash != canonical.ParentHash)
+            !parentMatchesCanonical)
         {
             throw CallHeadError(header, canonical.Number, canonicalHash);
         }

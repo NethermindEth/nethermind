@@ -263,6 +263,26 @@ public class ArkivTransactionProcessorTests
     [Test]
     [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
     [TestCase(ExecutionOptions.CommitAndRestore)]
+    public void A_call_with_a_mismatching_parent_is_refused_even_under_an_overridden_block_number(ExecutionOptions options)
+    {
+        Block live = RabdiFixture.Blocks[0];
+        UseChainAt(live, hold: false);
+        _chain.Execute(live, commit: true);
+        BlockHeader overridden = new BlockOverride { Number = live.Number + CallEnvironmentNumberOffset }.ApplyTo(live.Header);
+        overridden.ParentHash = Hash256.Zero;
+
+        TransactionResult result = CallAt(overridden, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
+        }
+    }
+
+    [Test]
+    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(ExecutionOptions.CommitAndRestore)]
     public void A_call_at_a_past_block_is_refused(ExecutionOptions options)
     {
         _chain.Execute(RabdiFixture.Blocks[0], commit: true);
