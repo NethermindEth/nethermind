@@ -27,9 +27,9 @@ public sealed class AggregateGossipCheck(BeaconChainSpec spec, SlotClock slotClo
 
     int IGossipMessageCheck<SignedAggregateAndProofGloas>.MaxSize => MaxSignedAggregateAndProofSizeGloas;
 
-    SignedAggregateAndProof IGossipMessageCheck<SignedAggregateAndProof>.Decode(byte[] payload) => GossipRules.Decode<SignedAggregateAndProof>(payload);
+    SignedAggregateAndProof IGossipMessageCheck<SignedAggregateAndProof>.Decode(byte[] payload, string topic) => GossipRules.Decode<SignedAggregateAndProof>(payload);
 
-    SignedAggregateAndProofGloas IGossipMessageCheck<SignedAggregateAndProofGloas>.Decode(byte[] payload) => GossipRules.Decode<SignedAggregateAndProofGloas>(payload);
+    SignedAggregateAndProofGloas IGossipMessageCheck<SignedAggregateAndProofGloas>.Decode(byte[] payload, string topic) => GossipRules.Decode<SignedAggregateAndProofGloas>(payload);
 
     GossipCheck? IGossipMessageCheck<SignedAggregateAndProof>.Check(SignedAggregateAndProof aggregate, PeerId? source) =>
         ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Fulu);

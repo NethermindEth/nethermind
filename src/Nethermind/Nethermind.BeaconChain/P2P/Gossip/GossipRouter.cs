@@ -1,17 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections;
 using System.Collections.Concurrent;
-using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using Nethermind.BeaconChain.Attestations;
-using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.Storage;
-using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -83,25 +77,23 @@ public enum GossipDropReason
 /// <remarks>
 /// Each message is bounded and snappy-decompressed within its type's size, suppressed as a duplicate by its message id, then decoded
 /// and checked by its topic's <see cref="IGossipMessageCheck{T}"/>. A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
-/// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
+/// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="AttestationGossipCheck"/>
 /// checks every rule against the published head here, so it is accepted or refused before <see cref="IGossipConsumer.OnAcceptedAttestation"/>.
 /// </remarks>
-/// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 /// <param name="rules">Tells when a held next-slot message is due.</param>
+/// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 /// <param name="seen">The messages the import pipeline verified, which later copies are ignored against.</param>
-public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, SingleAttestationValidator attestations, GossipRules rules,
+public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, GossipRules rules,
     IGossipMessageCheck<ForkedSignedBeaconBlock.OfFulu> fuluBlocks, IGossipMessageCheck<ForkedSignedBeaconBlock.OfGloas> gloasBlocks,
     IGossipMessageCheck<SignedAggregateAndProof> fuluAggregates, IGossipMessageCheck<SignedAggregateAndProofGloas> gloasAggregates,
     IGossipMessageCheck<AttesterSlashing> fuluSlashings, IGossipMessageCheck<AttesterSlashingGloas> gloasSlashings,
     IGossipMessageCheck<SignedExecutionPayloadEnvelope> envelopes, IGossipMessageCheck<PayloadAttestationMessage> payloadAttestations,
+    IGossipMessageCheck<GossipAttestation> attestations,
     // Lazy because the P2P host is built from this router, and the consumer from the router.
     GossipSeen seen, Lazy<IBeaconP2P> p2p, Lazy<IGossipConsumer> consumer) : IGossipRouter
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
-
-    // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
-    private const int SingleAttestationSize = 240;
 
     internal const int SeenCacheSize = 2048;
 
@@ -290,7 +282,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, S
             vote => seen.ReleasePayloadAttestationAttempt(vote, source));
     }
 
-    // Every rule runs in SingleAttestationValidator, so an attestation is accepted or refused here and its vote raised already accepted.
     private MessageValidity HandleAttestation(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
     {
         string name = GossipTopics.BeaconAttestationTopicNames[subnet];
@@ -299,35 +290,17 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, S
             return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
         }
 
-        Attestation? vote = null;
-        return Handle(name, message, verdict,
-            static payload => { SingleAttestation.Decode(payload, out SingleAttestation attestation); return attestation; },
-            attestation =>
+        return Handle(name, message, verdict, attestations, source: null,
+            (attestation, _) =>
             {
-                AttestationCheck check = attestations.Check(attestation, subnet, verifySignature: true);
-                vote = check.Vote;
-                return check.Validity switch
-                {
-                    MessageValidity.Accepted => GossipCheck.Settle(MessageValidity.Accepted),
-                    MessageValidity.Rejected => GossipCheck.Reject(check.Reason),
-                    _ => GossipCheck.Ignore(check.Reason),
-                };
-            },
-            (_, _) =>
-            {
-                consumer.Value.OnAcceptedAttestation(vote!);
+                consumer.Value.OnAcceptedAttestation(attestation.Vote!);
                 return true;
             },
-            SingleAttestationSize,
             _seenAttestationMessages);
     }
 
     private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, IGossipMessageCheck<T> check, PeerId? source,
-        Func<T, GossipVerdict, bool> raise, LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class =>
-        Handle(name, message, pendingVerdict, check.Decode, value => check.Check(value, source), raise, check.MaxSize, seenMessages, releaseClaim);
-
-    private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, GossipCheck?> validate, Func<T, GossipVerdict, bool> raise,
-        int maxSize = Eth2MessageId.MaxGossipSize, LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class
+        Func<T, GossipVerdict, bool> raise, LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class
     {
         seenMessages ??= _seenMessages;
         ReleaseDueMessages();
@@ -338,7 +311,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, S
             return Drop(name, GossipDropReason.Oversized, MessageValidity.Rejected);
         }
 
-        SnappyDecodeResult snappy = Eth2MessageId.TryDecompress(message, maxSize, out byte[]? payload);
+        SnappyDecodeResult snappy = Eth2MessageId.TryDecompress(message, check.MaxSize, out byte[]? payload);
         if (snappy != SnappyDecodeResult.Decoded)
         {
             return Drop(name, snappy == SnappyDecodeResult.Oversized ? GossipDropReason.Oversized : GossipDropReason.InvalidSnappy, MessageValidity.Rejected);
@@ -353,7 +326,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, S
         T value;
         try
         {
-            value = decode(payload!);
+            value = check.Decode(payload!, name);
         }
         catch (Exception e)
         {
@@ -362,7 +335,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, S
         }
 
         // A fault while validating is local, never the sender's: it reaches the caller, which throttles the message without a penalty.
-        GossipCheck? verdict = validate(value);
+        GossipCheck? verdict = check.Check(value, source);
         if (verdict is { DeferToSlot: null, Settled: false } drop)
         {
             return Drop(name, drop.Reason, drop.Validity);

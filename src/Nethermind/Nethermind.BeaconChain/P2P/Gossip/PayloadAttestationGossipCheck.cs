@@ -32,7 +32,7 @@ public sealed class PayloadAttestationGossipCheck(BeaconChainSpec spec, SlotCloc
     public int MaxSize => PayloadAttestationMessageSize;
 
     /// <inheritdoc/>
-    public PayloadAttestationMessage Decode(byte[] payload) => GossipRules.Decode<PayloadAttestationMessage>(payload);
+    public PayloadAttestationMessage Decode(byte[] payload, string topic) => GossipRules.Decode<PayloadAttestationMessage>(payload);
 
     /// <inheritdoc/>
     // gloas/p2p-interface.md validate_payload_attestation_message_gossip: known invalid blocks reject after the prior IGNOREs.

@@ -116,6 +116,8 @@ public class BeaconChainModule : Module
             .Bind<IGossipMessageCheck<SignedExecutionPayloadEnvelope>, ExecutionPayloadEnvelopeGossipCheck>()
             .AddSingleton<PayloadAttestationGossipCheck>()
             .Bind<IGossipMessageCheck<PayloadAttestationMessage>, PayloadAttestationGossipCheck>()
+            .AddSingleton<AttestationGossipCheck>()
+            .Bind<IGossipMessageCheck<GossipAttestation>, AttestationGossipCheck>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()

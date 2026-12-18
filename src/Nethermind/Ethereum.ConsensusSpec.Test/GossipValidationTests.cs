@@ -255,11 +255,10 @@ public partial class GossipValidationTests
         BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules);
         AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules);
         AttesterSlashingGossipCheck slashings = new(seen);
-        return new GossipRouter(spec, LimboLogs.Instance,
-            new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
-            rules, blocks, blocks, aggregates, aggregates, slashings, slashings,
+        return new GossipRouter(spec, LimboLogs.Instance, rules, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipCheck(spec, clock, LimboLogs.Instance, store, failedBlocks, seen, rules),
             new PayloadAttestationGossipCheck(spec, clock, seen, rules),
+            new AttestationGossipCheck(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock))),
             seen,
             new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")),
             new Lazy<IGossipConsumer>(consumer));

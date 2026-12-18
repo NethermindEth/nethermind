@@ -19,9 +19,9 @@ public sealed class AttesterSlashingGossipCheck(GossipSeen seen) : IGossipMessag
 
     int IGossipMessageCheck<AttesterSlashingGloas>.MaxSize => MaxAttesterSlashingSizeGloas;
 
-    AttesterSlashing IGossipMessageCheck<AttesterSlashing>.Decode(byte[] payload) => GossipRules.Decode<AttesterSlashing>(payload);
+    AttesterSlashing IGossipMessageCheck<AttesterSlashing>.Decode(byte[] payload, string topic) => GossipRules.Decode<AttesterSlashing>(payload);
 
-    AttesterSlashingGloas IGossipMessageCheck<AttesterSlashingGloas>.Decode(byte[] payload) => GossipRules.Decode<AttesterSlashingGloas>(payload);
+    AttesterSlashingGloas IGossipMessageCheck<AttesterSlashingGloas>.Decode(byte[] payload, string topic) => GossipRules.Decode<AttesterSlashingGloas>(payload);
 
     GossipCheck? IGossipMessageCheck<AttesterSlashing>.Check(AttesterSlashing slashing, PeerId? source) =>
         ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false);
