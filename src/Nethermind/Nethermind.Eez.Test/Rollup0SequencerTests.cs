@@ -75,6 +75,11 @@ public class Rollup0SequencerTests
         Assert.That((parent.Number, parent.Timestamp), Is.EqualTo((5UL, _genesisTimestamp + 10)), "the Live blocks still missing and the Future block before it");
         Assert.That(plan, Is.EqualTo(SlotPlan.Steady(new BundleTarget(11, _genesisTimestamp + 12), 10)),
             "pinned to the next L1 block, whose timestamp the Sync block carries, with the anchor as what the follower has read");
+        Assert.That(_blocks.Asks[^4..], Is.EqualTo(new BlockAsk[]
+        {
+            new(false, TimeSpan.FromMilliseconds(133)), new(false, TimeSpan.FromMilliseconds(160)), new(false, TimeSpan.FromMilliseconds(200)),
+            new(true, TimeSpan.FromMilliseconds(266)),
+        }), "the 800 ms to the compose deadline, shared by the blocks still to come with the Sync block counting twice");
     }
 
     [Test]

@@ -157,8 +157,9 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     {
         if (!config.P2PEnabled)
         {
-            if (!string.IsNullOrEmpty(config.SequencerHeadKeyFile))
-                throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} requires Eez.P2PEnabled.",
+            if (!string.IsNullOrEmpty(config.SequencerHeadKeyFile) && string.IsNullOrEmpty(config.ComposeListen))
+                throw new InvalidConfigurationException(
+                    $"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} requires Eez.P2PEnabled or {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeListen)}.",
                     ExitCodes.ConflictingConfigurations);
             return;
         }
@@ -201,7 +202,8 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             { SequencerFeeRecipient: { Length: > 0 } recipient } when !Address.TryParse(recipient, out _) =>
                 $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerFeeRecipient)} to be an address",
             _ => PostingViolation(config, keyStoreConfig)
-                ?? (timing.FindViolation() is { } rule ? $"needs a timing where {rule}" : ProversViolation(config.Provers) ?? DaViolation(config, timing)),
+                ?? (timing.FindViolation() is { } rule ? $"needs a timing where {rule}" : ProversViolation(config.Provers) ?? DaViolation(config, timing))
+                ?? ComposeListenViolation(config),
         };
         if (violation is not null)
         {
@@ -209,12 +211,42 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         }
     }
 
+    private static string? ComposeListenViolation(IEezConfig config)
+    {
+        bool tls = TlsViolation(config.ComposeTlsCertFile, config.ComposeTlsKeyFile, config.ComposeTlsClientCaFile, out string? tlsViolation);
+        if (string.IsNullOrEmpty(config.ComposeListen))
+        {
+            return tls || tlsViolation is not null ? $"serves compose.v1 over mutual TLS only with {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeListen)}" : null;
+        }
+
+        ulong l2BlockTimeMs = config.L2BlockTimeSeconds * 1000;
+        return config switch
+        {
+            _ when !IPEndPoint.TryParse(config.ComposeListen, out IPEndPoint? listen) || listen.Port == 0 =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeListen)} as an IP address and a nonzero port",
+            { SequencerHeadKeyFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} to sign the heads its composers follow",
+            _ when !Address.TryParse(config.SequencerAddress, out Address? signer) || signer == Address.Zero =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerAddress)}, the address its composers check its heads against",
+            { ComposeTicketTimeoutMs: < 100 } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeTicketTimeoutMs)} of at least 100 ms",
+            _ when config.ComposeTicketTimeoutMs >= l2BlockTimeMs => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeTicketTimeoutMs)} below the L2 block time",
+            _ => tlsViolation,
+        };
+    }
+
+    /// <returns>Whether mutual TLS is set: all three files, which <paramref name="violation"/> says are not set together otherwise.</returns>
+    private static bool TlsViolation(string? certificate, string? key, string? ca, out string? violation)
+    {
+        int set = (string.IsNullOrEmpty(certificate) ? 0 : 1) + (string.IsNullOrEmpty(key) ? 0 : 1) + (string.IsNullOrEmpty(ca) ? 0 : 1);
+        violation = set is 1 or 2 ? "needs the certificate, key and CA files of mutual TLS together" : null;
+        return set == 3;
+    }
+
     internal static void EnsureComposerConfig(IEezConfig config, EezChainRules rules, IKeyStoreConfig keyStoreConfig)
     {
         if (!config.ComposerEnabled) return;
         string? violation = config switch
         {
-            _ when !rules.IsRollupX => "requires a RollupX chain",
+            _ when !rules.IsRollupX => Rollup0ComposerViolation(config),
             { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
             { SequencerEnabled: true } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)}",
             _ when !Uri.TryCreate(config.SequencerRpcUrl, UriKind.Absolute, out _) =>
@@ -231,6 +263,30 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         };
         if (violation is not null)
             throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.ComposerEnabled)} {violation}.", ExitCodes.ConflictingConfigurations);
+    }
+
+    private static string? Rollup0ComposerViolation(IEezConfig config)
+    {
+        bool tls = TlsViolation(config.ComposeClientTlsCertFile, config.ComposeClientTlsKeyFile, config.ComposeSequencerTlsCaFile, out string? tlsViolation);
+        Uri.TryCreate(config.ComposeSequencerUrl, UriKind.Absolute, out Uri? url);
+        return config switch
+        {
+            { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
+            { SequencerEnabled: true } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)}",
+            _ when url is null || url.Scheme is not ("http" or "https") =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeSequencerUrl)}, the http or https URL of the sequencer's compose.v1 listener",
+            _ when url.HostNameType == UriHostNameType.IPv6 => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeSequencerUrl)} to name an IPv4 address or a host",
+            _ when tlsViolation is not null => tlsViolation,
+            _ when url.Scheme == "https" != tls => $"requires the TLS files of {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeSequencerTlsCaFile)}, " +
+                $"{nameof(IEezConfig)}.{nameof(IEezConfig.ComposeClientTlsCertFile)} and {nameof(IEezConfig)}.{nameof(IEezConfig.ComposeClientTlsKeyFile)} " +
+                "exactly when the sequencer's URL is https",
+            _ when !Address.TryParse(config.SequencerAddress, out Address? signer) || signer == Address.Zero =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerAddress)}, the signer of the heads it follows",
+            { P2PEnabled: true } or { SequencerRpcUrl: { Length: > 0 } } => "follows the sequencer over compose.v1 only, without Eez.P2PEnabled or Eez.SequencerRpcUrl",
+            { PosterAddress: { Length: > 0 } } or { SequencerHeadKeyFile: { Length: > 0 } } or { ComposeListen: { Length: > 0 } } =>
+                "neither posts batches nor signs heads: the sequencer's poster and head key and its listener stay on the sequencer",
+            _ => RollupTiming.From(config).FindViolation() is { } rule ? $"needs the sequencer's timing, where {rule}" : null,
+        };
     }
 
     private static string? PostingViolation(IEezConfig config, IKeyStoreConfig keyStoreConfig) => config switch

@@ -17,13 +17,13 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 
 namespace Nethermind.Eez.Network;
 
-internal sealed class SequencerPeerBlocks(ISyncPeerPool peers, IBlockValidator validator, ILogManager logManager)
+internal sealed class SequencerPeerBlocks(ISyncPeerPool peers, IBlockValidator validator, ILogManager logManager) : ISequencerAncestry
 {
     private const int MaxPeersPerRead = 3;
     private readonly ILogger _logger = logManager.GetClassLogger<SequencerPeerBlocks>();
     private readonly BySpeedStrategy _bodies = new(TransferSpeedType.Bodies, true);
 
-    internal async Task<BlockHeader?> Header(Hash256 hash, CancellationToken token)
+    public async Task<BlockHeader?> Header(Hash256 hash, CancellationToken token)
     {
         HashSet<PublicKey> attempted = [];
         for (int attempt = 0; attempt < MaxPeersPerRead; attempt++)
@@ -49,7 +49,7 @@ internal sealed class SequencerPeerBlocks(ISyncPeerPool peers, IBlockValidator v
         return null;
     }
 
-    internal async Task<Block?> Block(BlockHeader header, CancellationToken token)
+    public async Task<Block?> Block(BlockHeader header, CancellationToken token)
     {
         HashSet<PublicKey> attempted = [];
         Hash256[] hashes = [header.Hash!];

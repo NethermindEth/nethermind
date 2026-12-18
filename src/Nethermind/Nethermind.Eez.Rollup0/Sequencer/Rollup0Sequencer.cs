@@ -105,11 +105,13 @@ public sealed class Rollup0Sequencer(
                 _offGridSkips = 0;
                 return;
             default:
-                for (ulong i = 0; i < composition.Live + composition.Future; i++)
+                ulong blocksBeforeSync = composition.Live + composition.Future;
+                for (ulong i = 0; i < blocksBeforeSync; i++)
                 {
                     if (AtDepthCap(heads)) return;
 
-                    head = await blocks.Live(head, heads, token);
+                    TimeSpan? share = timing.BlockTimeShare(clock.UtcNowOffset.ToUnixTimeMilliseconds(), slot.SyncTimestamp, blocksBeforeSync - i);
+                    head = await blocks.Live(head, heads, token, new BlockAsk(i >= composition.Live, share));
                 }
 
                 if (head.Timestamp + _l2BlockSeconds != slot.SyncTimestamp)

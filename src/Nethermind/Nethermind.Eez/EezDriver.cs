@@ -28,7 +28,7 @@ public sealed class EezDriver(
     ITimestamper clock,
     IProcessExitSource processExit,
     ILogManager logManager,
-    EezPeerNetwork? peers = null,
+    ISequencerHeadFeed? peers = null,
     SequencerHeadPublisher? publisher = null) : IStoppableService, IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<EezDriver>();

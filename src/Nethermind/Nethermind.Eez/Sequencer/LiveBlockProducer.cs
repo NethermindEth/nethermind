@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
@@ -28,7 +29,7 @@ public sealed class LiveBlockProducer(
     IBlockProducerEnvFactory envFactory,
     IDerivedHeaderRules headerRules,
     Address beneficiary,
-    int daBytesPerBlock)
+    int daBytesPerBlock) : ILiveBlockSource
 {
     private readonly IBlockProducerEnv _env = envFactory.CreatePersistent();
 
@@ -42,6 +43,8 @@ public sealed class LiveBlockProducer(
         BlockToProduce block = new(header, WithinDa(pool, daBytesPerBlock), [], withdrawals);
         return _env.ChainProcessor.Process(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance, token);
     }
+
+    Task<Block?> ILiveBlockSource.Produce(BlockHeader parent, BlockAsk ask, CancellationToken token) => Task.FromResult(Produce(parent, token));
 
     /// <summary>The transactions, in order, that fit <paramref name="budget"/> bytes of DA; a larger one is skipped for smaller ones after it.</summary>
     private static IEnumerable<MempoolTransaction> WithinDa(IEnumerable<MempoolTransaction> transactions, int budget)
