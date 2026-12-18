@@ -115,7 +115,7 @@ public class FrameTransactionSigningTests
     private static IEnumerable<TestCaseData> UnfillableProofCases()
     {
         yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, msg: TestItem.KeccakA.BytesToArray())).SetName("explicit digest secp256k1");
-        yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, verifier: Eip8141Constants.P256VerifierAddress)).SetName("P256");
+        yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, verifier: Eip8141Constants.LeanSphincsVerifierAddress)).SetName("leanSPHINCS");
     }
 
     /// <remarks>Only a secp256k1 proof over the canonical signature hash is filled from the secret key.</remarks>

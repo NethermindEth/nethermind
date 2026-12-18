@@ -4978,15 +4978,14 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        // A P256_VERIFIER claim is evaluated before admission like a secp256k1 one, whichever frame it proves.
         [Test]
-        public void Frame_transaction_with_a_p256_proof_frame_is_verified_at_ingress([Values] bool valid)
+        public void Frame_transaction_with_a_lean_sphincs_proof_frame_is_verified_at_ingress([Values] bool valid)
         {
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
 
             Transaction frameTx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
-            frameTx.Frames = [FrameTxProofFilterTests.P256DigestProof(fill: 1, valid), .. frameTx.Frames!];
+            frameTx.Frames = [FrameTxTestFrames.LeanSphincsDigestProof(fill: 1, valid), .. frameTx.Frames!];
             SignFrameTx(frameTx);
 
             AcceptTxResult result = _txPool.SubmitTx(frameTx, TxHandlingOptions.PersistentBroadcast);

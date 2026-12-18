@@ -9,7 +9,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
-using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
@@ -71,8 +70,7 @@ public partial class BlockDownloaderTests
             context.BeaconPivot.ProcessDestination = header;
             context.ConfigureBestPeer(new PeerInfo(new SyncPeerMock(trees.SyncedTree, false, Response.AllCorrect, 16000000)));
 
-            using BlocksRequest? request = await context.FullSyncFeedComponent.BlockDownloader.PrepareRequest(
-                DownloaderOptions.Process, 0, CancellationToken.None);
+            using BlocksRequest? request = await context.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(CancellationToken.None);
 
             string peer = maskSensitiveData ? "[redacted]" : string.Empty;
             string expected = rejection switch
@@ -263,9 +261,9 @@ public partial class BlockDownloaderTests
         }
     }
 
-    [TestCase(32UL, DownloaderOptions.Insert, 32, false)]
-    [TestCase(32UL, DownloaderOptions.Insert, 32, true)]
-    public async Task Can_reach_terminal_block(ulong headNumber, int options, int threshold, bool withBeaconPivot)
+    [TestCase(32UL, 32, false)]
+    [TestCase(32UL, 32, true)]
+    public async Task Can_reach_terminal_block(ulong headNumber, int threshold, bool withBeaconPivot)
     {
         UInt256 ttd = 10000000;
         BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder blockTrees = BlockTreeTests.BlockTreeTestScenario
@@ -589,8 +587,11 @@ public partial class BlockDownloaderTests
             .AddSingleton<IForwardHeaderProvider>(headerProvider)
             .AddSingleton<ISpecProvider>(specProvider)
             .AddSingleton(blockValidator);
-        await using IContainer container = merge ? CreateMergeNode(Configure, new MergeConfig { TerminalTotalDifficulty = "0" }) : CreateNode(Configure);
+        await using IContainer container = merge
+            ? CreateMergeNode(Configure, new MergeConfig { TerminalTotalDifficulty = "0" }, new SyncConfig { FastSync = true, SnapSync = true })
+            : CreateFastSyncNode(configurer: Configure);
         Context ctx = container.Resolve<Context>();
+        ctx.StateMissing = true;
         IInvalidChainTracker? tracker = merge ? container.Resolve<IInvalidChainTracker>() : null;
 
         BlockHeader genesis = ctx.BlockTree.Genesis!;
@@ -602,8 +603,8 @@ public partial class BlockDownloaderTests
         headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
 
-        BlockDownloader downloader = ctx.FullSyncFeedComponent.BlockDownloader;
-        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        BlockDownloader downloader = ctx.ForwardSyncFeedComponent.BlockDownloader;
+        BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
         Assert.That(request.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(chain[1..].Select(static header => header!.Hash)));
         request.OwnedBodies = reply is WideVReply.ParentPending or WideVReply.ParentStored ? Encoded(invalidBody) : Encoded(siblingBody, invalidBody);
         if (reply == WideVReply.EntryGone) downloader.PruneDownloadBuffer();
@@ -611,7 +612,7 @@ public partial class BlockDownloaderTests
         PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
         SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
         // Suggests the blocks whose bodies the reply gave.
-        BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        BlocksRequest? retry = await downloader.PrepareRequest(CancellationToken.None);
         if (reply == WideVReply.ParentPending)
         {
             using (Assert.EnterMultipleScope())
@@ -622,7 +623,7 @@ public partial class BlockDownloaderTests
 
             retry!.OwnedBodies = Encoded(siblingBody);
             Assert.That(downloader.HandleResponse(retry, peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
-            retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+            retry = await downloader.PrepareRequest(CancellationToken.None);
         }
 
         retry?.Dispose();
@@ -685,7 +686,7 @@ public partial class BlockDownloaderTests
 
         async Task AssertRecordedOnNextPass(string message)
         {
-            using BlocksRequest? again = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+            using BlocksRequest? again = await downloader.PrepareRequest(CancellationToken.None);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(again, Is.Null, "neither the rejected body nor its descendant may be requested");
@@ -752,16 +753,14 @@ public partial class BlockDownloaderTests
         IBeaconPivot BeaconPivot,
         IPoSSwitcher PoSSwitcher,
         ResponseBuilder ResponseBuilder,
-        [KeyFilter(nameof(FastSyncFeed))] SyncFeedComponent<BlocksRequest> FastSyncFeedComponent,
-        [KeyFilter(nameof(FullSyncFeed))] SyncFeedComponent<BlocksRequest> FullSyncFeedComponent,
+        SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent,
         IForwardSyncController ForwardSyncController,
         IBlockTree BlockTree,
         InMemoryReceiptStorage ReceiptStorage,
         ISyncPeerPool PeerPool
     ) : Context(
         ResponseBuilder,
-        FastSyncFeedComponent,
-        FullSyncFeedComponent,
+        ForwardSyncFeedComponent,
         ForwardSyncController,
         BlockTree,
         ReceiptStorage,
