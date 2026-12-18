@@ -109,7 +109,8 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
             if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
 
-            if (counts.Record(view.CurrentValue.Length, LeafRlp.IsRebuildableStorageLeaf(view.CurrentValue))) writer.Delete(key);
+            ReadOnlySpan<byte> rlp = view.CurrentValue;
+            if (counts.Record(rlp.Length, LeafRlp.IsRebuildableStorageLeaf(rlp))) writer.Delete(key);
         }
 
         return counts;
