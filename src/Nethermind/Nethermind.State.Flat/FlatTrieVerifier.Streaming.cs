@@ -431,7 +431,7 @@ public partial class FlatTrieVerifier
         {
             int length = CopyStoredNode(context.Stored, Address, path, Buffer);
             if (length == IStoredTrieNodeReader.NotStored && isLeaf && Volatile.Read(ref context.Owner._elidedStorageLeaves) != 0) return true;
-            if (length > 0 && ValueKeccak.Compute(Buffer.AsSpan(0, length)) == hash) return true;
+            if (length > 0 && Buffer.AsSpan(0, length).SequenceEqual(rlp)) return true;
             if (!ReaderServes(context.NodeReader, Address.ValueHash256, path, hash)) return false;
 
             if (isLeaf && length == IStoredTrieNodeReader.NotStored) Volatile.Write(ref context.Owner._elidedStorageLeaves, 1);
@@ -507,11 +507,11 @@ public partial class FlatTrieVerifier
                     return true;
                 }
 
-                return ValueKeccak.Compute(_buffer.AsSpan(0, _leafLength)) == hash || ReaderServes(context.NodeReader, path, hash);
+                return _buffer.AsSpan(0, _leafLength).SequenceEqual(rlp) || ReaderServes(context.NodeReader, path, hash);
             }
 
             int length = CopyStoredNode(context.Stored, null, path, _buffer);
-            return (length > 0 && ValueKeccak.Compute(_buffer.AsSpan(0, length)) == hash) || ReaderServes(context.NodeReader, path, hash);
+            return (length > 0 && _buffer.AsSpan(0, length).SequenceEqual(rlp)) || ReaderServes(context.NodeReader, path, hash);
         }
 
         private static bool ReaderServes(IPersistence.IPersistenceReader reader, in TreePath path, in ValueHash256 hash)
