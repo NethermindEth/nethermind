@@ -193,6 +193,7 @@ public sealed class SeqlockCache<TKey, TValue>
         if (!Sse.IsSupported) return;
         long hashCode = key.GetHashCode64();
         ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
+        // The mask confines each index to its half of _entries. The pointers are transient hints only.
         Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref entries, (int)hashCode & _setMask)));
         Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref entries, _sets + ((int)(hashCode >> Way1Shift) & _setMask))));
     }
