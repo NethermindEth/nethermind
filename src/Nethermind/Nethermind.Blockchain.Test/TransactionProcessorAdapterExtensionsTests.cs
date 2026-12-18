@@ -19,10 +19,8 @@ public class TransactionProcessorAdapterExtensionsTests
     {
         Transaction tx = Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(TestItem.AddressA).TestObject;
         tx.FrameSigHash = TestItem.KeccakA;
-        BlockReceiptsTracer tracer = new();
-        tracer.StartNewBlockTrace(Build.A.Block.TestObject);
 
-        Substitute.For<ITransactionProcessorAdapter>().ProcessTransaction(tx, tracer, ProcessingOptions.LoadNonceFromState, Substitute.For<IWorldState>());
+        ProcessLoadingNonceFromState(tx, Substitute.For<IWorldState>());
 
         Assert.That(tx.FrameSigHash, Is.Null);
     }
@@ -32,17 +30,22 @@ public class TransactionProcessorAdapterExtensionsTests
     {
         Transaction tx = Build.A.Transaction.WithType(TxType.FrameTx).WithSenderAddress(TestItem.AddressA).WithNonce(0).WithNonceKeys(1).TestObject;
         tx.FrameSigHash = TestItem.KeccakA;
-        BlockReceiptsTracer tracer = new();
-        tracer.StartNewBlockTrace(Build.A.Block.TestObject);
         IWorldState state = Substitute.For<IWorldState>();
         state.GetNonce(TestItem.AddressA).Returns(5UL);
 
-        Substitute.For<ITransactionProcessorAdapter>().ProcessTransaction(tx, tracer, ProcessingOptions.LoadNonceFromState, state);
+        ProcessLoadingNonceFromState(tx, state);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tx.Nonce, Is.Zero);
             Assert.That(tx.FrameSigHash, Is.EqualTo(TestItem.KeccakA));
         }
+    }
+
+    private static void ProcessLoadingNonceFromState(Transaction tx, IWorldState state)
+    {
+        BlockReceiptsTracer tracer = new();
+        tracer.StartNewBlockTrace(Build.A.Block.TestObject);
+        Substitute.For<ITransactionProcessorAdapter>().ProcessTransaction(tx, tracer, ProcessingOptions.LoadNonceFromState, state);
     }
 }

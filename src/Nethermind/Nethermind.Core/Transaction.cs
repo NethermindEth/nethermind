@@ -312,7 +312,7 @@ namespace Nethermind.Core
             }
         }
 
-        /// <summary>The EIP-8141 signature hash memoized when <see cref="Hash"/> was computed on decoding.</summary>
+        /// <summary>The EIP-8141 signature hash memoized when <see cref="Hash"/> was last computed from the transaction's fields.</summary>
         /// <remarks>Whatever resets the hash drops it; a caller that changes a signed field but keeps the hash must drop it
         /// too. Held by reference, so a concurrent reader never sees a torn value.</remarks>
         public Hash256? FrameSigHash
