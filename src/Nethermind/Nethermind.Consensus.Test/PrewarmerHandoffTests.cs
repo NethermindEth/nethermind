@@ -2257,6 +2257,16 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     [Test]
+    public void Only_account_nonce_frames_can_be_stale_against_the_sender_account([Values] bool keyed)
+    {
+        IWorldState state = Substitute.For<IWorldState>();
+        state.GetNonce(TestItem.AddressA).Returns(1UL);
+        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = keyed ? [UInt256.One] : [] };
+
+        Assert.That(BlockCachePreWarmer.HasStaleAccountNonce(state, tx, TestItem.AddressA), Is.EqualTo(!keyed));
+    }
+
+    [Test]
     public void A_transaction_the_head_already_included_leaves_its_senders_next_ones_recorded()
     {
         Transaction included = Transfer(Included, 0, TestItem.AddressD, 1.Wei);
