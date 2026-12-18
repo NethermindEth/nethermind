@@ -166,10 +166,10 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            // A group with more than two workers leaves one core to the hand-over to block processing, which otherwise waits behind
-            // the recovery workers for a CPU.
+            // The caller and a competing helper each need a slot. The recovery coordinator counts
+            // toward the remaining budget because it runs on a group helper itself.
             int concurrency = group is null ? Math.Max(1, Environment.ProcessorCount / 2)
-                : group.Concurrency > 2 ? group.Concurrency - 1 : group.Concurrency;
+                : group.Concurrency > 2 ? group.Concurrency - 2 : group.Concurrency;
             Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, concurrency, cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
