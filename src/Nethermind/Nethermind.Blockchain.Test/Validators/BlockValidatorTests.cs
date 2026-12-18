@@ -697,16 +697,16 @@ public class BlockValidatorTests
 
     /// <summary>A self-transfer priced between the two charges is valid only for its own sender, so that one is recovered.</summary>
     [Test]
-    public void ValidateSuggestedBlock_Eip2780_recovers_the_sender_of_a_self_transfer_below_the_non_self_charge()
+    public void ValidateSuggestedBlock_Eip2780_recovers_the_sender_of_a_self_transfer_below_the_non_self_charge([Values] bool sideBySide)
     {
-        (Block block, BlockHeader parent) = Eip2780Block(Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressA, gasLimit: 15_000));
+        (Block block, BlockHeader parent) = Eip2780Block(AfterPadding(sideBySide, Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressA, gasLimit: 15_000)));
 
         bool isValid = AmsterdamSut().ValidateSuggestedBlock(block, parent, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(isValid, Is.True, error);
-            Assert.That(block.Transactions[0].SenderAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(block.Transactions[^1].SenderAddress, Is.EqualTo(TestItem.AddressA));
         }
     }
 
@@ -753,9 +753,9 @@ public class BlockValidatorTests
     }
 
     [Test]
-    public void ValidateSuggestedBlock_Eip2780_rejects_a_transfer_to_someone_else_below_its_intrinsic_gas()
+    public void ValidateSuggestedBlock_Eip2780_rejects_a_transfer_to_someone_else_below_its_intrinsic_gas([Values] bool sideBySide)
     {
-        (Block block, BlockHeader parent) = Eip2780Block(Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressB, gasLimit: 15_000));
+        (Block block, BlockHeader parent) = Eip2780Block(AfterPadding(sideBySide, Eip2780Transfer(TestItem.PrivateKeyA, TestItem.AddressB, gasLimit: 15_000)));
 
         bool isValid = AmsterdamSut().ValidateSuggestedBlock(block, parent, out string? error);
 
@@ -777,6 +777,12 @@ public class BlockValidatorTests
             .WithMaxPriorityFeePerGas(1_000_000_000)
             .Signed(new EthereumEcdsa(TestBlockchainIds.ChainId), signer)
             .TestObject;
+
+    /// <summary>With <paramref name="sideBySide"/>, puts <paramref name="transaction"/> after enough valid transfers to take the side-by-side well-formed pass.</summary>
+    private static Transaction[] AfterPadding(bool sideBySide, Transaction transaction) =>
+        sideBySide
+            ? [.. Enumerable.Range(0, 63).Select(static _ => Eip2780Transfer(TestItem.PrivateKeyB, TestItem.AddressC, gasLimit: 50_000)), transaction]
+            : [transaction];
 
     private static (Block Block, BlockHeader Parent) Eip2780Block(params Transaction[] transactions)
     {
