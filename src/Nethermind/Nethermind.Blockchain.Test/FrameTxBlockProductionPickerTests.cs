@@ -125,6 +125,8 @@ public class FrameTxBlockProductionPickerTests
     /// an EIP-8141 frame transaction reserves from its own 9,000 intrinsic cost.</remarks>
     [TestCase(20_000UL, BlockProcessor.TxAction.Add, null,
         TestName = "A frame transaction reserving below the legacy floor is still selected")]
+    [TestCase(11_000UL, BlockProcessor.TxAction.Add, null,
+        TestName = "A frame transaction reserving below the EIP-2780 base cost is still selected")]
     [TestCase(8_000UL, BlockProcessor.TxAction.Stop, "Block full",
         TestName = "Below the smallest frame transaction the enumeration stops")]
     public void Selection_does_not_stop_at_the_legacy_intrinsic_floor(

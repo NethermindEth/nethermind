@@ -25,7 +25,7 @@ namespace Nethermind.Serialization.Rlp;
 public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : RlpDecoder<BlockBody>
 {
     public static RlpLimit TransactionsCountLimit => RlpLimit.For<BlockBody>(
-        checked((int)(RlpLimit.MaxBlockGas / GasCostOf.TransactionEip2780 + 1)),
+        checked((int)(RlpLimit.MaxBlockGas / Math.Min(GasCostOf.TransactionEip2780, (ulong)Eip8141Constants.IntrinsicGasCost) + 1)),
         nameof(BlockBody.Transactions)
     );
 
