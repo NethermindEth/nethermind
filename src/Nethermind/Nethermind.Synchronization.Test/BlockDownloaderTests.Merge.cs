@@ -762,6 +762,17 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Body_with_a_transaction_over_a_nested_limit_leaves_its_block_unmarked()
+    {
+        byte[] frames = [0xf8, (byte)(Eip8141Constants.MaxFrames + 1), .. Enumerable.Repeat(Rlp.EmptyListByte, Eip8141Constants.MaxFrames + 1)];
+        byte[] payload = [0x01, 0x80, 0x80 + Address.Size, .. new byte[Address.Size], .. frames];
+        byte[] leaf = [(byte)TxType.FrameTx, 0xf8, (byte)payload.Length, .. payload];
+        byte[] txs = [0xf8, (byte)(leaf.Length + 2), 0xb8, (byte)leaf.Length, .. leaf];
+        byte[] content = [.. txs, Rlp.EmptyListByte];
+        await AssertBodyLeavesBlockUnmarked([0xf8, (byte)content.Length, .. content], TxTrie.CalculateRoot([leaf]), null);
+    }
+
+    [Test]
     public async Task Body_failing_with_a_non_rlp_exception_leaves_its_block_unmarked_and_reports_the_peer()
     {
         byte[] body = ThrowingHeaderDecoder.BodyWithUncle();
@@ -784,7 +795,7 @@ public partial class BlockDownloaderTests
         ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
     }
 
-    private async Task AssertBodyLeavesBlockUnmarked(byte[] body, Hash256 txRoot, Hash256 withdrawalsRoot)
+    private async Task AssertBodyLeavesBlockUnmarked(byte[] body, Hash256 txRoot, Hash256? withdrawalsRoot)
     {
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context _, IContainer node, BlockHeader child) =
             CreateMergeDownloaderWithChild(txRoot, withdrawalsRoot);

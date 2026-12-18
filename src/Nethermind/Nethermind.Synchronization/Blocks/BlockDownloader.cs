@@ -310,7 +310,7 @@ namespace Nethermind.Synchronization.Blocks
 
             for (int i = 0; i < ownedBodies.Count; i++)
             {
-                if (ownedBodies.CanDecodeAlone(i) || !TryCalculateBodyRoots(ownedBodies.GetEncoded(i).Span, out BodyRoots roots)) continue;
+                if (!ownedBodies.IsUndecodableByItsBytes(i) || !TryCalculateBodyRoots(ownedBodies.GetEncoded(i).Span, out BodyRoots roots)) continue;
 
                 foreach (BlockHeader header in headers.AsSpan())
                 {
@@ -1196,8 +1196,7 @@ namespace Nethermind.Synchronization.Blocks
         /// </summary>
         /// <remarks>
         /// Without it, such a body is the peer's fault and no body of the reply is used.
-        /// The decoder limits that make a body undecodable (transaction count, transaction data size) are assumed to match consensus,
-        /// so a node configured with limits stricter than the network's records such a block as invalid.
+        /// A body that only exceeds a decoder limit is not judged undecodable, as a local limit does not establish that the block is invalid.
         /// </remarks>
         protected virtual bool RecordsInvalidBlockBodies => false;
 
