@@ -571,6 +571,18 @@ public class CompositeTxTracer : ITxTracer, IInstructionTracingFilter, IFrameTxR
         }
     }
 
+    public void ReportFeeRecipient(Address address)
+    {
+        for (int index = 0; index < _txTracers.Length; index++)
+        {
+            ITxTracer innerTracer = _txTracers[index];
+            if (innerTracer.IsTracingActions)
+            {
+                innerTracer.ReportFeeRecipient(address);
+            }
+        }
+    }
+
     public void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input,
         ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
