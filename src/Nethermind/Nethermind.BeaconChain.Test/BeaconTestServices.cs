@@ -74,10 +74,17 @@ internal static class BeaconTestServices
         return store;
     }
 
-    private static readonly ConditionalWeakTable<GossipRouter, GossipConsumerStub> GossipConsumers = [];
+    private sealed record GossipRouterParts(GossipConsumerStub Consumer, GossipSeen Seen);
+
+    private static readonly ConditionalWeakTable<GossipRouter, GossipRouterParts> GossipParts = [];
+
+    private static GossipRouterParts Parts(GossipRouter router) => GossipParts.GetValue(router, static _ => throw new InvalidOperationException("The router was not made by CreateGossipRouter."));
 
     /// <summary>The consumer a router made by <see cref="CreateGossipRouter"/> hands its messages to.</summary>
-    public static GossipConsumerStub Consumer(this GossipRouter router) => GossipConsumers.GetValue(router, static _ => throw new InvalidOperationException("The router was not made by CreateGossipRouter."));
+    public static GossipConsumerStub Consumer(this GossipRouter router) => Parts(router).Consumer;
+
+    /// <summary>The seen messages a router made by <see cref="CreateGossipRouter"/> checks against.</summary>
+    public static GossipSeen Seen(this GossipRouter router) => Parts(router).Seen;
 
     /// <summary>A router over an empty store whose default <paramref name="headers"/> has no fork-choice snapshot, so no block header verifies.</summary>
     /// <remarks>Its consumer, read by <see cref="Consumer"/>, takes every message until a test gives it a target.</remarks>
@@ -87,12 +94,14 @@ internal static class BeaconTestServices
         logManager ??= LimboLogs.Instance;
         failedBlocks ??= new FailedBlockRoots();
         GossipConsumerStub consumer = new();
+        GossipSeen seen = new(clock);
         GossipRouter router = new(spec, clock, logManager, store ?? CreateBeaconChainStore(spec: spec), status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks,
             headers ?? new ColumnGossipRouter(spec, clock, logManager),
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            seen,
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))),
             new Lazy<IGossipConsumer>(consumer));
-        GossipConsumers.Add(router, consumer);
+        GossipParts.Add(router, new GossipRouterParts(consumer, seen));
         return router;
     }
 
@@ -106,7 +115,7 @@ internal static class BeaconTestServices
         IBeaconPeerManager peerManager,
         RangeSync rangeSync,
         SlotClock slotClock,
-        IGossipRouter gossipRouter,
+        GossipRouter gossipRouter,
         BeaconChainStatusHolder statusHolder,
         ILogManager logManager,
         IBeaconP2P? p2p = null,
@@ -120,7 +129,7 @@ internal static class BeaconTestServices
         discovery ??= new BeaconDiscovery(config, spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, logManager);
         columnPool ??= CreateDataColumnSidecarPool();
         headSnapshots ??= new HeadSnapshotHolder();
-        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, statusHolder, logManager,
+        return new(config, spec, store, importerFactory, engine, peerManager, rangeSync, slotClock, gossipRouter, gossipRouter.Seen(), statusHolder, logManager,
             p2p ?? Substitute.For<IBeaconP2P>(),
             discovery,
             columnRouter ?? new ColumnGossipRouter(spec, slotClock, logManager),

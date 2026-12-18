@@ -98,6 +98,8 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconP2P>()
             .Bind<IBeaconP2P, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
+            .AddSingleton<GossipSeen>()
+            .Bind<IGossipSeen, GossipSeen>()
             .AddSingleton<GossipRouter>()
             .Bind<IGossipRouter, GossipRouter>()
             .AddSingleton<AttestationPool>()

@@ -4,7 +4,6 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Nethermind.BeaconChain.Attestations;
@@ -99,10 +98,11 @@ public enum GossipDropReason
 /// before its data and execution payload are.
 /// </param>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
+/// <param name="seen">The messages the import pipeline verified, which later copies are ignored against.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
     FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
     // Lazy because the P2P host is built from this router, and the consumer from the router.
-    Lazy<IBeaconP2P> p2p, Lazy<IGossipConsumer> consumer) : IGossipRouter
+    GossipSeen seen, Lazy<IBeaconP2P> p2p, Lazy<IGossipConsumer> consumer) : IGossipRouter
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
@@ -119,22 +119,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     internal const int SeenCacheSize = 2048;
     private const int SeenProposalCacheSize = 1024;
-    private const int SeenEnvelopeCacheSize = 1024;
     private const int EnvelopeBlockCacheSize = 1024;
-    private const int SeenSlashedIndexCacheSize = 8192;
 
-    // p2p-interface.md Seen: retain two epochs of TARGET_AGGREGATORS_PER_COMMITTEE aggregators per committee and slot.
-    private static readonly int SeenAggregatorCacheSize = 2 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot * (int)Presets.TargetAggregatorsPerCommittee;
-
-    // p2p-interface.md Seen: retain two epochs of two distinct votes per committee; eviction only permits repeat verification.
-    private static readonly int SeenAggregateDataCacheSize = 4 * (int)Presets.SlotsPerEpoch * Presets.MaxCommitteesPerSlot;
-    private const int SeenAggregateBitsPerData = (int)Presets.TargetAggregatorsPerCommittee;
-
-    /// <summary>The most payload attestations raised for fork choice to verify per (peer, slot, validator) while none has verified.</summary>
-    internal const int PayloadAttestationVerifyAttempts = 3;
-
-    /// <summary>The most (peer, validator) pairs whose verify attempts are counted per slot; the least recently claimed one is evicted past it.</summary>
-    internal const int PayloadAttestationPairsPerSlot = (int)Presets.PtcSize * PayloadAttestationVerifyAttempts;
     private const int MaxDeferredMessages = 64;
     internal const int MaxDeferredBytes = 32 * 1024 * 1024;
 
@@ -182,28 +168,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
 
-    // Written by the import worker once a block's proposer signature verifies; read on the network thread.
-    private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
-
-    // The (slot, proposer) of each Fulu block accepted on its header, ahead of the import that marks _seenProposals.
+    // The (slot, proposer) of each Fulu block accepted on its header, ahead of the import that marks it seen.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _acceptedProposals = new(SeenProposalCacheSize, "beacon gossip accepted proposals");
-
-    // Written by the import worker once an envelope verifies; read on the network thread.
-    private readonly LruKeyCache<(Hash256 Root, ulong BuilderIndex)> _seenEnvelopes = new(SeenEnvelopeCacheSize, "beacon gossip envelopes");
-
-    // Written by the import worker once an aggregate verifies, its aggregator included; read on the network thread.
-    private readonly LruKeyCache<(ulong TargetEpoch, ulong AggregatorIndex)> _seenAggregators = new(SeenAggregatorCacheSize, "beacon gossip aggregators");
-    private readonly Lock _seenAggregateBitsLock = new();
-    private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), List<BitArray>> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
-
-    // Written once an attester slashing verifies; read on the network thread. An evicted index only makes a later slashing consumed again.
-    private readonly LruKeyCache<ulong> _seenSlashedIndices = new(SeenSlashedIndexCacheSize, "beacon gossip slashed indices");
-
-    // Unverified attempts are peer-scoped so forged votes cannot suppress another peer's genuine vote.
-    private readonly Lock _payloadAttestationLock = new();
-    // Keyed by slot and dropped a whole slot at a time; a flood of distinct indices evicts only unverified pairs, so it neither censors a vote nor reopens a verified pair.
-    private readonly Dictionary<ulong, SlotPayloadAttestations> _payloadAttestationPairs = [];
-    private readonly ConditionalWeakTable<PayloadAttestationMessage, PeerId> _payloadAttestationSources = [];
 
     private readonly StoredBlockSlots _storedBlockSlots = new(store, slotClock, logManager.GetClassLogger<GossipRouter>(), "beacon gossip stored block slots");
 
@@ -222,216 +188,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private int _deferredCount;
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
-    /// <inheritdoc/>
-    public bool IsProposalSeen(ulong slot, ulong proposerIndex) => _seenProposals.Get((slot, proposerIndex));
-    /// <inheritdoc/>
-    public void MarkProposalSeen(ulong slot, ulong proposerIndex) => _seenProposals.Set((slot, proposerIndex));
-    /// <summary>Whether a valid envelope from <paramref name="builderIndex"/> has been seen for the block <paramref name="blockRoot"/>.</summary>
-    internal bool IsEnvelopeSeen(Hash256 blockRoot, ulong builderIndex) => _seenEnvelopes.Get((blockRoot, builderIndex));
-    /// <inheritdoc/>
-    public bool MarkEnvelopeSeen(Hash256 blockRoot, ulong builderIndex) => _seenEnvelopes.Set((blockRoot, builderIndex));
-
-    /// <inheritdoc/>
-    public bool IsAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex)
-    {
-        if (_seenAggregators.Get((data.Target!.Epoch, aggregatorIndex)))
-        {
-            return true;
-        }
-
-        (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
-        lock (_seenAggregateBitsLock)
-        {
-            if (_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
-            {
-                foreach (BitArray prior in seen)
-                {
-                    if (IsNonStrictSuperset(prior, aggregationBits))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
-    /// <inheritdoc/>
-    public void MarkAggregateSeen(AttestationData data, BitArray committeeBits, BitArray aggregationBits, ulong aggregatorIndex)
-    {
-        _seenAggregators.Set((data.Target!.Epoch, aggregatorIndex));
-        (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
-        lock (_seenAggregateBitsLock)
-        {
-            if (!_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
-            {
-                seen = [];
-                _seenAggregateBits.Set(key, seen);
-            }
-
-            // p2p-interface.md is_non_strict_superset: a set the new one covers answers no additional lookup.
-            seen.RemoveAll(prior => IsNonStrictSuperset(aggregationBits, prior));
-            if (seen.Count == SeenAggregateBitsPerData)
-            {
-                seen.RemoveAt(0);
-            }
-
-            seen.Add(new BitArray(aggregationBits));
-        }
-    }
-
-    // is_non_strict_superset (p2p-interface.md) compares bits of one committee; bits of another length cover nothing.
-    private static bool IsNonStrictSuperset(BitArray prior, BitArray bits)
-    {
-        if (prior.Length != bits.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < bits.Length; i++)
-        {
-            if (bits[i] && !prior[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    // p2p-interface.md beacon_aggregate_and_proof: aggregate_cache_key is (hash_tree_root(aggregate.data), committee index).
-    private static (ValueHash256 DataRoot, int CommitteeIndex) AggregateDataKey(AttestationData data, BitArray committeeBits)
-    {
-        int committeeIndex = 0;
-        while (committeeIndex < committeeBits.Length && !committeeBits[committeeIndex])
-        {
-            committeeIndex++;
-        }
-
-        return (SszRoots.HashTreeRoot(data).ValueHash256, committeeIndex);
-    }
-
-    /// <inheritdoc/>
-    public bool RequiresPtc { get; set; }
-
-    /// <inheritdoc/>
-    public void SetPtc(ulong slot, ulong[]? members)
-    {
-        lock (_payloadAttestationLock)
-        {
-            if (GetSlotPayloadAttestations(slot, create: true) is { } attestations)
-            {
-                attestations.Members = members is null ? null : [.. members];
-            }
-        }
-    }
-
-    /// <inheritdoc/>
-    public void MarkPayloadAttestationVerified(PayloadAttestationMessage vote)
-    {
-        lock (_payloadAttestationLock)
-        {
-            if (GetSlotPayloadAttestations(vote.Data!.Slot, create: true) is { } slot)
-            {
-                slot.Verified.Add(vote.ValidatorIndex);
-            }
-        }
-    }
-
-    /// <summary>Whether a vote for the payload attestation's (slot, validator) pair already verified, so fork choice need not verify another.</summary>
-    /// <remarks>Votes raised before the first one verified are already queued; the spec IGNOREs each of them once a valid one is seen.</remarks>
-    internal bool IsPayloadAttestationVerified(PayloadAttestationMessage vote)
-    {
-        lock (_payloadAttestationLock)
-        {
-            return GetSlotPayloadAttestations(vote.Data!.Slot, create: false)?.Verified.Contains(vote.ValidatorIndex) == true;
-        }
-    }
-
-    /// <inheritdoc/>
-    public void MarkPayloadAttestationRejected(PayloadAttestationMessage vote)
-    {
-        if (!_payloadAttestationSources.TryGetValue(vote, out PeerId? source))
-        {
-            return;
-        }
-
-        lock (_payloadAttestationLock)
-        {
-            // Past the cap a peer keeps only its per-validator attempts; the cap bounds the set against peer id churn.
-            if (GetSlotPayloadAttestations(vote.Data!.Slot, create: true) is { } slot && slot.RejectedPeers.Count < PayloadAttestationPairsPerSlot)
-            {
-                slot.RejectedPeers.Add(source);
-            }
-        }
-    }
-
-    /// <inheritdoc/>
-    public MessageValidity? GetSettledPayloadAttestationValidity(PayloadAttestationMessage vote)
-    {
-        PeerId? source = _payloadAttestationSources.TryGetValue(vote, out PeerId? peer) ? peer : null;
-        lock (_payloadAttestationLock)
-        {
-            return GetSlotPayloadAttestations(vote.Data!.Slot, create: false) switch
-            {
-                { } slot when slot.Verified.Contains(vote.ValidatorIndex) => MessageValidity.Ignored,
-                { } slot when source is not null && slot.RejectedPeers.Contains(source) => MessageValidity.Throttled,
-                _ => null,
-            };
-        }
-    }
-
-    private void ReleasePayloadAttestationAttempt(PayloadAttestationMessage vote, PeerId? source)
-    {
-        lock (_payloadAttestationLock)
-        {
-            if (GetSlotPayloadAttestations(vote.Data!.Slot, create: false) is not { } slot)
-            {
-                return;
-            }
-
-            if (slot.Pairs.TryGet((source, vote.ValidatorIndex), out PayloadAttestationPair? pair) && pair.Attempts > 0)
-            {
-                pair.Attempts--;
-            }
-        }
-    }
-
-    // Callers hold _payloadAttestationLock. Null when the slot is not tracked and not created, or is too old to be voted.
-    private SlotPayloadAttestations? GetSlotPayloadAttestations(ulong slot, bool create)
-    {
-        if (!_payloadAttestationPairs.TryGetValue(slot, out SlotPayloadAttestations? attestations))
-        {
-            // A vote for a slot before the previous one fails the current-slot rule, so a dropped slot never comes back.
-            ulong current = slotClock.CurrentSlot;
-            if (!create || slot + 1 < current)
-            {
-                return null;
-            }
-
-            foreach (ulong old in _payloadAttestationPairs.Keys)
-            {
-                if (old + 1 < current)
-                    _payloadAttestationPairs.Remove(old);
-            }
-
-            attestations = new SlotPayloadAttestations();
-            _payloadAttestationPairs[slot] = attestations;
-        }
-
-        return attestations;
-    }
-
-    /// <inheritdoc/>
-    public void MarkSlashedIndicesSeen(IEnumerable<ulong> indices)
-    {
-        foreach (ulong index in indices)
-        {
-            _seenSlashedIndices.Set(index);
-        }
-    }
-
     /// <inheritdoc/>
     public void SubscribeDigest(ForkDigest forkDigest)
     {
@@ -602,13 +358,13 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             consumer.Value.TryQueueExecutionPayloadEnvelope);
 
     /// <summary>
-    /// Runs every <c>payload_attestation_message</c> rule except the signature (and PTC membership until <see cref="RequiresPtc"/> is set):
+    /// Runs every <c>payload_attestation_message</c> rule except the signature (and PTC membership until <see cref="GossipSeen.RequiresPtc"/> is set):
     /// a vote passing them is raised for fork choice to verify, which gives its verdict.
     /// </summary>
     /// <remarks>
     /// The spec IGNOREs a repeat only after a valid vote, but the signature cannot be checked here and each forged vote under a PTC
-    /// member's index would cost fork choice a BLS verify: a pair from each peer is raised at most <see cref="PayloadAttestationVerifyAttempts"/> times
-    /// until <see cref="MarkPayloadAttestationVerified"/> records a vote that verified, and none once <see cref="MarkPayloadAttestationRejected"/> records a vote of the peer for the slot.
+    /// member's index would cost fork choice a BLS verify: a pair from each peer is raised at most <see cref="GossipSeen.PayloadAttestationVerifyAttempts"/> times
+    /// until <see cref="GossipSeen.MarkPayloadAttestationVerified"/> records a vote that verified, and none once <see cref="GossipSeen.MarkPayloadAttestationRejected"/> records a vote of the peer for the slot.
     /// </remarks>
     private MessageValidity HandlePayloadAttestationMessage(ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source)
     {
@@ -622,7 +378,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             consumer.Value.TryQueuePayloadAttestationMessage,
             PayloadAttestationMessageSize,
             _seenPayloadAttestationMessages,
-            vote => ReleasePayloadAttestationAttempt(vote, source));
+            vote => seen.ReleasePayloadAttestationAttempt(vote, source));
     }
 
     // Every rule runs in SingleAttestationValidator, so an attestation is accepted or refused here and its vote raised already accepted.
@@ -779,7 +535,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private Verdict? ValidateBlock(ForkedSignedBeaconBlock block, bool gloasTopic)
     {
         ulong slot = block.Slot;
-        if (IsProposalSeen(slot, block.ProposerIndex) || _acceptedProposals.Get((slot, block.ProposerIndex)))
+        if (seen.IsProposalSeen(slot, block.ProposerIndex) || _acceptedProposals.Get((slot, block.ProposerIndex)))
         {
             return Verdict.Ignore(GossipDropReason.Duplicate);
         }
@@ -928,7 +684,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
 
-        if (IsAggregateSeen(data, committeeBits, aggregationBits, aggregatorIndex))
+        if (seen.IsAggregateSeen(data, committeeBits, aggregationBits, aggregatorIndex))
         {
             return Verdict.Ignore(GossipDropReason.Duplicate);
         }
@@ -971,7 +727,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // phase0 attester_slashing: IGNORE unless an intersecting index is not in the seen set, then REJECT non-slashable data.
     private Verdict? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2, bool gloas)
     {
-        if (!HasUnseenSlashingIndex(indices1, indices2, out bool intersects))
+        if (!seen.HasUnseenSlashingIndex(indices1, indices2, out bool intersects))
         {
             return Verdict.Ignore(intersects ? GossipDropReason.Duplicate : GossipDropReason.InvalidField);
         }
@@ -1003,24 +759,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
     }
 
-    /// <inheritdoc/>
-    public bool HasUnseenSlashingIndex(ulong[] indices1, ulong[] indices2, out bool intersects)
-    {
-        HashSet<ulong> second = [.. indices2];
-        intersects = false;
-        foreach (ulong index in indices1)
-        {
-            if (second.Contains(index))
-            {
-                intersects = true;
-                if (!_seenSlashedIndices.Get(index))
-                    return true;
-            }
-        }
-
-        return false;
-    }
-
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md). verify_execution_requests_limits MAY run at
     // deserialization, so it rejects first. Known invalid blocks reject; other unheld roots MAY be queued until retrieved.
     private Verdict? ValidateEnvelope(SignedExecutionPayloadEnvelope envelope)
@@ -1037,7 +775,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
 
         Hash256 blockRoot = message.BeaconBlockRoot!;
-        if (IsEnvelopeSeen(blockRoot, message.BuilderIndex))
+        if (seen.IsEnvelopeSeen(blockRoot, message.BuilderIndex))
         {
             return Verdict.Ignore(GossipDropReason.Duplicate);
         }
@@ -1106,7 +844,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
 
-        if (IsPayloadAttestationVerified(vote))
+        if (seen.IsPayloadAttestationVerified(vote))
         {
             return Verdict.Ignore(GossipDropReason.Duplicate);
         }
@@ -1121,9 +859,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
         Hash256 blockRoot = data.BeaconBlockRoot!;
         // Exhausting this local read budget leaves the slot unknown; independent membership checks can still reject the vote.
-        return _storedBlockSlots.TryRead(blockRoot, _ptcBlockSlotReads, out ulong blockSlot) && blockSlot != data.Slot
-            ? Verdict.Ignore(GossipDropReason.InvalidField)
-            : ClaimPayloadAttestationPair(vote, source);
+        if (_storedBlockSlots.TryRead(blockRoot, _ptcBlockSlotReads, out ulong blockSlot) && blockSlot != data.Slot)
+            return Verdict.Ignore(GossipDropReason.InvalidField);
+
+        return seen.ClaimPayloadAttestationPair(vote, source) is { } drop ? new Verdict(drop.Reason, drop.Validity) : null;
     }
 
     // ethereum/consensus-specs electra and gloas/p2p-interface.md: failed blocks have been seen even though import never stores them.
@@ -1134,62 +873,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Verdict.Ignore(GossipDropReason.UnknownBlock);
 
         return failed ? Verdict.Reject(GossipDropReason.InvalidField) : null;
-    }
-
-    // The attempt count and the verified mark change under one lock, so concurrent handlers cannot overspend a pair's attempts.
-    private Verdict? ClaimPayloadAttestationPair(PayloadAttestationMessage vote, PeerId? source)
-    {
-        lock (_payloadAttestationLock)
-        {
-            if (GetSlotPayloadAttestations(vote.Data!.Slot, create: true) is not { } slot)
-            {
-                return Verdict.Ignore(GossipDropReason.StaleSlot);
-            }
-
-            if (slot.Verified.Contains(vote.ValidatorIndex))
-            {
-                return Verdict.Ignore(GossipDropReason.Duplicate);
-            }
-
-            // gloas/p2p-interface.md: [REJECT] validator_index not in get_ptc(head state, data.slot). No pair is tracked before this passes.
-            if (RequiresPtc)
-            {
-                if (slot.Members is not { } members)
-                {
-                    return Verdict.Ignore(GossipDropReason.InvalidField);
-                }
-
-                if (!members.Contains(vote.ValidatorIndex))
-                {
-                    return Verdict.Reject(GossipDropReason.InvalidField);
-                }
-            }
-
-            // Drops that depend only on the delivering peer are throttled, so pubsub caches no id and another peer's copy is still checked.
-            if (source is not null && slot.RejectedPeers.Contains(source))
-            {
-                return Verdict.Throttle(GossipDropReason.PayloadAttestationPeerRejected);
-            }
-
-            if (!slot.Pairs.TryGet((source, vote.ValidatorIndex), out PayloadAttestationPair? pair))
-            {
-                pair = new PayloadAttestationPair();
-                slot.Pairs.Set((source, vote.ValidatorIndex), pair);
-            }
-
-            if (pair.Attempts >= PayloadAttestationVerifyAttempts)
-            {
-                return Verdict.Throttle(GossipDropReason.Duplicate);
-            }
-
-            pair.Attempts++;
-            if (source is not null)
-            {
-                _payloadAttestationSources.AddOrUpdate(vote, source);
-            }
-
-            return null;
-        }
     }
 
     // altair p2p is_current_slot: start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY <= now <= start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY.
@@ -1385,25 +1068,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         return new ValueHash256(hash);
     }
 
-    private sealed class PayloadAttestationPair
-    {
-        public int Attempts;
-    }
-
-    private sealed class SlotPayloadAttestations
-    {
-        // Only votes fork choice accepted are marked, and it accepts only get_ptc members, so this holds at most PTC_SIZE indices.
-        public readonly HashSet<ulong> Verified = [];
-
-        // The PTC of the slot from the head state; null while unknown.
-        public HashSet<ulong>? Members;
-
-        // Peers that sent a vote fork choice rejected for the slot; none of their later votes for it is verified.
-        public readonly HashSet<PeerId> RejectedPeers = [];
-
-        // Peer churn may reopen a spent budget, but must not grow retained state without bound.
-        public readonly LruCache<(PeerId? Peer, ulong Validator), PayloadAttestationPair> Pairs = new(PayloadAttestationPairsPerSlot, "beacon gossip payload attestations");
-    }
 
     private enum EnvelopeBlockLookup
     {

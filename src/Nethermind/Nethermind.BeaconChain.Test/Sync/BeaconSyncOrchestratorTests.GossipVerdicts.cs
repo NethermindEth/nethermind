@@ -163,7 +163,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness();
         harness.Importer.AcceptsGossipOperations = accepted;
-        harness.Router.RequiresPtc = true;
+        harness.Router.Seen().RequiresPtc = true;
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();
 
         MessageValidity routed = harness.Router.Handle(GossipTopics.AttesterSlashing, gloasTopic: false,
@@ -181,7 +181,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         Harness harness = CreateHarness();
         harness.Importer.AcceptsGossipOperations = false;
-        harness.Router.RequiresPtc = true;
+        harness.Router.Seen().RequiresPtc = true;
         byte[] payload = gloas
             ? GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4))
             : GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.FuluSlashing([1, 2], [2, 3], secondSource: 2, secondTarget: 4));
@@ -189,7 +189,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             harness.Router.Handle(GossipTopics.AttesterSlashing, gloas, payload, verdict);
             Assert.That(verdict.IsHandedOff, Is.True, "the slashing must reach the queue before another slashing marks its index");
-            harness.Router.MarkSlashedIndicesSeen([2]);
+            harness.Router.Seen().MarkSlashedIndicesSeen([2]);
             await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         }, MessageValidity.Ignored);
     }
@@ -277,7 +277,7 @@ public partial class BeaconSyncOrchestratorTests
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex), Is.False);
+        Assert.That(harness.Router.Seen().IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex), Is.False);
         Assert.That(harness.Importer.Envelopes, Has.Count.EqualTo(1), "the envelope still imports");
     }
 
@@ -364,7 +364,7 @@ public partial class BeaconSyncOrchestratorTests
         SignedBeaconBlock anchor = TestChain.CreateBlock(0, Hash256.Zero);
         harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(anchor), SszRoots.HashTreeRoot(anchor.Message!));
         importer.ComputeHead();
-        harness.Router.RequiresPtc = true;
+        harness.Router.Seen().RequiresPtc = true;
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();
 
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
@@ -400,7 +400,7 @@ public partial class BeaconSyncOrchestratorTests
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
-        harness.Router.RequiresPtc = true;
+        harness.Router.Seen().RequiresPtc = true;
         await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
         await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
         (GossipVerdict verdict, List<MessageValidity> given) = RecordingVerdict();

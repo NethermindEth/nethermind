@@ -623,8 +623,8 @@ public class GloasBlockImporterTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(RefusedByForkChoice("gossip_payload_attestation") - refusedBefore, Is.EqualTo(GossipRouter.PayloadAttestationVerifyAttempts), "the pair's verify attempts");
-        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(forgeries - GossipRouter.PayloadAttestationVerifyAttempts));
+        Assert.That(RefusedByForkChoice("gossip_payload_attestation") - refusedBefore, Is.EqualTo(GossipSeen.PayloadAttestationVerifyAttempts), "the pair's verify attempts");
+        Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(forgeries - GossipSeen.PayloadAttestationVerifyAttempts));
         Assert.That(importer.OnGossipPayloadAttestation(genuine), Is.True, "fixture: the genuine vote verifies when it reaches fork choice");
     }
 
@@ -646,7 +646,7 @@ public class GloasBlockImporterTests
             if (importer.OnGossipPayloadAttestation(vote) == true)
             {
                 accepted++;
-                router.MarkPayloadAttestationVerified(vote);
+                router.Seen().MarkPayloadAttestationVerified(vote);
             }
         };
         ulong member = second.PostState.GetPtc(ForkSlot + 1, _chain.Spec).Indices![0];

@@ -240,7 +240,7 @@ public partial class GossipValidationTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch);
         SlotClock clock = new(FuluDriverSupport.DefaultSpec, timestamper);
         GossipRouter probe = CreateRouter(FuluDriverSupport.DefaultSpec, clock, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), FuluDriverSupport.DefaultSpec),
-            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance), new CountingConsumer());
+            new BeaconChainStatusHolder(FuluDriverSupport.DefaultSpec, timestamper), new FailedBlockRoots(), new ColumnGossipRouter(FuluDriverSupport.DefaultSpec, clock, LimboLogs.Instance), new GossipSeen(clock), new CountingConsumer());
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
@@ -249,9 +249,10 @@ public partial class GossipValidationTests
     }
 
     private static GossipRouter CreateRouter(BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, BeaconChainStatusHolder status, FailedBlockRoots failedBlocks, ColumnGossipRouter headers,
-        IGossipConsumer consumer) =>
+        GossipSeen seen, IGossipConsumer consumer) =>
         new(spec, clock, LimboLogs.Instance, store, status, failedBlocks, headers,
             new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)),
+            seen,
             new Lazy<IBeaconP2P>(static () => throw new InvalidOperationException("The vectors subscribe no topic.")),
             new Lazy<IGossipConsumer>(consumer));
 
@@ -368,7 +369,8 @@ public partial class GossipValidationTests
         ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
             forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch));
         CountingConsumer consumer = new();
-        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers, consumer);
+        GossipSeen seen = new(clock);
+        GossipRouter router = CreateRouter(spec, clock, seeded.Store, status, seeded.FailedBlocks, headers, seen, consumer);
 
         List<string> failures = [];
         List<string> uncheckedRejects = [];
@@ -403,7 +405,7 @@ public partial class GossipValidationTests
             observations?.Add(new Observation(meta.Topic, message.Expected, message.Reason, actual));
             // The import pipeline marks the aggregate seen sets once a raised aggregate verifies, as one the vector expects valid would.
             if (actual == RouterVerdict.Raised && message.Expected == "valid")
-                consumer.MarkVerified?.Invoke(router);
+                consumer.MarkVerified?.Invoke(seen);
 
             if (actual != RouterVerdict.Raised && (message.Reason is null || !IsSynchronousVerdict(testCase.Fork, meta.Topic, message.Reason, actual)))
                 failures.Add($"{label} but the router's verdict {actual} has no row in {nameof(SynchronousVerdicts)}");
@@ -448,19 +450,19 @@ public partial class GossipValidationTests
     private sealed class CountingConsumer : IGossipConsumer
     {
         public int Raised { get; private set; }
-        public Action<GossipRouter>? MarkVerified { get; set; }
+        public Action<GossipSeen>? MarkVerified { get; set; }
 
         public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => Count();
 
         public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict)
         {
-            MarkVerified = router => router.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
+            MarkVerified = seen => seen.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
             return Count();
         }
 
         public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict)
         {
-            MarkVerified = router => router.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
+            MarkVerified = seen => seen.MarkAggregateSeen(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex);
             return Count();
         }
 

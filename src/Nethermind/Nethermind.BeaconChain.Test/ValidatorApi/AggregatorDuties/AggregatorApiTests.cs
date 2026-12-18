@@ -134,7 +134,7 @@ public class AggregatorApiTests
         // The seen aggregate covers another member, so it does not cover the one checked on the worker.
         SignedAggregateAndProof checkedOnWorker = Aggregate(aggregator: 1, member: 0, data), twoCommittees = Aggregate(aggregator: 2, member: 0, data), alreadySeen = Aggregate(aggregator: 3, member: 1, data);
         twoCommittees.Message!.Aggregate!.CommitteeBits![1] = true;
-        node.Gossip.MarkAggregateSeen(data, alreadySeen.Message!.Aggregate!.CommitteeBits!, alreadySeen.Message.Aggregate.AggregationBits!, 3);
+        node.GossipSeen.MarkAggregateSeen(data, alreadySeen.Message!.Aggregate!.CommitteeBits!, alreadySeen.Message.Aggregate.AggregationBits!, 3);
         List<ulong> checkedAggregators = [];
         node.GossipConsumer.AggregateAndProofReceived += (aggregate, verdict) =>
         {
@@ -190,7 +190,7 @@ public class AggregatorApiTests
         node.GossipConsumer.AggregateAndProofReceived += (received, verdict) =>
         {
             checkedOnWorker++;
-            node.Gossip.MarkAggregateSeen(data, received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex);
+            node.GossipSeen.MarkAggregateSeen(data, received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex);
             verdict.Complete(MessageValidity.Accepted);
         };
 

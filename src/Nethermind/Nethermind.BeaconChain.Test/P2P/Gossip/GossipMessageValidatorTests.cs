@@ -214,7 +214,7 @@ public class GossipMessageValidatorTests
     public void Block_is_ignored_once_its_slot_and_proposer_have_a_block_with_a_valid_signature()
     {
         (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
-        router.MarkProposalSeen(WallSlot, GloasBlock().Message!.ProposerIndex);
+        router.Seen().MarkProposalSeen(WallSlot, GloasBlock().Message!.ProposerIndex);
 
         MessageValidity validity = validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock())), GossipVerdict.None);
 
@@ -250,7 +250,7 @@ public class GossipMessageValidatorTests
         AttestationGloas seen = GloasAggregate(participants: 2).Message!.Aggregate!;
         if (seenCase != SeenAggregateCase.NothingSeen)
         {
-            router.MarkAggregateSeen(seen.Data!, seen.CommitteeBits!, seen.AggregationBits!, aggregatorIndex: 7);
+            router.Seen().MarkAggregateSeen(seen.Data!, seen.CommitteeBits!, seen.AggregationBits!, aggregatorIndex: 7);
         }
 
         SignedAggregateAndProofGloas candidate = GloasAggregate(participants: seenCase switch

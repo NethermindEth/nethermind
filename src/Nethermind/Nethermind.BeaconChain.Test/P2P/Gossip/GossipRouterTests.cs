@@ -529,10 +529,10 @@ public partial class GossipRouterTests
                 };
                 break;
             case EnvelopeCase.SeenForBlockAndBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
+                fixture.Router.Seen().MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex);
                 break;
             case EnvelopeCase.SeenForBlockFromAnotherBuilder:
-                fixture.Router.MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
+                fixture.Router.Seen().MarkEnvelopeSeen(fixture.BlockRoot, EnvelopeFixture.BuilderIndex + 1);
                 break;
             case EnvelopeCase.PreGloasSlotNotHeld:
                 message.BeaconBlockRoot = Keccak.OfAnEmptyString;

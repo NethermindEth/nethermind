@@ -230,7 +230,7 @@ public partial class GossipRouterTests
         aggregate.CommitteeBits!.SetAll(false);
         aggregate.CommitteeBits[committeeIndex] = true;
         if (verified)
-            router.MarkAggregateSeen(aggregate.Data!, aggregate.CommitteeBits, aggregate.AggregationBits!, message.AggregatorIndex);
+            router.Seen().MarkAggregateSeen(aggregate.Data!, aggregate.CommitteeBits, aggregate.AggregationBits!, message.AggregatorIndex);
 
         byte[] payload;
         if (gloas)
@@ -260,7 +260,7 @@ public partial class GossipRouterTests
         GossipRouter router = CreateRouter();
         int received = 0;
         router.Consumer().AttesterSlashingReceived += (_, _) => received++;
-        router.MarkSlashedIndicesSeen(seen);
+        router.Seen().MarkSlashedIndicesSeen(seen);
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = slashable ? CreateIndexedAttestation(2, 3) : CreateIndexedAttestation(5, 6);
         first.AttestingIndices = indices1;
