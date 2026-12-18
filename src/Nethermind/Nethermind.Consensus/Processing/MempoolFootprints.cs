@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
@@ -51,7 +50,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// Stores the footprints that hold in <paramref name="block"/> at their transactions' positions where no footprint is
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
-    /// <param name="progress">Transactions before the current one are passed over.</param>
+    /// <param name="progress">Skip transactions already reached unless the current sender is still being recovered.</param>
     /// <param name="cancellationToken">Ends the takeover at the next transaction once the warm pass is over.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
@@ -67,9 +66,17 @@ internal sealed class MempoolFootprints(BlockHeader head)
 
         int stored = 0;
         Transaction[] transactions = block.Transactions;
-        for (int i = Math.Max(0, progress.MainThreadTxIndex); i < transactions.Length; i = Math.Max(i + 1, progress.MainThreadTxIndex))
+        for (int i = 0; i < transactions.Length; i++)
         {
             if (cancellationToken.IsCancellationRequested) break;
+            int current = progress.MainThreadTxIndex;
+            if (i <= current)
+            {
+                i = current;
+                if (i >= transactions.Length) break;
+                if (transactions[i].SenderAddress is not null) continue;
+            }
+
             // A position a warm run already filled is passed over before the run is adapted to the block; the store checks again.
             if (footprints.Get(i) is not null) continue;
             Transaction tx = transactions[i];

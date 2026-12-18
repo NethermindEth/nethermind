@@ -1896,6 +1896,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         public int LastIndex => Transactions[^1].Index;
         public bool IsHoisted => GasEstimate > SplitSenderGroupGasThreshold;
+
+        public bool IsSeeded(BlockFootprints? seeded, BlockCachePreWarmer preWarmer) =>
+            seeded is not null && AllSeeded(Transactions, seeded, preWarmer.MainThreadTxIndex);
     }
 
     private static bool AllSpeculativelyWarmed(ArrayPoolList<(int Index, Transaction Tx)> group, ISet<Hash256> warmed)
@@ -1908,7 +1911,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return true;
     }
 
-    internal static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded, int mainThreadTxIndex)
+    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded, int mainThreadTxIndex)
     {
         foreach ((int index, Transaction _) in group.AsSpan())
         {
@@ -2981,7 +2984,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// Whether a mempool run is seeded for every remaining transaction of <paramref name="job"/>, which the job's own warm would
         /// otherwise be the first to store a footprint for.
         /// </summary>
-        public bool IsSeeded(in WarmupJob job) => _seeded is { } seeded && AllSeeded(job.Transactions, seeded, PreWarmer.MainThreadTxIndex);
+        public bool IsSeeded(in WarmupJob job) => job.IsSeeded(_seeded, PreWarmer);
 
         /// <summary>
         /// Takes the next initial job from the front - the heavy jobs, then block order, which is what the processing

@@ -607,7 +607,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
-    public void A_seeded_sender_job_skips_positions_already_started([Range(-1, 0)] int current)
+    public void A_seeded_sender_job_skips_positions_already_started()
     {
         (BlockFootprints footprints, Transaction[] txs) = Footprints(2);
         footprints.Store(1, Footprint(txs[1]));
@@ -615,7 +615,10 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         group.Add((0, txs[0]));
         group.Add((1, txs[1]));
 
-        Assert.That(BlockCachePreWarmer.AllSeeded(group, footprints, current), Is.EqualTo(current == 0));
+        BlockCachePreWarmer.WarmupJob job = new(group, 0);
+        Assert.That(job.IsSeeded(footprints, PreWarmer), Is.False);
+        PreWarmer.OnBeforeTxExecution();
+        Assert.That(job.IsSeeded(footprints, PreWarmer), Is.True);
     }
 
     [Test]
@@ -2701,14 +2704,13 @@ public class MempoolFootprintsTests
         Assert.That(recorded.Count, Is.EqualTo(MempoolFootprints.MaxEntries));
     }
 
-    [Test]
-    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet([Range(-1, 1)] int currentIndex)
+    private static (MempoolFootprints Recorded, Block Block) RecordedRuns(int count)
     {
         BlockHeader head = Build.A.BlockHeader.WithNumber(10).WithHash(TestItem.KeccakA).TestObject;
         BlockHeader predicted = Build.A.BlockHeader.WithParentHash(head.Hash!).WithNumber(11).WithTimestamp(112).WithGasLimit(30_000_000)
             .WithBaseFee(7).WithExcessBlobGas(0).TestObject;
         MempoolFootprints recorded = new(head);
-        Transaction[] txs = new Transaction[3];
+        Transaction[] txs = new Transaction[count];
         for (int i = 0; i < txs.Length; i++)
         {
             Transaction recordedTx = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei)
@@ -2721,6 +2723,19 @@ public class MempoolFootprintsTests
 
         Block block = Build.A.Block.WithParentHash(head.Hash!).WithNumber(11).WithBeneficiary(TestItem.AddressF).WithTimestamp(112)
             .WithGasLimit(30_000_000).WithBaseFeePerGas(7).WithExcessBlobGas(0).WithTransactions(txs).TestObject;
+        return (recorded, block);
+    }
+
+    [TestCase(-1, true, true)]
+    [TestCase(0, false, true)]
+    [TestCase(0, true, false)]
+    [TestCase(1, false, false)]
+    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet(
+        int currentIndex, bool senderRecovered, bool seedFirst)
+    {
+        (MempoolFootprints recorded, Block block) = RecordedRuns(3);
+        Transaction[] txs = block.Transactions;
+        if (!senderRecovered) txs[0].SenderAddress = null;
         BlockFootprints footprints = new(block);
         TransactionFootprint warmed = new(txs[1], [], [], [], default, default, default);
         footprints.Store(1, warmed);
@@ -2729,10 +2744,35 @@ public class MempoolFootprintsTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stored, Is.EqualTo(currentIndex > 0 ? 1 : 2));
-            Assert.That(footprints.Get(0)?.FromMempool, currentIndex > 0 ? Is.Null : Is.True, "the current transaction may still be recovering its sender");
+            Assert.That(stored, Is.EqualTo(seedFirst ? 2 : 1));
+            Assert.That(footprints.Get(0)?.FromMempool, seedFirst ? Is.True : Is.Null);
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
             Assert.That(footprints.Get(2)?.FromMempool, Is.True);
+        }
+    }
+
+    private sealed class StartsThirdOnceSeeded(BlockFootprints footprints) : IBlockProcessingProgress
+    {
+        public int MainThreadTxIndex => footprints.Get(0) is null ? -1 : 2;
+    }
+
+    [Test]
+    public void Seeding_jumps_forward_as_processing_advances()
+    {
+        (MempoolFootprints recorded, Block block) = RecordedRuns(4);
+        block.Transactions[1].SenderAddress = null;
+        block.Transactions[2].SenderAddress = null;
+        BlockFootprints footprints = new(block);
+
+        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, new StartsThirdOnceSeeded(footprints), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stored, Is.EqualTo(3));
+            Assert.That(footprints.Get(0)?.FromMempool, Is.True);
+            Assert.That(footprints.Get(1), Is.Null);
+            Assert.That(footprints.Get(2)?.FromMempool, Is.True);
+            Assert.That(footprints.Get(3)?.FromMempool, Is.True);
         }
     }
 
