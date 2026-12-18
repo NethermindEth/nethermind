@@ -116,7 +116,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                     return ResultWrapper<TResult>.Fail(blockOverrideError, ErrorCodes.InvalidParams);
                 IReleaseSpec spec = GetCallSpec(specProvider, header, _blockOverride);
                 if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError)
-                    return ResultWrapper<TResult>.Fail(overrideError, ErrorCodes.InvalidInput);
+                    return ResultWrapper<TResult>.Fail(overrideError.Message, overrideError.Code);
 
                 Result<Transaction> prepareResult = Prepare(transactionCall, spec);
                 return !prepareResult.Success(out Transaction? data, out string? error)

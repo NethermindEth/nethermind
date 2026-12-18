@@ -86,7 +86,7 @@ internal sealed class FrameTxSimulationFilter(
                     if (!codeDependencies.TryReserve(tx.Hash!.ValueHash256, result.CodeDependencies, replaced?.Hash?.ValueHash256, maxPendingPerCode, out bool recorded))
                     {
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxCodeDependencyLimitReached);
-                        if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, an account its prefix relies on, whose code can change or that ecRecover returned, already has all its slots taken by other pending transactions.");
+                        if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, an account its prefix relies on, whose code can change, that ecRecover returned or that a paymaster delegates to, already has all its slots taken by other pending transactions.");
                         return AcceptTxResult.FrameTxCodeDependencyLimitReached;
                     }
 
