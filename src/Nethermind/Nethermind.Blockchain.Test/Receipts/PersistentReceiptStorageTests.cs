@@ -610,6 +610,20 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
+    public void FindBlockHash_does_not_read_receipts_to_fill_the_location_cache()
+    {
+        (PersistentReceiptStorage storage, IndexReadDb blocks) = CreateStorageWithTrackedBlocks();
+        Block block = Build.A.Block.WithNumber(1).WithReceiptsRoot(TestItem.KeccakA)
+            .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
+        Hash256 txHash = block.Transactions[0].Hash!;
+        _blockTree.FindHeader(block.Hash!, Arg.Any<BlockTreeLookupOptions>()).Returns(block.Header);
+        _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(txHash, block.Hash!.BytesToArray());
+
+        Assert.That(storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
+        Assert.That(blocks.SpanReads, Is.Zero);
+    }
+
+    [Test]
     public void FindBlockHash_missing_index_preserves_the_obsolete_receipt_fallback([Values] bool legacyReceipt)
     {
         IndexReadDb index = new();
@@ -789,7 +803,19 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void FindBlockHash_caches_the_location_it_read_until_the_index_entry_is_removed()
+    public void FindBlockHash_does_not_serve_a_synchronously_warmed_location_after_receipt_removal()
+    {
+        (Block block, TxReceipt[] _) = PrepareBlock();
+        _blockTree.FindBestSuggestedHeader().Returns(block.Header);
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(block));
+
+        _storage.RemoveReceipts(block);
+
+        Assert.That(_storage.FindBlockHash(block.Transactions[0].Hash!), Is.Null);
+    }
+
+    [Test]
+    public void FindBlockHash_does_not_cache_the_location_it_read()
     {
         (Block block, TxReceipt[] _) = InsertBlock();
         Hash256 hash = block.Transactions[0].Hash!;
@@ -798,7 +824,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
 
         Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash));
         transactions.Remove(hash.Bytes);
-        Assert.That(_storage.FindBlockHash(hash), Is.EqualTo(block.Hash), "served from the cache");
+        Assert.That(_storage.FindBlockHash(hash), Is.Null, "the removed index entry is not served from a stale cache");
 
         transactions[hash.Bytes] = entry;
         _storage.RemoveReceipts(block);
