@@ -93,6 +93,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         return handler;
     }
 
+    private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
+        DupZeroBranchOpcodeHandler<TOpCount, TCancelable>()
+        where TOpCount : struct, EvmInstructions.IOpCount
+        where TCancelable : struct, IFlag
+    {
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> handler =
+            AsTableEntry(&RawCalliHelper.ExecuteDupZeroBranchOpcode<TOpCount, TCancelable>);
+        RecordBody<DupOpcode<TOpCount, OffFlag>>((nint)handler, OpcodeFlow.Continues);
+        return handler;
+    }
+
     /// <summary>Returns the named handler pointer without recording into <c>DescribeBodies</c>, so it inlines into fast-path misses.</summary>
     /// <remarks>Matched by name in <c>Nethermind.Evm.Fody.ModuleWeaver</c> and rewritten to the per-opcode named handler.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
