@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Diagnostics;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -111,7 +109,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
             if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
 
-            if (counts.Record(view.CurrentValue.Length, LeafRlp.IsLeaf(view.CurrentValue))) writer.Delete(key);
+            if (counts.Record(view.CurrentValue.Length, LeafRlp.IsRebuildableStorageLeaf(view.CurrentValue))) writer.Delete(key);
         }
 
         return counts;

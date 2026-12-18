@@ -234,7 +234,7 @@ public static class BaseTriePersistence
         public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
         {
             // Ordered block batches can skip absent keys. Concurrent sync batches can write after the snapshot.
-            if (elideStorageLeaves && LeafRlp.IsLeaf(rlp))
+            if (elideStorageLeaves && LeafRlp.IsRebuildableStorageLeaf(rlp))
             {
                 DeleteStorageTrieNodeIfStored(address, path);
                 return;

@@ -12,8 +12,24 @@ namespace Nethermind.State.Flat;
 internal static class LeafRlp
 {
     /// <summary>Whether <paramref name="rlp"/> is a two-item list whose first item is a leaf's hex-prefix path.</summary>
-    public static bool IsLeaf(ReadOnlySpan<byte> rlp)
+    public static bool IsLeaf(ReadOnlySpan<byte> rlp) => TryGetValueOffset(rlp, out _);
+
+    /// <summary>Whether the leaf contains a non-zero, minimally encoded storage word that flat can reproduce byte for byte.</summary>
+    public static bool IsRebuildableStorageLeaf(ReadOnlySpan<byte> rlp)
     {
+        if (!TryGetValueOffset(rlp, out int offset)) return false;
+
+        // The leaf wraps the RLP of the slot as a string. Flat stores only its integer, losing any leading zeros.
+        ReadOnlySpan<byte> item = rlp[offset..];
+        if (item.Length == 1) return item[0] is > 0 and < 0x80;
+        int length = item.Length - 2;
+        return length is >= 1 and <= 32 && item[0] == 0x81 + length && item[1] == 0x80 + length
+            && (length == 1 ? item[2] >= 0x80 : item[2] != 0);
+    }
+
+    private static bool TryGetValueOffset(ReadOnlySpan<byte> rlp, out int offset)
+    {
+        offset = 0;
         if (rlp.IsEmpty || rlp[0] < 0xc0) return false;
         int pos = rlp[0] <= 0xf7 ? 1 : 1 + (rlp[0] - 0xf7);
         if (pos >= rlp.Length) return false;
@@ -36,6 +52,7 @@ internal static class LeafRlp
             <= 0xbf => LongStringEnd(rlp, next, second - 0xb7),
             _ => int.MaxValue,
         };
+        offset = next;
         return secondEnd == rlp.Length;
     }
 

@@ -20,7 +20,6 @@ using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
@@ -157,6 +156,26 @@ public class FlatTrieLayoutTests
     [TestCase(new byte[] { 1, 3 })]
     public void Unknown_record_is_refused(byte[] record) =>
         Assert.That(() => FlatTrieLayout.Decode(record), Throws.InstanceOf<Core.Exceptions.InvalidConfigurationException>());
+
+    [Test]
+    public void Padded_storage_words_keep_their_original_leaf([Values] bool convert)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        FlatTrieLayout layout = convert ? FlatTrieLayout.Full : AllElided;
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout);
+        ValueHash256 key = ValueKeccak.Zero;
+        StorageTree.ComputeKeyWithLookup(UInt256.Zero, ref key);
+        byte[] leaf = new byte[128];
+        leaf = leaf[..LeafRlp.Write(key, 0, Rlp.Encode(new byte[] { 0, 1 }), leaf)];
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
+        {
+            batch.SetStorage(TestItem.AddressA, UInt256.Zero, UInt256.One);
+            batch.SetStorageTrieNode(TestItem.AddressA.ToAccountPath, TreePath.Empty, leaf);
+        }
+
+        if (convert) new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(layout, AllElided);
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided), [], [(TreePath.Empty, leaf)]);
+    }
 
     [Test]
     public void Record_round_trips([Values] bool storageLeaves, [Values] bool stateLeaves)
