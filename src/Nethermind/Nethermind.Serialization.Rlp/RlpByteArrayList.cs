@@ -34,6 +34,10 @@ public sealed class RlpByteArrayList : IByteArrayList, IRlpWrapper
         // limit, so that a malicious input with millions of items is not scanned to its end.
         RlpReader items = ctx.EnterSequence(out _);
         int count = items.CountItems(limit);
+        for (int i = 0; i < count; i++)
+        {
+            items.ReadBytes();
+        }
 
         Memory<byte> rlpRegion = memory.SliceOf(ctx.ReadEncodedItem());
         return new(new RlpItemList(memoryOwner, rlpRegion, knownCount: count));

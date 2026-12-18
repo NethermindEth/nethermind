@@ -754,7 +754,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             new StateEffect { Kind = EffectKind.SetStorage, Cell = cell, Value = 0x4e4d },
             .. Enumerable.Repeat(new StateEffect { Kind = EffectKind.AddToBalance, Cell = new StorageCell(TestItem.AddressD, default), Value = 1 }, 300)
         ];
-        footprints.Store(0, new TransactionFootprint(txs[0], [], [], effects, default, default, default));
+        footprints.Store(0, new TransactionFootprint(txs[0], [], [], effects, 1, default, default, default));
 
         footprints.QueueExecuted(0, new[] { (cell, (UInt256)0x4e4d) });
 
@@ -784,7 +784,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         }
 
         static TransactionFootprint Spending(Transaction tx, ulong gas) =>
-            new(tx, [], [], [], new FootprintReceipt(true, TestItem.AddressB, gas, [], null), default, default);
+            new(tx, [], [], [], 0, new FootprintReceipt(true, TestItem.AddressB, gas, [], null), default, default);
     }
 
     public enum Report { AsPredicted, OtherValue, OtherSlot, Subset, Restored, NoneWithoutFootprint, SomeWithoutFootprint }
@@ -978,7 +978,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         new(tx, [],
             [.. (reads ?? []).Select(static read => new SlotPrecondition { Cell = read.Cell, Value = read.Value, Read = true })],
             [.. (writes ?? []).Select(static write => new StateEffect { Kind = EffectKind.SetStorage, Cell = write.Cell, Value = write.Value })],
-            default, default, default);
+            writes?.Length ?? 0, default, default, default);
 
     [Test]
     public void A_run_stops_once_block_processing_starts_its_transaction_and_is_undone()
@@ -1267,6 +1267,62 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
+    public void A_zero_value_change_before_a_same_position_snapshot_survives_its_restore()
+    {
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            active.GetBalance(TestItem.AddressC);
+            active.TakeSnapshot();
+            active.AddToBalance(TestItem.AddressC, UInt256.Zero, Spec, out _);
+            Snapshot second = active.TakeSnapshot();
+            active.AddToBalance(TestItem.AddressD, 1, Spec, out _);
+            active.Restore(second);
+        }, out _);
+
+        Assert.That(footprint?.Effects.Length, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void A_transient_write_keeps_its_snapshot_restorable()
+    {
+        StorageCell cell = new(TestItem.AddressC, UInt256.One);
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            active.TakeSnapshot();
+            active.SetTransientState(in cell, UInt256.One);
+            Snapshot second = active.TakeSnapshot();
+            active.AddToBalance(TestItem.AddressD, 1, Spec, out _);
+            active.Restore(second);
+        }, out _);
+
+        Assert.That(footprint, Is.Not.Null);
+    }
+
+    [Test]
+    public void Repeated_restores_at_the_same_position_keep_one_frame()
+    {
+        FieldInfo count = typeof(FootprintRecorder).GetField("_frameCount", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        int initialCount = 0;
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            Snapshot start = active.TakeSnapshot();
+            initialCount = (int)count.GetValue(active)!;
+            for (int i = 0; i < 128; i++)
+            {
+                Snapshot snapshot = active.TakeSnapshot();
+                active.Restore(snapshot);
+            }
+            active.Restore(start);
+        }, out FootprintRecorder recorder);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprint, Is.Not.Null);
+            Assert.That(count.GetValue(recorder), Is.EqualTo(initialCount));
+        }
+    }
+
+    [Test]
     public void A_recorder_reused_after_overflow_keeps_the_next_footprint()
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
@@ -1302,6 +1358,69 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         {
             Assert.That(footprint, Is.Null);
             Assert.That(unrecorded.Code, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Slot_mismatch_skips_accounts_first_read_after_the_slot([Values] bool changed)
+    {
+        IWorldState state = ProcessingScope.Resolve<IWorldState>();
+        using IDisposable scope = state.BeginScope(Parent);
+        StorageCell cell = new(TestItem.AddressA, 42);
+        TransactionFootprint? footprint = RecordEffects(state, new FootprintRecorder(state), recorder =>
+        {
+            recorder.Get(cell, out _);
+            recorder.GetNonce(TestItem.AddressB);
+        });
+        Assert.That(footprint, Is.Not.Null);
+        if (changed) state.Set(cell, UInt256.One);
+        NonceReads reads = new(state);
+
+        bool matched = footprint!.Matches(reads);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matched, Is.EqualTo(!changed));
+            Assert.That(reads.Addresses, Is.EqualTo(changed ? new[] { TestItem.AddressA } : new[] { TestItem.AddressA, TestItem.AddressB }));
+        }
+    }
+
+    [Test]
+    public void Second_slot_read_skips_write_only_entries_and_stops_before_later_accounts([Values] bool changed)
+    {
+        IWorldState state = ProcessingScope.Resolve<IWorldState>();
+        using IDisposable scope = state.BeginScope(Parent);
+        StorageCell cell = new(TestItem.AddressA, 44);
+        TransactionFootprint? footprint = RecordEffects(state, new FootprintRecorder(state), recorder =>
+        {
+            recorder.AddToBalance(TestItem.AddressB, 1, Spec, out _);
+            recorder.Get(new StorageCell(TestItem.AddressA, 42), out _);
+            recorder.GetNonce(TestItem.AddressC);
+            recorder.Set(new StorageCell(TestItem.AddressA, 43), UInt256.One);
+            recorder.Get(cell, out _);
+            recorder.GetNonce(TestItem.AddressD);
+        });
+        Assert.That(footprint, Is.Not.Null);
+        if (changed) state.Set(cell, UInt256.One);
+        NonceReads reads = new(state);
+
+        bool matched = footprint!.Matches(reads);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matched, Is.EqualTo(!changed));
+            Assert.That(reads.Addresses, Is.EqualTo(changed ? new[] { TestItem.AddressA, TestItem.AddressC } : new[] { TestItem.AddressA, TestItem.AddressC, TestItem.AddressD }));
+        }
+    }
+
+    private sealed class NonceReads(IWorldState state) : WorldStateDecorator(state)
+    {
+        public List<Address> Addresses { get; } = [];
+
+        public override ulong GetNonce(Address address)
+        {
+            Addresses.Add(address);
+            return base.GetNonce(address);
         }
     }
 
@@ -2111,16 +2230,29 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         Assert.That(taken, Is.EqualTo(new[] { false, true, true }));
     }
 
+    private bool _balFootprintReuse = true;
+
+    protected override void ConfigureBlocks(BlocksConfig config) => config.BalFootprintReuse = _balFootprintReuse;
+
     private static IEnumerable<TestCaseData> RecordingSpecs()
     {
-        yield return new TestCaseData(Osaka.Instance, 2).SetName("Recorded before block access lists");
-        yield return new TestCaseData(Amsterdam.Instance, 0).SetName("Not recorded with block access lists");
-        yield return new TestCaseData(SpuriousDragon.Instance, 0).SetName("Not recorded before receipt status codes");
+        yield return new TestCaseData(Osaka.Instance, true, 2).SetName("Recorded before block access lists");
+        yield return new TestCaseData(Amsterdam.Instance, true, 2).SetName("Recorded with block access lists for reuse");
+        yield return new TestCaseData(Amsterdam.Instance, false, 0).SetName("Not recorded with block access lists without reuse");
+        yield return new TestCaseData(SpuriousDragon.Instance, true, 0).SetName("Not recorded before receipt status codes");
     }
 
     [TestCaseSource(nameof(RecordingSpecs))]
-    public void Runs_are_recorded_only_for_a_next_block_the_footprints_apply_to(IReleaseSpec spec, int expected)
+    public void Runs_are_recorded_only_for_a_next_block_the_footprints_apply_to(IReleaseSpec spec, bool balFootprintReuse, int expected)
     {
+        if (!balFootprintReuse)
+        {
+            TearDown();
+            _balFootprintReuse = false;
+            Initialize(handoff: true);
+            _balFootprintReuse = true;
+        }
+
         Block block = BuildBlock(Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressD, 1.Wei), Unrelated());
 
         PreWarmer.RunSpeculativePreWarm(Parent, spec, Predicted(block, null), () => PreWarmer.SpeculativeMarkerPublished);
@@ -2511,7 +2643,7 @@ public class MempoolFootprintsTests
             Difference.OutOfGas => BlockContextReads.OutOfGas,
             _ => BlockContextReads.None
         };
-        TransactionFootprint footprint = new(recordedTx, accounts, slots, [.. effects], default, default, default) { ContextReads = reads };
+        TransactionFootprint footprint = new(recordedTx, accounts, slots, [.. effects], 0, default, default, default) { ContextReads = reads };
 
         if (difference == Difference.RecordedAgainWhenFull)
         {
@@ -2520,7 +2652,7 @@ public class MempoolFootprintsTests
             for (int i = 1; i < MempoolFootprints.MaxEntries; i++)
             {
                 Transaction other = Build.A.Transaction.WithNonce((ulong)i).WithHash(Keccak.Compute(BitConverter.GetBytes(i))).TestObject;
-                recorded.Record(new TransactionFootprint(other, [], [], [], default, default, default), predicted, Osaka.Instance);
+                recorded.Record(new TransactionFootprint(other, [], [], [], 0, default, default, default), predicted, Osaka.Instance);
             }
         }
 
@@ -2557,7 +2689,7 @@ public class MempoolFootprintsTests
         for (int i = 0; i <= MempoolFootprints.MaxEntries; i++)
         {
             Transaction tx = Build.A.Transaction.WithNonce((ulong)i).WithHash(Keccak.Compute(BitConverter.GetBytes(i))).TestObject;
-            recorded.Record(new TransactionFootprint(tx, [], [], [], default, default, default), predicted, Osaka.Instance);
+            recorded.Record(new TransactionFootprint(tx, [], [], [], 0, default, default, default), predicted, Osaka.Instance);
         }
 
         Assert.That(recorded.Count, Is.EqualTo(MempoolFootprints.MaxEntries));
@@ -2576,7 +2708,7 @@ public class MempoolFootprintsTests
             Transaction recordedTx = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(TestItem.PrivateKeys[i]).TestObject;
             StateEffect fee = new() { Kind = EffectKind.AddToBalanceAndCreateIfNotExists, Cell = new StorageCell(recorded.Coinbase, 0), Value = Fee };
-            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee], default, default, default), predicted, Osaka.Instance);
+            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee], 0, default, default, default), predicted, Osaka.Instance);
             txs[i] = new Transaction();
             recordedTx.CopyTo(txs[i], copyHash: true);
         }
@@ -2584,7 +2716,7 @@ public class MempoolFootprintsTests
         Block block = Build.A.Block.WithParentHash(head.Hash!).WithNumber(11).WithBeneficiary(TestItem.AddressF).WithTimestamp(112)
             .WithGasLimit(30_000_000).WithBaseFeePerGas(7).WithExcessBlobGas(0).WithTransactions(txs).TestObject;
         BlockFootprints footprints = new(block);
-        TransactionFootprint warmed = new(txs[1], [], [], [], default, default, default);
+        TransactionFootprint warmed = new(txs[1], [], [], [], 0, default, default, default);
         footprints.Store(1, warmed);
 
         int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, CancellationToken.None);
@@ -2612,7 +2744,7 @@ public class MempoolFootprintsTests
             signed[i] = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(TestItem.PrivateKeys[i]).TestObject;
             StateEffect fee = new() { Kind = EffectKind.AddToBalanceAndCreateIfNotExists, Cell = new StorageCell(recorded.Coinbase, 0), Value = Fee };
-            recorded.Record(new TransactionFootprint(signed[i], [], [], [fee], default, default, default), predicted, Osaka.Instance);
+            recorded.Record(new TransactionFootprint(signed[i], [], [], [fee], 0, default, default, default), predicted, Osaka.Instance);
         }
 
         // Decoded as a payload is: a transaction's hash is computed under its own lock on the first read.

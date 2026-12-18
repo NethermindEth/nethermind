@@ -554,6 +554,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    if (SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert) WritePendingDelegations(_currentState);
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult);
                     if (IsTracingActions)
@@ -1022,6 +1023,25 @@ public partial class VirtualMachine<TGasPolicy>(
         bool invalidCode = CodeDepositHandler.CodeIsInvalid(spec, callResult.Output);
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
+    }
+
+    /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>
+    private void WritePendingDelegations(VmState<TGasPolicy> topLevelState)
+    {
+        PendingDelegationJournal? recorded = topLevelState.AccessTracker.PendingDelegations;
+        if (recorded is null || recorded.Count == 0) return;
+
+        IReleaseSpec spec = BlockExecutionContext.Spec;
+        foreach (int index in recorded.LatestIndices)
+        {
+            PendingDelegation pending = recorded[index];
+            if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+            {
+                _codeInfoRepository.InsertCode(_worldState, pending.Code, pending.Address, spec);
+            }
+        }
+
+        recorded.Clear();
     }
 
     [SkipLocalsInit]
@@ -1835,6 +1855,8 @@ public partial class VirtualMachine<TGasPolicy>(
             byte[] data = success ? output.Data! : [];
             if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, callData.Span, ref data))
             {
+                // The access cost depends on whether the recovered account is warm, which the block's coinbase is (EIP-3651).
+                BlockContextReads |= BlockContextReads.OutOfGas;
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
 
@@ -1950,9 +1972,11 @@ public partial class VirtualMachine<TGasPolicy>(
 
     /// <summary>Finds the native load failure, if any, that must end the process instead of failing the call.</summary>
     /// <remarks>A node fault keeps the narrower rule it had before: a missing library, directly or one level down.
-    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>.</remarks>
+    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>. A missing native Lean backend is the
+    /// exception: it escapes as a node fault, so the block reaches no verdict and the node keeps running.</remarks>
     protected static Exception? GetFatalLoadFailure(Exception exception) =>
-        IsNodeFault(exception)
+        exception is LeanBackendException ? null
+        : IsNodeFault(exception)
             ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
             : FindNativeLoadFailure(exception);
 
@@ -1968,7 +1992,7 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     private static bool IsNodeFault(Exception exception) =>
-        exception is KzgSetupUnavailableException or OutOfMemoryException or { InnerException: OutOfMemoryException };
+        exception is KzgSetupUnavailableException or LeanBackendException or OutOfMemoryException or { InnerException: OutOfMemoryException };
 
     /// <summary>The error of a call whose precompile rejected its input: the precompile's own reason, as go-ethereum reports it.</summary>
     protected static string GetErrorString(string? error)
@@ -2045,7 +2069,7 @@ public partial class VirtualMachine<TGasPolicy>(
             vmState.InitializeExecutionStacks<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
 
-        if (_useCallDestinations)
+        if (SpecFlags.UsesCallDestinations(_useCallDestinations))
         {
             stack.UseCallDestinations();
         }

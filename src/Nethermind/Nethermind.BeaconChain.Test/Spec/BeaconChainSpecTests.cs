@@ -157,7 +157,7 @@ public class BeaconChainSpecTests
         Assert.That(spec.GloasForkVersion.ToHexString(withZeroX: true), Is.EqualTo("0x80000038"));
         Assert.That(spec.PreBeta5GloasUpgrade, Is.False);
         Assert.That(spec.GetBlobParameters(0), Is.EqualTo(new BlobScheduleEntry(0, 21)));
-        Assert.That(ForkDigest.Compute(spec, 0), Is.EqualTo(Bytes.FromHexString("0x3b5bd9ca")));
+        Assert.That(ForkDigest.Compute(spec, 0).ToArray(), Is.EqualTo(Bytes.FromHexString("0x3b5bd9ca")));
         Assert.That(spec.Bootnodes, Is.Empty);
         Assert.That(spec.CheckpointSyncUrl, Is.Null);
     }

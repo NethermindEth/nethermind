@@ -888,6 +888,8 @@ public class GuestDispatchDifferentialTests
     public void Eip7979_subroutines_match_across_tables(string hex, EvmExceptionType expected)
     {
         IReleaseSpec spec = new Bogota { IsEip7979Enabled = true };
+        // A guest whose fork range lacks EIP-7979 compiles no subroutine handlers, so every table must reject them alike.
+        if (!SpecFlags.ConstEip7979) expected = EvmExceptionType.BadInstruction;
         byte[] code = Convert.FromHexString(hex);
         const ulong gas = 100_000;
         Outcome reference = Run(gas, [], 0, new CodeInfo(code), Table.Traced, spec);
@@ -1413,7 +1415,8 @@ public class GuestDispatchDifferentialTests
 
         static FrameTxContext Context()
         {
-            FrameTxContext context = new(Address.Zero, 0, new TxFrame[2], [], new Transaction(), null, UInt256.Zero, UInt256.Zero, UInt256.Zero);
+            TxFrame frame = new(FrameMode.Default, FrameFlags.None, null, 0, UInt256.Zero, default);
+            FrameTxContext context = new(Address.Zero, 0, [frame, frame], new Transaction(), null, UInt256.Zero, UInt256.Zero, UInt256.Zero);
             context.RecordFrameReceipt(0, 0, GasCostOf.SSetState);
             return context;
         }
@@ -1726,14 +1729,30 @@ public class GuestDispatchDifferentialTests
         static string WithoutSnapshots(string calls, bool runsAsCaller) =>
             string.Join("; ", calls.Split("; ").Where(call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")
                 && !(runsAsCaller && (call == $"AccountExists({Address.Zero})" || call == $"IsDeadAccount({Address.Zero})"))));
+    }
 
-        static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
-        [
-            (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
-            (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
-            .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
-            (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
-        ];
+    private static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
+    [
+        (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
+        (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
+        .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
+        (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
+    ];
+
+    [Test]
+    public void Calls_to_a_protocol_verifier_skip_code_resolution_only_after_activation(
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op)
+    {
+        IReleaseSpec spec = SpecFlags.Eip8141Compiled ? Eip8141Prototype.Instance : Amsterdam.Instance;
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        ICodeInfoRepository repository = Substitute.For<ICodeInfoRepository>();
+        repository.GetCachedCodeInfo(verifier, Arg.Any<bool>(), spec, out Arg.Any<Address?>()).Returns(CodeInfo.Empty);
+        byte[] program = [.. Call(op, verifier, 0, 0, 0, 0, 0), (byte)Instruction.STOP];
+        Outcome untraced = Run(100_000, [], 0, new CodeInfo(program), Table.Untraced, spec, codeInfoRepository: repository);
+        Outcome shared = Run(100_000, [], 0, new CodeInfo(program), Table.Cancelable, spec, codeInfoRepository: repository);
+
+        Assert.That(untraced, Is.EqualTo(shared));
+        repository.Received(spec.IsEip8141Enabled ? 0 : 2).GetCachedCodeInfo(verifier, Arg.Any<bool>(), spec, out Arg.Any<Address?>());
     }
 
     /// <remarks>

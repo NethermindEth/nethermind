@@ -1051,8 +1051,6 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
 
         if (transaction.NetworkWrapper is ShardBlobNetworkWrapper wrapper && wrapper.HasFullBlobs())
         {
-            // A copy rejected earlier for its sidecar must not shadow this one: the hash does not cover the sidecar.
-            _txPool.ForgetInvalidBlobProofs(hash);
             return SubmitTransaction(peer, transaction);
         }
 
@@ -1282,6 +1280,13 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
                 state.ApplyingRecordedCells = false;
                 if (!IsCurrentState(hash, state))
                 {
+                    return false;
+                }
+
+                if (mergeResult == BlobCellMergeResult.RecoveryFailed)
+                {
+                    // The cells verified. Do not retry them or penalize their source.
+                    TryRemoveState(hash, state);
                     return false;
                 }
 

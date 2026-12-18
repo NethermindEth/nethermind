@@ -123,6 +123,19 @@ public static partial class KzgPolynomialCommitments
             MillerLoop(_tauG2Lines, proofPoint, stackalloc long[GT.Sz]));
     }
 
+    internal static bool TryRecoverCells(Span<byte> recovered, ReadOnlySpan<ulong> indices, ReadOnlySpan<byte> cells, nint setup)
+    {
+        if (indices.Length is < BlobCellsHelper.RequiredCellsForRecovery or > Ckzg.CellsPerExtBlob ||
+            cells.Length != indices.Length * Ckzg.BytesPerCell || recovered.Length != Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell)
+            return false;
+
+        return RecoverCells(recovered, 0, indices, cells, (ulong)indices.Length, setup) == 0;
+    }
+
+    [LibraryImport("ckzg", EntryPoint = "recover_cells_and_kzg_proofs")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int RecoverCells(Span<byte> recovered, nint proofs, ReadOnlySpan<ulong> indices, ReadOnlySpan<byte> cells, ulong count, nint setup);
+
     [LibraryImport("blst", EntryPoint = "blst_p1_to_affine")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     private static partial void G1ToAffine(Span<long> destination, ReadOnlySpan<long> point);

@@ -494,7 +494,7 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(
             Amsterdam.Instance,
             new MergeConfig { TerminalTotalDifficulty = "0", SimulateBlockProduction = true });
-        Hash256 head = chain.BlockTree.HeadHash;
+        Hash256 head = chain.BlockTree.HeadHash!;
 
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await chain.EngineRpcModule
             .engine_forkchoiceUpdatedV4(new ForkchoiceStateV1(head, head, head), null);
