@@ -38,6 +38,12 @@ GUEST_DOTNET_FLAGS := -p:Int256ZkEvmCompact=true -p:SkipCopyUnchangedFiles=false
 # BIN_DIR must be set before the include - BFLAT_REFS expands it.
 include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 
+# v1.0.11 has no airbender_sha256_tree. Set AIRBENDER_SHA256_TREE=1 with an
+# AIRBENDER_LIB_DIR that exports it to reduce whole trees in the native library.
+ifeq ($(AIRBENDER_SHA256_TREE),1)
+GUEST_SUBSTITUTIONS += --substitution $(SRC_DIR)/sha256-tree.xml
+endif
+
 dotnet-build: $(AIRBENDER_LIB_DIR)/libairbender.bflat.manifest
 
 $(GUEST_DIR)/obj/libairbender-$(AIRBENDER_VERSION)/libairbender.bflat.manifest:

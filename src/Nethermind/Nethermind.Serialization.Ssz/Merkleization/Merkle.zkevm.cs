@@ -89,7 +89,7 @@ public static partial class Merkle
     /// the <paramref name="nodeCount"/> nodes level by level up to <paramref name="depth"/>, leaving the root in the first.
     /// </summary>
     /// <returns>
-    /// <c>true</c> on SP1 and Airbender, or when ZisK's or OpenVM's SHA-256 compression can read the leaves in place.
+    /// <c>true</c> on SP1 and on Airbender with native tree support, or when ZisK's or OpenVM's SHA-256 compression can read the leaves in place.
     /// </returns>
     /// <remarks>
     /// One loop owns the state and parameter block for the whole tree, so a pair costs its two compressions, the state
@@ -107,11 +107,12 @@ public static partial class Merkle
             return true;
         }
 
-        if (AirbenderSha256TreeFlag.IsActive)
+        if (AirbenderSha256TreeFlag.IsActive && nodeCount <= 1 << 24)
         {
             // libairbender keeps the nodes above the leaves as digest words, which their parents' schedules take as
             // they are, and writes the root alone as bytes. The lone last node and the root go through locals, so that
-            // the native code sees no buffer as both bytes and words.
+            // the native code sees no buffer as both bytes and words. The single-threaded guest cannot
+            // move the buffers during this allocation-free call.
             int leafPairs = leaves.Length / 2;
             UInt256 odd = nodeCount > leafPairs ? nodes[leafPairs] : default;
             UInt256 root;
