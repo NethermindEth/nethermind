@@ -121,7 +121,7 @@ namespace Nethermind.TxPool
         public static long PendingTransactionsFrameTxPaymasterLimitReached;
 
         [CounterMetric]
-        [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix relies on an account whose code can change (EIP-8298), or that EIP-8151 ecRecover returned, already relied on by the maximum number of pending transactions, or by the pay frames of the maximum number of paymasters.")]
+        [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix relies on an account whose code can change (EIP-8298), that EIP-8151 ecRecover returned, or that a paymaster delegates to under EIP-7702, already relied on by the maximum number of pending transactions, or by the pay frames of the maximum number of paymasters.")]
         public static long PendingTransactionsFrameTxCodeDependencyLimitReached;
 
         [CounterMetric]
