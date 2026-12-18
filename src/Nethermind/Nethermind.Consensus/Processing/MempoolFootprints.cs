@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
@@ -10,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Evm.State;
 using Nethermind.Logging;
 
 namespace Nethermind.Consensus.Processing;
@@ -53,7 +53,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
     /// <param name="cancellationToken">Ends the takeover at the next transaction once the warm pass is over.</param>
-    /// <param name="stored">Called with each footprint right after it is stored.</param>
+    /// <param name="mainScope">Receives write hints only for footprints successfully stored.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
     /// Stopping early only stores fewer runs. Each store writes and indexes its footprint at once, and moves
@@ -61,7 +61,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// left out had never been recorded.
     /// </remarks>
     public int SeedWhereEmpty(Block block, IReleaseSpec spec, BlockFootprints footprints, CancellationToken cancellationToken,
-        Action<TransactionFootprint>? stored = null)
+        IWorldStateScopeProvider.IScope? mainScope = null)
     {
         BlockHeader header = block.Header;
         if (!HoldsFor(header, out Address? coinbase)) return 0;
@@ -81,11 +81,31 @@ internal sealed class MempoolFootprints(BlockHeader head)
             if (footprints.TryStoreIfEmpty(i, footprint))
             {
                 storedCount++;
-                stored?.Invoke(footprint);
+                if (mainScope is not null) HintWrites(mainScope, footprint);
             }
         }
 
         return storedCount;
+    }
+
+    /// <summary>Hints the trie paths of the accounts and slots <paramref name="footprint"/> writes to <paramref name="scope"/>.</summary>
+    private static void HintWrites(IWorldStateScopeProvider.IScope scope, TransactionFootprint footprint)
+    {
+        foreach (ref readonly StateEffect effect in footprint.Effects)
+        {
+            switch (effect.Kind)
+            {
+                case EffectKind.SetStorage:
+                    scope.HintWarmSlot(effect.Address, in effect.Cell.Index);
+                    scope.HintWarmAccount(effect.Address);
+                    break;
+                case EffectKind.ClearStorage or EffectKind.MarkStorageDestroyed:
+                    break;
+                default:
+                    scope.HintWarmAccount(effect.Address);
+                    break;
+            }
+        }
     }
 
     /// <summary>The footprints that hold in <paramref name="block"/>, at their transactions' positions.</summary>

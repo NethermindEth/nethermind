@@ -2708,7 +2708,8 @@ public class MempoolFootprintsTests
             Transaction recordedTx = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(TestItem.PrivateKeys[i]).TestObject;
             StateEffect fee = new() { Kind = EffectKind.AddToBalanceAndCreateIfNotExists, Cell = new StorageCell(recorded.Coinbase, 0), Value = Fee };
-            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee], 0, default, default, default), predicted, Osaka.Instance);
+            StateEffect write = new() { Kind = EffectKind.SetStorage, Cell = new StorageCell(TestItem.AddressC, (UInt256)i), Value = 1 };
+            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee, write], 0, default, default, default), predicted, Osaka.Instance);
             txs[i] = new Transaction();
             recordedTx.CopyTo(txs[i], copyHash: true);
         }
@@ -2719,13 +2720,17 @@ public class MempoolFootprintsTests
         TransactionFootprint warmed = new(txs[1], [], [], [], 0, default, default, default);
         footprints.Store(1, warmed);
 
-        List<TransactionFootprint> reported = [];
-        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, CancellationToken.None, reported.Add);
+        using IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, CancellationToken.None, scope);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(stored, Is.EqualTo(2));
-            Assert.That(reported, Is.EqualTo(new[] { footprints.Get(0), footprints.Get(2) }), "each stored footprint is reported once, as stored");
+            scope.Received(2).HintWarmAccount(TestItem.AddressF);
+            scope.Received(2).HintWarmAccount(TestItem.AddressC);
+            scope.Received(1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
+            scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, UInt256.One);
+            scope.Received(1).HintWarmSlot(TestItem.AddressC, (UInt256)2);
             Assert.That(footprints.Get(0)?.FromMempool, Is.True);
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
             Assert.That(footprints.Get(2)?.FromMempool, Is.True);

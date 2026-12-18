@@ -334,9 +334,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         {
             // A run taken over has its writes hinted from here, so its replay finds their trie paths already queued and
             // queues none on the processing thread.
-            IWorldStateScopeProvider.IScope? mainScope = _preBlockCaches.MainScope;
-            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, token,
-                mainScope is null ? null : footprint => HintWrites(mainScope, footprint));
+            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, token, _preBlockCaches.MainScope);
         }
         catch (Exception ex)
         {
@@ -344,26 +342,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         Seeded?.Invoke();
-    }
-
-    /// <summary>Hints the trie paths of the accounts and slots <paramref name="footprint"/> writes to <paramref name="scope"/>.</summary>
-    private static void HintWrites(IWorldStateScopeProvider.IScope scope, TransactionFootprint footprint)
-    {
-        foreach (ref readonly StateEffect effect in footprint.Effects)
-        {
-            switch (effect.Kind)
-            {
-                case EffectKind.SetStorage:
-                    scope.HintWarmSlot(effect.Address, in effect.Cell.Index);
-                    scope.HintWarmAccount(effect.Address);
-                    break;
-                case EffectKind.ClearStorage or EffectKind.MarkStorageDestroyed:
-                    break;
-                default:
-                    scope.HintWarmAccount(effect.Address);
-                    break;
-            }
-        }
     }
 
     /// <summary>For tests: runs on the thread that took the mempool pass's runs over, once it has stored them.</summary>
