@@ -141,6 +141,7 @@ public class JsonRpcProcessorTests
     [TestCase(ErrorCodes.InvalidParams, TestName = "InvalidParams (-32602) keeps WARN when authenticated")]
     [TestCase(ErrorCodes.InvalidRequest, TestName = "InvalidRequest (-32600) keeps WARN when authenticated")]
     [TestCase(ErrorCodes.ParseError, TestName = "ParseError (-32700) keeps WARN when authenticated")]
+    [TestCase(ErrorCodes.ExecutionReverted, TestName = "ExecutionReverted (3) keeps WARN when authenticated")]
     public async Task Engine_api_request_errors_keep_warn(int errorCode)
     {
         IJsonRpcService service = CreateService(request => new JsonRpcErrorResponse
