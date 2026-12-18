@@ -619,8 +619,11 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         _blockTree.FindHeader(block.Hash!, Arg.Any<BlockTreeLookupOptions>()).Returns(block.Header);
         _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Set(txHash, block.Hash!.BytesToArray());
 
-        Assert.That(storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
-        Assert.That(blocks.SpanReads, Is.Zero);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
+            Assert.That(blocks.SpanReads, Is.Zero);
+        }
     }
 
     [Test]
