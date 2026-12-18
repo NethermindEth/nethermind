@@ -1752,10 +1752,7 @@ public partial class FrameTxProcessorTests
             SelfVerifyFrame(),
             Frame(FrameMode.Default, target: Observer));
 
-        TransactionResult result = Process(tx);
-
-        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AssertStorage(Observer, 0, (UInt256)expected);
+        AssertObserverStored(tx, expected);
     }
 
     /// <summary>A claim over the canonical signature hash matches a zero <c>msg</c>, which stands for it, and the hash itself.</summary>
@@ -1797,10 +1794,32 @@ public partial class FrameTxProcessorTests
             .PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
 
-        TransactionResult result = Process(tx);
+        AssertObserverStored(tx, expected);
+    }
 
-        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        AssertStorage(Observer, 0, (UInt256)expected);
+    /// <summary>A zero <c>msg</c> stands for the signature hash only in a slice that is exactly the claim it declares and only
+    /// at 32 or 40 bytes; a zero <c>msg</c> of any other length is literal.</summary>
+    [TestCase(32, 66, 1, TestName = "Execute_HasClaim_ZeroMsg_ExactSlice_MatchesTheSigHashClaim")]
+    [TestCase(32, 74, 0, TestName = "Execute_HasClaim_ZeroMsg_SliceLongerThanItsClaim_PushesZero")]
+    [TestCase(32, 98, 0, TestName = "Execute_HasClaim_ZeroMsg_MaxLengthSliceLongerThanItsClaim_PushesZero")]
+    [TestCase(33, 67, 1, TestName = "Execute_HasClaim_LiteralZeroMsgOf33Bytes_MatchesItself")]
+    [TestCase(41, 75, 1, TestName = "Execute_HasClaim_LiteralZeroMsgOf41Bytes_MatchesItself")]
+    [TestCase(64, 98, 1, TestName = "Execute_HasClaim_LiteralZeroMsgOf64Bytes_MatchesItself")]
+    public void Execute_HasClaim_ZeroMsgClaim(int msgLength, int sliceLength, int expected)
+    {
+        Address verifier = TestItem.AddressD;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Observer, Prepare.EvmCode.StoreDataInMemory(0, FrameTxTestFrames.ProofData(Sender.Bytes, new byte[msgLength], []))
+            .PushData(sliceLength).PushData(0).PushData(AddressAsWord(verifier)).Op(Instruction.HASCLAIM)
+            .PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, new byte[msgLength], [], 50_000),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Default, target: Observer));
+
+        AssertObserverStored(tx, expected);
     }
 
     [Test]
@@ -4426,7 +4445,7 @@ public partial class FrameTxProcessorTests
 
     [TestCase(0x0E, true, ExpectedResult = 1UL, TestName = "Execute_TxParam_NonceKeysHashIndex_ReadsWithRecentRootsActive")]
     [TestCase(0x0E, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeysHashIndex_HaltsWithOnlyRecentRootsActive")]
-    [TestCase(0x11, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheWideSigHash_Halts")]
+    [TestCase(0x10, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheKeyedNonceIndices_Halts")]
     public ulong Execute_TxParam_IndicesEndAtTheFirstNonceKey(int param, bool eip8250)
     {
         _spec.IsEip8250Enabled = eip8250;
@@ -4442,6 +4461,23 @@ public partial class FrameTxProcessorTests
     }
 
     private static UInt256 AddressAsWord(Address address) => new(address.Bytes, isBigEndian: true);
+
+    /// <summary>Runs <paramref name="tx"/>, its last frame the observer, and checks the observer ran to the end and stored
+    /// <paramref name="expected"/> in slot 0, so a zero from a miss is told from a halt.</summary>
+    private void AssertObserverStored(Transaction tx, int expected)
+    {
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+        }
+
+        AssertStorage(Observer, 0, (UInt256)expected);
+    }
 
     /// <summary>Writes the claim <c>0x2020 || key || msg</c> to memory at zero, <c>msg</c> taken from the stack top, and
     /// runs <c>HASCLAIM(verifier, 0, 66)</c>.</summary>
