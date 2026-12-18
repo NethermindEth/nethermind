@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Db;
@@ -37,7 +38,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     /// resync keeps the record, like the other format markers. Only the <see cref="FlatLayout.Flat"/> key layout
     /// implements elision; any other is <see cref="Full"/>.
     /// </remarks>
-    public static FlatTrieLayout Resolve(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager)
+    public static FlatTrieLayout Resolve(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager, CancellationToken cancellationToken = default)
     {
         ILogger logger = logManager.GetClassLogger<FlatTrieLayout>();
         if (config.Layout != FlatLayout.Flat)
@@ -50,6 +51,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
             return Full;
         }
 
+        BasePersistence.ValidateLayout(db, FlatLayout.Flat);
         FlatTrieLayout configured = FromConfig(config);
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
         FlatTrieLayout layout;
@@ -66,7 +68,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         }
         else if (config.ConvertTrieLayout && !config.TrieNodeLogEnabled && BasePersistence.ReadMigrationCursor(metadata) is null)
         {
-            new FlatTrieLayoutConverter(db, logManager).Convert(existing, configured);
+            new FlatTrieLayoutConverter(db, logManager).Convert(existing, configured, cancellationToken);
             layout = configured;
         }
         else

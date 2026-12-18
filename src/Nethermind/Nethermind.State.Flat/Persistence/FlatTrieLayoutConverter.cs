@@ -25,16 +25,7 @@ namespace Nethermind.State.Flat.Persistence;
 /// </remarks>
 public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogManager logManager)
 {
-    private const int AddressPrefixLength = BasePersistence.StoragePrefixPortion;
-    private const int AddressSuffixLength = 20 - AddressPrefixLength;
-    private const int ShortPathLength = 8;
-    private const int TopPathLength = 3;
-    private const int ShortStorageKeyLength = AddressPrefixLength + ShortPathLength + AddressSuffixLength;
-    private const int FullStorageKeyLength = 1 + AddressPrefixLength + 32 + 1 + AddressSuffixLength;
-    private const int FullStateKeyLength = 1 + 32 + 1;
     private const int WritesPerBatch = 100_000;
-    private const byte StateFallbackPrefix = 0;
-    private const byte StorageFallbackPrefix = 1;
 
     // Longer than any node key, so every key sorts below it.
     private static readonly byte[] AboveEveryKey = [.. Enumerable.Repeat(byte.MaxValue, 64)];
@@ -54,6 +45,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         if (_logger.IsInfo) _logger.Info($"Converting flat DB trie layout from {from} to {to}");
         long start = Stopwatch.GetTimestamp();
 
+        cancellationToken.ThrowIfCancellationRequested();
         // Recorded first: reads in the new layout use a node still stored as it is, so a DB left half converted by a crash is
         // still consistent, only larger.
         IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
@@ -62,7 +54,8 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
 
         if (to.ElideStorageLeaves && !from.ElideStorageLeaves)
         {
-            Run("storage leaves", () => DeleteStorageLeaves(cancellationToken), FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes);
+            Run("storage leaves", () => DeleteStorageLeaves(cancellationToken),
+                to.ElideStateLeaves && !from.ElideStateLeaves ? [FlatDbColumns.StorageNodes] : [FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes]);
         }
 
         if (to.ElideStateLeaves && !from.ElideStateLeaves)
@@ -100,10 +93,10 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
             first =>
             {
-                Counts counts = DeleteLeaves(storageNodes, [(byte)first], UpperBoundOfFirstByte((byte)first), ShortStorageKeyLength, cancellationToken);
+                Counts counts = DeleteLeaves(storageNodes, [(byte)first], UpperBoundOfFirstByte((byte)first), BaseTriePersistence.ShortenedStorageNodesKeyLength, cancellationToken);
                 lock (totalLock) total.Add(counts);
             });
-        total.Add(DeleteLeaves(db.GetColumnDb(FlatDbColumns.FallbackNodes), [StorageFallbackPrefix], [StorageFallbackPrefix + 1], FullStorageKeyLength, cancellationToken));
+        total.Add(DeleteLeaves(db.GetColumnDb(FlatDbColumns.FallbackNodes), [BaseTriePersistence.StorageFallbackPrefix], [BaseTriePersistence.StorageFallbackPrefix + 1], BaseTriePersistence.FullStorageNodesKeyLength, cancellationToken));
         return total;
     }
 
@@ -115,7 +108,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         while (view.MoveNext())
         {
             ReadOnlySpan<byte> key = view.CurrentKey;
-            if (key.Length != keyLength) continue;
+            if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
             if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
 
             if (counts.Record(view.CurrentValue.Length, LeafRlp.IsLeaf(view.CurrentValue))) writer.Delete(key);
@@ -132,13 +125,13 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         Parallel.For(0, 256, new ParallelOptions { CancellationToken = cancellationToken },
             first =>
             {
-                Counts counts = StubStateLeaves(stateNodes, [(byte)first], UpperBoundOfFirstByte((byte)first), ShortPathLength,
+                Counts counts = StubStateLeaves(stateNodes, [(byte)first], UpperBoundOfFirstByte((byte)first), BaseTriePersistence.ShortenedPathLength,
                     static key => TreePath.DecodeWith8Byte(key), cancellationToken);
                 lock (totalLock) total.Add(counts);
             });
-        total.Add(StubStateLeaves(db.GetColumnDb(FlatDbColumns.StateTopNodes), [], AboveEveryKey, TopPathLength,
+        total.Add(StubStateLeaves(db.GetColumnDb(FlatDbColumns.StateTopNodes), [], AboveEveryKey, BaseTriePersistence.StateNodesTopPathLength,
             static key => DecodeTopPath(key), cancellationToken));
-        total.Add(StubStateLeaves(db.GetColumnDb(FlatDbColumns.FallbackNodes), [StateFallbackPrefix], [StateFallbackPrefix + 1], FullStateKeyLength,
+        total.Add(StubStateLeaves(db.GetColumnDb(FlatDbColumns.FallbackNodes), [BaseTriePersistence.StateFallbackPrefix], [BaseTriePersistence.StateFallbackPrefix + 1], BaseTriePersistence.FullStateNodesKeyLength,
             static key => new TreePath(new ValueHash256(key.Slice(1, 32)), key[1 + 32]), cancellationToken));
         return total;
     }
@@ -154,7 +147,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         while (view.MoveNext())
         {
             ReadOnlySpan<byte> key = view.CurrentKey;
-            if (key.Length != keyLength) continue;
+            if (key.Length != keyLength) throw new InvalidOperationException($"Unexpected trie key length {key.Length}, expected {keyLength}.");
             if ((counts.Nodes & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
 
             ReadOnlySpan<byte> rlp = view.CurrentValue;
@@ -171,9 +164,10 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     private static TreePath DecodeTopPath(ReadOnlySpan<byte> key)
     {
         Span<byte> pathBytes = stackalloc byte[32];
-        key[..TopPathLength].CopyTo(pathBytes);
-        int length = pathBytes[TopPathLength - 1] & 0x0f;
-        pathBytes[TopPathLength - 1] &= 0xf0;
+        pathBytes.Clear();
+        key[..BaseTriePersistence.StateNodesTopPathLength].CopyTo(pathBytes);
+        int length = pathBytes[BaseTriePersistence.StateNodesTopPathLength - 1] & 0x0f;
+        pathBytes[BaseTriePersistence.StateNodesTopPathLength - 1] &= 0xf0;
         return new TreePath(new ValueHash256(pathBytes), length);
     }
 

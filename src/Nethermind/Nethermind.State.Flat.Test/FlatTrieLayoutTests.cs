@@ -52,6 +52,50 @@ public class FlatTrieLayoutTests
     }
 
     [Test]
+    public void Elision_marks_the_disk_layout_as_incompatible_with_older_clients([Values] bool convert)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        FlatDbConfig config = Config(true, true);
+        config.ConvertTrieLayout = convert;
+        if (convert) WriteState(db, FlatTrieLayout.Full);
+        FlatTrieLayout layout = Resolve(db, config);
+        if (!convert) WriteState(db, layout);
+
+        IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
+        byte[] record = metadata.Get(Keccak.Compute("Layout").Bytes)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Enum.IsDefined((FlatLayout)record[0]), Is.False);
+            Assert.That(BasePersistence.ReadLayout(metadata), Is.EqualTo(FlatLayout.Flat));
+            Assert.That(Resolve(db, config), Is.EqualTo(AllElided));
+        }
+    }
+
+    [Test]
+    public void Interrupted_conversion_reads_both_stored_and_rebuilt_leaves()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FlatTrieLayout.Full);
+        BasePersistence.WriteTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata), AllElided);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
+        {
+            (TreePath path, byte[] rlp) = storage.First(node => LeafRlp.IsLeaf(node.Rlp));
+            batch.SetStorageTrieNode(TestItem.AddressA.ToAccountPath, path, rlp);
+            (path, rlp) = state.First(node => LeafRlp.IsLeaf(node.Rlp));
+            batch.SetStateTrieNode(path, rlp);
+        }
+
+        FlatTrieLayout reopened = Resolve(db, Config(false, false));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened, Is.EqualTo(AllElided));
+            Assert.That(CountStoredLeaves(db), Is.Positive.And.LessThan(state.Count + storage.Count));
+        }
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: reopened), state, storage);
+    }
+
+    [Test]
     public void New_db_elides_leaves_by_default()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
@@ -125,8 +169,10 @@ public class FlatTrieLayoutTests
     /// A storage leaf that replaces a node at its path deletes that node, also when the node is still in the trie node log
     /// and not in RocksDB, so a read never gets the stale node in place of the leaf rebuilt from flat.
     /// </summary>
-    [Test]
-    public async Task Elided_leaf_replaces_the_node_stored_at_its_path([Values] bool trieNodeLog)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task Elided_leaf_replaces_the_node_stored_at_its_path(bool trieNodeLog, bool overlappingSync)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         using TempPath directory = TempPath.GetTempDirectory();
@@ -143,12 +189,13 @@ public class FlatTrieLayoutTests
         leaf = leaf[..LeafRlp.Write(slotKey, path.Length, Rlp.Encode(new byte[] { 5 }), leaf)];
 
         StateId first = new(1, Keccak.Compute("1"));
+        IPersistence.IWriteBatch? sync = overlappingSync ? persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None) : null;
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, first, WriteFlags.None))
         {
             batch.SetStorageTrieNode(contract.ToAccountPath, path, staleBranch);
         }
 
-        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(first, new StateId(2, Keccak.Compute("2")), WriteFlags.None))
+        using (IPersistence.IWriteBatch batch = sync ?? persistence.CreateWriteBatch(first, new StateId(2, Keccak.Compute("2")), WriteFlags.None))
         {
             batch.SetStorage(contract, UInt256.One, 5);
             batch.SetStorageTrieNode(contract.ToAccountPath, path, leaf);

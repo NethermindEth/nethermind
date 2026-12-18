@@ -162,6 +162,27 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         }
     }
 
+    [Test]
+    public void Verify_Stored_leaf_after_an_elided_leaf_is_still_checked()
+    {
+        Assume.That(_layout.ElideStorageLeaves, Is.True);
+        SeedState(1, _ => 40);
+        // Keep the first leaf absent, then put stale values at later leaf paths in this same storage trie.
+        for (int slot = 0; slot < 40; slot++)
+        {
+            TreePath key = new(SlotKey((UInt256)slot), 64);
+            for (int depth = 1; depth <= 15; depth++)
+            {
+                TreePath path = key.Truncate(depth);
+                if (SlotsUnder(path, 40) != 1) continue;
+                if (path.Path.Bytes[0] >= 0x80) WriteStorageNode(_addresses[0], path, FlatTestHelpers.LeafRlp(0x80));
+                break;
+            }
+        }
+
+        AssertStreamingFails();
+    }
+
     /// <summary>A stub stored in place of a state leaf on a layout that stores state leaves is not rebuilt by the reader.</summary>
     [Test]
     public void Verify_StateLeafStubOnALayoutWithoutStubs_Fails()

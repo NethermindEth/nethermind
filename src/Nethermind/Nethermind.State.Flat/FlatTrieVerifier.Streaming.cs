@@ -25,8 +25,7 @@ public partial class FlatTrieVerifier
     private const int StoredNodeBufferLength = 1024;
 
     /// <summary>
-    /// The most leaves under a storage node found absent from the store and still served by the reader, rebuilt from flat.
-    /// A node with no more leaves is not read: the reader would rebuild it from the slots the build hashed.
+    /// Whether the reader has rebuilt an absent storage leaf. Stored leaves always take precedence.
     /// </summary>
     private int _elidedStorageLeaves;
 
@@ -43,8 +42,7 @@ public partial class FlatTrieVerifier
     /// The account key space is cut into <see cref="StreamPartitionCount"/> ranges built in parallel and joined into the
     /// root. Each flat account's storage is rebuilt from its flat slots and must hash to the account's storage root. A node
     /// the build references by hash must be stored with that hash at its path, or be served with it by
-    /// <paramref name="nodeReader"/>, which rebuilds a node its layout does not store. Nothing is read for a storage node
-    /// whose leaves are within what the reader was already seen to rebuild, see <see cref="_elidedStorageLeaves"/>.
+    /// <paramref name="nodeReader"/>, which rebuilds a node its layout does not store.
     /// </para>
     /// <para>
     /// Rebuilt tries that agree with the stores prove what the trie walk would: every flat entry is in the trie, every leaf
@@ -310,18 +308,6 @@ public partial class FlatTrieVerifier
     private static int CopyStoredNode(IStoredTrieNodeReader stored, Hash256? address, in TreePath path, Span<byte> buffer) =>
         address is null ? stored.CopyStoredStateNode(path, buffer) : stored.CopyStoredStorageNode(address.ValueHash256, path, buffer);
 
-    /// <summary>Records that the reader rebuilt a storage node with <paramref name="leaves"/> leaves that is not stored.</summary>
-    private void RecordElidedStorageNode(long leaves)
-    {
-        int current = Volatile.Read(ref _elidedStorageLeaves);
-        while (leaves > current)
-        {
-            int seen = Interlocked.CompareExchange(ref _elidedStorageLeaves, (int)Math.Min(leaves, int.MaxValue), current);
-            if (seen == current) return;
-            current = seen;
-        }
-    }
-
     private sealed class StreamContext(
         FlatTrieVerifier owner,
         IPersistence.IPersistenceReader reader,
@@ -423,13 +409,12 @@ public partial class FlatTrieVerifier
 
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
-            if (leaves <= Volatile.Read(ref context.Owner._elidedStorageLeaves)) return true;
-
             int length = CopyStoredNode(context.Stored, Address, path, Buffer);
+            if (length == IStoredTrieNodeReader.NotStored && isLeaf && Volatile.Read(ref context.Owner._elidedStorageLeaves) != 0) return true;
             if (length > 0 && ValueKeccak.Compute(Buffer.AsSpan(0, length)) == hash) return true;
             if (!ReaderServes(context.NodeReader, Address.ValueHash256, path, hash)) return false;
 
-            if (length == IStoredTrieNodeReader.NotStored) context.Owner.RecordElidedStorageNode(leaves);
+            if (isLeaf && length == IStoredTrieNodeReader.NotStored) Volatile.Write(ref context.Owner._elidedStorageLeaves, 1);
             return true;
         }
 

@@ -130,7 +130,8 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                     ? new TrieNodeLog(basePath, fileSystem, db, cfg, logManager)
                     : NullTrieNodeLog.Instance;
             })
-            .AddSingleton<FlatTrieLayout, IColumnsDb<FlatDbColumns>, IFlatDbConfig, ILogManager>(FlatTrieLayout.Resolve)
+            .AddSingleton<FlatTrieLayout, IColumnsDb<FlatDbColumns>, IFlatDbConfig, ILogManager, IProcessExitSource>(
+                static (db, config, logs, exit) => FlatTrieLayout.Resolve(db, config, logs, exit.Token))
             .AddSingleton<RocksDbPersistence>()
             .AddSingleton<FlatInTriePersistence>()
             .AddSingleton<HalfPathMigrationCursor>()

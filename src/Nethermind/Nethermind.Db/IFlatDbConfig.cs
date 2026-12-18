@@ -119,12 +119,15 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Flat db layout. `Auto` keeps the layout of an existing flat DB, and creates a new one as `FlatInTrie` below 16 GB of memory available to .NET (75% of a container's memory limit) and as `Flat` otherwise.", DefaultValue = "Auto")]
     FlatLayout Layout { get; set; }
 
-    [ConfigItem(Description = "Leave storage trie leaves out of the trie columns of a new `Flat` layout DB and rebuild each from the flat slot under its path on read. Unset means true. Fixed when the DB is created: a DB keeps the setting it was created with, and a DB created before this setting stores every trie node. See ConvertTrieLayout.", DefaultValue = "null")]
+    /// <summary>Omit storage leaves by default for new Flat databases. Existing databases retain their layout unless conversion is enabled.</summary>
+    [ConfigItem(Description = "Leave storage trie leaves out of the trie columns of a new `Flat` layout DB and rebuild each from the flat slot under its path on read. The default (null) enables this for new Flat DBs. Existing DBs keep their layout unless ConvertTrieLayout is enabled. Older clients reject DBs that use this format.", DefaultValue = "null")]
     bool? ElideStorageLeaves { get; set; }
 
-    [ConfigItem(Description = "Store state trie leaves of a new `Flat` layout DB as a 13-byte stub holding the account hash bytes the flat account key lacks, and rebuild each leaf from its flat account on read. Unset means true. Fixed when the DB is created: a DB keeps the setting it was created with, and a DB created before this setting stores every trie node. See ConvertTrieLayout.", DefaultValue = "null")]
+    /// <summary>Use state leaf stubs by default for new Flat databases. Existing databases retain their layout unless conversion is enabled.</summary>
+    [ConfigItem(Description = "Store state trie leaves of a new `Flat` layout DB as a 13-byte stub holding the account hash bytes the flat account key lacks, and rebuild each leaf from its flat account on read. The default (null) enables this for new Flat DBs. Existing DBs keep their layout unless ConvertTrieLayout is enabled. Older clients reject DBs that use this format.", DefaultValue = "null")]
     bool? ElideStateLeaves { get; set; }
 
+    /// <summary>Convert an existing database to the configured leaf layout at startup. Disabled by default.</summary>
     [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideStorageLeaves and ElideStateLeaves when they elide more than the DB does. The pass deletes storage leaves, replaces state leaves with stubs, compacts the changed columns and records the new layout before block processing and JSON-RPC start; on mainnet it saves about 115 GB and takes about 20 minutes. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
     bool ConvertTrieLayout { get; set; }
 

@@ -189,13 +189,19 @@ public class FlatSnapTrieFactory(
 
     private static void DeleteNodesReachingInto(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch batch, Hash256? address, in TreePath boundary, in ValueHash256 from, in ValueHash256 to, bool wholePath)
     {
+        IStoredTrieNodeReader? stored = PersistenceTrieStoreAdapter.UnwrapOwnedReader(reader) as IStoredTrieNodeReader;
+        Span<byte> stub = stackalloc byte[StateLeafElision.StubLength];
         for (int length = 0; length < MaxNodePathLength; length++)
         {
             TreePath path = boundary.Truncate(length);
             TreePath keys = path;
+            // A rebuilt storage leaf has no key to delete. An incomplete sync may leave a stub that cannot yet be rebuilt.
             bool found = address is null
                 ? reader.TryLoadStateRlp(path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys))
-                : reader.TryLoadStorageRlp(address, path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys));
+                    || (stored?.CopyStoredStateNode(path, stub) == stub.Length && StateLeafElision.IsStub(stub))
+                : wholePath && stored is not null
+                    ? stored.CopyStoredStorageNode(address.ValueHash256, path, stub) != IStoredTrieNodeReader.NotStored
+                    : reader.TryLoadStorageRlp(address, path, ReadFlags.None, AppendNodeKey, new Span<TreePath>(ref keys));
             if (!found) continue;
 
             if (!wholePath && (keys.ToUpperBoundPath().CompareTo(from) < 0 || keys.ToLowerBoundPath().CompareTo(to) > 0)) continue;

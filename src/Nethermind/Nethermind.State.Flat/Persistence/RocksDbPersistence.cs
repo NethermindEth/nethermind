@@ -77,7 +77,8 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         IColumnDbSnapshot<FlatDbColumns> dbSnap = db.CreateSnapshot();
         StateId currentState = BasePersistence.ReadCurrentState(dbSnap.GetColumn(FlatDbColumns.Metadata));
         // During a migration a moved leaf may not be in flat yet, so it is stored as it is; reads use a stored leaf as it is.
-        bool elide = trieLayout is not null && BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is null;
+        FlatTrieLayout? activeLayout = trieLayout != FlatTrieLayout.Full && trieLayout is not null &&
+            BasePersistence.ReadMigrationCursor(dbSnap.GetColumn(FlatDbColumns.Metadata)) is null ? trieLayout : null;
         if (from != StateId.Sync && to != StateId.Sync && currentState != from)
         {
             dbSnap.Dispose();
@@ -115,9 +116,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             storageNodesBatch,
             fallbackNodesBatch,
             flags,
-            elide && trieLayout!.ElideStorageLeaves,
-            elide && trieLayout!.ElideStateLeaves,
-            nodesOutsideSnapshot: trieNodeLog is not NullTrieNodeLog);
+            activeLayout?.ElideStorageLeaves == true,
+            activeLayout?.ElideStateLeaves == true,
+            nodesOutsideSnapshot: from == StateId.Sync || to == StateId.Sync || trieNodeLog is not NullTrieNodeLog);
 
         StateId fromCopy = from;
         StateId toCopy = to;
@@ -152,7 +153,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                     if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
                         BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
                     if (_rlpWrapSlots)
-                        BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat);
+                        BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat, trieLayout is not null && trieLayout != FlatTrieLayout.Full);
                     batchWritten = true;
                     batch.Dispose();
                     if (!flags.HasFlag(WriteFlags.DisableWAL))

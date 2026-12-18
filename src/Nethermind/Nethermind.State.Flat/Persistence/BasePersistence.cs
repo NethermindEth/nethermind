@@ -77,6 +77,8 @@ public static class BasePersistence
     private static readonly byte[] CurrentStateKey = Keccak.Compute("CurrentState").BytesToArray();
     private static readonly byte[] LayoutKey = Keccak.Compute("Layout").BytesToArray();
     private static readonly byte[] SlotEncodingKey = Keccak.Compute("SlotEncoding").BytesToArray();
+    // Older clients reject unknown layout bytes before they can interpret stubs as RLP.
+    private const byte ElidedFlatLayout = 0x80;
     private static readonly byte[] TrieLayoutKey = Keccak.Compute("TrieLayout").BytesToArray();
     private static readonly byte[] WipedForSyncKey = Keccak.Compute("WipedForSync").BytesToArray();
     private static readonly byte[] SnapCheckpointKey = Keccak.Compute("SnapCheckpoint").BytesToArray();
@@ -122,6 +124,7 @@ public static class BasePersistence
     {
         byte[]? bytes = kv.Get(LayoutKey);
         if (bytes is null || bytes.Length == 0) return null;
+        if (bytes[0] == ElidedFlatLayout) return FlatLayout.Flat;
         if (!Enum.IsDefined((FlatLayout)bytes[0]))
             throw new InvalidConfigurationException(
                 $"Flat DB metadata contains an unrecognized layout byte '{bytes[0]}'. The DB may be corrupt or was written by a newer version.",
@@ -133,10 +136,10 @@ public static class BasePersistence
     /// Records the flat DB's on-disk format markers: the <see cref="FlatLayout"/> and the RLP slot encoding.
     /// Only for DBs on the current (RLP-wrapped) format; legacy raw DBs are never re-stamped.
     /// </summary>
-    internal static void SetLayout(IWriteOnlyKeyValueStore kv, FlatLayout layout)
+    internal static void SetLayout(IWriteOnlyKeyValueStore kv, FlatLayout layout, bool elided = false)
     {
         Span<byte> bytes = stackalloc byte[1];
-        bytes[0] = (byte)layout;
+        bytes[0] = elided ? ElidedFlatLayout : (byte)layout;
         kv.PutSpan(LayoutKey, bytes);
         SetSlotEncoding(kv, SlotEncodingRlp);
     }
@@ -175,11 +178,11 @@ public static class BasePersistence
     /// batch's metadata column via <see cref="SetLayout"/>. Subsequent calls are no-ops. The write goes through
     /// the batch, so it is committed atomically with the rest of the batch's contents.
     /// </summary>
-    internal static void RecordLayoutOnFirstBatch(IWriteOnlyKeyValueStore metadataBatch, ref int flag, FlatLayout layout)
+    internal static void RecordLayoutOnFirstBatch(IWriteOnlyKeyValueStore metadataBatch, ref int flag, FlatLayout layout, bool elided = false)
     {
         if (Interlocked.CompareExchange(ref flag, 1, 0) == 0)
         {
-            SetLayout(metadataBatch, layout);
+            SetLayout(metadataBatch, layout, elided);
         }
     }
 
@@ -188,7 +191,11 @@ public static class BasePersistence
         kv.Get(TrieLayoutKey) is { Length: > 0 } record ? FlatTrieLayout.Decode(record) : null;
 
     /// <summary>Records the <see cref="FlatTrieLayout"/> of the DB; a wipe keeps it, like the other format markers.</summary>
-    internal static void WriteTrieLayout(IWriteOnlyKeyValueStore kv, FlatTrieLayout layout) => kv.PutSpan(TrieLayoutKey, layout.Encode());
+    internal static void WriteTrieLayout(IWriteOnlyKeyValueStore kv, FlatTrieLayout layout)
+    {
+        if (layout != FlatTrieLayout.Full) kv.PutSpan(LayoutKey, [ElidedFlatLayout]);
+        kv.PutSpan(TrieLayoutKey, layout.Encode());
+    }
 
     internal static byte? ReadSlotEncoding(IReadOnlyKeyValueStore kv)
     {
