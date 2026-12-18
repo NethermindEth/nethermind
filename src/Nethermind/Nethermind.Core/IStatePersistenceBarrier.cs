@@ -32,6 +32,9 @@ public interface IStatePersistenceBarrier
     /// <remarks>Flush callbacks may run concurrently and must be thread-safe.</remarks>
     void RegisterFlush(Action flush);
 
+    /// <summary>Registers a body WAL flush that must follow successful header durability.</summary>
+    void RegisterBlockBodyFlush(Action flush) => RegisterFlush(flush);
+
     /// <summary>
     /// Runs every drain before starting parallel flushes. Returns once all deferred block data is durable.
     /// </summary>
@@ -45,6 +48,7 @@ public sealed class StatePersistenceBarrier(ILogManager? logManager = null) : IS
     private readonly Lock _registrationLock = new();
     private volatile Action[] _drains = [];
     private volatile Action[] _flushes = [];
+    private volatile Action[] _bodyFlushes = [];
     private readonly ILogger _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<StatePersistenceBarrier>();
 
     public bool IsEnabled => true;
@@ -61,19 +65,31 @@ public sealed class StatePersistenceBarrier(ILogManager? logManager = null) : IS
         lock (_registrationLock) _flushes = Append(_flushes, flush);
     }
 
+    public void RegisterBlockBodyFlush(Action flush)
+    {
+        ArgumentNullException.ThrowIfNull(flush);
+        lock (_registrationLock) _bodyFlushes = Append(_bodyFlushes, flush);
+    }
+
     public void FlushDeferred()
     {
         Action[] drains = _drains;
         for (int i = 0; i < drains.Length; i++) drains[i]();
 
-        Action[] flushes = _flushes;
+        // A crash must never leave a durable body without the header needed to read it.
+        Action[] bodyFlushes = _bodyFlushes;
+        FlushAll(_flushes);
+        FlushAll(bodyFlushes);
+    }
+
+    private void FlushAll(Action[] flushes)
+    {
         if (flushes.Length <= 1)
         {
             if (flushes.Length == 1) Flush(flushes[0]);
             return;
         }
 
-        // Each flush fsyncs another database, so they overlap; only that all are done before the state persist matters.
         try
         {
             Parallel.ForEach(flushes, Flush);

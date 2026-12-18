@@ -38,6 +38,32 @@ public class StatePersistenceBarrierTests
     }
 
     [Test]
+    public void Body_flush_waits_for_both_header_databases_even_when_registered_first([Values] bool failHeader)
+    {
+        StatePersistenceBarrier barrier = new();
+        int headers = 0;
+        int? headersAtBodyFlush = null;
+        barrier.RegisterBlockBodyFlush(() => headersAtBodyFlush = Volatile.Read(ref headers));
+        barrier.RegisterFlush(() =>
+        {
+            if (failHeader) throw new InvalidOperationException();
+            Interlocked.Increment(ref headers);
+        });
+        barrier.RegisterFlush(() => Interlocked.Increment(ref headers));
+
+        if (failHeader)
+        {
+            Assert.That(barrier.FlushDeferred, Throws.InvalidOperationException);
+            Assert.That(headersAtBodyFlush, Is.Null);
+        }
+        else
+        {
+            barrier.FlushDeferred();
+            Assert.That(headersAtBodyFlush, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
     public void FlushDeferred_drains_before_any_flush([Range(0, 5)] int flushCount)
     {
         StatePersistenceBarrier barrier = new();
