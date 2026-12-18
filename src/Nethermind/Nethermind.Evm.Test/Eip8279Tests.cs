@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -361,6 +362,31 @@ public class Eip8279Tests : VirtualMachineTestsBase
         (ulong gasSpent, _, _, _) = Execute(block, tx);
 
         Assert.That(gasSpent, Is.EqualTo(IntrinsicGasCalculator.Calculate(tx, Spec8279).FloorGas + (ulong)deployed.Length * Eip8131Constants.FloorGasPerByte));
+    }
+
+    [TestCase(true, TestName = "Creation transaction deposits the SETSELFDELEGATE indicator within the floor limit")]
+    [TestCase(false, TestName = "Creation transaction indicator deposit past the floor limit fails in the trace and the receipt")]
+    public void Contract_creation_transaction_meters_the_deposited_indicator(bool affordable)
+    {
+        byte[] indicator = Eip7851Constants.CreateEcdsaDisabledDelegation(CodeSource);
+        byte[] initCode = Bytes.Concat(Prepare.EvmCode.SETSELFDELEGATE(CodeSource).Done, new byte[FloorBindingCalldataBytes]);
+        (Block block, Transaction tx) = PrepareInitTx(Activation, GasLimit, initCode);
+        tx.GasLimit = IntrinsicGasCalculator.Calculate(tx, Spec7851).FloorGas + (ulong)indicator.Length * Eip8131Constants.FloorGasPerByte - (affordable ? 0UL : 1UL);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        CallOutputTracer receiptTracer = new();
+
+        (_, TransactionProcessor<EthereumGasPolicy> processor, _) = CreateProcessor();
+        processor.Execute(tx, new BlockExecutionContext(block.Header, Spec7851), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(affordable ? StatusCode.Success : StatusCode.Failure), "receipt status");
+            Assert.That(receiptTracer.Error, affordable ? Is.Null : Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "receipt error");
+            Assert.That(TestState.GetCode(ContractAddress.From(tx.SenderAddress!, tx.Nonce)).ToArray(), Is.EqualTo(affordable ? indicator : []), "code");
+            Assert.That(creation.Error, affordable ? Is.Null : Is.Not.Null, "trace error");
+            Assert.That(creation.Result?.Code, affordable ? Is.EqualTo(indicator) : Is.Null, "traced code");
+        }
     }
 
     [TestCase(0, true, 21_000UL, TestName = "Bare ETH transfer static floor")]

@@ -560,9 +560,9 @@ public partial class VirtualMachine<TGasPolicy>(
                     if (SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert) WritePendingDelegations(_currentState);
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult, hasAdoptedCode);
-                    if (IsTracingActions)
+                    if (IsTracingActions && !(_currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert))
                     {
-                        TraceTransactionActionEnd(_currentState, callResult, hasAdoptedCode);
+                        TraceTransactionActionEnd(_currentState, callResult);
                     }
                     _currentState = null!;
                     return true;
@@ -1158,7 +1158,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 _txTracer.ReportActionRemainingGas(0);
                 if (!invalidCode)
                 {
-                    TraceCodeDepositError(spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
+                    TraceCodeDepositError(_txTracer, spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
                 }
                 _txTracer.ReportActionError(invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas);
             }
@@ -1667,97 +1667,26 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     /// <summary>
-    /// Reports the final outcome of a transaction action to the transaction tracer, taking into account
-    /// various conditions such as exceptions, reverts, and contract creation flows. For successful contract
-    /// creation, the method adjusts the available gas by the code deposit cost and validates the deployed code.
+    /// Reports the final outcome of the top-level action to the transaction tracer: its exception, its revert, or its
+    /// successful end. A successful top-level creation is ended by the transaction processor once its code deposit
+    /// settles, since the deposit can still fail it.
     /// </summary>
-    /// <param name="currentState">
-    /// The current EVM state, which contains the available gas, execution type, and target address.
-    /// </param>
-    /// <param name="spec">
-    /// The release specification that provides rules and parameters such as code deposit cost and code validation.
-    /// </param>
-    /// <param name="callResult">
-    /// The result of the executed call, including output bytes, exception and revert flags, and additional metadata.
-    /// </param>
+    /// <param name="currentState">The top-level EVM state, which holds the gas left.</param>
+    /// <param name="callResult">The result of the executed call, including output bytes and exception and revert flags.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    protected void TraceTransactionActionEnd(VmState<TGasPolicy> currentState, in CallResult callResult, bool hasAdoptedCode)
+    protected void TraceTransactionActionEnd(VmState<TGasPolicy> currentState, in CallResult callResult)
     {
-        IReleaseSpec spec = BlockExecutionContext.Spec;
-        bool isCreateSuccess = currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert;
-        // Adopted code (EIP-8298) has no return data to deposit, but is reported as the created code.
-        bool hasDepositedIndicator = isCreateSuccess && !hasAdoptedCode && SpecFlags.Eip7851(spec) && _worldState.GetCodeHash(currentState.Env.ExecutingAccount) != ValueKeccak.OfAnEmptyString;
-        bool indicatorWithReturnedCode = hasDepositedIndicator && !callResult.Output.IsEmpty;
-        ReadOnlyMemory<byte> outputBytes = hasAdoptedCode ? ReadOnlyMemory<byte>.Empty
-            : hasDepositedIndicator && !indicatorWithReturnedCode ? _worldState.GetCode(currentState.Env.ExecutingAccount)
-            : callResult.Output;
-
-        // Calculate the gas cost required for depositing the contract code based on the length of the output.
-        ulong codeDepositGasCost = 0;
-        bool hasEnoughGasForCodeDeposit = true;
-        if (isCreateSuccess)
-        {
-            if (CodeDepositHandler.CalculateCost(spec, outputBytes.Length, in currentState.Gas, out ulong executionDepositCost, out long stateDepositCost))
-            {
-                ulong remainingGas = TGasPolicy.GetRemainingGas(currentState.Gas);
-                ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in currentState.Gas, stateDepositCost);
-                codeDepositGasCost = executionDepositCost + stateSpill;
-                hasEnoughGasForCodeDeposit = remainingGas >= executionDepositCost
-                    && remainingGas - executionDepositCost >= stateSpill;
-            }
-            else
-            {
-                codeDepositGasCost = ulong.MaxValue;
-                hasEnoughGasForCodeDeposit = false;
-            }
-        }
-
-        // If an exception occurred during execution, report the error immediately.
         if (callResult.IsException)
         {
             _txTracer.ReportActionError(callResult.ExceptionType);
         }
         else if (callResult.ShouldRevert)
         {
-            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
-        }
-        // Process contract creation flows.
-        else if (currentState.ExecutionType.IsAnyCreate())
-        {
-            ulong gasAvailable = TGasPolicy.GetRemainingGas(currentState.Gas);
-            // EIP-3541 prefix validation precedes the EIP-170 size limit and deposit gas.
-            if (indicatorWithReturnedCode || (!hasDepositedIndicator && CodeDepositHandler.CodeIsInvalid(spec, outputBytes)))
-            {
-                _txTracer.ReportActionRemainingGas(0);
-                _txTracer.ReportActionError(EvmExceptionType.InvalidCode);
-            }
-            // If available gas is insufficient to cover the code deposit cost...
-            else if (!hasEnoughGasForCodeDeposit)
-            {
-                // When the spec mandates charging for top-level creation, report an out-of-gas error,
-                // which consumes all the frame's gas.
-                if (spec.ChargeForTopLevelCreate)
-                {
-                    _txTracer.ReportActionRemainingGas(0);
-                    TraceCodeDepositError(spec, outputBytes.Length, gasAvailable, hasEnoughGas: false);
-                    _txTracer.ReportActionError(EvmExceptionType.OutOfGas);
-                }
-                // Otherwise, report a successful action end with the remaining gas.
-                else
-                {
-                    _txTracer.ReportActionEnd(gasAvailable, currentState.To, outputBytes);
-                }
-            }
-            // In the successful contract creation case, deduct the code deposit gas cost and report a normal action end.
-            else
-            {
-                ReadOnlyMemory<byte> createdCode = hasAdoptedCode ? _worldState.GetCode(currentState.Env.ExecutingAccount) : outputBytes;
-                _txTracer.ReportActionEnd(gasAvailable - codeDepositGasCost, currentState.To, createdCode);
-            }
+            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
         }
         else
         {
-            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
+            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
         }
     }
 
@@ -1769,17 +1698,17 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <see cref="CodeDepositHandler.CalculateCost(IReleaseSpec, int)"/>, which prices no oversized code.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TraceCodeDepositError(IReleaseSpec spec, int codeLength, ulong gasAvailable, bool hasEnoughGas)
+    internal static void TraceCodeDepositError(ITxTracer txTracer, IReleaseSpec spec, int codeLength, ulong gasAvailable, bool hasEnoughGas)
     {
         if (spec.LimitCodeSize && codeLength > spec.MaxCodeSize
             && (spec.IsEip8037Enabled || gasAvailable >= GasCostOf.CodeDeposit * (ulong)codeLength))
         {
-            _txTracer.ReportCodeDepositError(string.Create(CultureInfo.InvariantCulture,
+            txTracer.ReportCodeDepositError(string.Create(CultureInfo.InvariantCulture,
                 $"max code size exceeded: code size {codeLength} limit {spec.MaxCodeSize}"));
         }
         else if (!hasEnoughGas)
         {
-            _txTracer.ReportCodeDepositError("contract creation code storage out of gas");
+            txTracer.ReportCodeDepositError("contract creation code storage out of gas");
         }
     }
 
