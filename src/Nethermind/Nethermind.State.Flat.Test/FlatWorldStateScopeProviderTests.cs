@@ -3173,6 +3173,27 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
+    public void HintWarmSlot_RejectedByAFullSharedQueue_LeavesTheSlotForTheWriteToQueue()
+    {
+        // Both push kinds are rejected, so no warm-up stays outstanding past the asserts.
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        using TestContext ctx = new(trieWarmer: warmer);
+        // The slot hints warm only an account whose storage trie is not empty.
+        ctx.PersistenceReader.GetAccount(TestItem.AddressA).Returns(new Account(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString));
+        FlatWorldStateScope scope = ctx.Scope;
+
+        scope.HintWarmSlot(TestItem.AddressA, (UInt256)1);
+        scope.CreateStorageTree(TestItem.AddressA).HintSet((UInt256)1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(2), "the hint and the write each try the shared queue");
+            Assert.That(warmer.SlotJobPushes, Is.EqualTo(1), "the write tries its own queue after the hint was rejected");
+            Assert.That(scope.OutstandingWarmups, Is.Zero);
+        }
+    }
+
+    [Test]
     public async Task HintBal_WritesOnly_PrefetchesOnlyWhenColdAndStillWarmsTriesAndPromotesChangedAccounts(
         [Values] bool alreadyWarmInMemory,
         [Values] bool prefetchFaults)
