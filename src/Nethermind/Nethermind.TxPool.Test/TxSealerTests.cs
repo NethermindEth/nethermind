@@ -16,14 +16,13 @@ public class TxSealerTests
     public void TrySeal_FrameTransaction_SkipsSigning()
     {
         ITxSigner txSigner = Substitute.For<ITxSigner>();
-        TxSealer sealer = new(txSigner, Substitute.For<ITimestamper>());
+        TxSealer sealer = new(txSigner);
 
         Transaction frameTx = new()
         {
             Type = TxType.FrameTx,
             SenderAddress = TestItem.AddressA,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>())],
-            FrameSignatures = [],
         };
 
         bool result = sealer.TrySeal(frameTx, TxHandlingOptions.None);

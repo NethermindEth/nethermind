@@ -42,6 +42,10 @@ public sealed class ArkivBlockValidator : BlockValidator
         : base(transactionValidator, headerValidator, unclesValidator, specProvider, logManager)
         => _transactionValidator = transactionValidator;
 
+    // Block-scoped validation can assign a protocol transaction's sender, so it must run in block order.
+    protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage) =>
+        ValidateTransactionsInOrder(block, spec, ref errorMessage);
+
     protected override ValidationResult ValidateTransaction(
         Transaction transaction,
         IReleaseSpec spec,

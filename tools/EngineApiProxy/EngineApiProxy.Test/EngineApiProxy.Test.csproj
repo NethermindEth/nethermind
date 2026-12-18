@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <Import Project="../../../src/Nethermind/tests.props" />
+
+  <PropertyGroup>
+    <RootNamespace>Nethermind.EngineApiProxy.Test</RootNamespace>
+    <AssemblyName>EngineApiProxy.Test</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../EngineApiProxy.csproj" />
+  </ItemGroup>
+
+</Project>
