@@ -1351,6 +1351,26 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void Execute_FrameParamMode_ReadsProofAsThreeAndAssertAsFour()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Observer, Prepare.EvmCode
+            .PushData(0x02).PushData(0).Op(Instruction.FRAMEPARAM).PushData(0).Op(Instruction.SSTORE)
+            .PushData(0x02).PushData(3).Op(Instruction.FRAMEPARAM).PushData(1).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(),
+            Frame(FrameMode.Default, target: Observer), Frame(FrameMode.Assert, target: Recipient));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        AssertStorage(Observer, 0, (UInt256)3);
+        AssertStorage(Observer, 1, (UInt256)4);
+    }
+
+    [Test]
     public void Execute_FrameParam_StateGasLimit_ReadsDeclaredStateBudget()
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));

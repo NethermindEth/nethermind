@@ -203,7 +203,7 @@ public class FrameTxValidationTests
         yield return Case("CommittedProofOverExplicitMsg_Valid",
             static tx => tx.Frames = [Frame(FrameMode.Proof, FrameFlags.ProofCommit, Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x01, 0x01)), SelfVerifyFrame()],
             null);
-        yield return Case("ProofModeAboveProof_InvalidMode",
+        yield return Case("ModeAboveAssert_InvalidMode",
             static tx => tx.Frames = [Frame((FrameMode)5)], FrameTxValidation.InvalidMode);
 
         yield return Case("BlobHashes_Valid",
