@@ -76,7 +76,8 @@ public sealed class StatePersistenceBarrier(ILogManager? logManager = null) : IS
         Action[] drains = _drains;
         for (int i = 0; i < drains.Length; i++) drains[i]();
 
-        // A crash must never leave a durable body without the header needed to read it.
+        // Bodies are fsynced only after the header fsyncs returned. This narrows the window for a durable body
+        // without its header, but a body write can still reach the disk first through the OS.
         Action[] bodyFlushes = _bodyFlushes;
         FlushAll(_flushes);
         FlushAll(bodyFlushes);
