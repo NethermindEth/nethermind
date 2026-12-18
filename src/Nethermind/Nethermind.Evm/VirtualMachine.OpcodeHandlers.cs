@@ -317,9 +317,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.PUSH31] = OpcodeHandler<PushOpcode<EvmInstructions.Op31, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.PUSH32] = OpcodeHandler<PushOpcode<EvmInstructions.Op32, TBodyTracing>, TTracingInst, TCancelable>();
 
+#if ZK_EVM
         lookup[(int)Instruction.DUP1] = OpcodeHandler<DupOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.DUP2] = OpcodeHandler<DupOpcode<EvmInstructions.Op2, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.DUP3] = OpcodeHandler<DupOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
+#else
+        lookup[(int)Instruction.DUP1] = fastPaths
+            ? DupZeroBranchOpcodeHandler<EvmInstructions.Op1, TCancelable>()
+            : OpcodeHandler<DupOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP2] = fastPaths
+            ? DupZeroBranchOpcodeHandler<EvmInstructions.Op2, TCancelable>()
+            : OpcodeHandler<DupOpcode<EvmInstructions.Op2, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP3] = fastPaths
+            ? DupZeroBranchOpcodeHandler<EvmInstructions.Op3, TCancelable>()
+            : OpcodeHandler<DupOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
+#endif
         lookup[(int)Instruction.DUP4] = OpcodeHandler<DupOpcode<EvmInstructions.Op4, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.DUP5] = OpcodeHandler<DupOpcode<EvmInstructions.Op5, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.DUP6] = OpcodeHandler<DupOpcode<EvmInstructions.Op6, TBodyTracing>, TTracingInst, TCancelable>();
