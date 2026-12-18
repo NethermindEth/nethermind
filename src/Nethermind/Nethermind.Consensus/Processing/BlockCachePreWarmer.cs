@@ -1941,6 +1941,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return true;
     }
 
+    internal static bool HasStaleAccountNonce(IWorldState state, Transaction tx, Address sender) =>
+        !KeyedNonceManager.UsesKeyedNonce(tx) && state.GetNonce(sender) > tx.Nonce;
+
     private static void WarmupSingleTransaction(
         IReadOnlyTxProcessingScope scope,
         Transaction tx,
@@ -1962,6 +1965,12 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             if (!worldState.AccountExists(senderAddress))
             {
                 worldState.CreateAccountIfNotExists(senderAddress, UInt256.Zero);
+            }
+            // An unvalidated stale run would advance the sender's account nonce past its next transactions.
+            // Frames with nonce keys use an independent sequence.
+            else if (HasStaleAccountNonce(worldState, tx, senderAddress))
+            {
+                return;
             }
 
             // eip-2930; cancellation-responsive so an over-declared access list can't stall the end-of-block join.
