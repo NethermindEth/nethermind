@@ -153,7 +153,7 @@ public class Rollup0SlotComposerTests
     [TestCase(SyncSlotMode.Steady, true, TestName = "BatchStillAboveTheCursor")]
     public async Task Compose_NothingToPost_StillProducesTheSyncBlock(SyncSlotMode mode, bool unsettledBatch)
     {
-        if (unsettledBatch) _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!));
+        if (unsettledBatch) _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!, default));
         BlockHeader sync = await Composer().Compose(_heads.Head, new SlotPlan(mode, Pinned, 10), _heads, CancellationToken.None);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(sync.Number, Is.EqualTo(1), "L2 cadence does not depend on settlement");
@@ -163,7 +163,7 @@ public class Rollup0SlotComposerTests
     [Test]
     public async Task Compose_FailedBatchAboveTheCursor_IsRecoveredWithAnEmptySlot()
     {
-        _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!));
+        _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!, default));
         _ledger.MarkFailed(6, slotSkipped: false);
         Rollup0SlotComposer composer = Composer();
         BlockHeader recovery = await Steady(composer, _heads.Head);

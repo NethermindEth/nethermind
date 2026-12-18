@@ -13,6 +13,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Posting;
@@ -32,6 +33,9 @@ internal sealed record PreparedWindow(BlockHeader Anchor, Block[] Blocks, Prepar
 
 internal readonly record struct PreparedBlock(byte[] Rlp, FrontWitness Witness, ulong FrameBytes, ulong WitnessItems, ulong PayloadPrefixBytes);
 
+/// <summary>The witness of <paramref name="block"/> on <paramref name="parent"/>, read within a reply budget, or <see langword="null"/> when its source does not hold it.</summary>
+internal delegate Task<FrontWitness?> WindowWitness(BlockHeader parent, Block block, long maxBytes, int maxItems, CancellationToken token);
+
 /// <summary>Gathers the evidence of a RollupX window and binds it to the L1 block its batch is posted after.</summary>
 internal interface IRollupXWindows
 {
@@ -45,22 +49,33 @@ internal interface IRollupXWindows
     /// The proofless anchor-only batch of the longest prefix of <paramref name="window"/> ending on a Sync block that fits the
     /// blobs of <paramref name="target"/> and the limits of a viable <paramref name="quorum"/>.
     /// </summary>
+    /// <param name="crossChain">The cross-chain groups of the window's last block, which must then end the batch.</param>
     Task<(ProveRequest Request, QuorumRegistration Registration)> Bind(PreparedWindow window, EezL1Block parent, BundleTarget target,
-        SessionQuorum quorum, Address[] proofSystems, CancellationToken token);
+        SessionQuorum quorum, Address[] proofSystems, CancellationToken token, CrossChainContent? crossChain = null);
 }
 
+/// <summary>The cross-chain groups of a Sync block, and the L1 block its 0x45 transactions were built for.</summary>
+internal sealed record CrossChainContent(StreamMessage[] Messages, Hash256 L1Parent);
+
 /// <remarks>
-/// Blocks and the anchor's L1 history come from the node, which executed them as a follower; witnesses come from the
-/// sequencer's witness RPC, and L1 headers from the follower's checked L1 history, which already holds the ones the
+/// Blocks and the anchor's L1 history come from the node, which executed them; witnesses come from the sequencer's
+/// witness RPC, or the node's own record when it sequenced them, and L1 headers from the follower's checked L1 history, which already holds the ones the
 /// window imports, or its L1 source. The blob proofs are the ones the fork of the L1 block the batch is posted in
 /// expects. Frame sizes are estimated from above, so a window the attesters would just take may settle a Sync interval
 /// shorter.
 /// </remarks>
 internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeCanonicalHistory l1, NativeL1Rules l1Rules,
-    HttpClient witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager) : IRollupXWindows
+    WindowWitness witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager, RollupXRichSettlement? rich = null) : IRollupXWindows
 {
+    public RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeCanonicalHistory l1, NativeL1Rules l1Rules,
+        HttpClient witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager)
+        : this(blockTree, history, l1, l1Rules, Rpc(new FrontWitnessReader(witnesses)), rollupId, l1ChainId, syncInterval, logManager)
+    {
+    }
+
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXWindows>();
-    private readonly FrontWitnessReader _reader = new(witnesses);
+
+    private static WindowWitness Rpc(FrontWitnessReader reader) => (_, block, maxBytes, maxItems, token) => reader.Read(block.Hash!, maxBytes, maxItems, token);
 
     /// <summary>How many L1 headers are read at once, as the follower reads them.</summary>
     private const int L1ReadConcurrency = 8;
@@ -112,6 +127,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         ulong payloadBytes = 0;
         ulong itemLimit = Math.Min(limits.WitnessItems, MaxWindowWitnessItems);
         (ulong Bytes, ulong Items) session = (0, 0);
+        BlockHeader parent = anchor;
         foreach (Block next in blocks)
         {
             payloadBytes += RollupXAnchorBatch.PayloadBytes(next);
@@ -121,7 +137,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             FrontWitness? witness;
             try
             {
-                witness = await _reader.Read(next.Hash!, ReplyBytes(limits, session.Bytes), checked((int)(itemLimit - session.Items)), token);
+                witness = await witnesses(parent, next, ReplyBytes(limits, session.Bytes), checked((int)(itemLimit - session.Items)), token);
             }
             catch (HttpRequestException e) when (count > 0)
             {
@@ -134,6 +150,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             session = (session.Bytes + prepared.FrameBytes, session.Items + prepared.WitnessItems);
             if (prepared.FrameBytes > limits.MessageBytes || session.Bytes > WindowBytes(limits)) break;
             evidence[count++] = prepared;
+            parent = next.Header;
         }
 
         return count == 0
@@ -142,8 +159,10 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
     }
 
     public async Task<(ProveRequest Request, QuorumRegistration Registration)> Bind(PreparedWindow window, EezL1Block parent,
-        BundleTarget target, SessionQuorum quorum, Address[] proofSystems, CancellationToken token)
+        BundleTarget target, SessionQuorum quorum, Address[] proofSystems, CancellationToken token, CrossChainContent? crossChain = null)
     {
+        if (crossChain is not null && (rich is null || crossChain.L1Parent != parent.Hash))
+            throw new EezSequencerException($"Sync block {window.Blocks[^1].Number} was built for L1 block {crossChain.L1Parent}, not {parent.Hash}.");
         NativeHistoryState from = window.AnchorHistory;
         NativeL1HeaderChain l1History = await ReadL1(from.Endpoint, parent.Number, l1.TryRead(), l1.ReadCanonical, token);
         if (l1History.At(from.Endpoint).Hash != from.EndpointHash || l1History.Endpoint.Hash != parent.Hash.ValueHash256)
@@ -154,7 +173,8 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         ulong l1Bytes = 0;
         for (ulong n = l1History.FirstNumber; n <= parent.Number; n++) l1Bytes += (ulong)l1History.At(n).Encoded.Length;
         ulong blobLimit = Math.Min(l1Rules.PostingBlobLimit(target.Timestamp, parent.Number), MaxBlobsPerTransaction);
-        (int count, byte[][] blobs, QuorumRegistration registration) = Fit(window, ((ulong)l1History.Count, l1Bytes), blobLimit, quorum, rollupId, syncInterval);
+        (int count, byte[][] blobs, QuorumRegistration registration) = Fit(window, ((ulong)l1History.Count, l1Bytes), blobLimit, quorum, rollupId, syncInterval,
+            crossChain?.Messages);
         Block[] blocks = window.Blocks[..count];
         (ulong From, ulong To)[] ranges = StreamingEvidence.L1Ranges(l1History.FirstNumber, blocks, parent.Number);
         BlockWitness[] evidence = new BlockWitness[count];
@@ -167,7 +187,9 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         }
 
         BlockHeader anchor = window.Anchor;
-        PostBatch batch = RollupXAnchorBatch.Build(rollupId, anchor.Hash!.ValueHash256, blocks[^1].Hash!.ValueHash256, blobs.Length, proofSystems);
+        PostBatch batch = crossChain is null
+            ? RollupXAnchorBatch.Build(rollupId, anchor.Hash!.ValueHash256, blocks[^1].Hash!.ValueHash256, blobs.Length, proofSystems)
+            : rich!.Build(anchor, blocks[^1], window.Evidence[count - 1].Witness, l1History, parent.Hash, BlobStream.Unpack(blobs), blobs.Length, proofSystems, token);
         L1PostingContext posting = new()
         {
             ChainId = l1ChainId,
@@ -179,12 +201,12 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         {
             RollupId = rollupId,
             AnchorNumber = anchor.Number,
-            AnchorHash = ByteString.CopyFrom(anchor.Hash.Bytes),
+            AnchorHash = ByteString.CopyFrom(anchor.Hash!.Bytes),
             AnchorStateRoot = ByteString.CopyFrom(anchor.StateRoot!.Bytes),
         };
         ProofVersion version = l1Rules.Specs.GetSpec(new ForkActivation(target.Block, target.Timestamp)).BlobProofVersion;
         (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, version);
-        return (new ProveRequest(rollupId, anchor.Number + 1, blocks[^1].Number, batch, begin, evidence, new BlobSettlement(sidecar, versionedHashes, posting)), registration);
+        return (new ProveRequest(rollupId, anchor.Number + 1, blocks[^1].Number, batch, begin, evidence, RollupXPublicInputs.Instance, new BlobSettlement(sidecar, versionedHashes, posting)), registration);
     }
 
     /// <summary>L1 blocks <paramref name="first"/> through <paramref name="last"/>, each checked to follow the one before.</summary>
@@ -225,8 +247,9 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
     /// <param name="l1Headers">The L1 headers the window carries, up to the posting parent.</param>
     /// <remarks>Every L1 header is counted in the largest frame too, since the terminal bridges on to the parent.</remarks>
     /// <exception cref="EezSequencerException">Not even the first Sync interval fits.</exception>
+    /// <param name="messages">The last block's cross-chain groups: only the whole window settles them.</param>
     internal static (int Count, byte[][] Blobs, QuorumRegistration Registration) Fit(PreparedWindow window, (ulong Count, ulong Bytes) l1Headers, ulong blobLimit, SessionQuorum quorum,
-        ulong rollupId, ulong syncInterval)
+        ulong rollupId, ulong syncInterval, IReadOnlyList<StreamMessage>? messages = null)
     {
         ulong l1Bytes = l1Headers.Bytes + l1Headers.Count * FieldBytes;
         (ulong Bytes, ulong Items, ulong Frame) session = (SessionBytes + l1Bytes, l1Headers.Count, 0);
@@ -242,20 +265,21 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         SessionLimits fallbackLimits = default;
         for (int n = window.Blocks.Length; n > 0; n--)
         {
-            if (window.Blocks[n - 1].Number % syncInterval != 0) continue;
+            if (window.Blocks[n - 1].Number % syncInterval != 0 || messages is not null && n != window.Blocks.Length) continue;
             (ulong bytes, ulong items, ulong frame) = prefixes[n - 1];
             ulong minimumBlobs = BlobsFor(window.Evidence[n - 1].PayloadPrefixBytes);
             if (minimumBlobs > blobLimit || !quorum.CanProve(WithBlobs(minimumBlobs), includeUnknown: true)) continue;
 
             runs ??= RollupXAnchorBatch.Runs(new ArraySegment<Block>(window.Blocks, 0, n));
             ArraySegment<OperationsRun> prefix = new(runs, 0, n);
-            ulong count = BlobsFor((ulong)RollupXAnchorBatch.StreamLength(prefix));
+            byte[]? rich = messages is null ? null : NativeStream.Encode(rollupId, OperationsPayload.Encode(prefix, OperationsVersion.V1), messages);
+            ulong count = BlobsFor((ulong)(rich?.Length ?? RollupXAnchorBatch.StreamLength(prefix)));
             SessionLimits required = WithBlobs(count);
             if (count > blobLimit) continue;
-            if (quorum.CanProve(required)) return Pack(n, required, runs);
+            if (quorum.CanProve(required)) return Pack(n, required, runs, rich);
             if (fallbackCount == 0 && quorum.CanProve(required, includeUnknown: true))
             {
-                if (!quorum.HasKnownQuorum) return Pack(n, required, runs);
+                if (!quorum.HasKnownQuorum) return Pack(n, required, runs, rich);
                 fallbackCount = n;
                 fallbackLimits = required;
             }
@@ -267,13 +291,15 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             }
         }
 
-        if (fallbackCount != 0) return Pack(fallbackCount, fallbackLimits, runs!);
+        if (fallbackCount != 0)
+            return Pack(fallbackCount, fallbackLimits, runs!, messages is null ? null
+                : NativeStream.Encode(rollupId, OperationsPayload.Encode(new ArraySegment<OperationsRun>(runs!, 0, fallbackCount), OperationsVersion.V1), messages));
 
         throw new EezSequencerException(
             $"No Sync block in {window.Blocks[0].Number}-{window.Blocks[^1].Number} settles within {blobLimit} blobs and the attesters' limits.");
 
-        (int, byte[][], QuorumRegistration) Pack(int count, SessionLimits required, OperationsRun[] operations) =>
-            (count, BlobStream.Pack(RollupXAnchorBatch.Stream(rollupId, new ArraySegment<OperationsRun>(operations, 0, count))), quorum.For(required));
+        (int, byte[][], QuorumRegistration) Pack(int count, SessionLimits required, OperationsRun[] operations, byte[]? stream) =>
+            (count, BlobStream.Pack(stream ?? RollupXAnchorBatch.Stream(rollupId, new ArraySegment<OperationsRun>(operations, 0, count))), quorum.For(required));
     }
 
     private static ulong BlobsFor(ulong bytes) => Math.Max(1, (bytes + BlobStream.DataBytesPerBlob - 1) / BlobStream.DataBytesPerBlob);

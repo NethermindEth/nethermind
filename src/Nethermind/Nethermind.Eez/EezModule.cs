@@ -102,6 +102,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddSingleton<IBatchReconciler, BatchReconciler>()
             .AddSingleton<IUnsafeHeadSource>(NullUnsafeHeadSource.Instance)
             .AddSingleton<EezFollower>()
+            .Bind<ISettledAnchorSource, EezFollower>()
             .AddSingleton<EezDriver>(static ctx => new EezDriver(ctx.Resolve<EezFollower>(),
                 ctx.Resolve<IEezConfig>() is { SequencerEnabled: true } or { ComposerEnabled: true } ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IProcessExitSource>(), ctx.Resolve<ILogManager>(),

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -23,7 +24,8 @@ public sealed class SequencerSettlement(
     AttestationQuorum quorum,
     IPostBatchPoster poster,
     IWitnessRecorder witnesses,
-    ILogManager logManager)
+    ILogManager logManager,
+    IPostedBatchObserver? observer = null)
 {
     private readonly ILogger _logger = logManager.GetClassLogger<SequencerSettlement>();
     private ulong _lastCursor;
@@ -44,6 +46,7 @@ public sealed class SequencerSettlement(
         witnesses.ForgetThrough(heads.Finalized.Number);
         if (ledger.TakeFailed(cursor) is { } failed)
         {
+            observer?.Failed(failed.Batch.SyncHeight);
             if (_logger.IsWarn) _logger.Warn($"The batch settling L2 block {failed.Batch.SyncHeight} did not settle{(failed.SlotSkipped ? " in its skipped slot" : "")}; the next slot posts again.");
             return false;
         }
@@ -57,33 +60,49 @@ public sealed class SequencerSettlement(
         return true;
     }
 
+    /// <inheritdoc cref="OptimisticLedger.Outstanding"/>
+    public PostedBatch? Outstanding(ulong cursor) => ledger.Outstanding(cursor);
+
+    /// <inheritdoc cref="OptimisticLedger.Release"/>
+    public bool Release(PostedBatch batch) => ledger.Release(batch.SyncHeight);
+
     /// <summary>
     /// Proves <paramref name="request"/> with the quorum, posts it with the blobs it carries, if any, and follows it to L1
     /// in the background.
     /// </summary>
     /// <param name="last">The block the batch settles.</param>
-    public async Task Settle(ProveRequest request, QuorumRegistration registration, BlockHeader last, BundleTarget target, CancellationToken token)
+    /// <param name="following">Signed L1 transactions that go in the bundle right after the batch.</param>
+    public async Task Settle(ProveRequest request, QuorumRegistration registration, BlockHeader last, BundleTarget target, CancellationToken token,
+        IReadOnlyList<byte[]>? following = null)
     {
         Attestation[] attestations = await quorum.Attest(request, registration, target, token);
         PostBatch attested = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
         SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), request.Blobs?.Sidecar, token);
-        ledger.Begin(new PostedBatch(last.Number, signed.Hash, last));
-        _ = Follow(signed, last.Number, last.Hash!, target, token);
+        ledger.Begin(new PostedBatch(last.Number, signed.Hash, last, target));
+        _ = Follow(signed, last.Number, last.Hash!, target, following, token);
     }
 
-    private async Task Follow(SignedPostBatch signed, ulong height, Hash256 settles, BundleTarget target, CancellationToken token)
+    private async Task Follow(SignedPostBatch signed, ulong height, Hash256 settles, BundleTarget target, IReadOnlyList<byte[]>? following,
+        CancellationToken token)
     {
         try
         {
-            ulong block = await poster.Submit(signed, target, token);
+            ulong block = await poster.Submit(signed, target, token, following);
             PostResult result = await poster.Observe(signed.Hash, block, target, settles.ValueHash256, token);
             if (result.Outcome == PostOutcome.Settled)
             {
                 ledger.MarkSettled(height, result.L1Block);
+                observer?.Settled(height, result.L1Block);
                 if (_logger.IsInfo) _logger.Info($"Batch {signed.Hash} settled L2 block {height} in L1 block {result.L1Block}.");
             }
             else
             {
+                observer?.NotSettled(height, result.Outcome switch
+                {
+                    PostOutcome.SlotSkipped => PostFailure.SlotSkipped,
+                    PostOutcome.Missed => PostFailure.Missed,
+                    _ => PostFailure.Landed,
+                });
                 ledger.MarkFailed(height, result.Outcome == PostOutcome.SlotSkipped);
                 if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {height} missed L1 block {block}: {result.Outcome}.");
             }
@@ -93,8 +112,41 @@ public sealed class SequencerSettlement(
         }
         catch (Exception e)
         {
+            observer?.NotSettled(height, PostFailure.Refused);
             ledger.MarkFailed(height, false);
             if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {height} was not posted: {e.Message}");
         }
     }
+}
+
+/// <summary>Learns what became of each posted batch, for state a sequencer keeps per batch.</summary>
+public interface IPostedBatchObserver
+{
+    /// <summary>The observer saw the batch settling <paramref name="syncHeight"/> land in <paramref name="l1Block"/>.</summary>
+    void Settled(ulong syncHeight, ulong l1Block);
+
+    /// <summary>
+    /// The observer saw the batch settling <paramref name="syncHeight"/> fail for <paramref name="failure"/>; called before
+    /// the ledger marks it failed, so the reason is known when a slot takes the failure.
+    /// </summary>
+    void NotSettled(ulong syncHeight, PostFailure failure);
+
+    /// <summary>The batch settling <paramref name="syncHeight"/> did not settle, and the blocks it carried are posted again.</summary>
+    void Failed(ulong syncHeight);
+}
+
+/// <summary>Why a posted batch did not settle.</summary>
+public enum PostFailure
+{
+    /// <summary>L1 or the relay refused the batch before it could land.</summary>
+    Refused,
+
+    /// <summary>The target L1 block was built without the batch.</summary>
+    Missed,
+
+    /// <summary>The batch landed without settling its Sync block.</summary>
+    Landed,
+
+    /// <summary>The batch's pinned L1 block was built at another timestamp.</summary>
+    SlotSkipped,
 }

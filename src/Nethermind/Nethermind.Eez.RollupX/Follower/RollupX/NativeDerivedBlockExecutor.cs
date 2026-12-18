@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -9,6 +10,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Eez.Sequencer;
 using Nethermind.Evm.State;
 using Nethermind.State;
 
@@ -17,17 +19,22 @@ namespace Nethermind.Eez.Follower.RollupX;
 internal sealed class NativeDerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStateManager worldStates,
     DerivedBlockBuilder builder, NativeCanonicalHistory history, NativeParentHistory parents) : IDerivedBlockExecutor
 {
-    public IDerivedBlockSession BeginSession()
+    public IDerivedBlockSession BeginSession() =>
+        BeginSession(static b => b.AddScoped<NativeDerivedSuffix>().AddScoped<IBlockProcessor.IBlockTransactionsExecutor, NativeDerivedTransactionsExecutor>());
+
+    /// <summary>A session that executes an ordinary block to pick its pool transactions into <paramref name="pool"/>.</summary>
+    internal IDerivedBlockSession BeginPoolSession(RollupXPoolSelection pool) =>
+        BeginSession(b => b.AddScoped(pool).AddScoped<IBlockProcessor.IBlockTransactionsExecutor, RollupXPoolTransactionsExecutor>());
+
+    private IDerivedBlockSession BeginSession(Action<ContainerBuilder> transactions)
     {
         NativeL1HeaderChain captured = history.Read();
         IWorldStateScopeProvider state = worldStates.CreateResettableWorldState();
-        ILifetimeScope scope = rootLifetime.BeginLifetimeScope(b => b
-            .AddScoped(state)
-            .AddScoped(captured)
-            .AddScoped<IReceiptStorage>(NullReceiptStorage.Instance)
-            .AddScoped<NativeDerivedSuffix>()
-            .AddScoped<NativeDerivedOrigin>()
-            .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, NativeDerivedTransactionsExecutor>());
+        ILifetimeScope scope = rootLifetime.BeginLifetimeScope(b =>
+        {
+            b.AddScoped(state).AddScoped(captured).AddScoped<IReceiptStorage>(NullReceiptStorage.Instance).AddScoped<NativeDerivedOrigin>();
+            transactions(b);
+        });
         IDerivedBlockSession execution = DerivedBlockExecutor.OpenSession(scope, builder);
         return new Session(execution, history, parents, scope.Resolve<NativeDerivedOrigin>(), captured);
     }

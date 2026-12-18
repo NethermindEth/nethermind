@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Posting;
 using Nethermind.Eez.Sequencer;
 using NUnit.Framework;
 
@@ -85,6 +86,41 @@ public class OptimisticLedgerTests
         Assert.That(_ledger.Blocks(6), Is.True, "a batch the observer has not seen settle may still land");
     }
 
+    [Test]
+    public void Release_PendingBatch_StopsHoldingTheNextOneBackAndIsNotRecovered()
+    {
+        _ledger.Begin(Batch(12));
+        bool released = _ledger.Release(12);
+        _ledger.MarkFailed(12, slotSkipped: true);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(released, Is.True);
+        Assert.That(_ledger.Blocks(6), Is.False, "a replacement may be posted (rX:crates/eez-composer/src/optimistic.rs:772)");
+        Assert.That(_ledger.TakeFailed(6), Is.Null, "the replacement already reposts its blocks");
+        Assert.That(_ledger.Outstanding(6), Is.Null);
+    }
+
+    [TestCase(true, TestName = "Release_SettledBatch_IsRefused")]
+    [TestCase(false, TestName = "Release_UnknownBatch_IsRefused")]
+    public void Release_NotPending_IsRefused(bool settled)
+    {
+        _ledger.Begin(Batch(12));
+        if (settled) _ledger.MarkSettled(12, 20);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_ledger.Release(settled ? 12UL : 18UL), Is.False, "rX:crates/eez-composer/src/optimistic.rs:337");
+        Assert.That(_ledger.Blocks(6), Is.True);
+    }
+
+    [Test]
+    public void Outstanding_LowestPendingBatchAboveTheCursor()
+    {
+        _ledger.Begin(Batch(12));
+        _ledger.Begin(Batch(18));
+        _ledger.MarkSettled(12, 20);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_ledger.Outstanding(6)?.SyncHeight, Is.EqualTo(18UL), "a batch the observer saw settle has no outcome left to wait for");
+        Assert.That(_ledger.Outstanding(18), Is.Null);
+    }
+
     private static PostedBatch Batch(ulong height) =>
-        new(height, Keccak.Compute($"postBatch {height}"), Build.A.BlockHeader.WithNumber(height - 1).TestObject);
+        new(height, Keccak.Compute($"postBatch {height}"), Build.A.BlockHeader.WithNumber(height - 1).TestObject, new BundleTarget(20, 240));
 }

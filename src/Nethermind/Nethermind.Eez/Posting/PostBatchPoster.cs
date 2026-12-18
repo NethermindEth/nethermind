@@ -29,8 +29,11 @@ public enum PostOutcome
     /// <summary>The batch landed and L1 now stores the Sync block it settles.</summary>
     Settled,
 
-    /// <summary>The batch did not land, or landed without settling the Sync block.</summary>
+    /// <summary>The batch landed without settling the Sync block.</summary>
     Failed,
+
+    /// <summary>The target L1 block was built without the batch.</summary>
+    Missed,
 
     /// <summary>The batch's pinned L1 block was built at another timestamp, so the slot was never there to land in.</summary>
     SlotSkipped,
@@ -260,7 +263,7 @@ public sealed class PostBatchPoster(
         if (!target.IsPinned)
         {
             EezL1Block? latest = await l1.GetLatestBlock(token);
-            return latest?.Number > targetBlock ? PostOutcome.Failed : null;
+            return latest?.Number > targetBlock ? PostOutcome.Missed : null;
         }
 
         if (await l1.GetBlockByNumber(targetBlock, token) is not { } block || Array.IndexOf(block.Transactions ?? [], postBatch) >= 0)
@@ -268,7 +271,7 @@ public sealed class PostBatchPoster(
             return null;
         }
 
-        return block.Timestamp == target.Timestamp ? PostOutcome.Failed : PostOutcome.SlotSkipped;
+        return block.Timestamp == target.Timestamp ? PostOutcome.Missed : PostOutcome.SlotSkipped;
     }
 }
 

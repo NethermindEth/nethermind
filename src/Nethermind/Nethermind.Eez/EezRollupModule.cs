@@ -32,6 +32,10 @@ public abstract class EezRollupModule : Module
     /// <summary>Registers transaction decoder, validator and RPC bindings for the node process.</summary>
     public abstract void RegisterTransactionTypes(INethermindApi api);
 
+    /// <summary>Checks the sequencer settings that only the profile defines, such as its slot timing and its DA budget.</summary>
+    /// <returns>The rule the configuration breaks, or <see langword="null"/> when the profile's sequencer can run.</returns>
+    public virtual string? FindSequencerViolation() => null;
+
     private protected static void LoadSettlement(ContainerBuilder builder, IEezConfig config, RollupTiming timing, ProveService service,
         Func<PostingSettings> posting, TimeSpan builderTimeout) =>
         builder

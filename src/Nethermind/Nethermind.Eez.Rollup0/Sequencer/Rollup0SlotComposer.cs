@@ -133,7 +133,8 @@ public sealed class Rollup0SlotComposer(
 
             proved = new ProvedBlock[span.Count];
             Prove(cursor, span, proved);
-            ProveRequest request = new(context.RollupId, cursor.Number + 1, last.Number, batch, Anchor(cursor), Array.ConvertAll(proved, StreamingEvidence.Block));
+            ProveRequest request = new(context.RollupId, cursor.Number + 1, last.Number, batch, Anchor(cursor), Array.ConvertAll(proved, StreamingEvidence.Block),
+                Rollup0PublicInputs.Instance);
             QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
             check.Check(request, proved, registration, quorum.Attesters);
             await settlement.Settle(request, registration, last, target, token);

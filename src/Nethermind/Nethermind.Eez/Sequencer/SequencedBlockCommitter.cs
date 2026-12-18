@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Threading.Tasks;
+using Nethermind.Core;
+using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Follower;
+using Nethermind.Eez.Proving;
+using Nethermind.Logging;
+
+namespace Nethermind.Eez.Sequencer;
+
+/// <summary>Commits each sequenced block into the node through its engine, as the head, with its witness recorded.</summary>
+public sealed class SequencedBlockCommitter(
+    IDerivedBlockExecutor derived,
+    IEezL2Engine engine,
+    IWitnessRecorder witnesses,
+    ILogManager logManager)
+{
+    private readonly ILogger _logger = logManager.GetClassLogger<SequencedBlockCommitter>();
+
+    /// <summary>Executes <paramref name="sync"/> on <paramref name="parent"/> as followers derive it, then commits it.</summary>
+    public async Task<BlockHeader> Sync(BlockHeader parent, DerivedBlock sync, FollowerHeads heads)
+    {
+        Block block;
+        using (IDerivedBlockSession session = derived.BeginSession())
+        {
+            block = await session.ExecuteAsync(parent, sync);
+        }
+
+        await Commit(parent, block, heads);
+        return block.Header;
+    }
+
+    public async Task Commit(BlockHeader parent, Block block, FollowerHeads heads)
+    {
+        await engine.Insert(block);
+        await heads.SetHead(block.Header);
+        try
+        {
+            witnesses.Capture(parent, block);
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsWarn) _logger.Warn($"The witness of block {block.ToString(Block.Format.Short)} was not recorded; it is generated when proven: {e.Message}");
+        }
+
+        if (_logger.IsDebug) _logger.Debug($"Sequenced L2 block {block.ToString(Block.Format.Short)} with {block.Transactions.Length} transactions.");
+    }
+}

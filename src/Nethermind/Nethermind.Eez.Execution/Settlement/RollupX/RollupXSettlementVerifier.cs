@@ -35,6 +35,20 @@ internal static class RollupXSettlementVerifier
         return VerifyClaims(batch, stream, terminal, parentHash, context.RollupId, cancellation, rules, operations.Version);
     }
 
+    /// <summary>
+    /// Checks the cross-chain part of a native batch against its terminal block's execution: the 0x45 suffix, the root
+    /// updates and the L1 entries. The ordinary blocks are not re-checked, as the caller built the operations from them.
+    /// </summary>
+    internal static RollupXObservationClaim[] VerifyNativeTerminal(PostBatch batch, NativeStream stream, EezStatelessBlockResult terminal,
+        in ValueHash256 parentHash, EezSettlementContext context, EezChainRules rules, NativeLiveSource source, CancellationToken cancellation)
+    {
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
+        NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);
+        int ordinary = RollupXCheckpointPlan.Create(terminal.Block).OrdinaryTransactions;
+        if (groups.HasActions) groups.VerifyNativeSuffix(terminal, ordinary, new ProducingSlice(0, groups.GroupCount), source, rules);
+        return VerifyClaims(batch, stream, terminal, parentHash, context.RollupId, cancellation, rules, operations.Version);
+    }
+
     private static OperationsPayload VerifyNativeSuffix(NativeStream stream, EezStatelessBlockResult terminal,
         EezSettlementContext context, EezChainRules rules, NativeOfflineContext offline)
     {

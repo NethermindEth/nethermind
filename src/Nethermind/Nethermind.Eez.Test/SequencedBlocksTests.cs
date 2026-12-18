@@ -33,7 +33,7 @@ public class SequencedBlocksTests
         IWitnessRecorder witnesses = Substitute.For<IWitnessRecorder>();
         FollowerHeads heads = new(engine, Substitute.For<IBlockTree>(), parent);
         SequencedBlocks blocks = new(new LiveBlockProducer(Substitute.For<IBlockProducerEnvFactory>(), Substitute.For<IDerivedHeaderRules>(), TestItem.AddressF, 1),
-            derived, engine, witnesses, LimboLogs.Instance);
+            new SequencedBlockCommitter(derived, engine, witnesses, LimboLogs.Instance));
         BlockHeader head = await blocks.Sync(parent, sync, heads);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(head, Is.SameAs(block.Header));

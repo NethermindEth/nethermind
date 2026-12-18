@@ -284,7 +284,7 @@ public class RollupXComposerTests
     {
         PostBatch batch = RollupXAnchorBatch.Build(RollupId, window.Anchor.Hash!.ValueHash256, window.Blocks[^1].Hash!.ValueHash256, 1, proofSystems);
         L1PostingContext posting = new() { TargetTimestamp = target.Timestamp, ParentNumber = parent.Number, ParentHash = ByteString.CopyFrom(parent.Hash.Bytes) };
-        return new ProveRequest(RollupId, window.Anchor.Number + 1, window.Blocks[^1].Number, batch, new Begin(), [],
+        return new ProveRequest(RollupId, window.Anchor.Number + 1, window.Blocks[^1].Number, batch, new Begin(), [], RollupXPublicInputs.Instance,
             new BlobSettlement(new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], posting));
     }
 }

@@ -87,29 +87,7 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
 
     /// <param name="syncHeight">The height of the slot's Sync block.</param>
     /// <param name="maxCatchup">The most blocks a catch-up may produce; its Sync block stays on the slot grid.</param>
-    public SlotComposition Compose(ulong head, ulong syncHeight, ulong maxCatchup)
-    {
-        if (head >= syncHeight) return SlotComposition.Idle;
-
-        ulong future = FutureCount;
-        ulong k = K;
-        ulong liveRegionEnd = syncHeight > future + 1 ? syncHeight - (future + 1) : 0;
-        if (head >= liveRegionEnd)
-        {
-            ulong inFuture = head - liveRegionEnd;
-            return SlotComposition.Slot(0, future > inFuture ? future - inFuture : 0);
-        }
-
-        ulong live = liveRegionEnd - head;
-        if (live <= k - (future + 1)) return SlotComposition.Slot(live, future);
-
-        ulong gap = syncHeight - head;
-        ulong over = gap > maxCatchup ? gap - maxCatchup : 0;
-        ulong snap = (over + k - 1) / k * k;
-        return snap >= syncHeight || syncHeight - snap <= head
-            ? SlotComposition.Idle
-            : SlotComposition.Catchup(syncHeight - snap - head - 1);
-    }
+    public SlotComposition Compose(ulong head, ulong syncHeight, ulong maxCatchup) => SlotComposition.For(head, syncHeight, maxCatchup, K, FutureCount);
 
     /// <summary>
     /// The last block of a bounded settlement: the highest height at most <paramref name="cap"/> above the cursor that
@@ -152,4 +130,29 @@ public readonly record struct SlotComposition(SlotCompositionKind Kind, ulong Li
 
     /// <summary>Every block produced, the Sync block included.</summary>
     public ulong Blocks => Kind == SlotCompositionKind.Idle ? 0 : Live + Future + 1;
+
+    /// <summary>What to produce when a slot of <paramref name="k"/> blocks, <paramref name="future"/> of them Future blocks, is composed with the head at <paramref name="head"/>.</summary>
+    /// <param name="syncHeight">The height of the slot's Sync block.</param>
+    /// <param name="maxCatchup">The most blocks a catch-up may produce; its Sync block stays on the slot grid.</param>
+    public static SlotComposition For(ulong head, ulong syncHeight, ulong maxCatchup, ulong k, ulong future)
+    {
+        if (head >= syncHeight) return Idle;
+
+        ulong liveRegionEnd = syncHeight > future + 1 ? syncHeight - (future + 1) : 0;
+        if (head >= liveRegionEnd)
+        {
+            ulong inFuture = head - liveRegionEnd;
+            return Slot(0, future > inFuture ? future - inFuture : 0);
+        }
+
+        ulong live = liveRegionEnd - head;
+        if (live <= k - (future + 1)) return Slot(live, future);
+
+        ulong gap = syncHeight - head;
+        ulong over = gap > maxCatchup ? gap - maxCatchup : 0;
+        ulong snap = (over + k - 1) / k * k;
+        return snap >= syncHeight || syncHeight - snap <= head
+            ? Idle
+            : Catchup(syncHeight - snap - head - 1);
+    }
 }

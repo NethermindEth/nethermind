@@ -212,7 +212,7 @@ public class PostBatchPosterTests
         Assert.That(result, Is.EqualTo(new PostResult(expected, 11)), "a landed batch settles only when L1's commitment is the Sync block it carries, in the block it landed in");
     }
 
-    [TestCase(1_000UL, PostOutcome.Failed, TestName = "BuiltAtThePinWithoutIt")]
+    [TestCase(1_000UL, PostOutcome.Missed, TestName = "BuiltAtThePinWithoutIt")]
     [TestCase(1_004UL, PostOutcome.SlotSkipped, TestName = "BuiltAtAnotherTimestamp")]
     public async Task Observe_PinnedBlockBuiltWithoutTheBatch_TellsAMissFromASkippedSlot(ulong builtAt, PostOutcome expected)
     {

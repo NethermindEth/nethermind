@@ -14,6 +14,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
+using Nethermind.Eez.Composer;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -164,7 +165,7 @@ public class RollupXDevnetTests
                 AnchorStateRoot = ByteString.CopyFrom(anchorBlock.StateRoot!.Bytes),
             };
             (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, ProofVersion.V1);
-            return (new ProveRequest(RollupId, anchor + 1, terminal, batch, begin, witnesses, new BlobSettlement(sidecar, versionedHashes, posting)),
+            return (new ProveRequest(RollupId, anchor + 1, terminal, batch, begin, witnesses, RollupXPublicInputs.Instance, new BlobSettlement(sidecar, versionedHashes, posting)),
                 new BundleTarget((ulong)parent.Number + 1, timestamp));
         }
 
