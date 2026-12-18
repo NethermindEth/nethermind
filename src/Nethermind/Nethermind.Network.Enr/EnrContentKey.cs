@@ -81,6 +81,12 @@ namespace Nethermind.Network.Enr
         public static ReadOnlySpan<byte> UdpU8 => "udp"u8;
 
         /// <summary>
+        /// Topic discovery protocol version.
+        /// </summary>
+        public const string TopicDiscovery = "td";
+        public static ReadOnlySpan<byte> TopicDiscoveryU8 => "td"u8;
+
+        /// <summary>
         /// IPv6-specific UDP port, big endian integer
         /// </summary>
         public const string Udp6 = "udp6";

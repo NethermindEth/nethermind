@@ -29,6 +29,24 @@ namespace Nethermind.Network.Discovery.Test;
 
 public class NodeRecordProviderTests
 {
+    [TestCase(DiscoveryVersion.V4, true, false)]
+    [TestCase(DiscoveryVersion.V5, false, false)]
+    [TestCase(DiscoveryVersion.V5, true, true)]
+    [TestCase(DiscoveryVersion.All, true, true)]
+    public async Task Publishes_td_only_when_serving_topics(DiscoveryVersion version, bool enabled, bool expected)
+    {
+        DiscoveryConfig config = new() { DiscoveryVersion = version, EnableTopicDiscovery = enabled };
+        NodeRecordProvider provider = CreateProvider(Substitute.For<IBlockTree>(), Substitute.For<IForkInfo>(),
+            new IIPResolver.NethermindIp(IPAddress.Any, IPAddress.Loopback), 1_000, discoveryConfig: config);
+        NodeRecord record = NodeRecord.FromEnrString((await provider.GetCurrentAsync()).ToString());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(record.HasEntry("td"), Is.EqualTo(expected));
+            Assert.That(TopicDiscoveryEntry.IsSupported(record), Is.EqualTo(expected));
+            Assert.That(record.HasEntry("topic-discovery"), Is.False);
+        }
+    }
+
     [TestCaseSource(nameof(ForkIdPublicationCases))]
     public async Task GetCurrentAsync_PublishesEthEntryFromEffectiveHeadForkId(
         NetworkForkId networkForkId,
@@ -650,7 +668,8 @@ public class NodeRecordProviderTests
         Action? onUnixTime = null,
         ISyncConfig? syncConfig = null,
         ISnapServer? snapServer = null,
-        IP2PCapabilityResolver[]? capabilityResolvers = null)
+        IP2PCapabilityResolver[]? capabilityResolvers = null,
+        DiscoveryConfig? discoveryConfig = null)
     {
         IIPResolver ipResolver = Substitute.For<IIPResolver>();
         ipResolver.Resolve(Arg.Any<CancellationToken>()).Returns(new ValueTask<IIPResolver.NethermindIp>(resolvedIp));
@@ -661,7 +680,7 @@ public class NodeRecordProviderTests
             listenerState.SetDiscoveryAddress(resolvedIp.LocalIp);
         }
 
-        return CreateProvider(blockTree, forkInfo, ipResolver, timestampMilliseconds, listenerState, logManager, onUnixTime, syncConfig, snapServer, capabilityResolvers);
+        return CreateProvider(blockTree, forkInfo, ipResolver, timestampMilliseconds, listenerState, logManager, onUnixTime, syncConfig, snapServer, capabilityResolvers, discoveryConfig);
     }
 
     private static NodeRecordProvider CreateProvider(
@@ -674,7 +693,8 @@ public class NodeRecordProviderTests
         Action? onUnixTime = null,
         ISyncConfig? syncConfig = null,
         ISnapServer? snapServer = null,
-        IP2PCapabilityResolver[]? capabilityResolvers = null)
+        IP2PCapabilityResolver[]? capabilityResolvers = null,
+        DiscoveryConfig? discoveryConfig = null)
     {
         INetworkConfig networkConfig = Substitute.For<INetworkConfig>();
         networkConfig.P2PPort.Returns(30303);
@@ -694,6 +714,7 @@ public class NodeRecordProviderTests
             ipResolver,
             new EthereumEcdsa(0),
             networkConfig,
+            (discoveryConfig ?? new DiscoveryConfig()).GetAdditionalEnrEntries(),
             blockTree,
             forkInfo,
             timestamper,

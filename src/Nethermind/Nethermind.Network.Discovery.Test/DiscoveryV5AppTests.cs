@@ -17,6 +17,7 @@ using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Discv5;
+using Nethermind.Network.Discovery.Discv5.Kademlia;
 using Nethermind.Network.Enr;
 using Nethermind.State.SnapServer;
 using Nethermind.Stats;
@@ -68,6 +69,7 @@ public class DiscoveryV5AppTests
             ? new NetworkListenerState(boundDiscoveryIp, localIp, LimboLogs.Instance)
             : new NetworkListenerState(networkConfig, ipResolver, LimboLogs.Instance);
         EthereumEcdsa ecdsa = new(0);
+        DiscoveryConfig discoveryConfig = new() { DiscoveryVersion = DiscoveryVersion.V5 };
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         Block head = Build.A.Block.Genesis.TestObject;
         blockTree.Head.Returns(head);
@@ -76,6 +78,8 @@ public class DiscoveryV5AppTests
         ContainerBuilder builder = new();
         builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
         builder.RegisterInstance(networkConfig).As<INetworkConfig>();
+        builder.RegisterInstance(discoveryConfig).As<IDiscoveryConfig>();
+        builder.RegisterInstance(discoveryConfig.GetAdditionalEnrEntries());
         builder.RegisterInstance(enode).As<IEnode>();
         builder.RegisterInstance(ipResolver).As<IIPResolver>();
         builder.RegisterInstance(listenerState);
@@ -98,7 +102,7 @@ public class DiscoveryV5AppTests
             enode,
             ipResolver,
             networkConfig,
-            new DiscoveryConfig { },
+            discoveryConfig,
             new ProcessExitSource(CancellationToken.None),
             LimboLogs.Instance,
             listenerState,
@@ -259,6 +263,20 @@ public class DiscoveryV5AppTests
             Assert.That(result, Is.True);
             Assert.That(node, Is.Not.Null);
         }
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Stopping_discovery_cancels_topic_operations(CancellationToken token)
+    {
+        ITopicDiscoveryService service = _discoveryV5App.TopicDiscovery;
+        Task advertisement = service.AdvertiseAsync(Hash256.Zero, token);
+        await using IAsyncEnumerator<Node> lookup = service.DiscoverAsync(Hash256.Zero, token).GetAsyncEnumerator(token);
+        Task<bool> next = lookup.MoveNextAsync().AsTask();
+        await _discoveryV5App.StopAsync();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(async () => await advertisement, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(async () => await next, Throws.InstanceOf<OperationCanceledException>());
     }
 
     [Test]

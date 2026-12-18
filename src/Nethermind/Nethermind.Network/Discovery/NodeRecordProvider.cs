@@ -22,6 +22,7 @@ public sealed class NodeRecordProvider(
     IIPResolver ipResolver,
     IEthereumEcdsa ethereumEcdsa,
     INetworkConfig networkConfig,
+    EnrContentEntry[] additionalEntries,
     IBlockTree blockTree,
     IForkInfo forkInfo,
     ITimestamper timestamper,
@@ -229,6 +230,7 @@ public sealed class NodeRecordProvider(
             if (state.UdpPort is { } udpPort) selfNodeRecord.SetEntry(new Udp6Entry(udpPort));
         }
         selfNodeRecord.SetEntry(new SecP256k1Entry(nodeKey.CompressedPublicKey));
+        foreach (EnrContentEntry entry in additionalEntries) selfNodeRecord.SetEntry(entry);
         if (state.ServesSnap) selfNodeRecord.SetEntry(state.ServesSnap2 ? new SnapEntry(1, 2) : new SnapEntry());
         selfNodeRecord.EnrSequence = sequence;
         _enrSigner.Sign(selfNodeRecord);

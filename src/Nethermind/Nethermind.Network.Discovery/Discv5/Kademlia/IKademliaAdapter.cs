@@ -19,5 +19,24 @@ public interface IKademliaAdapter : IKademliaMessageSender<PublicKey, Node>, IAs
     /// <param name="excluding">An optional node to exclude from the result.</param>
     Node[] GetNodesAtDistances(IEnumerable<int> distances, Node? excluding = null);
 
+    /// <summary>
+    /// Queries <paramref name="receiver"/> for nodes advertising <paramref name="topic"/>.
+    /// </summary>
+    /// <param name="receiver">Node to query.</param>
+    /// <param name="topic">The 32-byte discovery topic.</param>
+    /// <param name="distances">Topic-table distances requested as auxiliary routing information.</param>
+    /// <param name="token">Cancellation token for the request.</param>
+    Task<TopicQueryResult?> FindTopicNodes(Node receiver, Hash256 topic, ReadOnlyMemory<int> distances, CancellationToken token);
+
+    /// <summary>
+    /// Registers the local node record as an advertiser for <paramref name="topic"/> with <paramref name="registrar"/>.
+    /// </summary>
+    /// <param name="registrar">Registrar node to receive the advertisement.</param>
+    /// <param name="topic">The 32-byte discovery topic.</param>
+    /// <param name="distances">Topic-table distances requested as auxiliary routing information.</param>
+    /// <param name="ticket">Registrar-issued ticket from a previous attempt, or empty for the first attempt.</param>
+    /// <param name="token">Cancellation token for the request.</param>
+    Task<TopicRegistrationResult?> RegisterTopic(Node registrar, Hash256 topic, ReadOnlyMemory<int> distances, ReadOnlyMemory<byte> ticket, CancellationToken token);
+
     Task RunAsync(CancellationToken token);
 }

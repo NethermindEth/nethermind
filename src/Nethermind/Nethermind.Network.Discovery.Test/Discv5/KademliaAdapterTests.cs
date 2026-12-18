@@ -90,6 +90,24 @@ public class KademliaAdapterTests
     }
 
     [Test]
+    public async Task FindTopicNodes_ShouldRejectInvalidTopicDistance([Values(0, 257)] int distance)
+    {
+        KademliaAdapter adapter = CreateAdapter();
+        Node receiver = CreateNode(TestItem.PublicKeyB, 2);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => adapter.FindTopicNodes(receiver, Hash256.Zero, new[] { distance }, CancellationToken.None));
+    }
+
+    [Test]
+    public async Task RegisterTopic_ShouldRejectInvalidTopicDistance([Values(0, 257)] int distance)
+    {
+        KademliaAdapter adapter = CreateAdapter();
+        Node registrar = CreateNode(TestItem.PublicKeyB, 2);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => adapter.RegisterTopic(registrar, Hash256.Zero, new[] { distance }, ReadOnlyMemory<byte>.Empty, CancellationToken.None));
+    }
+
+    [Test]
     public void TryAcceptChallenge_ShouldLimitBurstPerIp()
     {
         KademliaAdapter adapter = CreateAdapter();
@@ -619,6 +637,19 @@ public class KademliaAdapterTests
         }
     }
 
+    [Test]
+    public async Task Auxiliary_selection_serves_only_first_eight_slots_in_order()
+    {
+        Node first = TopicTestNodes.Nodes(0, 1)[0];
+        Node second = TopicTestNodes.Nodes(1, 1)[0];
+        Node ninth = TopicTestNodes.Nodes(2, 1)[0];
+        _kademlia.IterateNodes().Returns([first, second, ninth]);
+        await using KademliaAdapter adapter = CreateAdapter();
+        using Distances hints = new([255, 0, 257, 256, 256, 255, 0, 500, 254]);
+        NodeRecord[] result = adapter.GetAuxiliaryRecords(Hash256.Zero, hints, TopicTestNodes.CreateNode(0));
+        Assert.That(result, Is.EqualTo(new[] { second.Enr, first.Enr }));
+    }
+
     private KademliaAdapter CreateAdapter(Node? currentNode = null, IPAddress? localIp = null, DiscoveryV5Transport? transport = null)
     {
         currentNode ??= CreateNode(TestItem.PublicKeyA, 1);
@@ -643,6 +674,8 @@ public class KademliaAdapterTests
             new KademliaConfig<Node> { CurrentNodeId = currentNode },
             new CryptoRandom(),
             ValueHash256KademliaDistance.Instance,
+            new Lazy<INodeHealthTracker<Node>>(() => Substitute.For<INodeHealthTracker<Node>>()),
+            TimeProvider.System,
             LimboLogs.Instance,
             listenerState);
     }

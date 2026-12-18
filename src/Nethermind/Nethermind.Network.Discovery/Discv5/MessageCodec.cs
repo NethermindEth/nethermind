@@ -18,6 +18,10 @@ internal static class MessageCodec
         new NodesMsgSerializer(),
         new TalkReqMsgSerializer(),
         new TalkRespMsgSerializer(),
+        new RegTopicMsgSerializer(),
+        new RegConfirmationMsgSerializer(),
+        new TopicQueryMsgSerializer(),
+        new TopicNodesMsgSerializer(),
     ];
 
     public static ArrayPoolSpan<byte> Encode(Discv5Message message)
@@ -47,7 +51,7 @@ internal static class MessageCodec
 
     public static Discv5Message Decode(ReadOnlySpan<byte> message)
         => RequiresOwnedMessage(message)
-            ? throw new RlpReaderException("discv5 TALK messages require owned message memory. Use DecodeOwned.")
+            ? throw new RlpReaderException("discv5 message byte fields require owned message memory. Use DecodeOwned.")
             : Decode(message, default, null);
 
     public static Discv5Message DecodeOwned(ReadOnlyMemory<byte> message, ArrayPoolSpan<byte> owner)

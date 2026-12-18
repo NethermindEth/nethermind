@@ -15,7 +15,7 @@ internal sealed class NodesResponseHandler(
     Distances requestedDistances,
     IKademliaDistance<ValueHash256> distanceCalculator,
     IPAddress localIp)
-    : ResponseHandler<NodesMsg>(MessageType.Nodes), IDisposable
+    : ResponseHandler<NodesMsg>, IDisposable
 {
     private const int MaxNodesResponseMessages = 16;
     private const int MaxNodesResponseRecords = 64;

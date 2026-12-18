@@ -64,7 +64,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
             builder.RegisterInstance(timestamper).As<ITimestamper>();
             Node currentNode = new(nodeKey.PublicKey, externalIp.ToString(), networkConfig.P2PPort, networkConfig.DiscoveryPort, true);
             builder
-                .AddModule(new Discv5KademliaModule(currentNode, _bootNodes))
+                .AddModule(new Discv5KademliaModule(currentNode, _bootNodes, StoppingToken))
                 .AddSingleton<DiscV5Services>();
 
             configureDiscv5Services?.Invoke(builder);
@@ -73,9 +73,15 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         DiscV5Services services = _discv5Services.Resolve<DiscV5Services>();
         _persistenceManager = services.PersistenceManager;
         _discv5Adapter = services.Discv5Adapter;
+        TopicDiscovery = services.TopicDiscoveryService;
         _transport = services.Transport;
         UseKademliaServices(services.NodeSource, services.Kademlia);
     }
+
+    /// <summary>
+    /// Gets the discv5 service for topic advertisement and lookup.
+    /// </summary>
+    public ITopicDiscoveryService TopicDiscovery { get; }
 
     /// <summary>
     /// Just a small class to make resolve easier
@@ -84,6 +90,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         IKademliaNodeSource NodeSource,
         DiscoveryPersistenceManager PersistenceManager,
         IKademliaAdapter Discv5Adapter,
+        ITopicDiscoveryService TopicDiscoveryService,
         IKademlia<PublicKey, Node> Kademlia,
         DiscoveryV5Transport Transport
     )
