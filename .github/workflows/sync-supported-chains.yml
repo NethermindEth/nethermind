@@ -37,6 +37,10 @@ on:
         description: "Override the per-network GCE machine type. Empty uses testnet-matrix.json."
         default: ""
         required: false
+      follow_head_minutes:
+        description: "Keep the node following the chain head this many minutes after it syncs. Extends the job timeout and runner lifetime to match. 0 stops it once synced."
+        default: "0"
+        required: false
 
 env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
@@ -44,7 +48,7 @@ env:
 
 # Queues a second dispatch rather than letting two full runs starve master validation.
 concurrency:
-  group: sync-supported-chains
+  group: sync-supported-chains-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -87,6 +91,7 @@ jobs:
           MODE_INPUT: ${{ inputs.mode }}
           PROVISIONING_INPUT: ${{ inputs.provisioning_model }}
           MACHINE_TYPE_INPUT: ${{ inputs.machine_type }}
+          FOLLOW_HEAD_MINUTES: ${{ inputs.follow_head_minutes || '0' }}
         run: |
           matrix=$(cat nethermind/scripts/config/testnet-matrix.json)
 
@@ -114,7 +119,8 @@ jobs:
             --argjson modes "$modes" \
             --arg run_id "$GITHUB_RUN_ID" \
             --arg model "$PROVISIONING_INPUT" \
-            --arg machine_type "$MACHINE_TYPE_INPUT" '
+            --arg machine_type "$MACHINE_TYPE_INPUT" \
+            --argjson follow "$FOLLOW_HEAD_MINUTES" '
             [.[] as $config
              | $modes[] as $mode
              | $config + {
@@ -131,7 +137,8 @@ jobs:
                    else "SPOT"
                    end
                  ),
-                 max_run_duration: ((($config.timeout + 60) | tostring) + "m")
+                 timeout: ($config.timeout + $follow),
+                 max_run_duration: ((($config.timeout + $follow + 60) | tostring) + "m")
                }]
             | sort_by(if .mode == "Flat" then 0 else 1 end)
           ')
@@ -175,6 +182,7 @@ jobs:
       cl_image: ${{ matrix.config.cl_image }}
       checkpoint_sync_url: ${{ matrix.config.checkpoint-sync-url }}
       nethermind_args: ${{ inputs.nethermind_args }}
+      follow_head_minutes: ${{ fromJSON(inputs.follow_head_minutes || '0') }}
 
   trigger_tests:
     needs: [setup-matrix, sync]

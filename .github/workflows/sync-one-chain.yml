@@ -65,6 +65,11 @@ on:
         type: string
         required: false
         default: ""
+      follow_head_minutes:
+        description: Minutes the node keeps following the chain head after it syncs.
+        type: number
+        required: false
+        default: 0
 
 env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
@@ -118,6 +123,7 @@ jobs:
           checkpoint_sync_url: ${{ inputs.checkpoint_sync_url }}
           nethermind_args: ${{ inputs.nethermind_args }}
           cl_args: ${{ inputs.cl_args }}
+          follow_head_minutes: ${{ inputs.follow_head_minutes }}
           tests_token: ${{ steps.gh-app.outputs.token }}
           mainnet_consensus_url: ${{ secrets.MAINNET_CONSENSUS_URL }}
           mainnet_execution_url: ${{ secrets.MAINNET_EXECUTION_URL }}

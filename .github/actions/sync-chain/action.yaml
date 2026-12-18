@@ -37,6 +37,10 @@ inputs:
     description: Extra consensus client flags for L1 networks, space-separated and without leading dashes.
     required: false
     default: ""
+  follow_head_minutes:
+    description: Minutes the node keeps following the chain head after it syncs, with metrics still shipped. 0 stops it once synced.
+    required: false
+    default: "0"
   external_provider:
     description: Infrastructure provider label applied to metrics and logs.
     required: false
@@ -175,6 +179,29 @@ runs:
         NETWORK: ${{ inputs.network }}
         SYNC_MODE: ${{ inputs.mode }}
       run: dotnet run --file scripts/wait-for-sync.cs
+
+    - name: Follow the chain head
+      if: inputs.follow_head_minutes != '0'
+      shell: bash
+      env:
+        NETWORK: ${{ inputs.network }}
+        FOLLOW_HEAD_MINUTES: ${{ inputs.follow_head_minutes }}
+      run: |
+        case "$NETWORK" in
+          taiko-*) container=sedge-execution-taiko-client ;;
+          base-*|world-*|op-*) container=sedge-execution-op-l2-client ;;
+          *) container=sedge-execution-client ;;
+        esac
+        end=$(( $(date +%s) + FOLLOW_HEAD_MINUTES * 60 ))
+        while [ "$(date +%s)" -lt "$end" ]; do
+          if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]; then
+            echo "::error::$container stopped while following the head"
+            docker logs --tail 200 "$container" || true
+            exit 1
+          fi
+          docker logs --since 10m "$container" 2>&1 | grep -E "Processed|Exception|Invalid Block" | tail -n 3 || true
+          sleep 600
+        done
 
     - name: Collect Nethermind debug logs
       if: failure() || cancelled()
