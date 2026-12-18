@@ -3,7 +3,6 @@
 
 using System.Collections;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
@@ -12,23 +11,11 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
 /// <summary>
-/// The eth2 gossip topics other than the data column ones: checks each message, raises those that pass as typed events, and is told
+/// The eth2 gossip topics other than the data column ones: checks each message, hands those that pass to the <see cref="IGossipConsumer"/>, and is told
 /// what the import pipeline found, so it ignores later copies.
 /// </summary>
 public interface IGossipRouter
 {
-    /// <summary>Raised with the block decoded as the SSZ shape of its topic's fork.</summary>
-    event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
-    event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
-    event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
-    event Action<AttesterSlashing, GossipVerdict>? AttesterSlashingReceived;
-    event Action<AttesterSlashingGloas, GossipVerdict>? GloasAttesterSlashingReceived;
-    event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
-    event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
-
-    /// <summary>Raised with an attestation on a joined subnet that passed every gossip rule, already accepted, in the form fork choice takes.</summary>
-    event Action<Attestation>? AttestationReceived;
-
     /// <summary>Subscribes all gossip topics for <paramref name="forkDigest"/>, the Gloas-only ones too when it is a Gloas digest; does nothing when they are already subscribed.</summary>
     /// <remarks>Several digests are subscribed at once around a fork digest change (see <see cref="GossipTopics.DigestsAround"/>).</remarks>
     /// <exception cref="InvalidOperationException">The P2P host is not started.</exception>
@@ -44,19 +31,19 @@ public interface IGossipRouter
     /// <summary>Leaves the topic <paramref name="name"/> on every digest; does nothing when it is not joined.</summary>
     void LeaveTopic(string name);
 
-    /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event.</summary>
-    /// <param name="verdict">The message's pending verdict, handed off with a raised event or a message held for the next slot.</param>
+    /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, hands it to the <see cref="IGossipConsumer"/>.</summary>
+    /// <param name="verdict">The message's pending verdict, handed off with a message given to the consumer or held for the next slot.</param>
     /// <param name="source">The authenticated delivering peer; direct local calls share the null-source budget.</param>
     /// <returns>
-    /// <see cref="MessageValidity.Rejected"/> or <see cref="MessageValidity.Ignored"/>. A message whose event is raised is
-    /// <see cref="MessageValidity.Ignored"/> too: its signature and state checks run later, and its verdict is the event subscriber's to give.
+    /// <see cref="MessageValidity.Rejected"/> or <see cref="MessageValidity.Ignored"/>. A message given to the consumer is
+    /// <see cref="MessageValidity.Ignored"/> too: its signature and state checks run later, and its verdict is the consumer's to give.
     /// </returns>
     MessageValidity Handle(string name, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict, PeerId? source);
 
-    /// <summary>Counts a message on the topic <paramref name="name"/> dropped before it reached a typed event.</summary>
+    /// <summary>Counts a message on the topic <paramref name="name"/> dropped before it reached the consumer.</summary>
     void Drop(string name, GossipDropReason reason);
 
-    /// <summary>Raises the held next-slot messages whose slot has started.</summary>
+    /// <summary>Hands the consumer the held next-slot messages whose slot has started.</summary>
     /// <remarks>Runs before every handled message and on each slot tick, so a held message does not wait for later traffic.</remarks>
     void ReleaseDueMessages();
 

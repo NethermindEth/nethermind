@@ -136,7 +136,7 @@ public class AggregatorApiTests
         twoCommittees.Message!.Aggregate!.CommitteeBits![1] = true;
         node.Gossip.MarkAggregateSeen(data, alreadySeen.Message!.Aggregate!.CommitteeBits!, alreadySeen.Message.Aggregate.AggregationBits!, 3);
         List<ulong> checkedAggregators = [];
-        node.Gossip.AggregateAndProofReceived += (aggregate, verdict) =>
+        node.GossipConsumer.AggregateAndProofReceived += (aggregate, verdict) =>
         {
             checkedAggregators.Add(aggregate.Message!.AggregatorIndex);
             verdict.Complete(workerVerdict);
@@ -164,7 +164,7 @@ public class AggregatorApiTests
         node.Orchestrator.GossipStarted = true;
         SignedAggregateAndProof aggregate = Aggregate(aggregator: 1, member: 0, await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None));
         GossipVerdict? pending = null;
-        node.Gossip.AggregateAndProofReceived += (_, verdict) => pending = verdict;
+        node.GossipConsumer.AggregateAndProofReceived += (_, verdict) => pending = verdict;
         using CancellationTokenSource stopWaiting = new();
 
         Task<IReadOnlyList<SubmissionFailure>> submission = node.Aggregator.SubmitAggregateAndProofs([aggregate], stopWaiting.Token).AsTask();
@@ -187,7 +187,7 @@ public class AggregatorApiTests
         SignedAggregateAndProof aggregate = Aggregate(aggregator: 1, member: 0, data), otherOfTheAggregator = Aggregate(aggregator: 1, member: 1, data);
         int checkedOnWorker = 0;
         // As the worker does, an accepted aggregate marks its aggregator seen.
-        node.Gossip.AggregateAndProofReceived += (received, verdict) =>
+        node.GossipConsumer.AggregateAndProofReceived += (received, verdict) =>
         {
             checkedOnWorker++;
             node.Gossip.MarkAggregateSeen(data, received.Message!.Aggregate!.CommitteeBits!, received.Message.Aggregate.AggregationBits!, received.Message.AggregatorIndex);

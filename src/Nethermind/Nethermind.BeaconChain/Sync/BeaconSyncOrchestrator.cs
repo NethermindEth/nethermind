@@ -55,7 +55,7 @@ public sealed class BeaconSyncOrchestrator(
     HeadSnapshotHolder headSnapshots,
     ColumnBackfill columnBackfill,
     ForkChoiceSnapshotHolder forkChoiceSnapshots,
-    AttestationSubnets attestationSubnets)
+    AttestationSubnets attestationSubnets) : IGossipConsumer
 {
     private const int MaxBackfillDepth = 32;
 
@@ -3042,38 +3042,32 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    /// <summary>Routes the gossip router's blocks and envelopes into the work channel and its votes and slashings into the vote channel; gossip overflow is droppable.</summary>
-    internal void RouteGossipEvents()
-    {
-        gossipRouter.RequiresPtc = true;
-        // A queue that is full refuses the work for local load, which the router throttles: no penalty, and a later copy is checked again.
-        gossipRouter.BeaconBlockReceived += (block, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipBlockItem(block, verdict)), verdict);
-        gossipRouter.AggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipAggregateItem(aggregate, verdict)), verdict);
-        gossipRouter.GloasAggregateAndProofReceived += (aggregate, verdict) => ThrottleUnless(QueueVote(new GossipGloasAggregateItem(aggregate, verdict)), verdict);
-        gossipRouter.AttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipAttesterSlashingItem(slashing, verdict)), verdict);
-        gossipRouter.GloasAttesterSlashingReceived += (slashing, verdict) => ThrottleUnless(QueueVote(new GossipGloasAttesterSlashingItem(slashing, verdict)), verdict);
-        gossipRouter.ExecutionPayloadEnvelopeReceived += (envelope, verdict) => ThrottleUnless(_work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict)), verdict);
-        gossipRouter.PayloadAttestationMessageReceived += (vote, verdict) =>
-        {
-            if (!QueueVote(new GossipPayloadAttestationItem(vote, verdict)))
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        };
-        // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
-        // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
-        gossipRouter.AttestationReceived += attestation =>
-        {
-            if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);
-        };
+    /// <inheritdoc/>
+    public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));
 
-        static void ThrottleUnless(bool queued, GossipVerdict verdict)
-        {
-            if (!queued)
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        }
+    /// <inheritdoc/>
+    public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict) => QueueVote(new GossipAggregateItem(aggregate, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict) => QueueVote(new GossipGloasAggregateItem(aggregate, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => QueueVote(new GossipAttesterSlashingItem(slashing, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueueGloasAttesterSlashing(AttesterSlashingGloas slashing, GossipVerdict verdict) => QueueVote(new GossipGloasAttesterSlashingItem(slashing, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueueExecutionPayloadEnvelope(SignedExecutionPayloadEnvelope envelope, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipEnvelopeItem(envelope, verdict));
+
+    /// <inheritdoc/>
+    public bool TryQueuePayloadAttestationMessage(PayloadAttestationMessage vote, GossipVerdict verdict) => QueueVote(new GossipPayloadAttestationItem(vote, verdict));
+
+    /// <inheritdoc/>
+    /// <remarks>One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.</remarks>
+    public void OnAcceptedAttestation(Attestation attestation)
+    {
+        if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);
     }
 
     /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
@@ -3122,7 +3116,7 @@ public sealed class BeaconSyncOrchestrator(
     {
         GossipStarted = true;
         _getTopic = getTopic;
-        RouteGossipEvents();
+        gossipRouter.RequiresPtc = true;
         if (!TryStartColumnGossip() && _logger.IsWarn)
         {
             _logger.Warn("No local column custody yet; data column sidecar subnets are subscribed once discovery has one");

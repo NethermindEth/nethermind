@@ -675,7 +675,7 @@ public partial class GossipRouterTests
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time));
         int raised = 0;
-        router.BeaconBlockReceived += (_, _) => raised++;
+        router.Consumer().BeaconBlockReceived += (_, _) => raised++;
         byte[] transaction = new byte[byBytes ? 9 * 1024 * 1024 : 0];
         new Random(42).NextBytes(transaction);
         byte[] Message(int index)
@@ -710,7 +710,7 @@ public partial class GossipRouterTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
         List<GossipVerdict> raised = [];
-        router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
+        router.Consumer().BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
         GossipVerdict verdict = new(static _ => true, null);
 
         MessageValidity validity = router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1), verdict);
@@ -730,13 +730,7 @@ public partial class GossipRouterTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
         int raised = 0;
-        router.BeaconBlockReceived += (_, verdict) =>
-        {
-            if (++raised == 1)
-            {
-                verdict.Complete(MessageValidity.Throttled);
-            }
-        };
+        router.Consumer().BeaconBlockReceived += (_, _) => router.Consumer().Refuses = ++raised == 1;
         ulong slot = heldForItsSlot ? CurrentSlot + 1 : CurrentSlot;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(slot), new GossipVerdict(static _ => true, null));
@@ -824,7 +818,7 @@ public partial class GossipRouterTests
         await using DeferredFixture fixture = await DeferredFixture.Create(maxPending: 16, maxPendingBytes: 1 << 20, TimeSpan.FromMilliseconds(100));
         if (checkFails)
         {
-            fixture.Router.AggregateAndProofReceived += static (_, _) => throw new InvalidOperationException("local fault");
+            fixture.Router.Consumer().AggregateAndProofReceived += static (_, _) => throw new InvalidOperationException("local fault");
         }
 
         (GossipVerdict? raised, Task validation) = fixture.SendVote(fixture.Sender, aggregatorIndex: 1);
@@ -1023,8 +1017,8 @@ public partial class GossipRouterTests
             SlotClock clock = new(GloasSpec, timestamper);
             GossipRouter router = BeaconTestServices.CreateGossipRouter(GloasSpec, clock, BeaconTestServices.CreateStoreHolding(GloasSpec, Hash256.Zero, CurrentSlot));
             List<GossipVerdict> raised = [];
-            router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
-            router.GloasAggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
+            router.Consumer().BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
+            router.Consumer().GloasAggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
             GossipMessageValidator validator = new(router, new ColumnGossipRouter(GloasSpec, clock, LimboLogs.Instance), GloasSpec, clock);
             if (gloasColumns)
             {
@@ -1042,7 +1036,7 @@ public partial class GossipRouterTests
                 BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
                 store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
                 GossipRouter ptcRouter = BeaconTestServices.CreateGossipRouter(Sepolia, ptcClock, store);
-                ptcRouter.PayloadAttestationMessageReceived += (_, verdict) => raised.Add(verdict);
+                ptcRouter.Consumer().PayloadAttestationMessageReceived += (_, verdict) => raised.Add(verdict);
                 validator = new(ptcRouter, new ColumnGossipRouter(Sepolia, ptcClock, LimboLogs.Instance), Sepolia, ptcClock);
             }
 

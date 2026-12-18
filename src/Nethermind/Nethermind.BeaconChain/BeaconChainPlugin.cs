@@ -110,6 +110,7 @@ public class BeaconChainModule : Module
             .AddSingleton<RangeSync>()
             .AddSingleton<ColumnBackfill>()
             .AddSingleton<BeaconSyncOrchestrator>()
+            .Bind<IGossipConsumer, BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
             .AddSingleton<ValidatorApiHead>()

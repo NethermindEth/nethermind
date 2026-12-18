@@ -24,7 +24,7 @@ using Nethermind.Network.Libp2p;
 
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
-/// <summary>Why a gossip message was dropped before reaching the typed events.</summary>
+/// <summary>Why a gossip message was dropped before reaching the consumer.</summary>
 public enum GossipDropReason
 {
     Oversized,
@@ -78,7 +78,7 @@ public enum GossipDropReason
 }
 
 /// <summary>
-/// Subscribes the eth2 gossip topics for a fork digest and raises typed events for messages that
+/// Subscribes the eth2 gossip topics for a fork digest and hands the <see cref="IGossipConsumer"/> the messages that
 /// pass the gossip checks needing no beacon state.
 /// </summary>
 /// <remarks>
@@ -86,10 +86,10 @@ public enum GossipDropReason
 /// within the type's size bound, SSZ decoding as the topic fork's type, duplicate suppression, slot
 /// sanity against the wall clock and the finalized checkpoint, and the stateless field and limit
 /// rules of each topic. Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and
-/// signatures need the head state and run in the import pipeline consuming these events.
+/// signatures need the head state and run in the import pipeline behind the consumer.
 /// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
 /// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
-/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>.
+/// checks every rule against the published head here, so it is accepted or refused before <see cref="IGossipConsumer.OnAcceptedAttestation"/>.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
 /// <param name="status">Where the finalized checkpoint is read from.</param>
@@ -101,8 +101,8 @@ public enum GossipDropReason
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store, IBeaconChainStatusSource status,
     FailedBlockRoots failedBlocks, ColumnGossipRouter headers, SingleAttestationValidator attestations,
-    // Lazy because the P2P host is built from this router.
-    Lazy<IBeaconP2P> p2p) : IGossipRouter
+    // Lazy because the P2P host is built from this router, and the consumer from the router.
+    Lazy<IBeaconP2P> p2p, Lazy<IGossipConsumer> consumer) : IGossipRouter
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
@@ -220,20 +220,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly ByteBudget _deferredBytes = new(MaxDeferredBytes, MaxDeferredMessages);
     private readonly List<(ulong Slot, Action Raise, ByteBudget.Charge Charge)> _deferred = [];
     private int _deferredCount;
-
-    // Each event passes the message's pending verdict, which its subscriber gives once the checks left to the import pipeline finish.
-
-    /// <inheritdoc/>
-    public event Action<ForkedSignedBeaconBlock, GossipVerdict>? BeaconBlockReceived;
-    public event Action<SignedAggregateAndProof, GossipVerdict>? AggregateAndProofReceived;
-    public event Action<SignedAggregateAndProofGloas, GossipVerdict>? GloasAggregateAndProofReceived;
-    public event Action<AttesterSlashing, GossipVerdict>? AttesterSlashingReceived;
-    public event Action<AttesterSlashingGloas, GossipVerdict>? GloasAttesterSlashingReceived;
-    public event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
-    public event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
-
-    /// <inheritdoc/>
-    public event Action<Attestation>? AttestationReceived;
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
     /// <inheritdoc/>
@@ -549,10 +535,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         topics[name] = topic;
     }
 
-    /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, raises its typed event.</summary>
+    /// <summary>Validates a raw message on the topic <paramref name="name"/> of a Fulu or Gloas digest and, when it passes, hands it to the <see cref="IGossipConsumer"/>.</summary>
     /// <returns>
-    /// <see cref="MessageValidity.Rejected"/> or <see cref="MessageValidity.Ignored"/>. A message whose event is raised is
-    /// <see cref="MessageValidity.Ignored"/> too: its signature and state checks run later, and its verdict is the event subscriber's to give.
+    /// <see cref="MessageValidity.Rejected"/> or <see cref="MessageValidity.Ignored"/>. A message given to the consumer is
+    /// <see cref="MessageValidity.Ignored"/> too: its signature and state checks run later, and its verdict is the consumer's to give.
     /// </returns>
     internal MessageValidity Handle(string name, bool gloasTopic, ReadOnlySpan<byte> message) => Handle(name, gloasTopic, message, GossipVerdict.None);
 
@@ -573,19 +559,19 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         Handle(GossipTopics.BeaconBlock, message, verdict,
             payload => DecodeBlock(payload, gloasTopic),
             block => ValidateBlock(block, gloasTopic),
-            (block, pending) => BeaconBlockReceived?.Invoke(block, pending));
+            consumer.Value.TryQueueBeaconBlock);
 
     private MessageValidity HandleFuluAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
         Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
             static payload => { SignedAggregateAndProof.Decode(payload, out SignedAggregateAndProof aggregate); return aggregate; },
             aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Fulu),
-            (aggregate, pending) => AggregateAndProofReceived?.Invoke(aggregate, pending));
+            consumer.Value.TryQueueAggregateAndProof);
 
     private MessageValidity HandleGloasAggregateAndProof(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
         Handle(GossipTopics.BeaconAggregateAndProof, message, verdict,
             static payload => { SignedAggregateAndProofGloas.Decode(payload, out SignedAggregateAndProofGloas aggregate); return aggregate; },
             aggregate => ValidateAggregate(aggregate.Message!.Aggregate!.Data!, aggregate.Message.Aggregate.CommitteeBits!, aggregate.Message.Aggregate.AggregationBits!, aggregate.Message.AggregatorIndex, BeaconFork.Gloas),
-            (aggregate, pending) => GloasAggregateAndProofReceived?.Invoke(aggregate, pending),
+            consumer.Value.TryQueueGloasAggregateAndProof,
             MaxSignedAggregateAndProofSizeGloas);
 
     private MessageValidity HandleFuluAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
@@ -593,14 +579,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             static payload => { AttesterSlashing.Decode(payload, out AttesterSlashing slashing); return slashing; },
             slashing => ValidateAttesterSlashing(
                 slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false),
-            (slashing, pending) => AttesterSlashingReceived?.Invoke(slashing, pending));
+            consumer.Value.TryQueueAttesterSlashing);
 
     private MessageValidity HandleGloasAttesterSlashing(ReadOnlySpan<byte> message, GossipVerdict verdict) =>
         Handle(GossipTopics.AttesterSlashing, message, verdict,
             static payload => { AttesterSlashingGloas.Decode(payload, out AttesterSlashingGloas slashing); return slashing; },
             slashing => ValidateAttesterSlashing(
                 slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: true),
-            (slashing, pending) => GloasAttesterSlashingReceived?.Invoke(slashing, pending),
+            consumer.Value.TryQueueGloasAttesterSlashing,
             MaxAttesterSlashingSizeGloas);
 
     /// <summary>
@@ -613,13 +599,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         Handle(GossipTopics.ExecutionPayload, message, verdict,
             static payload => { SignedExecutionPayloadEnvelope.Decode(payload, out SignedExecutionPayloadEnvelope envelope); return envelope; },
             ValidateEnvelope,
-            (envelope, pending) =>
-            {
-                if (ExecutionPayloadEnvelopeReceived is { } consumer)
-                    consumer(envelope, pending);
-                else
-                    pending.Complete(MessageValidity.Throttled);
-            });
+            consumer.Value.TryQueueExecutionPayloadEnvelope);
 
     /// <summary>
     /// Runs every <c>payload_attestation_message</c> rule except the signature (and PTC membership until <see cref="RequiresPtc"/> is set):
@@ -639,7 +619,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         return Handle(GossipTopics.PayloadAttestationMessage, message, verdict,
             static payload => { PayloadAttestationMessage.Decode(payload, out PayloadAttestationMessage vote); return vote; },
             vote => ValidatePayloadAttestation(vote, source),
-            (vote, pending) => PayloadAttestationMessageReceived?.Invoke(vote, pending),
+            consumer.Value.TryQueuePayloadAttestationMessage,
             PayloadAttestationMessageSize,
             _seenPayloadAttestationMessages,
             vote => ReleasePayloadAttestationAttempt(vote, source));
@@ -668,12 +648,16 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                     _ => Verdict.Ignore(check.Reason),
                 };
             },
-            (_, _) => AttestationReceived?.Invoke(vote!),
+            (_, _) =>
+            {
+                consumer.Value.OnAcceptedAttestation(vote!);
+                return true;
+            },
             SingleAttestationSize,
             _seenAttestationMessages);
     }
 
-    private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Action<T, GossipVerdict> raise,
+    private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Func<T, GossipVerdict, bool> raise,
         int maxSize = Eth2MessageId.MaxGossipSize, LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class
     {
         seenMessages ??= _seenMessages;
@@ -758,21 +742,19 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         {
             // Every gossip rule ran here, so the consumer gets a verdict no router waits on. A message it refuses for local load is throttled,
             // and its claims released, so a later copy is checked and imported; otherwise the router forwards it now.
-            bool refused = false;
             GossipVerdict consumed = GossipVerdict.Local();
-            consumed.ReleaseOnThrottle(() => refused = true);
             if (charge is not null)
             {
                 consumed.ReleaseOnEnd(charge.Release);
             }
 
-            Raise(raise, value, consumed);
-            if (refused)
+            bool queued = Raise(raise, value, consumed);
+            if (!queued)
             {
                 settled.Release?.Invoke();
             }
 
-            pendingVerdict.Complete(refused ? MessageValidity.Throttled : settled.Validity);
+            pendingVerdict.Complete(queued ? settled.Validity : MessageValidity.Throttled);
             return MessageValidity.Ignored;
         }
 
@@ -780,10 +762,17 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         return MessageValidity.Ignored;
     }
 
-    private static void Raise<T>(Action<T, GossipVerdict> raise, T value, GossipVerdict verdict)
+    // A message the consumer refuses for local load is throttled: no penalty, and a later copy is checked again.
+    private static bool Raise<T>(Func<T, GossipVerdict, bool> raise, T value, GossipVerdict verdict)
     {
         verdict.HandOff();
-        raise(value, verdict);
+        if (raise(value, verdict))
+        {
+            return true;
+        }
+
+        verdict.Complete(MessageValidity.Throttled);
+        return false;
     }
 
     // ethereum/consensus-specs fulu and gloas/p2p-interface.md: parent IGNOREs precede field REJECTs.

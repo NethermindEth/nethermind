@@ -308,13 +308,13 @@ public class GossipMessageValidatorTests
         };
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
         List<object> raised = [];
-        router.BeaconBlockReceived += (message, _) => raised.Add(message);
-        router.AggregateAndProofReceived += (message, _) => raised.Add(message);
-        router.GloasAggregateAndProofReceived += (message, _) => raised.Add(message);
-        router.AttesterSlashingReceived += (message, _) => raised.Add(message);
-        router.GloasAttesterSlashingReceived += (message, _) => raised.Add(message);
-        router.ExecutionPayloadEnvelopeReceived += (message, _) => raised.Add(message);
-        router.PayloadAttestationMessageReceived += (message, _) => raised.Add(message);
+        router.Consumer().BeaconBlockReceived += (message, _) => raised.Add(message);
+        router.Consumer().AggregateAndProofReceived += (message, _) => raised.Add(message);
+        router.Consumer().GloasAggregateAndProofReceived += (message, _) => raised.Add(message);
+        router.Consumer().AttesterSlashingReceived += (message, _) => raised.Add(message);
+        router.Consumer().GloasAttesterSlashingReceived += (message, _) => raised.Add(message);
+        router.Consumer().ExecutionPayloadEnvelopeReceived += (message, _) => raised.Add(message);
+        router.Consumer().PayloadAttestationMessageReceived += (message, _) => raised.Add(message);
         return (new GossipMessageValidator(router, new ColumnGossipRouter(Sepolia, clock, LimboLogs.Instance), Sepolia, clock), router, raised);
     }
 

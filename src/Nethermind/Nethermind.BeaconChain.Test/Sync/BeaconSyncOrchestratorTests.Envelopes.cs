@@ -143,7 +143,7 @@ public partial class BeaconSyncOrchestratorTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         Harness harness = CreateHarness(router: router);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.RequiresPtc = true;
         SignedExecutionPayloadEnvelope envelope = EnvelopeFor(TestItem.KeccakA, FirstGloasSlot + 1);
 
         MessageValidity validity = router.HandleExecutionPayloadEnvelope(Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(envelope)));
@@ -162,7 +162,7 @@ public partial class BeaconSyncOrchestratorTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         Harness harness = CreateHarness(router: router);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.RequiresPtc = true;
         int sent = 0;
         MessageValidity SendUnseen()
         {
@@ -194,7 +194,7 @@ public partial class BeaconSyncOrchestratorTests
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper));
         Harness harness = CreateHarness(router: router);
-        harness.Orchestrator.RouteGossipEvents();
+        harness.Router.RequiresPtc = true;
 
         MessageValidity SendUnseen(int index) =>
             router.HandleExecutionPayloadEnvelope(Snappy.CompressToArray(SignedExecutionPayloadEnvelope.Encode(EnvelopeFor(Keccak.Compute($"unseen block {index}"), wallSlot))));
