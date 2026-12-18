@@ -464,6 +464,14 @@ public interface ITxTracer : IWorldStateTracer, IDisposable
     void ReportPrecompileAccountRead(Address address) { }
 
     /// <summary>
+    /// Reports an account that fee settlement is about to credit outside the EVM, such as the chain's fee collector.
+    /// </summary>
+    /// <param name="address">The account to be credited.</param>
+    /// <remarks>Depends on <see cref="IsTracingActions"/>. Reported before the credit, so the account still holds its
+    /// balance from before the transaction unless the transaction itself changed it. The default implementation drops it.</remarks>
+    void ReportFeeRecipient(Address address) { }
+
+    /// <summary>
     /// Reports a CALL-family or CREATE operation that entered no frame: it failed its depth or balance precheck, which
     /// returns <paramref name="gas"/> to the caller at once, or its creation address collided, which consumes it.
     /// </summary>
