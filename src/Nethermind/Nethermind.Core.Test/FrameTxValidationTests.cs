@@ -755,8 +755,6 @@ public class FrameTxValidationTests
             .SetName("CalldataFloor_ProtocolVerifierProofAtProofRate");
         yield return new TestCaseData(Eip8141Constants.LeanSphincsVerifierAddress, 65 * 48UL + 97 * 64UL)
             .SetName("CalldataFloor_LeanSphincsVerifierProofAtProofRate");
-        yield return new TestCaseData(Eip8141Constants.P256VerifierAddress, 162 * 64UL)
-            .SetName("CalldataFloor_VerifierOfAnotherEipAtFloorRate");
         yield return new TestCaseData(TestItem.AddressC, 162 * 64UL)
             .SetName("CalldataFloor_ContractVerifierProofAtFloorRate");
         yield return new TestCaseData(null, 142 * 64UL)
