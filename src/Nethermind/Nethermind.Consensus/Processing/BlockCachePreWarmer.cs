@@ -2061,8 +2061,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     }
                     finally
                     {
-                        scope?.Dispose();
-                        _envPool.Return(env);
+                        try
+                        {
+                            scope?.Dispose();
+                        }
+                        finally
+                        {
+                            _envPool.Return(env);
+                        }
                     }
                 }
 

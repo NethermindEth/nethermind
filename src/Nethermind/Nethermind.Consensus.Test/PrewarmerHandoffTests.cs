@@ -579,12 +579,13 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
-    public void A_refresh_that_fails_leaves_the_block_its_other_refreshes()
+    public void Each_refresh_seeds_a_clean_world_state([Values] bool failFirst)
     {
         PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
         StrongBox<int> seeds = new();
+        StrongBox<int> dirtySeeds = new();
         using BlockCachePreWarmer preWarmer = new(
-            new OuterDecoratedEnvs(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches, state => new FirstSeedFails(state, seeds)),
+            new OuterDecoratedEnvs(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches, state => new SeedProbe(state, seeds, dirtySeeds, failFirst)),
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
@@ -601,7 +602,8 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         BlockFootprints footprints = preWarmer.Footprints!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(seeds.Value, Is.GreaterThan(1), "a refresh seeded after the one that failed");
+            Assert.That(seeds.Value, Is.GreaterThan(1));
+            Assert.That(dirtySeeds.Value, Is.Zero, "the previous refresh left a slot in the shared scope");
             Assert.That(footprints.Get(1)!.Refreshed || footprints.Get(2)!.Refreshed, Is.True);
         }
     }
@@ -1647,13 +1649,15 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         private sealed class Forwarding(IWorldState state) : WorldStateDecorator(state);
     }
 
-    /// <summary>A scope's world state that fails the first slot a refresh seeds: only a refresh sets one through it.</summary>
-    private sealed class FirstSeedFails(IWorldState state, StrongBox<int> seeds) : WorldStateDecorator(state)
+    private sealed class SeedProbe(IWorldState state, StrongBox<int> seeds, StrongBox<int> dirtySeeds, bool failFirst) : WorldStateDecorator(state)
     {
         public override void Set(in StorageCell storageCell, in UInt256 newValue)
         {
-            if (Interlocked.Increment(ref seeds.Value) == 1) throw new InvalidOperationException("The first seed fails.");
+            // The counter slot is zero in the parent and only refreshes seed it through this decorator.
+            base.Get(in storageCell, out UInt256 parent);
+            if (!parent.IsZero) Interlocked.Increment(ref dirtySeeds.Value);
             base.Set(in storageCell, in newValue);
+            if (Interlocked.Increment(ref seeds.Value) == 1 && failFirst) throw new InvalidOperationException("The first seed fails.");
         }
     }
 }
