@@ -309,7 +309,8 @@ namespace Nethermind.Blockchain.Receipts
                 {
                     if (_txLocationCacheEnabled && hasOldBlock && oldBlock.TransactionCount > 0)
                     {
-                        finalDeletedTxHashes = new(oldBlock.TransactionCount);
+                        finalDeletedTxHashes = [];
+                        finalDeletedTxHashes.EnsureCapacity(oldBlock.TransactionCount);
                     }
 
                     WriteDeferredCanonicalBatch(entry, hasOldBlock, ref oldBlock, finalDeletedTxHashes);
