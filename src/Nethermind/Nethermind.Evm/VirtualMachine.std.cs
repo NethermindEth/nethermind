@@ -41,28 +41,21 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
     /// <summary>Gets the same-fork table whose fixed-gas bodies check every charge.</summary>
     /// <remarks>
-    /// The stock dispatcher uses this as a fallback once the remaining code-byte budget no longer proves a deferred
-    /// fallthrough run affordable. Hooked machines keep their hook-specialized table, and machines that already
-    /// observe halt gas reuse their ordinary table.
+    /// Production dispatch uses this as a fallback once the remaining code-byte budget no longer proves a deferred
+    /// fallthrough run affordable. Hooked machines keep their hook-specialized table.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private OpcodeTable GetChargeCheckedOpcodeTable() => _cachedChargeCheckedOpcodeTable ??= ResolveChargeCheckedOpcodeTable();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private OpcodeTable ResolveOpcodeTable() => (HasOpcodeHooks, ObservesHaltGas) switch
-    {
-        (false, false) => _opcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable()),
-        (true, false) => _hookedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true)),
-        (false, true) => _chargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: false, checksEveryCharge: true)),
-        (true, true) => _hookedChargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true, checksEveryCharge: true)),
-    };
+    private OpcodeTable ResolveOpcodeTable() => HasOpcodeHooks
+        ? _hookedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true))
+        : _opcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable());
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private OpcodeTable ResolveChargeCheckedOpcodeTable() => ObservesHaltGas
-        ? GetOpcodeTable()
-        : HasOpcodeHooks
-            ? _hookedChargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true, checksEveryCharge: true))
-            : _chargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: false, checksEveryCharge: true));
+    private OpcodeTable ResolveChargeCheckedOpcodeTable() => HasOpcodeHooks
+        ? _hookedChargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: true, checksEveryCharge: true))
+        : _chargeCheckedOpcodeTablesBySpec.GetValue(Spec, static _ => new OpcodeTable(opcodeHooks: false, checksEveryCharge: true));
 
     partial void ResetSpecCaches()
     {

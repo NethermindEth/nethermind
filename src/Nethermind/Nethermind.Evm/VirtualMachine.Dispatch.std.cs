@@ -140,10 +140,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>Whether the remaining code bytes can cost more than the gas carried by this frame.</summary>
     /// <remarks>Division avoids multiplying a code length by the cap before comparing a full-width unsigned gas value.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool DeferredRunIsUnaffordable(ulong gas, nint programCounter, nint codeLength) =>
+    internal static bool DeferredRunIsUnaffordable(ulong gas, nint programCounter, nint codeLength) =>
         (nuint)programCounter < (nuint)codeLength && (nuint)(codeLength - programCounter) > gas / GasCostOf.Mid;
 
-    /// <summary>Selects the charge-checked table before a noneligible successor is resolved.</summary>
+    /// <summary>Selects the charge-checked table before resolving a successor after a noneligible boundary.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref DispatchState state, ulong gas, nint programCounter, nint codeLength)
         where TTracingInst : struct, IFlag
@@ -662,7 +662,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!CanDeferFixedGas<TOpcode, TTracingInst>())
                 SelectChargeCheckedOpcodeHandlers<TTracingInst>(ref state, gas, pc, stack.CodeLength);
 
-            // The counter is final here, so the target resolves before the halt checks instead of after them.
+            // The counter is final here, so the target resolves after the halt and gas-table checks.
             // Its load chain then overlaps the rest of the handler. Zero means the counter ran off the end of
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;

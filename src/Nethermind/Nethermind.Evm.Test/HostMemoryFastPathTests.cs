@@ -392,7 +392,7 @@ public class HostMemoryFastPathTests
     [Test]
     public unsafe void Dispatch_tables_have_256_entries_and_install_fast_paths()
     {
-        using DispatchingVirtualMachine vm = new(ReleaseSpec, observesHaltGas: false);
+        using DispatchingVirtualMachine vm = new(ReleaseSpec);
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] noTrace = vm.GetOpcodeHandlers<OffFlag, OffFlag>();
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] noTraceCancelable = vm.GetOpcodeHandlers<OffFlag, OnFlag>();
         // Compare raw generated tables on both sides so precode-stub resolution on cached tables cannot mask a missing fast path.
@@ -1017,10 +1017,10 @@ public class HostMemoryFastPathTests
 
         /// <summary>A stock machine, whose untraced tables defer fixed-gas checks.</summary>
         private readonly DispatchingVirtualMachine _vm;
-        /// <summary>A machine that observes halt gas, whose untraced tables check every charge.</summary>
-        private readonly DispatchingVirtualMachine _chargeCheckedVm;
         private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _plainNoTrace;
         private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _plainNoTraceCancelable;
+        private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedNoTrace;
+        private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedNoTraceCancelable;
         private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedPlainNoTrace;
         private readonly delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] _chargeCheckedPlainNoTraceCancelable;
         private readonly byte[] _stackBytes = GC.AllocateArray<byte>((EvmStack.MaxStackSize + 1) * EvmStack.WordSize, pinned: true);
@@ -1029,10 +1029,11 @@ public class HostMemoryFastPathTests
         public Harness(IReleaseSpec? spec = null)
         {
             IReleaseSpec resolvedSpec = spec ?? ReleaseSpec;
-            _vm = new DispatchingVirtualMachine(resolvedSpec, observesHaltGas: false);
-            _chargeCheckedVm = new DispatchingVirtualMachine(resolvedSpec, observesHaltGas: true);
+            _vm = new DispatchingVirtualMachine(resolvedSpec);
             _plainNoTrace = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(resolvedSpec);
             _plainNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OnFlag>(resolvedSpec);
+            _chargeCheckedNoTrace = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(resolvedSpec, checksEveryCharge: true);
+            _chargeCheckedNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OnFlag>(resolvedSpec, checksEveryCharge: true);
             _chargeCheckedPlainNoTrace = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(resolvedSpec, checksEveryCharge: true);
             _chargeCheckedPlainNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OnFlag>(resolvedSpec, checksEveryCharge: true);
             int alignment = (int)((nuint)Unsafe.AsPointer(ref _stackBytes[0]) & (EvmStack.WordSize - 1));
@@ -1042,7 +1043,6 @@ public class HostMemoryFastPathTests
         public void Dispose()
         {
             _vm.Dispose();
-            _chargeCheckedVm.Dispose();
         }
 
         /// <summary>Runs <paramref name="code"/> through every table and records how each differs from the plain untraced one.</summary>
@@ -1103,8 +1103,8 @@ public class HostMemoryFastPathTests
                 Table.PlainNoTrace => _plainNoTrace,
                 Table.NoTraceCancelable => _vm.GetOpcodeHandlers<OffFlag, OnFlag>(),
                 Table.PlainNoTraceCancelable => _plainNoTraceCancelable,
-                Table.ChargeCheckedNoTrace => _chargeCheckedVm.GetOpcodeHandlers<OffFlag, OffFlag>(),
-                Table.ChargeCheckedNoTraceCancelable => _chargeCheckedVm.GetOpcodeHandlers<OffFlag, OnFlag>(),
+                Table.ChargeCheckedNoTrace => _chargeCheckedNoTrace,
+                Table.ChargeCheckedNoTraceCancelable => _chargeCheckedNoTraceCancelable,
                 Table.ChargeCheckedPlainNoTrace => _chargeCheckedPlainNoTrace,
                 Table.ChargeCheckedPlainNoTraceCancelable => _chargeCheckedPlainNoTraceCancelable,
                 _ => _vm.GetOpcodeHandlers<OnFlag, OffFlag>(),
@@ -1243,17 +1243,12 @@ public class HostMemoryFastPathTests
     /// <summary>A virtual machine over a block of one fork, whose current frame a test can set.</summary>
     private sealed class DispatchingVirtualMachine : VirtualMachine<EthereumGasPolicy>
     {
-        private readonly bool _observesHaltGas;
-
-        public DispatchingVirtualMachine(IReleaseSpec spec, bool observesHaltGas)
+        public DispatchingVirtualMachine(IReleaseSpec spec)
             : base(new NoBlockhashProvider(), new SingleReleaseSpecProvider(spec, BlockchainIds.Mainnet, BlockchainIds.Mainnet), LimboLogs.Instance)
         {
-            _observesHaltGas = observesHaltGas;
             SetBlockExecutionContext(new BlockExecutionContext(Header, spec));
             _txTracer = new SilentTracer();
         }
-
-        protected override bool ObservesHaltGas => _observesHaltGas;
 
         /// <summary>The tracer the traced table reports to, which records nothing.</summary>
         public ITxTracer Tracer => _txTracer;

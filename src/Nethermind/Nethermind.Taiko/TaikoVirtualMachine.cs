@@ -33,10 +33,6 @@ public class TaikoVirtualMachine(
     private readonly IL1OriginStore _l1OriginStore = l1OriginStore ?? throw new ArgumentNullException(nameof(l1OriginStore));
     private UInt256? _blockL1Origin;
 
-    /// <inheritdoc/>
-    /// <remarks>Taiko reads nothing of a halted frame but its result.</remarks>
-    protected override bool ObservesHaltGas => false;
-
     public override void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext)
     {
         base.SetBlockExecutionContext(in blockExecutionContext);

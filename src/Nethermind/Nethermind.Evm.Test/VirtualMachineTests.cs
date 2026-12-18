@@ -110,6 +110,30 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             .SetName("After_dynamic_EXP"),
     ];
 
+    private static IEnumerable<TestCaseData> DeferredRunAffordabilityCases()
+    {
+        const nint programCounter = 7;
+        nint[] remainingCodeLengths = [1, 2, 3, 16, 1024, 1_000_000];
+        foreach (nint remainingCodeLength in remainingCodeLengths)
+        {
+            nint codeLength = programCounter + remainingCodeLength;
+            ulong exactGas = checked((ulong)remainingCodeLength * GasCostOf.Mid);
+            yield return new TestCaseData(exactGas - 1, programCounter, codeLength, true)
+                .SetName($"Below_remaining_code_charge_{remainingCodeLength}");
+            yield return new TestCaseData(exactGas, programCounter, codeLength, false)
+                .SetName($"At_remaining_code_charge_{remainingCodeLength}");
+        }
+
+        yield return new TestCaseData(0UL, (nint)0, (nint)0, false)
+            .SetName("Empty_code");
+        yield return new TestCaseData(0UL, (nint)4, (nint)4, false)
+            .SetName("At_end_of_code");
+        yield return new TestCaseData(ulong.MaxValue, (nint)0, nint.MaxValue, IntPtr.Size == sizeof(long))
+            .SetName("Full_width_gas_at_max_native_code_length");
+        yield return new TestCaseData(ulong.MaxValue, (nint)0, (nint)1_000_000, false)
+            .SetName("Full_width_gas");
+    }
+
     // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
@@ -188,6 +212,13 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpCodeCount), "opcode count");
         }
     }
+
+    [TestCaseSource(nameof(DeferredRunAffordabilityCases))]
+    public void Deferred_run_affordability_uses_remaining_code_length_and_checked_boundary(
+        ulong gas, nint programCounter, nint codeLength, bool expected) =>
+        Assert.That(
+            VirtualMachine<EthereumGasPolicy>.DeferredRunIsUnaffordable(gas, programCounter, codeLength),
+            Is.EqualTo(expected));
 
     [Test]
     public void Explicit_fork_activation_does_not_leak_into_later_PrepareTx_calls()

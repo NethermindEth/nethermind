@@ -148,8 +148,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         if (carriesExecutionGas && pureContext)
             table = GetChargeCheckedOpcodeTable();
         OpcodeTable? chargeCheckedTable = !pureContext && carriesExecutionGas ? GetChargeCheckedOpcodeTable() : null;
-        if (ReferenceEquals(table, chargeCheckedTable))
-            chargeCheckedTable = null;
 #else
         OpcodeTable? chargeCheckedTable = null;
 #endif
@@ -297,7 +295,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         ResolvesPrecodeStubs<TTracingInst>() && typeof(TTracingInst) != typeof(ActionTracingFlag);
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    /// <param name="checksEveryCharge">Whether fixed-gas bodies check each charge, for a defensive fallback or a machine that <see cref="ObservesHaltGas"/>.</param>
+    /// <param name="checksEveryCharge">Whether fixed-gas bodies check each charge for pure-context dispatch or a defensive fallback table.</param>
     private sealed unsafe partial class OpcodeTable(bool opcodeHooks, bool checksEveryCharge = false)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }

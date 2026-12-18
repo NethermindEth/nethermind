@@ -35,8 +35,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Whether the table being built may let <typeparamref name="TOpcode"/> defer its fixed-gas check.</summary>
     /// <remarks>
-    /// Only a fixed-gas body under carried gas runs differently in a table that checks every charge
-    /// (<see cref="ObservesHaltGas"/>); every other body keeps one handler for both kinds of table.
+    /// Only a fixed-gas body under carried gas runs differently in a table that checks every charge; every other body
+    /// keeps one handler for both kinds of table.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool UsesDeferringHandler<TOpcode, TTracingInst>()
