@@ -468,6 +468,33 @@ public class JsonRpcServiceTests
         }
     }
 
+    [Test]
+    public async Task Inline_scheduling_skips_rental_and_invocation_for_an_already_cancelled_public_http_request()
+    {
+        JsonRpcConfig config = new() { PreferInlineScheduling = true };
+        IMetadataTestRpcModule module = Substitute.For<IMetadataTestRpcModule>();
+        IRpcModulePool<IMetadataTestRpcModule> pool = Substitute.For<IRpcModulePool<IMetadataTestRpcModule>>();
+        pool.GetModule(Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(module));
+        RpcModuleProvider provider = new(new RealFileSystem(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
+        provider.Register(pool);
+        JsonRpcService service = new(provider, _logManager, config, _gcKeeper);
+        using CancellationTokenSource transport = new();
+        transport.Cancel();
+
+        OperationCanceledException cancellation = Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            using JsonRpcResponse response = await service.SendRequestAsync(
+                RpcTest.BuildJsonRequest("test_cancellation_token", "a"), _context, transport.Token);
+        })!;
+        await pool.DidNotReceive().GetModule(Arg.Any<bool>(), Arg.Any<CancellationToken>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cancellation.CancellationToken, Is.EqualTo(transport.Token));
+            module.DidNotReceive().test_cancellation_token(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        }
+    }
+
     private JsonRpcService CreateServiceFor(IMetadataTestRpcModule module, IJsonRpcConfig? config = null)
     {
         config ??= _configurationProvider.GetConfig<IJsonRpcConfig>();
