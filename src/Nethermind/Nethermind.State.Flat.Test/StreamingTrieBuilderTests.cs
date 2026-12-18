@@ -18,6 +18,14 @@ namespace Nethermind.State.Flat.Test;
 public class StreamingTrieBuilderTests
 {
     [Test]
+    public void Only_leaf_hex_prefix_flags_are_accepted([Range(0, 15)] int flag)
+    {
+        byte path = (byte)(flag << 4);
+        byte[] node = path < 0x80 ? [0xc2, path, 1] : [0xc3, 0x81, path, 1];
+        Assert.That(LeafRlp.IsLeaf(node), Is.EqualTo(flag is 2 or 3));
+    }
+
+    [Test]
     public void Root_and_nodes_match_the_trie([Values(0, 1, 2, 17, 300, 5000)] int slots, [Values] bool inParts)
     {
         RawTrieStore store = new(new TestMemDb());

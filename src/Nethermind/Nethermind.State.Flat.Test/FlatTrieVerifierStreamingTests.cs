@@ -128,10 +128,9 @@ public class FlatTrieVerifierStreamingTests
     }
 
     /// <summary>
-    /// A state trie corruption: the accounts are co-iterated with the trie, so the account and node counters equal the
-    /// walk's. The storage of every flat account was verified already, while the walk skips the storage of an account it
-    /// cannot match, so the slot count may be higher.
+    /// A stale account must not cause storage diagnostics against a root supplied only by flat.
     /// </summary>
+    [TestCase(Corruption.FlatStorageRootChanged)]
     [TestCase(Corruption.FlatAccountChanged)]
     [TestCase(Corruption.FlatAccountRemoved)]
     [TestCase(Corruption.StateNodeChanged)]
@@ -148,8 +147,7 @@ public class FlatTrieVerifierStreamingTests
         {
             Assert.That(isOk, Is.False);
             Assert.That(walkIsOk, Is.False);
-            Assert.That(stats with { SlotCount = 0 }, Is.EqualTo(walkStats with { SlotCount = 0 }));
-            Assert.That(stats.SlotCount, Is.GreaterThanOrEqualTo(walkStats.SlotCount));
+            Assert.That(stats, Is.EqualTo(walkStats));
             Assert.That(logger.GetSnapshot(), Has.Some.Contains("differs from the stored one"));
             AssertExpectedCounter(corruption, stats);
         }
@@ -184,6 +182,7 @@ public class FlatTrieVerifierStreamingTests
         StorageNodeMissing,
         LargeStorageNodeChanged,
         LargeStorageNodeMissing,
+        FlatStorageRootChanged,
         FlatAccountChanged,
         FlatAccountRemoved,
         StateNodeChanged,
@@ -217,6 +216,9 @@ public class FlatTrieVerifierStreamingTests
                 break;
             case Corruption.LargeStorageNodeMissing:
                 WriteStorageNode(largeAddress, StoredChild(largeAddress, 0), null);
+                break;
+            case Corruption.FlatStorageRootChanged:
+                WriteFlatAccount(_addresses[0], new Account(999, 999, Keccak.Compute("stale"), Keccak.OfAnEmptyString));
                 break;
             case Corruption.FlatAccountChanged:
                 WriteFlatAccount(_addresses[5], new Account(999, 999, _storageRoots[5], Keccak.OfAnEmptyString));
@@ -253,6 +255,7 @@ public class FlatTrieVerifierStreamingTests
             case Corruption.StorageNodeMissing or Corruption.LargeStorageNodeMissing or Corruption.StateNodeMissing:
                 Assert.That(stats.MissingTrieNodes, Is.GreaterThan(0));
                 break;
+            case Corruption.FlatStorageRootChanged:
             case Corruption.FlatAccountChanged:
                 Assert.That(stats.MismatchedAccount, Is.EqualTo(1));
                 break;
