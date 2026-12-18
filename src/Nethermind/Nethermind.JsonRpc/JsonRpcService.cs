@@ -143,6 +143,14 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return GetErrorResponse(methodName, ErrorCodes.InvalidParams, "non-array args", in request.IdRef);
         }
 
+        // Let Kestrel publish a disconnect before an inline public HTTP request rents a module.
+        if (method.HasCancellationToken && _jsonRpcConfig.PreferInlineScheduling && !context.IsAuthenticated &&
+            context.RpcEndpoint == RpcEndpoint.Http && cancellationToken.CanBeCanceled)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
         // Rented before decoding so that requests the pool queues or sheds do not pay for, or hold, decoded params.
         IRpcModule rpcModule = await _rpcModuleProvider.Rent(method, cancellationToken);
         if (rpcModule is IContextAwareRpcModule contextAwareModule)

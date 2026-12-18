@@ -434,9 +434,43 @@ public class JsonRpcServiceTests
         }
     }
 
-    private JsonRpcService CreateServiceFor(IMetadataTestRpcModule module)
+    [Test]
+    public void Inline_scheduling_preserves_cancellable_public_http_method_scope([Values] bool preferInlineScheduling)
     {
-        IJsonRpcConfig config = _configurationProvider.GetConfig<IJsonRpcConfig>();
+        JsonRpcConfig config = new() { PreferInlineScheduling = preferInlineScheduling };
+        IMetadataTestRpcModule module = Substitute.For<IMetadataTestRpcModule>();
+        int methodThreadId = 0;
+        module.test_cancellation_token(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            methodThreadId = Environment.CurrentManagedThreadId;
+            return ResultWrapper<string>.Success(call.ArgAt<string>(0));
+        });
+        JsonRpcService service = CreateServiceFor(module, config);
+        using CancellationTokenSource transport = new();
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        using JsonRpcResponse response = service.SendRequestAsync(
+            RpcTest.BuildJsonRequest("test_cancellation_token", "a"), _context, transport.Token).GetAwaiter().GetResult();
+        string result = RpcTest.AssertSuccess<string>(response);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo("a"));
+            Assert.That(methodThreadId, Is.GreaterThan(0));
+            if (preferInlineScheduling)
+            {
+                Assert.That(methodThreadId, Is.Not.EqualTo(callerThreadId));
+            }
+            else
+            {
+                Assert.That(methodThreadId, Is.EqualTo(callerThreadId));
+            }
+        }
+    }
+
+    private JsonRpcService CreateServiceFor(IMetadataTestRpcModule module, IJsonRpcConfig? config = null)
+    {
+        config ??= _configurationProvider.GetConfig<IJsonRpcConfig>();
         RpcModuleProvider moduleProvider = new(new RealFileSystem(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
         moduleProvider.Register(new SingletonModulePool<IMetadataTestRpcModule>(new SingletonFactory<IMetadataTestRpcModule>(module), true));
         return new JsonRpcService(moduleProvider, _logManager, config, _gcKeeper);
