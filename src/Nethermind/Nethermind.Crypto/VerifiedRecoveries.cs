@@ -14,7 +14,7 @@ internal sealed class VerifiedRecoveries
     private readonly byte[] _signatures;
     private readonly byte[] _recoveryIds;
     private readonly byte[] _keys;
-    /// <summary>An open-addressing table of index + 1 by the message's first word, built on the first search of a long list.</summary>
+    /// <summary>An open-addressing table of index + 1 by message and signature, built on the first search of a long list.</summary>
     /// <remarks>Not a dictionary: its instantiation over a key of its own would cost a zkVM guest image kilobytes.</remarks>
     private int[]? _table;
     private int _next;
@@ -38,13 +38,8 @@ internal sealed class VerifiedRecoveries
             if (_recoveryIds.Length > 64)
             {
                 int[] table = _table ??= BuildTable();
-                int mask = table.Length - 1;
-                for (int slot = Slot(message, mask); ; slot = (slot + 1) & mask)
-                {
-                    index = table[slot] - 1;
-                    if (index < 0) return false;
-                    if (Matches(index, signature, recoveryId, message)) break;
-                }
+                index = table[FindSlot(table, signature, recoveryId, message)] - 1;
+                if (index < 0) return false;
             }
             else
             {
@@ -68,16 +63,22 @@ internal sealed class VerifiedRecoveries
     private int[] BuildTable()
     {
         int[] table = new int[(int)BitOperations.RoundUpToPowerOf2((uint)_recoveryIds.Length * 2)];
-        int mask = table.Length - 1;
         for (int i = 0; i < _recoveryIds.Length; i++)
         {
-            int slot = Slot(_messages.AsSpan(i * 32, 32), mask);
-            while (table[slot] != 0) slot = (slot + 1) & mask;
-            table[slot] = i + 1;
+            int slot = FindSlot(table, _signatures.AsSpan(i * 64, 64), _recoveryIds[i], _messages.AsSpan(i * 32, 32));
+            if (table[slot] == 0) table[slot] = i + 1;
         }
 
         return table;
     }
 
-    private static int Slot(ReadOnlySpan<byte> message, int mask) => BinaryPrimitives.ReadInt32LittleEndian(message) & mask;
+    private int FindSlot(int[] table, ReadOnlySpan<byte> signature, byte recoveryId, ReadOnlySpan<byte> message)
+    {
+        // Several signers can sign the same message, and repeated calls can reuse the same hint.
+        int mask = table.Length - 1;
+        int slot = (BinaryPrimitives.ReadInt32LittleEndian(message) ^ BinaryPrimitives.ReadInt32LittleEndian(signature)) & mask;
+        while (table[slot] != 0 && !Matches(table[slot] - 1, signature, recoveryId, message))
+            slot = (slot + 1) & mask;
+        return slot;
+    }
 }
