@@ -202,29 +202,30 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             uint prefix = BinaryPrimitives.ReadUInt32BigEndian(key[groupOffset..]);
             if (prefix != group)
             {
-                foreach ((ValueHash256 address, List<Frame> frames) in accounts) scan.CloseAbove(address, frames, TreePath.Empty, all: true);
-                accounts.Clear();
+                scan.CloseAll(accounts);
                 group = prefix;
             }
 
             ReadOnlySpan<byte> rlp = view.CurrentValue;
             counts.Record(rlp.Length, false);
             (ValueHash256 account, TreePath path) = decode(key);
-            if (!accounts.TryGetValue(account, out List<Frame>? stack)) accounts[account] = stack = [];
+            if (!accounts.TryGetValue(account, out List<Frame>? stack)) accounts[account] = stack = scan.RentStack();
             scan.Visit(account, stack, path, key, rlp);
         }
 
-        foreach ((ValueHash256 address, List<Frame> frames) in accounts) scan.CloseAbove(address, frames, TreePath.Empty, all: true);
+        scan.CloseAll(accounts);
         return counts;
     }
 
     /// <summary>A stored node waiting for the scan to pass its subtree, with its slots counted so far and its children by hash not seen yet.</summary>
-    private sealed class Frame(TreePath path, byte[] key, int length, bool hasParent)
+    /// <remarks>Reused for node after node, as a scan passes billions of them.</remarks>
+    private sealed class Frame
     {
-        public readonly TreePath Path = path;
-        public readonly byte[] Key = key;
-        public readonly int Length = length;
-        public readonly bool HasParent = hasParent;
+        public TreePath Path;
+        public readonly byte[] Key = new byte[BaseTriePersistence.FullStorageNodesKeyLength];
+        public int KeyLength;
+        public int Length;
+        public bool HasParent;
         public readonly List<TreePath> Unseen = [];
         public int Count;
     }
@@ -241,13 +242,44 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
     private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots,
         Dictionary<(ValueHash256, TreePath), int>? deepCounts, Dictionary<(ValueHash256, TreePath), int>? parentlessCounts)
     {
+        private readonly Stack<Frame> _frames = new();
+        private readonly Stack<List<Frame>> _stacks = new();
+
+        public List<Frame> RentStack() => _stacks.TryPop(out List<Frame>? stack) ? stack : [];
+
+        public void CloseAll(Dictionary<ValueHash256, List<Frame>> accounts)
+        {
+            foreach ((ValueHash256 address, List<Frame> stack) in accounts)
+            {
+                CloseAbove(address, stack, TreePath.Empty, all: true);
+                _stacks.Push(stack);
+            }
+
+            accounts.Clear();
+        }
+
         public void Visit(in ValueHash256 address, List<Frame> stack, in TreePath path, ReadOnlySpan<byte> key, ReadOnlySpan<byte> rlp)
         {
             CloseAbove(address, stack, path, all: false);
             bool hasParent = stack.Count > 0 && stack[^1].Unseen.Contains(path);
             if (!hasParent && (stack.Count > 0 || (path.Length > 0 && parentlessCounts is null))) return;
 
-            Frame frame = new(path, key.ToArray(), rlp.Length, hasParent);
+            // A leaf has no subtree to wait for, and most nodes are leaves.
+            if (LeafRlp.IsLeaf(rlp))
+            {
+                int slots = LeafRlp.IsRebuildableStorageLeaf(rlp) ? 1 : bucketSlots + 1;
+                if (slots == 1) Delete(key, rlp.Length);
+                Close(address, stack, path, slots, hasParent);
+                return;
+            }
+
+            Frame frame = _frames.TryPop(out Frame? reused) ? reused : new Frame();
+            frame.Path = path;
+            key.CopyTo(frame.Key);
+            frame.KeyLength = key.Length;
+            frame.Length = rlp.Length;
+            frame.HasParent = hasParent;
+            frame.Unseen.Clear();
             UnseenChildren unseen = new(frame.Unseen);
             frame.Count = StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref unseen);
             stack.Add(frame);
@@ -268,21 +300,29 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
                 }
 
                 count = Math.Min(count, bucketSlots + 1);
-                if (count >= 1 && count <= bucketSlots)
-                {
-                    writer.Delete(frame.Key);
-                    counts.Changed++;
-                    counts.ChangedBytes += frame.Length;
-                }
-
-                if (frame.HasParent)
-                {
-                    Frame parent = stack[^1];
-                    parent.Unseen.Remove(frame.Path);
-                    parent.Count += count;
-                }
-                else parentlessCounts?.TryAdd((address, frame.Path), count);
+                if (count >= 1 && count <= bucketSlots) Delete(frame.Key.AsSpan(0, frame.KeyLength), frame.Length);
+                Close(address, stack, frame.Path, count, frame.HasParent);
+                _frames.Push(frame);
             }
+        }
+
+        private void Delete(ReadOnlySpan<byte> key, int length)
+        {
+            writer.Delete(key);
+            counts.Changed++;
+            counts.ChangedBytes += length;
+        }
+
+        /// <summary>Adds the slots of the node at <paramref name="path"/> to its parent, or keeps them for a shorter column.</summary>
+        private void Close(in ValueHash256 address, List<Frame> stack, in TreePath path, int slots, bool hasParent)
+        {
+            if (hasParent)
+            {
+                Frame parent = stack[^1];
+                parent.Unseen.Remove(path);
+                parent.Count += slots;
+            }
+            else parentlessCounts?.TryAdd((address, path), slots);
         }
 
         private static bool IsUnder(in TreePath path, in TreePath ancestor) => path.Length >= ancestor.Length && path.Truncate(ancestor.Length) == ancestor;
