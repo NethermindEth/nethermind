@@ -2069,17 +2069,8 @@ public class PersistenceManagerTests
         using (persisted)
         {
             _persistence.CreateWriteBatch(Block0, to).Returns(new FakeWriteBatch());
-            if (failed)
-            {
-                InvalidOperationException error = new("previous drop failed");
-                InvalidOperationException? thrown = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => _persistenceManager.WriteWithBlobReadAhead(persisted, Task.FromException(error)));
-                Assert.That(thrown, Is.SameAs(error));
-            }
-            else
-            {
-                await _persistenceManager.WriteWithBlobReadAhead(persisted, Task.CompletedTask);
-            }
+            Task previous = failed ? Task.FromException(new InvalidOperationException("previous drop failed")) : Task.CompletedTask;
+            await _persistenceManager.WriteWithBlobReadAhead(persisted, previous);
         }
 
         _snapshotRepository.RemovePersistedStatesUntil(to.BlockNumber + 1);

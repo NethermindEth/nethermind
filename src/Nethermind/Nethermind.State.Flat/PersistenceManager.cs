@@ -735,7 +735,7 @@ public class PersistenceManager(
     {
         try
         {
-            _droppingBlobRanges.GetAwaiter().GetResult();
+            JoinBlobDrop(_droppingBlobRanges);
         }
         finally
         {
@@ -854,7 +854,7 @@ public class PersistenceManager(
             }
 
             WritePersistedSnapshot(snapshot);
-            previousDrop.GetAwaiter().GetResult();
+            JoinBlobDrop(previousDrop);
             if (!hasRanges) return Task.CompletedTask;
 
             // Transfer the original leases only once the worker has been scheduled.
@@ -904,6 +904,19 @@ public class PersistenceManager(
             // Disposal alone would commit the part written so far and record snapshot.To as persisted.
             batch.Abort();
             throw;
+        }
+    }
+
+    private void JoinBlobDrop(Task drop)
+    {
+        try
+        {
+            drop.GetAwaiter().GetResult();
+        }
+        catch (Exception e)
+        {
+            // The batch is already durable. A failed last-lease cleanup must not poison later persists.
+            if (_logger.IsError) _logger.Error("Failed to release base blob ranges", e);
         }
     }
 
