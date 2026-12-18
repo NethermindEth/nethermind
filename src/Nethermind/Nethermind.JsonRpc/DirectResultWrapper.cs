@@ -12,7 +12,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
-using Nethermind.JsonRpc.Converters;
 using Nethermind.JsonRpc.Data;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
@@ -143,8 +142,10 @@ internal static class DirectJson
     {
         foreach (JsonConverter converter in options.Converters)
         {
-            if (converter.GetType().Assembly == typeof(EthereumJsonSerializer).Assembly || converter.GetType() == typeof(TxReceiptConverter)) continue;
-            return false;
+            foreach (Type modelType in HandwrittenModelTypes)
+            {
+                if (converter.CanConvert(modelType)) return false;
+            }
         }
 
         return true;

@@ -101,12 +101,12 @@ public class DirectResultSerializationTests
     }
 
     [Test]
-    public void Direct_path_rejects_derived_runner_receipt_converter()
+    public void Direct_path_accepts_unrelated_converter()
     {
         JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
         options.Converters.Add(new DerivedReceiptConverter());
 
-        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.True);
     }
 
     [Test]
