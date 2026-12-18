@@ -1455,7 +1455,25 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         BlockFootprints? footprints = Volatile.Read(ref _footprints);
         eligible = footprints is not null && BlockFootprints.IsRecordable(tx);
-        return footprints?.Find(_mainThreadTxIndex, tx, header);
+        if (footprints is null) return null;
+        TransactionFootprint? footprint = footprints.Find(_mainThreadTxIndex, tx, header);
+        // The next transaction's preconditions are checked right after this one; their cache entries load meanwhile.
+        int next = _mainThreadTxIndex + 1;
+        if (next < footprints.Count && footprints.Get(next) is { } nextFootprint) PrefetchPreconditions(nextFootprint);
+        return footprint;
+    }
+
+    private void PrefetchPreconditions(TransactionFootprint footprint)
+    {
+        foreach (ref readonly AccountPrecondition account in footprint.Accounts)
+        {
+            _preBlockCaches.StateCache.Prefetch(account.Address);
+        }
+
+        foreach (ref readonly SlotPrecondition slot in footprint.Slots)
+        {
+            _preBlockCaches.StorageCache.Prefetch(in slot.Cell);
+        }
     }
 
     /// <summary>The mempool runs the block being processed may take over in parallel execution with its block access list.</summary>

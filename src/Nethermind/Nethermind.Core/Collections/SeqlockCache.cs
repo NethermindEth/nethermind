@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 namespace Nethermind.Core.Collections;
@@ -183,6 +184,17 @@ public sealed class SeqlockCache<TKey, TValue>
 
         value = default;
         return false;
+    }
+
+    /// <summary>Starts loading the two entries <paramref name="key"/> can occupy into the CPU caches, for a lookup soon after.</summary>
+    /// <remarks>A table larger than the last-level cache makes the first lookup of a key a memory read; a prefetch overlaps it with other work.</remarks>
+    public unsafe void Prefetch(in TKey key)
+    {
+        if (!Sse.IsSupported) return;
+        long hashCode = key.GetHashCode64();
+        ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
+        Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref entries, (int)hashCode & _setMask)));
+        Sse.Prefetch0(Unsafe.AsPointer(ref Unsafe.Add(ref entries, _sets + ((int)(hashCode >> Way1Shift) & _setMask))));
     }
 
     /// <summary>
