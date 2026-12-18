@@ -5,9 +5,9 @@ using System;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
-using Nethermind.Core.Test;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
@@ -24,7 +24,7 @@ public class AccountPreconditionTests
 
     [Test]
     public void One_read_of_the_account_decides_as_reads_of_each_field(
-        [Values] Kind kind, [Values(1, 2, 4, 8, 16, 32)] int field, [Values] bool held)
+        [Values] Kind kind, [Values(1, 2, 4, 8, 16, 32, (int)(AccountFields.Existence | AccountFields.Balance | AccountFields.Code))] int field, [Values] bool held)
     {
         WorldState state = (WorldState)TestWorldStateFactory.CreateForTest();
         using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
