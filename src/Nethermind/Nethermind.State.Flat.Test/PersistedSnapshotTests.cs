@@ -969,6 +969,7 @@ public class PersistedSnapshotTests
 
         Assert.That(leases.Dispose, Throws.TypeOf<AggregateException>().With.InnerException.TypeOf<ObjectDisposedException>());
         Assert.That(next.TryAcquire(), Is.False);
+        Assert.That(leases.Dispose, Throws.Nothing);
     }
 
     [Test]

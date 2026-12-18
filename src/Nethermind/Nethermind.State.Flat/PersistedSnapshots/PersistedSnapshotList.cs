@@ -38,6 +38,7 @@ public sealed class PersistedSnapshotList : IDisposable, IEnumerable<PersistedSn
         // Each last lease may perform file I/O. One failure must not strand the remaining snapshots.
         using (_list)
         {
+            if (_list.Count == 0) return;
             List<Exception>? failures = null;
             foreach (PersistedSnapshot snapshot in _list.AsSpan())
             {
