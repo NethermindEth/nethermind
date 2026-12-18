@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
-
 namespace Nethermind.Evm.ZkEvm.Test;
 
 /// <summary>
@@ -22,7 +20,7 @@ internal static class CompiledSegmentPrograms
     /// <param name="Takes">Which way the trace follows each conditional jump.</param>
     internal sealed record Program(string Name, string Hex, string Hash, bool Takes = true)
     {
-        public byte[] Code => Convert.FromHexString(Hex);
+        public byte[] Code => System.Convert.FromHexString(Hex);
     }
 
     public const string ProfileFileName = "compiled-segments.nmgp";

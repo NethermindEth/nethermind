@@ -158,7 +158,12 @@ try
         var expected = new string('a', 64) + "0101000000000000000100";
         var start = workflow.IndexOf("            grep -Fxq \"${output}\"", StringComparison.Ordinal);
         var gate = workflow[start..workflow.IndexOf("            dotnet run --file \"$BENCH_DEFINITIONS", start, StringComparison.Ordinal)];
-        foreach (var (text, success) in new[] { (expected, true), ("wrong", false), (expected + "00", false), (expected + "\nException", false), (expected + "\nInvalid Blocks", false) })
+        const string rom = "\nROM USAGE                      4,139,182  98.69%";
+        foreach (var (text, success) in new[]
+        {
+            (expected + rom, true), ("wrong" + rom, false), (expected + "00" + rom, false), (expected + rom + "\nException", false),
+            (expected + rom + "\nInvalid Blocks", false), (expected, false), (expected + "\nROM USAGE                      4,194,304 100.00%", false)
+        })
             Case("measured log gate " + text, () => { Write("stats.log", text + "\n"); var result = Bash(gate, new() { ["RUNNER_TEMP"] = temporary, ["input"] = "1.ssz", ["output"] = expected }); Require((result.Code == 0) == success, result.Output + result.Error); });
         foreach (var valid in new[] { true, false })
             Case("download checksum " + valid, () =>
