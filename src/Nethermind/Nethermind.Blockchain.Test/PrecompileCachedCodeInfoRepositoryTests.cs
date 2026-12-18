@@ -174,7 +174,7 @@ public class PrecompileCachedCodeInfoRepositoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(all.Count - withoutVerifiers.Count, Is.EqualTo(3), "the provider registers all three verifiers");
+            Assert.That(all.Count - withoutVerifiers.Count, Is.EqualTo(2), "the provider registers both verifiers");
             foreach (AddressAsKey precompile in all.Keys)
             {
                 if (Eip8141Constants.IsProtocolVerifier(precompile))
