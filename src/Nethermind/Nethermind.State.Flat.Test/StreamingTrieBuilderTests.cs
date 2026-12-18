@@ -10,7 +10,6 @@ using Nethermind.Core.Test;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
 using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test;
