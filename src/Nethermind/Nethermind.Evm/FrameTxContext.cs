@@ -149,6 +149,7 @@ public sealed class FrameTxContext(
     /// <summary><c>HASCLAIM</c>: whether some proof frame's resolved target, left-padded, equals <paramref name="verifier"/>
     /// and <c>resolve_claim</c> of its data equals <paramref name="claim"/> byte for byte, both length bytes included.</summary>
     /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup.
+    /// A literal claim is a slice of the immutable frame data; only a claim over the signature hash gets its own buffer.
     /// A zero <c>msg</c> in <paramref name="claim"/> is literal, not the signature hash.</remarks>
     public bool HasClaim(in ValueHash256 verifier, ReadOnlySpan<byte> claim) =>
         (_claims ??= ResolveClaims()).GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, claim));
@@ -171,8 +172,14 @@ public sealed class FrameTxContext(
         for (int i = 0; i < Frames.Length && Frames[i].IsProof; i++)
         {
             TxFrame frame = Frames[i];
-            byte[] claim = new byte[frame.ClaimLength];
-            frame.ResolveClaim(frame.ProvesSigHash ? SigHash40 : default, claim);
+            ReadOnlyMemory<byte> claim = frame.Data[..frame.ClaimLength];
+            if (frame.ProvesSigHash)
+            {
+                byte[] resolved = new byte[claim.Length];
+                frame.ResolveClaim(SigHash40, resolved);
+                claim = resolved;
+            }
+
             claims.Add(new FrameClaim(AddressWord(ResolvedTarget(i)), claim));
         }
 
@@ -186,7 +193,7 @@ public sealed class FrameTxContext(
         return word;
     }
 
-    private readonly record struct FrameClaim(ValueHash256 Verifier, byte[] Claim);
+    private readonly record struct FrameClaim(ValueHash256 Verifier, ReadOnlyMemory<byte> Claim);
 
     private readonly ref struct FrameClaimProbe(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
     {
@@ -198,11 +205,11 @@ public sealed class FrameTxContext(
     {
         public static readonly FrameClaimComparer Instance = new();
 
-        public bool Equals(FrameClaim x, FrameClaim y) => x.Verifier == y.Verifier && x.Claim.AsSpan().SequenceEqual(y.Claim);
+        public bool Equals(FrameClaim x, FrameClaim y) => x.Verifier == y.Verifier && x.Claim.Span.SequenceEqual(y.Claim.Span);
 
-        public int GetHashCode(FrameClaim obj) => GetHashCode(obj.Verifier, obj.Claim);
+        public int GetHashCode(FrameClaim obj) => GetHashCode(obj.Verifier, obj.Claim.Span);
 
-        public bool Equals(FrameClaimProbe alternate, FrameClaim other) => alternate.Verifier == other.Verifier && alternate.Claim.SequenceEqual(other.Claim);
+        public bool Equals(FrameClaimProbe alternate, FrameClaim other) => alternate.Verifier == other.Verifier && alternate.Claim.SequenceEqual(other.Claim.Span);
 
         public int GetHashCode(FrameClaimProbe alternate) => GetHashCode(alternate.Verifier, alternate.Claim);
 
