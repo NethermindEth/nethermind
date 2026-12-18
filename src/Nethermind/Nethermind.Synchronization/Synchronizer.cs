@@ -52,6 +52,9 @@ namespace Nethermind.Synchronization
     {
         private const int FeedsTerminationTimeout = 5_000;
 
+        /// <summary>How long <see cref="DisposeAsync"/> waits for the fast headers runner, as long as its dispatcher waits for in-flight downloads.</summary>
+        private const int HeadersSyncTerminationTimeout = 10_000;
+
         /// <remarks>
         /// The state sync join is a memory-safety barrier, not a tidy-shutdown courtesy like the feed tasks: the
         /// databases are disposed the moment <see cref="DisposeAsync"/> returns, and a dispatcher worker still inside
@@ -326,14 +329,14 @@ namespace Nethermind.Synchronization
             _syncCancellation?.Cancel();
 
             using CancellationTokenSource timeoutCts = new();
-            // Both budgets start here so they run concurrently rather than back to back.
+            // The budgets start here so they run concurrently rather than back to back.
             Task feedsTimeout = Task.Delay(FeedsTerminationTimeout, timeoutCts.Token);
+            Task headersSyncTimeout = Task.Delay(HeadersSyncTerminationTimeout, timeoutCts.Token);
             Task stateSyncTimeout = Task.Delay(StateSyncTerminationTimeout, timeoutCts.Token);
 
             Task feedsTask = Task.WhenAll(
                 fullSyncComponent.Feed.FeedTask,
                 fastSyncComponent.Feed.FeedTask,
-                headersSyncTask,
                 oldBodiesComponent.Feed.FeedTask,
                 oldReceiptsComponent.Feed.FeedTask,
                 oldBlockAccessListsComponent.Feed.FeedTask);
@@ -341,6 +344,11 @@ namespace Nethermind.Synchronization
             if (await Task.WhenAny(feedsTimeout, feedsTask) == feedsTimeout && _logger.IsWarn)
             {
                 _logger.Warn("Sync feeds dispose timeout");
+            }
+
+            if (await Task.WhenAny(headersSyncTimeout, headersSyncTask) == headersSyncTimeout && _logger.IsWarn)
+            {
+                _logger.Warn("Fast headers sync dispose timeout");
             }
 
             // The state sync runner is joined separately: the databases are disposed right after this returns, so
