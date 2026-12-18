@@ -96,7 +96,13 @@ internal class WorldStateDbDeciderModule : Module
                 (policy, flatFactory) =>
                     policy.ShouldTurnOnFlatDb()
                         ? flatFactory()
-                        : NoopBalHealing.Instance);
+                        : NoopBalHealing.Instance)
+
+            // State sync tunes the state DB for heavy writes while it runs; on flat the state is written to the flat DB.
+            .AddKeyedSingleton<ITunableDb>(DbNames.State, static ctx =>
+                ctx.Resolve<FlatStateActivationPolicy>().ShouldTurnOnFlatDb()
+                    ? ctx.ResolveKeyed<ITunableDb>(DbNames.Flat)
+                    : ctx.ResolveKeyed<IDb>(DbNames.State) as ITunableDb ?? new NoopTunableDb());
 
     internal class PruningTrieStateFactoryOutput
     {
