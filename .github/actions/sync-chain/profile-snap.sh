@@ -5,7 +5,7 @@ set -u
 
 out="$1"
 container="${2:-sedge-execution-client}"
-window_seconds="${3:-90}"
+window_seconds="${3:-120}"
 thresholds=(10 35 60 85)
 mkdir -p "$out"
 log="$out/profiler.log"
@@ -60,7 +60,7 @@ for threshold in "${thresholds[@]}"; do
     --duration "00:00:$(printf '%02d' $((window_seconds / 60))):$(printf '%02d' $((window_seconds % 60)))" \
     -o "/tmp/$name-counters.csv" >/dev/null 2>&1 &
   counters_job=$!
-  in_container "$c_trace" collect -p "$pid" --profile cpu-sampling \
+  in_container "$c_trace" collect -p "$pid" --profile dotnet-sampled-thread-time,dotnet-common \
     --duration "00:00:$(printf '%02d' $((window_seconds / 60))):$(printf '%02d' $((window_seconds % 60)))" \
     -o "/tmp/$name.nettrace" || echo "trace $name failed"
   wait "$counters_job"
