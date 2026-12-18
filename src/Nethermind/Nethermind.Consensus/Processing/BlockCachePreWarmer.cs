@@ -332,8 +332,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         try
         {
-            // A run taken over has its writes hinted from here, so its replay finds their trie paths already queued and
-            // queues none on the processing thread.
+            // A run taken over has its writes hinted from here, so its replay finds most of their trie paths already queued.
             Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, token, _preBlockCaches.MainScope);
         }
         catch (Exception ex)

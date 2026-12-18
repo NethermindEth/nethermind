@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
@@ -53,7 +54,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
     /// <param name="cancellationToken">Stops the takeover and any remaining write hints when the warm pass ends.</param>
-    /// <param name="mainScope">Receives write hints only for footprints successfully stored.</param>
+    /// <param name="mainScope">Receives the write hints of the footprints stored, once all of them are stored.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
     /// Stopping early only stores fewer runs. Each store writes and indexes its footprint at once, and moves
@@ -66,8 +67,8 @@ internal sealed class MempoolFootprints(BlockHeader head)
         BlockHeader header = block.Header;
         if (!HoldsFor(header, out Address? coinbase)) return 0;
 
-        int storedCount = 0;
         Transaction[] transactions = block.Transactions;
+        using ArrayPoolList<TransactionFootprint> stored = new(transactions.Length);
         for (int i = 0; i < transactions.Length; i++)
         {
             if (cancellationToken.IsCancellationRequested) break;
@@ -78,14 +79,16 @@ internal sealed class MempoolFootprints(BlockHeader head)
             // transaction content; the recorded sender is checked when the footprint is replayed.
             if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
             if (ForBlock(in entry, tx, header, spec, coinbase, forBal: false, out _) is not { } footprint) continue;
-            if (footprints.TryStoreIfEmpty(i, footprint))
-            {
-                storedCount++;
-                if (mainScope is not null) HintWrites(mainScope, footprint, cancellationToken);
-            }
+            if (footprints.TryStoreIfEmpty(i, footprint)) stored.Add(footprint);
         }
 
-        return storedCount;
+        // Hints can read state, and block processing takes only the runs stored when it reaches them, so no store waits for them.
+        if (mainScope is not null)
+        {
+            foreach (TransactionFootprint footprint in stored) HintWrites(mainScope, footprint, cancellationToken);
+        }
+
+        return stored.Count;
     }
 
     /// <summary>Hints the trie paths of the accounts and slots <paramref name="footprint"/> writes to <paramref name="scope"/>.</summary>

@@ -2695,14 +2695,16 @@ public class MempoolFootprintsTests
         Assert.That(recorded.Count, Is.EqualTo(MempoolFootprints.MaxEntries));
     }
 
+    public enum HintCancellation { None, OnFirstAccount, OnFirstSlot }
+
     [Test]
-    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet([Values] bool cancelOnFee)
+    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet([Values] HintCancellation cancellationPoint)
     {
         BlockHeader head = Build.A.BlockHeader.WithNumber(10).WithHash(TestItem.KeccakA).TestObject;
         BlockHeader predicted = Build.A.BlockHeader.WithParentHash(head.Hash!).WithNumber(11).WithTimestamp(112).WithGasLimit(30_000_000)
             .WithBaseFee(7).WithExcessBlobGas(0).TestObject;
         MempoolFootprints recorded = new(head);
-        Transaction[] txs = new Transaction[3];
+        Transaction[] txs = new Transaction[4];
         for (int i = 0; i < txs.Length; i++)
         {
             Transaction recordedTx = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei)
@@ -2720,24 +2722,31 @@ public class MempoolFootprintsTests
         BlockFootprints footprints = new(block);
         TransactionFootprint warmed = new(txs[1], [], [], [], 0, default, default, default);
         footprints.Store(1, warmed);
+        // Block processing executed the last transaction, so the store refuses its run.
+        footprints.QueueExecuted(3, default);
+        footprints.ApplyExecuted();
 
         using IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
         using CancellationTokenSource cancellation = new();
-        if (cancelOnFee) scope.When(s => s.HintWarmAccount(TestItem.AddressF)).Do(_ => cancellation.Cancel());
+        if (cancellationPoint == HintCancellation.OnFirstAccount) scope.When(s => s.HintWarmAccount(TestItem.AddressF)).Do(_ => cancellation.Cancel());
+        if (cancellationPoint == HintCancellation.OnFirstSlot) scope.When(s => s.HintWarmSlot(TestItem.AddressC, UInt256.Zero)).Do(_ => cancellation.Cancel());
         int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, cancellation.Token, scope);
 
+        bool all = cancellationPoint == HintCancellation.None;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stored, Is.EqualTo(cancelOnFee ? 1 : 2));
-            scope.Received(stored).HintWarmAccount(TestItem.AddressF);
-            scope.Received(cancelOnFee ? 0 : 2).HintWarmAccount(TestItem.AddressC);
-            scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
-            scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, (UInt256)10);
+            Assert.That(stored, Is.EqualTo(2), "the hints start once every run is stored");
+            scope.Received(all ? 2 : 1).HintWarmAccount(TestItem.AddressF);
+            scope.Received(all ? 2 : 0).HintWarmAccount(TestItem.AddressC);
+            scope.Received(cancellationPoint == HintCancellation.OnFirstAccount ? 0 : 1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
+            scope.Received(all ? 1 : 0).HintWarmSlot(TestItem.AddressC, (UInt256)10);
             scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, UInt256.One);
-            scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, (UInt256)2);
+            scope.Received(all ? 1 : 0).HintWarmSlot(TestItem.AddressC, (UInt256)2);
+            scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, (UInt256)3);
             Assert.That(footprints.Get(0)?.FromMempool, Is.True);
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
-            Assert.That(footprints.Get(2)?.FromMempool == true, Is.EqualTo(!cancelOnFee));
+            Assert.That(footprints.Get(2)?.FromMempool, Is.True);
+            Assert.That(footprints.Get(3), Is.Null);
         }
     }
 
