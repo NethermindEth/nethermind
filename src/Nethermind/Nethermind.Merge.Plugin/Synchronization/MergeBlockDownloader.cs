@@ -121,8 +121,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
         protected override bool IsAccessListStored(BlockHeader header) =>
             header.BlockAccessListHash is not null && balStore.Exists(header.Number, header.Hash!);
 
-        protected override bool ShouldDownloadReceipts(BlockHeader header, bool shouldProcess, bool requested) =>
-            base.ShouldDownloadReceipts(header, shouldProcess, requested)
+        protected override bool ShouldDownloadReceipts(BlockHeader header, bool shouldProcess) =>
+            base.ShouldDownloadReceipts(header, shouldProcess)
             || (shouldProcess && header.HasTransactions && finalizedBalPolicy?.CanReconstruct(header) == true);
 
         protected override BlockTreeSuggestOptions GetSuggestOption(bool shouldProcess, Block currentBlock)
