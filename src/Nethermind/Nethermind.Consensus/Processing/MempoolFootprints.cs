@@ -52,7 +52,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// Stores the footprints that hold in <paramref name="block"/> at their transactions' positions where no footprint is
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
-    /// <param name="cancellationToken">Ends the takeover at the next transaction once the warm pass is over.</param>
+    /// <param name="cancellationToken">Stops the takeover and any remaining write hints when the warm pass ends.</param>
     /// <param name="mainScope">Receives write hints only for footprints successfully stored.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
@@ -81,7 +81,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
             if (footprints.TryStoreIfEmpty(i, footprint))
             {
                 storedCount++;
-                if (mainScope is not null) HintWrites(mainScope, footprint);
+                if (mainScope is not null) HintWrites(mainScope, footprint, cancellationToken);
             }
         }
 
@@ -89,14 +89,16 @@ internal sealed class MempoolFootprints(BlockHeader head)
     }
 
     /// <summary>Hints the trie paths of the accounts and slots <paramref name="footprint"/> writes to <paramref name="scope"/>.</summary>
-    private static void HintWrites(IWorldStateScopeProvider.IScope scope, TransactionFootprint footprint)
+    private static void HintWrites(IWorldStateScopeProvider.IScope scope, TransactionFootprint footprint, CancellationToken cancellationToken)
     {
         foreach (ref readonly StateEffect effect in footprint.Effects)
         {
+            if (cancellationToken.IsCancellationRequested) return;
             switch (effect.Kind)
             {
                 case EffectKind.SetStorage:
                     scope.HintWarmSlot(effect.Address, in effect.Cell.Index);
+                    if (cancellationToken.IsCancellationRequested) return;
                     scope.HintWarmAccount(effect.Address);
                     break;
                 case EffectKind.ClearStorage or EffectKind.MarkStorageDestroyed:

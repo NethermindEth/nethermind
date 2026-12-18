@@ -2696,7 +2696,7 @@ public class MempoolFootprintsTests
     }
 
     [Test]
-    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet()
+    public void Runs_are_taken_over_alongside_the_warms_only_where_no_footprint_is_stored_yet([Values] bool cancelOnFee)
     {
         BlockHeader head = Build.A.BlockHeader.WithNumber(10).WithHash(TestItem.KeccakA).TestObject;
         BlockHeader predicted = Build.A.BlockHeader.WithParentHash(head.Hash!).WithNumber(11).WithTimestamp(112).WithGasLimit(30_000_000)
@@ -2721,19 +2721,21 @@ public class MempoolFootprintsTests
         footprints.Store(1, warmed);
 
         using IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
-        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, CancellationToken.None, scope);
+        using CancellationTokenSource cancellation = new();
+        if (cancelOnFee) scope.When(s => s.HintWarmAccount(TestItem.AddressF)).Do(_ => cancellation.Cancel());
+        int stored = recorded.SeedWhereEmpty(block, Osaka.Instance, footprints, cancellation.Token, scope);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stored, Is.EqualTo(2));
-            scope.Received(2).HintWarmAccount(TestItem.AddressF);
-            scope.Received(2).HintWarmAccount(TestItem.AddressC);
-            scope.Received(1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
+            Assert.That(stored, Is.EqualTo(cancelOnFee ? 1 : 2));
+            scope.Received(stored).HintWarmAccount(TestItem.AddressF);
+            scope.Received(cancelOnFee ? 0 : 2).HintWarmAccount(TestItem.AddressC);
+            scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
             scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, UInt256.One);
-            scope.Received(1).HintWarmSlot(TestItem.AddressC, (UInt256)2);
+            scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, (UInt256)2);
             Assert.That(footprints.Get(0)?.FromMempool, Is.True);
             Assert.That(footprints.Get(1), Is.SameAs(warmed), "the warm run that got there first keeps its footprint");
-            Assert.That(footprints.Get(2)?.FromMempool, Is.True);
+            Assert.That(footprints.Get(2)?.FromMempool == true, Is.EqualTo(!cancelOnFee));
         }
     }
 
