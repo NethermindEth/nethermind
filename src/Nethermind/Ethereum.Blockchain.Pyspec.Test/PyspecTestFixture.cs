@@ -140,9 +140,7 @@ public abstract class PyspecBogotaEngineBlockchainTestFixture() : PyspecLinuxX64
     public static IEnumerable<TestCaseData> LoadTests() =>
         LoadFocilTests();
 
-    private static IEnumerable<TestCaseData> LoadFocilTests()
-    {
-        return PyspecLoader.LoadCases<BlockchainTest>(
+    private static IEnumerable<TestCaseData> LoadFocilTests() => PyspecLoader.LoadCases<BlockchainTest>(
             new LoadPyspecTestsStrategy
             {
                 ArchiveVersion = Constants.FOCIL_ARCHIVE_VERSION,
@@ -150,7 +148,6 @@ public abstract class PyspecBogotaEngineBlockchainTestFixture() : PyspecLinuxX64
             },
             "fixtures/blockchain_tests_engine/for_bogota",
             new Dictionary<string, string> { ["Bogota"] = "Eip7805Prototype" }.ToFrozenDictionary());
-    }
 }
 
 // Loads only `for_amsterdam` because parallel-BAL execution is gated on EIP-7928.
@@ -213,7 +210,6 @@ public abstract class PyspecTransactionTestFixture<TSelf> : TransactionTestBase
 /// </summary>
 #nullable enable
 public sealed record PyspecTestRef(string File, long Offset, int Length, int Index, TestType TestType, FrozenDictionary<string, string>? ForkAliases = null);
-#nullable restore
 
 /// <summary>
 /// NUnit-retained handle to a single zkEVM stateless case (one block of one fixture).
@@ -241,6 +237,7 @@ internal static class PyspecLoader
         LoadCases<T>(new LoadPyspecTestsStrategy(),
             $"fixtures/{root}/for_{TestDirectoryHelper.GetDirectoryByConvention<TSelf>(suffix)}");
 
+#nullable enable
     public static IEnumerable<TestCaseData> LoadCases<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
     {
         int index = 0;
@@ -249,6 +246,7 @@ internal static class PyspecLoader
             yield return new TestCaseData(entry.Ref).SetName(GetTestCaseName(entry.Name, entry.Category, index++));
         }
     }
+#nullable restore
 
     /// <summary>
     /// Materializes the fixture case referenced by <paramref name="testRef"/> from its
@@ -323,7 +321,7 @@ internal static class PyspecLoader
     public static BlockchainTest LoadZkEvmTest(PyspecTestRef testRef) =>
         ZkEvmFixtures.ZkEvmMutatedWitnessIndex.StampMutatedBlocks([LoadTest<BlockchainTest>(testRef)]).First();
 
-    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
+    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string> forkAliases = null) where T : EthereumTest
     {
         FrozenDictionary<string, string> aliases = forkAliases ?? ForkAliases.Capture();
         DiscoveryKey key = new(strategy.ArchiveVersion, strategy.ArchiveName, testsDir, typeof(T).FullName, aliases);

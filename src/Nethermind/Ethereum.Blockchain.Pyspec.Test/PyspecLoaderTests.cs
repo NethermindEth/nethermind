@@ -63,12 +63,19 @@ public class PyspecLoaderTests
     [Test]
     public void Focil_archive_alias_resolves_Bogota_to_Eip7805Prototype()
     {
-        _ = PyspecBogotaEngineBlockchainTestFixture.LoadTests();
+        PyspecTestRef testRef = (PyspecTestRef)PyspecBogotaEngineBlockchainTestFixture.LoadTests().First().Arguments[0];
+        BlockchainTest test = PyspecLoader.LoadTest<BlockchainTest>(testRef);
 
-        IReleaseSpec spec = SpecNameParser.Parse(ForkAliases.Resolve("Bogota"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(testRef.ForkAliases, Is.Not.Null);
+            Assert.That(testRef.ForkAliases!.TryGetValue("Bogota", out string alias), Is.True);
+            Assert.That(alias, Is.EqualTo("Eip7805Prototype"));
+            Assert.That(test.Network, Is.Not.Null);
+            Assert.That(SpecNameParser.Parse(test.Network!.Name), Is.SameAs(Eip7805Prototype.Instance));
+            Assert.That(test.Network.IsEip7805Enabled, Is.True);
+        }
 
-        Assert.That(spec, Is.SameAs(Eip7805Prototype.Instance));
-        Assert.That(spec.IsEip7805Enabled, Is.True);
     }
 
     [Test]
