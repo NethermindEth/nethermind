@@ -107,7 +107,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, elideProof: false));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => item.EncodedLength;
 
     /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
     public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, elideProof));
