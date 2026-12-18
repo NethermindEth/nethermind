@@ -5,12 +5,17 @@
 #:property PublishAot=false
 #:include script-process.helpers.cs
 
+const string projectPath = "tools/HiveCompare/HiveCompare.csproj";
+var root = new DirectoryInfo(Environment.CurrentDirectory);
+while (root is not null && !File.Exists(Path.Combine(root.FullName, projectPath)))
+    root = root.Parent;
+var project = Path.Combine(root?.FullName ?? throw new DirectoryNotFoundException("Run from within the Nethermind checkout."), projectPath);
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 var directory = Directory.CreateTempSubdirectory("hive-compare-tests-");
 try
 {
     var build = await ScriptProcess.Run("dotnet",
-        ["build", "tools/HiveCompare/HiveCompare.csproj", "--output", directory.FullName], timeout.Token);
+        ["build", project, "--output", directory.FullName], timeout.Token);
     if (build.Code != 0)
         throw new InvalidOperationException(build.Output + build.Error);
 
@@ -21,11 +26,19 @@ try
     File.WriteAllText(malformedFile, "{");
     File.WriteAllText(validFile, """{"testCases":{}}""");
 
-    var cases = new[] { ("Missing input file", missingFile, 2), ("Malformed JSON", malformedFile, 4) };
-    foreach (var (name, firstFile, expectedCode) in cases)
+    var cases = new[]
     {
+        ("Valid files", validFile, validFile, 0),
+        ("Missing first file", missingFile, validFile, 2),
+        ("Missing second file", validFile, missingFile, 2),
+        ("Malformed first file", malformedFile, validFile, 4),
+        ("Malformed second file", validFile, malformedFile, 4),
+    };
+    foreach (var (name, firstFile, secondFile, expectedCode) in cases)
+    {
+        // A completed comparison waits for a line on stdin before exiting.
         var (code, output, error) = await ScriptProcess.Run("dotnet",
-            [executable, "--first-file", firstFile, "--second-file", validFile], timeout.Token);
+            [executable, "--first-file", firstFile, "--second-file", secondFile], timeout.Token, input: "");
         if (code != expectedCode)
             throw new InvalidOperationException($"{name}: expected exit code {expectedCode}, got {code}.\n{output}{error}");
 
