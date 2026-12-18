@@ -221,7 +221,7 @@ public class PrecompileOverrideCodeInfoRepositoryTests
     }
 
     [Test]
-    public void Account_overrides_preserve_native_dispatch_only_when_opted_in(
+    public void Only_code_overrides_can_replace_native_dispatch(
         [Values] bool preservePrecompiles,
         [Values("empty", "balance", "nonce", "code", "state", "stateDiff")] string field)
     {
@@ -248,8 +248,9 @@ public class PrecompileOverrideCodeInfoRepositoryTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(repository.GetCachedCodeInfo(address, spec).IsPrecompile, Is.EqualTo(preservePrecompiles));
-            Assert.That(repository.GetPrecompile(address, spec), Is.EqualTo(preservePrecompiles ? IdentityPrecompile.Instance : null));
+            bool runsNative = field != "code" || preservePrecompiles;
+            Assert.That(repository.GetCachedCodeInfo(address, spec).IsPrecompile, Is.EqualTo(runsNative));
+            Assert.That(repository.GetPrecompile(address, spec), Is.EqualTo(runsNative ? IdentityPrecompile.Instance : null));
             if (field is "state" or "stateDiff")
             {
                 worldState.Get(new StorageCell(address, UInt256.One), out UInt256 value);

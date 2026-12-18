@@ -9,7 +9,7 @@ namespace Nethermind.Evm;
 
 public interface IOverridableCodeInfoRepository : ICodeInfoRepository
 {
-    /// <summary>Whether account overrides replace native precompiles with account code.</summary>
+    /// <summary>Whether explicit code overrides replace native precompiles with account code.</summary>
     /// <remarks>Defaults to <see langword="true"/>, so an implementation that does not declare it keeps replacing them.</remarks>
     bool DisablePrecompileOnAccountOverride => true;
     /// <summary>Makes <paramref name="key"/> run <paramref name="value"/> until the account's code changes in the world state.</summary>

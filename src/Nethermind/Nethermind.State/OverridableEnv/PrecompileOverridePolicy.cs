@@ -3,10 +3,10 @@
 
 namespace Nethermind.State.OverridableEnv;
 
-/// <summary>Controls whether account overrides replace native precompiles with account code.</summary>
+/// <summary>Controls whether explicit code overrides replace native precompiles with account code.</summary>
 /// <remarks>Storage, balance, nonce and code still change in the overridden world state.</remarks>
 public sealed class PrecompileOverridePolicy(bool disableOnAccountOverride = true)
 {
-    /// <summary>Whether an account override disables the native precompile at that address, as in geth.</summary>
+    /// <summary>Whether an explicit code override disables native dispatch at that address.</summary>
     public bool DisableOnAccountOverride { get; } = disableOnAccountOverride;
 }
