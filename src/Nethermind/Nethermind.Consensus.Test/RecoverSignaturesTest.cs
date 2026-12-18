@@ -355,21 +355,20 @@ public class RecoverSignaturesTest
         if (background)
         {
             recovery.StartRecovery(TestItem.KeccakA, txs, spec);
-            if (!release.IsSet)
+            try
             {
-                TaskCompletionSource competing = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                try
+                if (!release.IsSet)
                 {
+                    TaskCompletionSource competing = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     Assert.That(recovering.Wait(DrainTimeoutMs), Is.True);
                     group!.Queue(new SignalWork(competing));
                     Assert.That(competing.Task.Wait(DrainTimeoutMs), Is.True);
                 }
-                finally
-                {
-                    release.Set();
-                }
             }
-            Assert.That(() => recovery.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+            finally
+            {
+                ReleaseAndDrain(release, recovery, txs);
+            }
             if (group?.Concurrency == 1) recovery.RecoverData(txs, spec);
         }
         else recovery.RecoverData(txs, spec);

@@ -168,6 +168,7 @@ namespace Nethermind.Consensus.Processing
 
             // The caller and a competing helper each need a slot. The recovery coordinator counts
             // toward the remaining budget because it runs on a group helper itself.
+            // With three slots the coordinator recovers alone so the other helper stays available.
             int concurrency = group is null ? Math.Max(1, Environment.ProcessorCount / 2)
                 : group.Concurrency > 2 ? group.Concurrency - 2 : group.Concurrency;
             Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, concurrency, cancellationToken);
