@@ -729,7 +729,7 @@ public class Eth70ProtocolHandlerTests
     {
         TxReceipt[] receipts =
         [
-            new() { GasUsedTotal = GasCostOf.Transaction / 2 - 1, Logs = [] }
+            new() { GasUsedTotal = (ulong)Eip8141Constants.IntrinsicGasCost - 1, Logs = [] }
         ];
 
         _session.When(s => s.DeliverMessage(Arg.Any<GetReceiptsMessage70>())).Do(call =>

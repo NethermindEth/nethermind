@@ -1949,7 +1949,7 @@ public class BlockchainBridgeTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reason.Error, Is.EqualTo(TransactionResult.ErrorType.BlockGasLimitExceeded));
-                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1012950"));
+                Assert.That(reason.ErrorDescription, Does.EndWith("remaining: 1000000, required: 1009950"));
             }
         }
         else
