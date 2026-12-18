@@ -109,6 +109,7 @@ internal static class StorageTrieBuckets
         if (hash is { } expected && rebuilt != expected) return false;
 
         counts?.Record(rebuilt, count);
+        if (counts is not null) BucketGapProbe.Record(rebuilt, BucketGapProbe.InWarmUp ? "recRebuildWarm" : "recRebuildOther");
         bucket.ReaderId = readerId;
         bucket.Address = address;
         bucket.Root = path;
@@ -168,7 +169,12 @@ internal static class StorageTrieBuckets
     /// <summary>Records the slot count of every node below a rebuilt node that its parent references by hash.</summary>
     private readonly struct CountSink(StorageBucketCounts? counts)
     {
-        public void Add(in ValueHash256 hash, int slots) => counts?.Record(hash, slots);
+        public void Add(in ValueHash256 hash, int slots)
+        {
+            if (counts is null) return;
+            counts.Record(hash, slots);
+            BucketGapProbe.Record(hash, BucketGapProbe.InWarmUp ? "recRebuildWarm" : "recRebuildOther");
+        }
     }
 
     [SkipLocalsInit]

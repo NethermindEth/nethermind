@@ -111,7 +111,9 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
 
         if (LeafRlp.IsLeaf(rlp))
         {
-            counts.Record(ValueKeccak.Compute(rlp), LeafRlp.IsRebuildableStorageLeaf(rlp) ? 1 : bucketSlots + 1);
+            ValueHash256 leafHash = ValueKeccak.Compute(rlp);
+            counts.Record(leafHash, LeafRlp.IsRebuildableStorageLeaf(rlp) ? 1 : bucketSlots + 1);
+            BucketGapProbe.Record(leafHash, "recLeaf");
             inner.SetStorageTrieNode(address, path, rlp);
             return;
         }
@@ -181,14 +183,24 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         if (_disabled || _nodes.Count == 0) return;
 
         foreach (AccountChanges changes in _changes.Values) changes.Sort();
+        HashSet<ValueHash256> held = [];
+        foreach ((_, _, byte[] heldRlp) in _nodes) held.Add(ValueKeccak.Compute(heldRlp));
+        BucketGapProbe.Add("held", _nodes.Count);
         for (int i = _nodes.Count - 1; i >= 0; i--)
         {
             (ValueHash256 address, TreePath path, byte[] rlp) = _nodes[i];
             KnownChildren children = new(counts);
             int slots = Math.Min(StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref children), bucketSlots + 1);
-            if (children.AnyUnknown && slots <= bucketSlots) slots = CountByRebuild(address, path, rlp);
+            if (children.AnyUnknown && slots <= bucketSlots)
+            {
+                slots = CountByRebuild(address, path, rlp);
+                Classify(address, path, rlp, slots, held);
+            }
+            else BucketGapProbe.Add("fromCounts");
 
-            counts.Record(ValueKeccak.Compute(rlp), slots);
+            ValueHash256 hash = ValueKeccak.Compute(rlp);
+            counts.Record(hash, slots);
+            BucketGapProbe.Record(hash, "recDecision");
             if (slots >= 1 && slots <= bucketSlots) trie.DeleteStorageTrieNodeIfStored(address, path);
             else inner.SetStorageTrieNode(address, path, rlp);
         }
@@ -205,6 +217,96 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         {
             if (counts.TryGet(child.Data, out int slots)) return slots;
             AnyUnknown = true;
+            return 0;
+        }
+    }
+
+    /// <summary>Probe (not for merge): classifies a node the recorded counts could not decide.</summary>
+    private void Classify(in ValueHash256 address, in TreePath path, byte[] rlp, int slots, HashSet<ValueHash256> held)
+    {
+        bool truthBucket = slots >= 1 && slots <= bucketSlots;
+        BucketGapProbe.Add("undecided");
+        if (truthBucket) BucketGapProbe.Add("truthBucket");
+
+        bool stored = trie.IsStorageTrieNodeStored(address, path);
+        int pre = CountPreState(address, path, 64);
+        string preKind = stored ? "preStored" : pre == 0 ? "preNone" : pre <= bucketSlots ? "preBucket" : "preLarge";
+        BucketGapProbe.Add(preKind);
+        if (truthBucket) BucketGapProbe.Add(preKind + "TruthBucket");
+
+        (int deletes, int inserts) = ChangesUnder(address, path);
+        if (deletes > 0) BucketGapProbe.Add("withDeletes");
+        if (inserts > 0) BucketGapProbe.Add("withInserts");
+        if (deletes == 0 && inserts == 0) BucketGapProbe.Add("withNeither");
+
+        if (stored && deletes == 0)
+        {
+            BucketGapProbe.Add("ruleStoreNoRead");
+            if (truthBucket) BucketGapProbe.Add("ruleStoreNoReadWasBucket");
+        }
+        else if (preKind == "preBucket" && inserts == 0)
+        {
+            BucketGapProbe.Add("ruleElideNoRead");
+            if (!truthBucket) BucketGapProbe.Add("ruleElideNoReadWasNotBucket");
+        }
+        else
+        {
+            BucketGapProbe.Add("ruleStillRead");
+            if (truthBucket) BucketGapProbe.Add("ruleStillReadBucket");
+        }
+
+        ChildProbe probe = new(counts, held, trie, address);
+        StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref probe);
+        if (probe.Unknown > 0 && probe.Unknown == probe.InBatch) BucketGapProbe.Add("undecidedWithOnlyInBatchChildren");
+    }
+
+    private int CountPreState(in ValueHash256 address, in TreePath path, int limit)
+    {
+        int count = 0;
+        using IPersistence.IFlatIterator iterator = preState.CreateStorageIterator(address, path.ToLowerBoundPath(), path.ToUpperBoundPath());
+        while (iterator.MoveNext() && count < limit)
+        {
+            if (!iterator.CurrentValue.WithoutLeadingZeros().IsEmpty) count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>The slots under the path this batch empties, and the ones it sets that the pre-batch flat storage lacks.</summary>
+    private (int Deletes, int Inserts) ChangesUnder(in ValueHash256 address, in TreePath path)
+    {
+        if (!_changes.TryGetValue(address, out AccountChanges? changes)) return (0, 0);
+        ValueHash256 upper = path.ToUpperBoundPath();
+        int deletes = changes.Cleared ? 1 : 0, inserts = 0;
+        for (int i = changes.LowerBound(path.ToLowerBoundPath()); i < changes.Sorted.Length && changes.Sorted[i].Key.CompareTo(upper) <= 0; i++)
+        {
+            StorageTrieBuckets.Slot slot = changes.Sorted[i];
+            if (slot.Length == 0) { deletes++; continue; }
+            Nethermind.Int256.UInt256 existing = default;
+            if (!preState.TryGetStorage(address, slot.Key, ref existing) || existing.IsZero) inserts++;
+        }
+
+        return (deletes, inserts);
+    }
+
+    private struct ChildProbe(StorageBucketCounts counts, HashSet<ValueHash256> held, BaseTriePersistence.WriteBatch trie, ValueHash256 address)
+        : StorageTrieBuckets.IHashedChildSlots
+    {
+        public int Unknown, InBatch;
+
+        public int Count(in TreePath childPath, in ChildRef child, int limit)
+        {
+            BucketGapProbe.Add("childTotal");
+            if (counts.TryGet(child.Data, out int slots)) return slots;
+            Unknown++;
+            if (held.Contains(child.Data))
+            {
+                InBatch++;
+                BucketGapProbe.Add("childInBatch");
+            }
+            else if (trie.IsStorageTrieNodeStored(address, childPath)) BucketGapProbe.Add("childStoredOnDisk");
+            else if (BucketGapProbe.Seen.ContainsKey(child.Data)) BucketGapProbe.Add("childSeenEvicted");
+            else BucketGapProbe.Add("childNeverSeen");
             return 0;
         }
     }

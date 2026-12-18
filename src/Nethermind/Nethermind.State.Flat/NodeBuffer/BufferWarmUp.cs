@@ -42,12 +42,14 @@ internal static class BufferWarmUp
     {
         if (root.Hash == ValueKeccak.EmptyTreeHash) return;
         byte[]? records = null;
+        Persistence.BucketGapProbe.InWarmUp = true;
         try
         {
             WarmPath(buffer, warmed, reader, address, root, key, forDelete, leafValue, ref records);
         }
         finally
         {
+            Persistence.BucketGapProbe.InWarmUp = false;
             if (records is not null) SafeArrayPool<byte>.Shared.Return(records);
         }
     }

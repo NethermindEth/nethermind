@@ -252,6 +252,11 @@ public static class BaseTriePersistence
         }
 
         [SkipLocalsInit]
+        /// <summary>Probe (not for merge): whether the pre-batch snapshot stores a storage node at the path.</summary>
+        internal bool IsStorageTrieNodeStored(in ValueHash256 address, in TreePath path) => path.Length <= ShortenedPathThreshold
+            ? storageNodesSnap.KeyExists(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path))
+            : fallbackNodesSnap.KeyExists(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path));
+
         internal void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
         {
             if (path.Length <= ShortenedPathThreshold)
