@@ -20,7 +20,7 @@ namespace Nethermind.Merge.Plugin.Handlers;
 /// <summary>
 /// Owns decoding work and the worker budget for one payload-processing invocation.
 /// </summary>
-internal sealed class ExecutionPayloadPreparation : IDisposable
+internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayload.ITransactionRootSource
 {
     private const int MinTxsForBackgroundRoot = 32;
 
@@ -84,17 +84,23 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
             return transactions.Error;
         }
 
-        if (_txRootWork is not null && ReferenceEquals(_encodedTransactions, _payload.Transactions))
-        {
-            _txRootWork.WaitForCompletion();
-            _payload.TransactionsRoot = _txRoot;
-        }
-        else
-        {
-            _txRootWork?.Dispose();
-        }
+        if (_txRootWork is null) return _payload.TryGetBlock(totalDifficulty);
 
-        return _payload.TryGetBlock(totalDifficulty);
+        // Let block construction compute the withdrawals root before joining the transaction trie worker.
+        _payload.PendingRoot = this;
+        try { return _payload.TryGetBlock(totalDifficulty); }
+        finally { _payload.PendingRoot = null; }
+    }
+
+    Hash256? ExecutionPayload.ITransactionRootSource.GetTransactionsRoot(byte[][] transactions)
+    {
+        if (!ReferenceEquals(_encodedTransactions, transactions))
+        {
+            _txRootWork!.Dispose();
+            return null;
+        }
+        _txRootWork!.WaitForCompletion();
+        return _txRoot;
     }
 
     /// <summary>Transfers sender recovery to the handler so it can continue after preparation is disposed.</summary>

@@ -272,7 +272,12 @@ public partial class BlockAccessListManager(
     public ITransactionProcessorAdapter GetTxProcessor(uint? balIndex = null)
     {
         CheckInitialized();
-        return _txProcessorWithWorldStateManager.Get(balIndex).TxProcessorAdapter;
+        TxProcessorWithWorldState worker = _txProcessorWithWorldStateManager.Get(balIndex);
+        if (worker.TxProcessor is BalFootprintTransactionProcessor reuse)
+        {
+            reuse.SuggestedValidationIndex = _suggestedValidationIndex;
+        }
+        return worker.TxProcessorAdapter;
     }
 
     public void NextTransaction()
@@ -382,7 +387,7 @@ public partial class BlockAccessListManager(
         => _txProcessorWithWorldStateManager!.MergeAndReturnBal(
             balIndex,
             _currentGeneratedBlockAccessList,
-            RegisterGeneratedSlice);
+            OnSliceMerged);
 
     private void CheckInitialized()
     {
@@ -406,6 +411,8 @@ public partial class BlockAccessListManager(
         _validatedRowCount = 0;
         _hasGeneratedRequiredReadAccountMismatch = false;
         _currentGeneratedBlockAccessList = null;
+        _preBlockStorageWipes.Clear();
+        _preBlockStorageWriteBacks.Clear();
     }
 
     [DoesNotReturn]

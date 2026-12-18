@@ -21,6 +21,8 @@ for (var index = 0; index < args.Length; index++)
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+// erpc.xinfin.network answers requests without a User-Agent with an HTML challenge page.
+http.DefaultRequestHeaders.UserAgent.ParseAdd("Nethermind-sync-settings");
 try
 {
     return await SyncSettings.Update(http, key, "./src/Nethermind/Nethermind.Runner/configs", Task.Delay, cancellation.Token);

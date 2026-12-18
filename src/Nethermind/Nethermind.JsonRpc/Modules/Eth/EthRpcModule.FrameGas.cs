@@ -24,7 +24,7 @@ public partial class EthRpcModule
         BlockOverride? blockOverride = null, SearchResult<BlockHeader>? searchResult = null)
     {
         // Requests the executor rejects before execution get its errors, as they would with explicit limits.
-        if (request is not FrameTransactionForRpc frameTx || !NeedsFrameGas(frameTx) || blockOverride?.GasLimit > _rpcConfig.GasCap.EffectiveGasCap())
+        if (request is not FrameTransactionForRpc frameTx || !frameTx.NeedsFrameGas() || blockOverride?.GasLimit > _rpcConfig.GasCap.EffectiveGasCap())
             return executor.ExecuteTx(request, blockParameter, stateOverride, blockOverride, cancellationToken, searchResult);
 
         SearchResult<BlockHeader> search = searchResult ?? _blockFinder.SearchForHeader(blockParameter);
@@ -44,13 +44,6 @@ public partial class EthRpcModule
         {
             frameTx.Frames = originalFrames;
         }
-    }
-
-    private static bool NeedsFrameGas(FrameTransactionForRpc transaction)
-    {
-        foreach (FrameForRpc? frame in transaction.Frames ?? [])
-            if (frame is not null && (frame.ExecutionGas is null || frame.StateGas is null)) return true;
-        return false;
     }
 
     /// <returns>The filled frames, or the failure with <see cref="ErrorCodes.ExecutionReverted"/> when a frame reverted.</returns>
@@ -74,14 +67,7 @@ public partial class EthRpcModule
         ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
         Func<ulong, UInt256>? maxFeeAt = request.PerGasBudget(tx, gasCap) is null ? null : maxGas => request.PerGasBudget(tx, maxGas)!.Value;
 
-        FrameForRpc[] input = request.Frames!;
-        bool[] fillExecution = new bool[input.Length];
-        bool[] fillState = new bool[input.Length];
-        for (int i = 0; i < input.Length; i++)
-        {
-            fillExecution[i] = input[i].ExecutionGas is null;
-            fillState[i] = input[i].StateGas is null;
-        }
+        (bool[] fillExecution, bool[] fillState) = request.PrepareFrameGasEstimation(tx, spec);
         BlockHeader executionHeader = header.Clone();
         if (!request.ShouldSetBaseFee())
         {

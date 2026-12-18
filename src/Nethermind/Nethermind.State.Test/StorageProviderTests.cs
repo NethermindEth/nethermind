@@ -102,6 +102,77 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Commit_after_reverting_the_only_clear_drops_the_previous_rounds_slots()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        provider.Commit(Osaka.Instance);
+        provider.Get(cell, out _);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.Commit(Osaka.Instance);
+
+        Snapshot before = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        Snapshot after = provider.TakeSnapshot();
+
+        Assert.That(after.StorageSnapshot.PersistentStorageSnapshot,
+            Is.EqualTo(before.StorageSnapshot.PersistentStorageSnapshot + 1));
+    }
+
+    [Test]
+    public void Restoring_a_nested_clear_reenables_journalling_of_the_original_slot()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        provider.Commit(Osaka.Instance);
+        Snapshot start = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Get(cell, out _);
+        int before = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.ClearStorage(ctx.Address1);
+        Assert.That(provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(before + 1));
+        provider.Restore(start);
+        provider.Get(cell, out _);
+        before = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.ClearStorage(ctx.Address1);
+        Assert.That(provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(before + 2));
+    }
+
+    [Test]
+    public void Repeated_clear_of_zero_reads_journals_only_the_clear_marker()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+        for (uint i = 0; i < 128; i++) provider.Get(new StorageCell(ctx.Address1, i), out _);
+
+        Snapshot before = provider.TakeSnapshot();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            provider.ClearStorage(ctx.Address1);
+            Snapshot after = provider.TakeSnapshot();
+            Assert.That(after.StorageSnapshot.PersistentStorageSnapshot,
+                Is.EqualTo(before.StorageSnapshot.PersistentStorageSnapshot + 1));
+            provider.Restore(before);
+        }
+
+        provider.GetOriginal(new StorageCell(ctx.Address1, 1), out UInt256 original);
+        Assert.That(original, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
     public void Restored_rewrite_of_the_last_written_cell_reads_the_value_before_it()
     {
         using Context ctx = new(useFlat);
@@ -624,6 +695,75 @@ public partial class StorageProviderTests(bool useFlat)
         {
             Assert.That(ReadSlot(provider, zeroed), Is.EqualTo(UInt256.Zero));
             Assert.That(ReadSlot(provider, read), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Transient_clear_keeps_the_older_slot_after_rollback([Values] bool indexBeforeRollback)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        provider.SetTransientState(first, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(new StorageCell(ctx.Address1, 2), 2);
+        if (indexBeforeRollback) provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+
+        provider.ClearStorage(ctx.Address1);
+
+        provider.GetTransientState(first, out UInt256 value);
+        Assert.That(value, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
+    public void Reset_transient_drops_links_to_reused_journal_positions()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        provider.SetTransientState(new StorageCell(ctx.Address1, 1), 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        provider.ClearStorage(ctx.Address1);
+        provider.ResetTransient();
+        StorageCell other = new(ctx.Address2, 5);
+        provider.SetTransientState(other, 5);
+
+        provider.ClearStorage(ctx.Address1);
+        provider.ClearStorage(ctx.Address1); // Exercise the new index after reset.
+
+        provider.GetTransientState(other, out UInt256 value);
+        Assert.That(value, Is.EqualTo((UInt256)5));
+    }
+
+    [Test]
+    public void Transient_clear_tracks_addresses_after_a_reverted_slot_is_reused()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell kept = new(ctx.Address1, 1);
+        StorageCell reverted = new(ctx.Address2, 2);
+        StorageCell added = new(ctx.Address1, 3);
+        provider.SetTransientState(kept, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(reverted, 2);
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.SetTransientState(added, 3);
+        provider.ClearStorage(ctx.Address2);
+        provider.GetTransientState(kept, out UInt256 first);
+        provider.GetTransientState(added, out UInt256 second);
+        provider.ClearStorage(ctx.Address1);
+        provider.GetTransientState(kept, out UInt256 clearedFirst);
+        provider.GetTransientState(added, out UInt256 clearedSecond);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(UInt256.One));
+            Assert.That(second, Is.EqualTo((UInt256)3));
+            Assert.That(clearedFirst, Is.EqualTo(UInt256.Zero));
+            Assert.That(clearedSecond, Is.EqualTo(UInt256.Zero));
         }
     }
 

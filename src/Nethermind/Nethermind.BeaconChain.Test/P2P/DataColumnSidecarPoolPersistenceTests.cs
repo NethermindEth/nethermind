@@ -40,7 +40,7 @@ public class DataColumnSidecarPoolPersistenceTests
     {
         (_, BeaconChainStore store) = CreateStore();
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot));
-        DataColumnSidecarPool pool = new(store: store, clock: ClockAt(CurrentSlot, time));
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: ClockAt(CurrentSlot, time));
         DataColumnSidecar old = DataColumnSidecarTestFixture.BuildValidSidecar(5, CurrentSlot);
         pool.Add(RootOf(old), CurrentSlot, old);
         time.Add(TimeSpan.FromSeconds(65 * Spec.SecondsPerSlot));
@@ -62,12 +62,12 @@ public class DataColumnSidecarPoolPersistenceTests
         DataColumnSidecar second = DataColumnSidecarTestFixture.BuildValidSidecar(6, CurrentSlot - 2);
         store.SetCanonicalRoot(CurrentSlot - 3, RootOf(first));
         store.SetCanonicalRoot(CurrentSlot - 2, RootOf(second));
-        DataColumnSidecarPool pool = new(capacity: restart ? 1 << 14 : 1, store, clock);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: restart ? 1 << 14 : 1, store, clock);
         pool.Add(RootOf(first), CurrentSlot - 3, first);
         pool.Add(RootOf(second), CurrentSlot - 2, second);
         if (restart)
         {
-            pool = new DataColumnSidecarPool(store: store, clock: clock);
+            pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: clock);
         }
 
         System.Collections.Generic.IReadOnlyList<DataColumnSidecar> served =
@@ -85,7 +85,7 @@ public class DataColumnSidecarPoolPersistenceTests
         const ulong top = CurrentSlot - 50;
         (_, BeaconChainStore store) = CreateStore();
         store.ApplyCanonicalIndexChanges([], top);
-        DataColumnSidecarPool pool = new(store: withStore ? store : null);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: withStore ? store : null);
         pool.SeedCompletelyServableFloor(store.GetCanonicalIndexTopSlot());
         ulong slot = (ulong)((long)top + firstSlotOffset);
 
@@ -99,9 +99,9 @@ public class DataColumnSidecarPoolPersistenceTests
     {
         const ulong stored = CurrentSlot - 1000;
         (_, BeaconChainStore store) = CreateStore();
-        new DataColumnSidecarPool(store: store).AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, stored, Keccak.Compute("held")));
+        BeaconTestServices.CreateDataColumnSidecarPool(store: store).AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, stored, Keccak.Compute("held")));
 
-        DataColumnSidecarPool restarted = new(store: store);
+        DataColumnSidecarPool restarted = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         restarted.SeedCompletelyServableFloor(CurrentSlot - 10).Wait();
         restarted.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(1, stored - 500, Keccak.Compute("late")));
 
@@ -112,7 +112,7 @@ public class DataColumnSidecarPoolPersistenceTests
     public void A_column_the_store_refused_is_not_claimed_servable_once_memory_evicts_it()
     {
         (_, BeaconChainStore store) = CreateStore();
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, CurrentSlot - 20, Keccak.Compute("held")));
         DataColumnSidecarGloas unstorable = DataColumnSidecarGloasTestFixture.BuildSidecar(0, CurrentSlot - 10, Keccak.Compute("unstorable"));
         unstorable.Index = Eip7594DasConstants.NumberOfColumns;
@@ -121,7 +121,7 @@ public class DataColumnSidecarPoolPersistenceTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(pool.EarliestCompletelyServableSlot, Is.EqualTo(CurrentSlot - 9));
-        Assert.That(new DataColumnSidecarPool(store: store).EarliestCompletelyServableSlot, Is.EqualTo(CurrentSlot - 9), "a restart must not claim the slot of the lost column complete again");
+        Assert.That(BeaconTestServices.CreateDataColumnSidecarPool(store: store).EarliestCompletelyServableSlot, Is.EqualTo(CurrentSlot - 9), "a restart must not claim the slot of the lost column complete again");
     }
 
     [Test]
@@ -129,7 +129,7 @@ public class DataColumnSidecarPoolPersistenceTests
     {
         FaultyColumnsDb db = new();
         BeaconChainStore store = new(db, Spec);
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, CurrentSlot - 20, Keccak.Compute("held")));
 
         db.FailWrites = true;
@@ -137,7 +137,7 @@ public class DataColumnSidecarPoolPersistenceTests
         db.FailWrites = false;
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, CurrentSlot - 5, Keccak.Compute("later")));
 
-        Assert.That(new DataColumnSidecarPool(store: store).EarliestCompletelyServableSlot, Is.EqualTo(CurrentSlot - 9));
+        Assert.That(BeaconTestServices.CreateDataColumnSidecarPool(store: store).EarliestCompletelyServableSlot, Is.EqualTo(CurrentSlot - 9));
     }
 
     [Test]
@@ -146,11 +146,11 @@ public class DataColumnSidecarPoolPersistenceTests
         const ulong top = CurrentSlot - 50;
         (_, BeaconChainStore store) = CreateStore();
         store.ApplyCanonicalIndexChanges([], top);
-        DataColumnSidecarPool first = new(store: store);
+        DataColumnSidecarPool first = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         first.SeedCompletelyServableFloor(store.GetCanonicalIndexTopSlot());
         first.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, top - 5, Keccak.Compute("late")));
 
-        DataColumnSidecarPool second = new(store: store);
+        DataColumnSidecarPool second = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         second.SeedCompletelyServableFloor(store.GetCanonicalIndexTopSlot()).Wait();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -174,7 +174,7 @@ public class DataColumnSidecarPoolPersistenceTests
         {
             CurrentStatus = new StatusMessageV2 { FinalizedEpoch = Spec.GetEpoch(slot) + 1, FinalizedRoot = Hash256.Zero, HeadRoot = Hash256.Zero },
         };
-        DataColumnSidecarPool pool = new(store: store, clock: ClockAt(CurrentSlot, timestamper), status: status);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: ClockAt(CurrentSlot, timestamper), status: status);
 
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, CurrentSlot, Keccak.Compute("new")));
 
@@ -193,7 +193,7 @@ public class DataColumnSidecarPoolPersistenceTests
         root = gloas ? root : RootOf(fulu);
         StoreColumn(store, gloas, root, CurrentSlot, fulu);
 
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         db.FailReads = true;
         bool heldWhileFailing = true, reconstructable = true;
         Assert.DoesNotThrow(() =>
@@ -217,7 +217,7 @@ public class DataColumnSidecarPoolPersistenceTests
         Hash256 root = gloas ? Keccak.Compute("block") : RootOf(fulu0);
         StoreColumn(store, gloas, root, CurrentSlot, fulu0);
 
-        DataColumnSidecarPool restarted = new(store: store);
+        DataColumnSidecarPool restarted = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         bool woke = false;
         bool allStoredWatching = restarted.TryWatch(root, [0], gloas, () => { });
         bool watching = restarted.TryWatch(root, [0, 1], gloas, () => woke = true);
@@ -236,7 +236,7 @@ public class DataColumnSidecarPoolPersistenceTests
         (_, BeaconChainStore store) = CreateStore();
         DataColumnSidecar fulu = DataColumnSidecarTestFixture.BuildValidSidecar(2, CurrentSlot);
         Hash256 root = gloas ? Keccak.Compute("block") : RootOf(fulu);
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         bool storedWhenWoken = false;
         pool.TryWatch(root, [2], gloas, () => storedWhenWoken = store.HasDataColumnRecord(root, 2));
 
@@ -251,14 +251,14 @@ public class DataColumnSidecarPoolPersistenceTests
     {
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
         (_, BeaconChainStore store) = CreateStore();
-        DataColumnSidecarPool before = new(store: store);
+        DataColumnSidecarPool before = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         Hash256 root = RootOf(DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot));
         for (ulong column = 0; column < required - 1; column++)
         {
             before.Add(root, CurrentSlot, DataColumnSidecarTestFixture.BuildValidSidecar(column, CurrentSlot));
         }
 
-        DataColumnSidecarPool restarted = new(store: store);
+        DataColumnSidecarPool restarted = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         Assert.That(restarted.TryGetHeldColumns(root, CurrentSlot, required, out _), Is.False);
         restarted.Add(root, CurrentSlot, DataColumnSidecarTestFixture.BuildValidSidecar(required - 1, CurrentSlot));
 
@@ -272,7 +272,7 @@ public class DataColumnSidecarPoolPersistenceTests
     [Test]
     public void Cached_membership_tracks_arrivals_and_checks_evicted_columns()
     {
-        DataColumnSidecarPool pool = new(capacity: 2);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: 2);
         Hash256 root = RootOf(DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot));
         Assert.That(pool.TryGetHeldColumns(root, CurrentSlot, 2, out _), Is.False);
         for (ulong column = 0; column < 3; column++)
@@ -292,7 +292,7 @@ public class DataColumnSidecarPoolPersistenceTests
         DataColumnSidecar sidecar = DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot);
         Hash256 root = RootOf(sidecar);
         store.PutDataColumnSidecar(root, CurrentSlot, sidecar);
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         db.FailReads = true;
         Assert.That(pool.TryGetHeldColumns(root, CurrentSlot, 2, out _), Is.False);
         db.FailReads = false;
@@ -319,7 +319,7 @@ public class DataColumnSidecarPoolPersistenceTests
         }
 
         db.GetColumnDb(BeaconChainDbColumns.DataColumnSidecars).Remove([.. root.Bytes, 0, 0, 0, 0, 0, 0, 0, 3]);
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(pool.TryGetHeldColumns(root, CurrentSlot, required, out _), Is.False);
@@ -334,7 +334,7 @@ public class DataColumnSidecarPoolPersistenceTests
         SlotClock clock = ClockAt(CurrentSlot, timestamper);
         (_, BeaconChainStore store) = CreateStore();
         ulong edge = DataAvailabilityBoundary.ComputeStartSlot(clock.CurrentEpoch, Spec);
-        DataColumnSidecarPool pool = new(store: store, clock: clock);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: clock);
         Hash256 old = Keccak.Compute("old"), oldToo = Keccak.Compute("old too");
         store.PutDataColumnSidecar(DataColumnSidecarGloasTestFixture.BuildSidecar(0, edge - 1, old));
 
@@ -361,7 +361,7 @@ public class DataColumnSidecarPoolPersistenceTests
         Hash256 root = Keccak.Compute(repairDuringRead ? "repaired" : "damaged");
         store.PutDataColumnSidecar(DataColumnSidecarGloasTestFixture.BuildSidecar(3, CurrentSlot, root));
         db.GetColumnDb(BeaconChainDbColumns.DataColumnSidecars).Set([.. root.Bytes, 0, 0, 0, 0, 0, 0, 0, 3], [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
-        DataColumnSidecarPool pool = new(capacity: 1, store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: 1, store);
         if (repairDuringRead)
         {
             ((FaultyColumnsDb)db).AfterNextRecordRead = () => pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(3, CurrentSlot, root));
@@ -447,7 +447,7 @@ public class DataColumnSidecarPoolPersistenceTests
         (BeaconChainStore, DataColumnSidecarPool, ColumnStoreWriter) WithWriter(ColumnStoreWriter own)
         {
             (_, BeaconChainStore created) = CreateStore();
-            return (created, new DataColumnSidecarPool(store: created, clock: clock, storeWriter: own), own);
+            return (created, BeaconTestServices.CreateDataColumnSidecarPool(store: created, clock: clock, storeWriter: own), own);
         }
 
         static bool Stored(BeaconChainStore store, Hash256 root, bool gloas) =>
@@ -459,7 +459,7 @@ public class DataColumnSidecarPoolPersistenceTests
     {
         using ColumnStoreWriter writer = new(LimboLogs.Instance);
         (_, BeaconChainStore store) = CreateStore();
-        DataColumnSidecarPool pool = new(capacity: 1, store: store, clock: ClockAt(CurrentSlot), storeWriter: writer);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: 1, store: store, clock: ClockAt(CurrentSlot), storeWriter: writer);
         using ManualResetEventSlim release = new();
         writer.Post(() => release.Wait(TimeSpan.FromSeconds(30)));
         Hash256 evicted = Add(5, CurrentSlot - 3);
@@ -493,7 +493,7 @@ public class DataColumnSidecarPoolPersistenceTests
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
         using ColumnStoreWriter writer = new(LimboLogs.Instance);
         (_, BeaconChainStore store) = CreateStore();
-        DataColumnSidecarPool pool = new(capacity: required / 2, store: store, storeWriter: writer);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: required / 2, store: store, storeWriter: writer);
         using ManualResetEventSlim release = new();
         writer.Post(() => release.Wait(TimeSpan.FromSeconds(30)));
         Hash256 root = RootOf(DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot));
