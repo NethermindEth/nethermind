@@ -115,7 +115,7 @@ public static class FrameTxTestFrames
         byte[] signature = key.Sign([.. digest, 0, 0, 0, 0]);
         if (!valid) signature[^1] ^= 1;
         byte[] publicKey = key.GetPublicKey();
-        return Proof(Eip8141Constants.LeanSphincsVerifierAddress, ValueKeccak.Compute(publicKey).Bytes, digest, [.. publicKey, .. signature], gasLimit);
+        return Proof(Eip8141Constants.LeanSphincsVerifierAddress, publicKey, digest, signature, gasLimit);
     }
 
     /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one
