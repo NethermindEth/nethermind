@@ -51,7 +51,9 @@ public class ComposeLinkTests
         (ComposeTicket ticket, _) = await link.NextTicket();
         SubmitReply reply = await link.Composer.Submit(new Answer
         {
-            TicketId = ticket.Id, SequencerInstance = link.Composer.SequencerInstance!, Block = ByteString.CopyFrom(Rlp.Encode(child)),
+            TicketId = ticket.Id,
+            SequencerInstance = link.Composer.SequencerInstance!,
+            Block = ByteString.CopyFrom(Rlp.Encode(child)),
         }, CancellationToken.None);
         (Block? taken, _) = await build.WaitAsync(Patience);
 

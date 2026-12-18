@@ -1,4 +1,6 @@
-// Based on eez-association/eez-rollup0 at 8e8937f2234941471f1d9ca0de9487edcbca1fc6, licensed MIT OR Apache-2.0.
+// Adapted from eez-association/eez-rollup0 at 8e8937f2234941471f1d9ca0de9487edcbca1fc6, licensed MIT OR Apache-2.0.
+// Adds the C# namespace.
+
 // compose.v1: a composer and the sequencer whose chain it follows. The
 // composer dials and calls every RPC; the sequencer asks it for blocks with
 // tickets on the subscription.

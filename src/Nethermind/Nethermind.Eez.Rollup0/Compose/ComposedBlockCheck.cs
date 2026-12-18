@@ -17,9 +17,10 @@ namespace Nethermind.Eez.Compose;
 /// The block must decode from canonical consensus RLP with a body that matches its header (<c>MALFORMED</c> otherwise), and be
 /// the ticket's child as derivation rebuilds it: parent, number, timestamp and every header field derivation computes, at most
 /// <see cref="DaPayloadCodec.MaxExtraData"/> bytes of extra data, no system transaction, and transactions that fit
-/// <see cref="BudgetFor"/> bytes of DA (<c>INVALID</c> otherwise). What execution yields is checked only by the import.
+/// <paramref name="transactionBudget"/> bytes of DA (<c>INVALID</c> otherwise). What execution yields is checked only by the import.
 /// </remarks>
-internal sealed class ComposedBlockCheck(SequencerHeadCodec codec, IDerivedHeaderRules headerRules, IBlockTree blockTree, int daBytesPerBlock)
+/// <param name="transactionBudget">The DA bytes of transactions one block may carry, as <see cref="BudgetFor"/> gives them.</param>
+internal sealed class ComposedBlockCheck(SequencerHeadCodec codec, IDerivedHeaderRules headerRules, IBlockTree blockTree, int transactionBudget)
 {
     /// <summary>
     /// The most DA one block's beneficiary and extra data may add to a batch: a run of each, as the DA carries them, when the
@@ -51,8 +52,8 @@ internal sealed class ComposedBlockCheck(SequencerHeadCodec codec, IDerivedHeade
             da += TxDecoder.Instance.GetLength(transaction, RlpBehaviors.SkipTypedWrapping) + PostBatchGas.DaTransactionOverhead;
         }
 
-        return da > BudgetFor(daBytesPerBlock)
-            ? Invalid($"{da} bytes of DA in its transactions, over the {BudgetFor(daBytesPerBlock)} one block may take so a slot settles in one batch")
+        return da > transactionBudget
+            ? Invalid($"{da} bytes of DA in its transactions, over the {transactionBudget} one block may take so a slot settles in one batch")
             : CheckedBlock.Accepted(block, rlp.Length);
     }
 

@@ -17,6 +17,7 @@ using Nethermind.Eez.Compose;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Network;
+using Nethermind.Eez.Posting;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
@@ -147,7 +148,10 @@ public class ComposeHubTests
                 Is.EqualTo(SubmitRefusal.WrongSequencer));
             Assert.That(await Refusal(fixture.Hub.Submit(new Answer
             {
-                TicketId = ticket.Id, Block = rlp, SequencerInstance = fixture.Hub.Instance, Secret = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(32)),
+                TicketId = ticket.Id,
+                Block = rlp,
+                SequencerInstance = fixture.Hub.Instance,
+                Secret = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(32)),
             })), Is.EqualTo(SubmitRefusal.UnknownSession));
             Assert.That(await Refusal(a.Send(new Answer { TicketId = ticket.Id + 1, Block = rlp })), Is.EqualTo(SubmitRefusal.UnknownTicket));
             Assert.That(await Refusal(a.Send(new Answer { TicketId = ticket.Id, Block = ByteString.CopyFromUtf8("not a block") })), Is.EqualTo(SubmitRefusal.Malformed));
@@ -210,6 +214,19 @@ public class ComposeHubTests
         Assert.That(a.Subscription.TryTake(out _), Is.False, "a block given under 100 ms gets no ticket");
     }
 
+    [TestCase(0, SubmitRefusal.Unspecified, TestName = "A_block_at_the_transaction_budget_passes")]
+    [TestCase(1, SubmitRefusal.Invalid, TestName = "A_block_a_byte_over_the_transaction_budget_is_invalid")]
+    public void Composed_blocks_take_the_transaction_budget_as_given(int over, SubmitRefusal expected)
+    {
+        using Fixture fixture = new();
+        Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
+        int da = TxDecoder.Instance.GetLength(transaction, RlpBehaviors.SkipTypedWrapping) + PostBatchGas.DaTransactionOverhead;
+        Block block = Build.A.Block.WithParent(fixture.Parent).WithTimestamp(fixture.Parent.Timestamp + 2).WithTransactions(transaction).TestObject;
+        ComposeTicket ticket = new(fixture.Hub.Instance, 1, ComposeTicketKind.Live, fixture.Parent.Number, fixture.Parent.Hash!, block.Timestamp);
+        ComposedBlockCheck check = new(fixture.Codec, fixture.Rules, fixture.Tree, da - over);
+        Assert.That(check.Check(ByteString.CopyFrom(Rlp.Encode(block)), ticket).Refusal, Is.EqualTo(expected));
+    }
+
     private static async Task<SubmitRefusal> Refusal(Task<SubmitReply> reply)
     {
         SubmitReply answered = await reply;
@@ -224,7 +241,7 @@ public class ComposeHubTests
             Parent = Core.Test.Builders.Build.A.BlockHeader.WithNumber(10).WithTimestamp(1_700_000_000).TestObject;
             IBlockTree tree = Tree;
             tree.FindHeader(Parent.Hash!, BlockTreeLookupOptions.None).Returns(Parent);
-            IDerivedHeaderRules rules = Substitute.For<IDerivedHeaderRules>();
+            IDerivedHeaderRules rules = Rules;
             rules.Mismatch(Arg.Any<Block>(), Arg.Any<BlockHeader>()).Returns((string?)null);
             Engine.Insert(Arg.Any<Block>()).Returns(Task.CompletedTask);
             Codec = new SequencerHeadCodec(1337, TestItem.AddressB, 1, TestItem.AddressA);
@@ -233,6 +250,7 @@ public class ComposeHubTests
 
         public BlockHeader Parent { get; }
         public IBlockTree Tree { get; } = Substitute.For<IBlockTree>();
+        public IDerivedHeaderRules Rules { get; } = Substitute.For<IDerivedHeaderRules>();
         public IEezL2Engine Engine { get; } = Substitute.For<IEezL2Engine>();
         public SequencerHeadCodec Codec { get; }
         public ComposeHub Hub { get; }
