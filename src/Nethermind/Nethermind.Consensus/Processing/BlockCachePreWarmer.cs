@@ -345,7 +345,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         try
         {
-            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, token);
+            Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, this, token);
         }
         catch (Exception ex)
         {
@@ -1819,7 +1819,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         {
             // The sender counters stay per original sender group; splitting below must not inflate them.
             if ((speculativelyWarmed is not null && AllSpeculativelyWarmed(group, speculativelyWarmed))
-                || (seeded is not null && AllSeeded(group, seeded)))
+                || (seeded is not null && AllSeeded(group, seeded, mainThreadTxIndex)))
             {
                 // Whole group already warmed speculatively or seeded from mempool runs — emit no jobs.
                 scratch.ReturnList(group);
@@ -1959,6 +1959,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         public int LastIndex => Transactions[^1].Index;
         public bool IsHoisted => GasEstimate > SplitSenderGroupGasThreshold;
+
+        public bool IsSeeded(BlockFootprints? seeded, BlockCachePreWarmer preWarmer) =>
+            seeded is not null && AllSeeded(Transactions, seeded, preWarmer.MainThreadTxIndex);
     }
 
     private static bool AllSpeculativelyWarmed(ArrayPoolList<(int Index, Transaction Tx)> group, ISet<Hash256> warmed)
@@ -1971,11 +1974,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return true;
     }
 
-    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded)
+    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded, int mainThreadTxIndex)
     {
         foreach ((int index, Transaction _) in group.AsSpan())
         {
-            if (seeded.Get(index) is null) return false;
+            if (index > mainThreadTxIndex && seeded.Get(index) is null) return false;
         }
 
         return true;
@@ -3058,10 +3061,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         /// <summary>
-        /// Whether a mempool run is seeded for every transaction of <paramref name="job"/>, which the job's own warm would
+        /// Whether a mempool run is seeded for every remaining transaction of <paramref name="job"/>, which the job's own warm would
         /// otherwise be the first to store a footprint for.
         /// </summary>
-        public bool IsSeeded(in WarmupJob job) => _seeded is { } seeded && AllSeeded(job.Transactions, seeded);
+        public bool IsSeeded(in WarmupJob job) => job.IsSeeded(_seeded, PreWarmer);
 
         /// <summary>
         /// Takes the next initial job from the front - the heavy jobs, then block order, which is what the processing
