@@ -1459,20 +1459,26 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         TransactionFootprint? footprint = footprints.Find(_mainThreadTxIndex, tx, header);
         // The next transaction's preconditions are checked right after this one; their cache entries load meanwhile.
         int next = _mainThreadTxIndex + 1;
-        if (next < footprints.Count && footprints.Get(next) is { } nextFootprint) PrefetchPreconditions(nextFootprint);
+        if (footprint is not null && System.Runtime.Intrinsics.X86.Sse.IsSupported && next < footprints.Count
+            && footprints.Get(next) is { } nextFootprint)
+            PrefetchPreconditions(nextFootprint);
         return footprint;
     }
 
     private void PrefetchPreconditions(TransactionFootprint footprint)
     {
+        // Each key hints two cache lines. Limit speculation to the first checks in replay order.
+        int remaining = 16;
         foreach (ref readonly AccountPrecondition account in footprint.Accounts)
         {
             _preBlockCaches.StateCache.Prefetch(account.Address);
+            if (--remaining == 0) return;
         }
 
         foreach (ref readonly SlotPrecondition slot in footprint.Slots)
         {
             _preBlockCaches.StorageCache.Prefetch(in slot.Cell);
+            if (--remaining == 0) return;
         }
     }
 
