@@ -11,20 +11,21 @@ namespace Nethermind.State.Flat;
 /// </summary>
 /// <remarks>
 /// Consecutive heads share most of their in-memory snapshots, and a compacted snapshot holds no key that the snapshots
-/// it was compacted from did not hold. So a snapshot is held when held snapshots chain from its start to its end. Keys of
-/// snapshots that left the bundle stay in the filter, which only adds false positives. The filter is built with
-/// <see cref="Headroom"/> times the keys it holds, and while later keys fit, its false-positive rate stays below that of
-/// a filter built exactly to size. Once they do not fit, the filter is built again from the bundle's snapshots.
+/// it was compacted from did not hold. So the seed records the <see cref="Snapshot.BlockIds"/> of the snapshots it added,
+/// and a snapshot is held when all its block ids are. State ids cannot identify the writes: after a rewind, a block can
+/// reach the same state with other writes. A compacted snapshot that misses only its newest block adds only the keys of
+/// that block, which it leases from the repository. Keys of snapshots that left the bundle stay in the filter, which only
+/// adds false positives. The filter is built with <see cref="Headroom"/> times the keys it holds, and while later keys
+/// fit, its false-positive rate stays below that of a filter built exactly to size. Once they do not fit, the filter is
+/// built again from the bundle's snapshots.
 /// </remarks>
-internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
+internal sealed class SlotFilterSeed(double bitsPerKey, ISnapshotRepository snapshotRepository) : IDisposable
 {
     internal const double Headroom = 1.5;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<StateId, List<StateId>> _held = [];
-    private readonly Stack<StateId> _pending = new();
-    private readonly HashSet<StateId> _visited = [];
-    internal int HeldCount { get; private set; }
+    private readonly HashSet<long> _held = [];
+    internal int HeldCount => _held.Count;
     private BloomFilter? _filter;
     private bool _disposed;
 
@@ -35,68 +36,68 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            int firstMissing = snapshots.Count;
-            long missing = 0;
+            using SnapshotPooledList missing = new(snapshots.Count);
+            long missingKeys = 0;
             for (int i = 0; i < snapshots.Count; i++)
             {
-                Snapshot snapshot = snapshots[i];
-                if (Holds(snapshot.From, snapshot.To)) continue;
-                firstMissing = Math.Min(firstMissing, i);
-                missing += snapshot.StoragesCount;
+                if (LeaseMissing(snapshots[i]) is not { } snapshot) continue;
+                missing.Add(snapshot);
+                missingKeys += snapshot.StoragesCount;
             }
 
-            // Empty blocks and forks can grow the graph without filling the filter. Compaction reduces
+            // Empty blocks and forks can grow the history without filling the filter. Compaction reduces
             // the number of snapshots but leaves the block span unchanged.
             long blockSpan = snapshots.Count == 0 ? 0 : (long)snapshots[^1].To.BlockNumber - (long)snapshots[0].From.BlockNumber;
-            if (_filter is null || _filter.Count + missing > _filter.Capacity || HeldCount > 2 * blockSpan)
+            if (_filter is null || _filter.Count + missingKeys > _filter.Capacity || HeldCount > 2 * blockSpan)
             {
                 _filter?.Dispose();
                 _filter = null;
                 _held.Clear();
-                HeldCount = 0;
-                firstMissing = 0;
 
                 long capacity = 0;
                 for (int i = 0; i < snapshots.Count; i++) capacity += snapshots[i].StoragesCount;
                 _filter = new BloomFilter(Math.Max((long)(capacity * Headroom), 1), bitsPerKey);
+                for (int i = 0; i < snapshots.Count; i++) Add(snapshots[i]);
             }
-
-            // Earlier insertions can complete a chain for a later compacted snapshot.
-            for (int i = firstMissing; i < snapshots.Count; i++)
+            else
             {
-                Snapshot snapshot = snapshots[i];
-                if (i != firstMissing && Holds(snapshot.From, snapshot.To)) continue;
-
-                snapshot.AddStorageKeysTo(_filter);
-                if (!_held.TryGetValue(snapshot.From, out List<StateId>? to)) _held[snapshot.From] = to = [];
-                to.Add(snapshot.To);
-                HeldCount++;
+                for (int i = 0; i < missing.Count; i++) Add(missing[i]);
             }
 
             return new BloomFilter(_filter);
         }
     }
 
-    private bool Holds(StateId from, StateId to)
+    /// <summary>The leased snapshot whose keys the filter needs to hold <paramref name="snapshot"/>; <c>null</c> when it holds it.</summary>
+    private Snapshot? LeaseMissing(Snapshot snapshot)
     {
-        if (!_held.TryGetValue(from, out List<StateId>? first)) return false;
-        if (first.Contains(to)) return true;
-
-        _pending.Clear();
-        _visited.Clear();
-        _pending.Push(from);
-        while (_pending.TryPop(out StateId state))
+        int missing = 0;
+        long missingId = 0;
+        foreach (long id in snapshot.BlockIds)
         {
-            if (!_visited.Add(state) || !_held.TryGetValue(state, out List<StateId>? next)) continue;
-
-            foreach (StateId step in next)
-            {
-                if (step == to) return true;
-                if (step.BlockNumber < to.BlockNumber) _pending.Push(step);
-            }
+            if (_held.Contains(id)) continue;
+            missing++;
+            missingId = id;
         }
 
-        return false;
+        if (missing == 0) return null;
+
+        // A head's bundle usually ends in a compacted snapshot whose blocks the seed holds, all but the newest one.
+        if (missing == 1 && snapshot.BlockIds.Length > 1
+            && snapshotRepository.TryLeaseInMemoryState(snapshot.To, SnapshotTier.InMemoryBase, out Snapshot? block))
+        {
+            if (block.BlockIds is [long blockId] && blockId == missingId) return block;
+            block.Dispose();
+        }
+
+        snapshot.AcquireLease();
+        return snapshot;
+    }
+
+    private void Add(Snapshot snapshot)
+    {
+        snapshot.AddStorageKeysTo(_filter!);
+        foreach (long id in snapshot.BlockIds) _held.Add(id);
     }
 
     public void Dispose()

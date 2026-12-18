@@ -77,7 +77,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         _logger = logManager.GetClassLogger<FlatDbManager>();
         _enableDetailedMetrics = enableDetailedMetrics;
         _inMemorySlotFilterBitsPerKey = config.InMemorySnapshotBloomBitsPerKey;
-        if (_inMemorySlotFilterBitsPerKey > 0) _slotFilterSeed = new SlotFilterSeed(_inMemorySlotFilterBitsPerKey);
+        if (_inMemorySlotFilterBitsPerKey > 0) _slotFilterSeed = new SlotFilterSeed(_inMemorySlotFilterBitsPerKey, snapshotRepository);
 
         // Must run before any background worker or read can access the persisted tier.
         persistedSnapshotLoader.Load();

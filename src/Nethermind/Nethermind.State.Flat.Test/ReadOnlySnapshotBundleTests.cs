@@ -489,7 +489,7 @@ public class ReadOnlySnapshotBundleFilterTests
             });
         }
 
-        using SlotFilterSeed seed = new(RealBitsPerKey);
+        using SlotFilterSeed seed = NewSeed();
         int held = gap ? 2 : 3;
         using (SnapshotPooledList older = new(held))
         {
@@ -537,7 +537,7 @@ public class ReadOnlySnapshotBundleFilterTests
     [Test]
     public void Empty_heads_do_not_grow_the_seed_history_indefinitely()
     {
-        using SlotFilterSeed seed = new(RealBitsPerKey);
+        using SlotFilterSeed seed = NewSeed();
         for (int i = 0; i < 32; i++)
         {
             using SnapshotPooledList head = new(2) { MakeSnapshot(i), MakeSnapshot(i + 1) };
@@ -549,17 +549,21 @@ public class ReadOnlySnapshotBundleFilterTests
     [Test]
     public void Seed_keeps_its_history_while_a_compacted_snapshot_covers_the_held_blocks()
     {
-        using SlotFilterSeed seed = new(RealBitsPerKey);
-        using (SnapshotPooledList genesis = new(1) { MakeSnapshot(0) }) seed.Build(genesis).Dispose();
+        using SlotFilterSeed seed = NewSeed();
+        using LayerStack blocks = new();
+        blocks.AddInMemory(MakeSnapshot(0));
+        using (SnapshotPooledList genesis = blocks.LeaseInMemory()) seed.Build(genesis).Dispose();
 
         // Each head has few snapshots but covers all held blocks, so the seed must not start over.
         for (ulong head = 1; head < 32; head++)
         {
-            using SnapshotPooledList bundle = new(2)
-            {
-                _pool.CreateSnapshot(CreateStateId(0), CreateStateId(head), ResourcePool.Usage.MainBlockProcessing, _buffer),
-                MakeSnapshot(head),
-            };
+            Snapshot compacted;
+            using (SnapshotPooledList held = blocks.LeaseInMemory()) compacted = _compactor.CompactSnapshotBundle(held);
+            Snapshot block = MakeSnapshot(head);
+            blocks.AddInMemory(block);
+            block.AcquireLease();
+
+            using SnapshotPooledList bundle = new(2) { compacted, block };
             seed.Build(bundle).Dispose();
             Assert.That(seed.HeldCount, Is.EqualTo((int)head + 1));
         }
@@ -577,7 +581,7 @@ public class ReadOnlySnapshotBundleFilterTests
             for (int i = 0; i < 100; i++) c.Storages[(TestItem.AddressB, (UInt256)(ulong)i)] = 1;
         });
 
-        using SlotFilterSeed seed = new(RealBitsPerKey);
+        using SlotFilterSeed seed = NewSeed();
         using (SnapshotPooledList older = new(1) { first })
         {
             first.AcquireLease();
@@ -597,6 +601,90 @@ public class ReadOnlySnapshotBundleFilterTests
 
         first.Dispose();
         second.Dispose();
+    }
+
+    [Test]
+    public void Seed_does_not_hold_a_snapshot_that_replaced_a_held_one_with_the_same_endpoints()
+    {
+        Address address = Addresses[0];
+        using LayerStack held = new();
+        held.AddInMemory(MakeSnapshot(0, c =>
+        {
+            for (int i = 0; i < 100; i++) c.Storages[(Addresses[1], (UInt256)(ulong)i)] = 1;
+        }));
+        held.AddInMemory(MakeSnapshot(1));
+
+        using SlotFilterSeed seed = NewSeed();
+        using (SnapshotPooledList older = held.LeaseInMemory()) seed.Build(older).Dispose();
+
+        // After a rewind, block 1 goes to the same state again, but it clears the account and writes its only slot back.
+        using LayerStack rewound = new();
+        rewound.PersistenceSlots[(address, 1)] = 7;
+        held.InMemory[0].AcquireLease();
+        rewound.AddInMemory(held.InMemory[0]);
+        rewound.AddInMemory(MakeSnapshot(1, c =>
+        {
+            c.SelfDestructedStorageAddresses[address] = false;
+            c.Storages[(address, 1)] = 7;
+        }));
+
+        using ReadOnlySnapshotBundle bundle = rewound.CreateBundle(RealBitsPerKey, detailedMetrics: false, out _, seed);
+        int clearIdx = bundle.DetermineSelfDestructSnapshotIdx(address);
+        bundle.GetSlot(clearIdx, (address, (UInt256)1), out UInt256? expected);
+        bundle.GetSlotFiltered(clearIdx, (address, (UInt256)1), out UInt256? value);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(expected, Is.EqualTo((UInt256?)7));
+            Assert.That(value, Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void Seed_adds_all_of_a_compacted_snapshot_when_the_repository_has_another_snapshot_of_its_newest_block()
+    {
+        using LayerStack blocks = new();
+        blocks.AddInMemory(MakeSnapshot(0, c =>
+        {
+            for (int i = 0; i < 100; i++) c.Storages[(Addresses[1], (UInt256)(ulong)i)] = 1;
+        }));
+        blocks.AddInMemory(MakeSnapshot(1, c => c.Storages[(Addresses[0], 1)] = 1));
+
+        using SlotFilterSeed seed = NewSeed();
+        using (SnapshotPooledList first = blocks.LeaseInMemory(1)) seed.Build(first).Dispose();
+
+        // After a rewind, the repository holds a snapshot of block 1 with other writes than the one compacted.
+        _tier.Resolve<ISnapshotRepository>().TryAdd(MakeSnapshot(1, c => c.Storages[(Addresses[0], 2)] = 1), SnapshotTier.InMemoryBase);
+
+        using SnapshotPooledList head = new(1);
+        using (SnapshotPooledList sources = blocks.LeaseInMemory()) head.Add(_compactor.CompactSnapshotBundle(sources));
+        using BloomFilter filter = seed.Build(head);
+
+        Assert.That(filter.MightContain(Snapshot.StorageFilterKey((Addresses[0], (UInt256)1))), Is.True);
+    }
+
+    [Test]
+    public void Seed_adds_each_block_once_while_heads_end_in_compacted_snapshots()
+    {
+        const int keysPerBlock = 10;
+        ISnapshotRepository repository = _tier.Resolve<ISnapshotRepository>();
+        using SlotFilterSeed seed = NewSeed();
+        // Every block writes new keys, so the filter count is exact only when no block is added twice.
+        for (ulong head = 1; head <= 32; head++)
+        {
+            ulong block = head - 1;
+            Snapshot snapshot = MakeSnapshot(block, c =>
+            {
+                for (ulong i = 0; i < keysPerBlock; i++) c.Storages[(Addresses[0], (UInt256)(block * keysPerBlock + i))] = 1;
+            });
+            repository.TryAdd(snapshot, SnapshotTier.InMemoryBase);
+            repository.AddStateId(snapshot.To);
+            _compactor.DoCompactSnapshot(snapshot.To);
+
+            using AssembledSnapshotResult assembled = repository.AssembleSnapshots(snapshot.To, CreateStateId(0), (int)head);
+            using BloomFilter filter = seed.Build(assembled.InMemory);
+            Assert.That(filter.Count, Is.EqualTo((long)head * keysPerBlock), $"head {head}");
+        }
     }
 
     [Test]
@@ -1081,7 +1169,7 @@ public class ReadOnlySnapshotBundleFilterTests
         List<string> errors = [];
         foreach (FilterMode mode in Enum.GetValues<FilterMode>())
         {
-            using SlotFilterSeed? filterSeed = mode == FilterMode.Seeded ? new SlotFilterSeed(RealBitsPerKey) : null;
+            using SlotFilterSeed? filterSeed = mode == FilterMode.Seeded ? NewSeed() : null;
             if (filterSeed is not null)
             {
                 using SnapshotPooledList older = stack.LeaseInMemory(Math.Max(0, inMemoryCount - 1));
@@ -1318,6 +1406,8 @@ public class ReadOnlySnapshotBundleFilterTests
     }
 
     private Snapshot MakeSnapshot(int block, Action<SnapshotContent>? populate = null) => MakeSnapshot((ulong)block, populate);
+
+    private SlotFilterSeed NewSeed() => new(RealBitsPerKey, _tier.Resolve<ISnapshotRepository>());
 
     private Snapshot Compact(Snapshot snapshot)
     {

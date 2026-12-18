@@ -38,6 +38,7 @@ public class Snapshot : RefCountingDisposable
     // Boxed so publication is a single reference CAS.
     private StrongBox<SnapshotContentCounts>? _sealedCounts;
     private int _bloomPopulated;
+    private static long _lastBlockId;
 
     /// <param name="bufferPin">The pin protecting the trie node records this snapshot references; the snapshot takes ownership.</param>
     public Snapshot(in StateId from, in StateId to, SnapshotContent content, IResourcePool resourcePool, ResourcePool.Usage usage, INodeRecordBufferPin? bufferPin)
@@ -113,6 +114,11 @@ public class Snapshot : RefCountingDisposable
 
     public StateId From => _from;
     public StateId To => _to;
+
+    /// <summary>Ids of the snapshots of single blocks whose writes this snapshot holds.</summary>
+    /// <remarks>A new id for each snapshot of a block, and the ids of its sources for a compacted snapshot.</remarks>
+    internal long[] BlockIds { get; init; } = [Interlocked.Increment(ref _lastBlockId)];
+
     public IEnumerable<KeyValuePair<HashedKey<Address>, Account?>> Accounts => _isSorted ? _sorted!.Accounts : _mutable!.Accounts;
     public IEnumerable<KeyValuePair<HashedKey<Address>, bool>> SelfDestructedStorageAddresses => _isSorted ? _sorted!.SelfDestructedStorageAddresses : _mutable!.SelfDestructedStorageAddresses;
     public IEnumerable<KeyValuePair<HashedKey<(Address, UInt256)>, UInt256?>> Storages => _isSorted ? _sorted!.Storages : _mutable!.Storages;
