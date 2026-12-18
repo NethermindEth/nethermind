@@ -89,6 +89,53 @@ public sealed partial class KeccakHash
         else ComputeShortBlocks4Avx2(ref lanes, ref outputPrefixes);
     }
 
+    /// <summary>The number of states <see cref="PermuteInterleaved"/> keeps side by side.</summary>
+    internal const int InterleavedStates = 8;
+
+    /// <summary>Applies Keccak-f[1600] in place to the first <paramref name="count"/> of eight states stored lane by lane.</summary>
+    /// <param name="states">Element 0 of 200: element <c>8 * lane + k</c> is lane <c>lane</c> of state <c>k</c>.</param>
+    /// <param name="count">The states to permute, 1 to 8; states <paramref name="count"/> to 7 are left unchanged.</param>
+    /// <remarks>
+    /// The layout puts one lane of every state in one vector. AVX-512F permutes all eight states at once, AVX2 four
+    /// and ARM SHA3 two at a time; elsewhere each state is permuted on its own with <see cref="KeccakF"/>.
+    /// </remarks>
+    internal static void PermuteInterleaved(ref ulong states, int count)
+    {
+        Debug.Assert(count is > 0 and <= InterleavedStates);
+        if (Avx512F.IsSupported)
+        {
+            PermuteInterleaved8Avx512(ref states, count);
+            return;
+        }
+#if !ZK_EVM
+        if (ArmSha3BatchSupported)
+        {
+            PermuteInterleavedPairsArmSha3(ref states, count);
+            return;
+        }
+#endif
+        if (Avx2.IsSupported)
+        {
+            PermuteInterleavedQuadsAvx2(ref states, count);
+            return;
+        }
+        PermuteInterleavedEach(ref states, count);
+    }
+
+    /// <summary>The <see cref="PermuteInterleaved"/> fallback: copies each state out, permutes it with <see cref="KeccakF"/> and copies it back.</summary>
+    [SkipLocalsInit]
+    internal static void PermuteInterleavedEach(ref ulong states, int count)
+    {
+        Span<ulong> state = stackalloc ulong[STATE_LANES];
+        for (int k = 0; k < count; k++)
+        {
+            ref ulong first = ref Unsafe.Add(ref states, k);
+            for (int lane = 0; lane < STATE_LANES; lane++) state[lane] = Unsafe.Add(ref first, lane * InterleavedStates);
+            KeccakF(state);
+            for (int lane = 0; lane < STATE_LANES; lane++) Unsafe.Add(ref first, lane * InterleavedStates) = state[lane];
+        }
+    }
+
     private const int HASH_SIZE = 32;
     private const int STATE_SIZE = 200;
     private const int STATE_LANES = STATE_SIZE / sizeof(ulong);
@@ -555,7 +602,8 @@ public sealed partial class KeccakHash
         _hash = null;
     }
 
-    private static partial void KeccakF(Span<ulong> st);
+    /// <summary>Applies Keccak-f[1600] in place to one state of 25 consecutive lanes.</summary>
+    internal static partial void KeccakF(Span<ulong> st);
 
     // Callers bound hashSize to [1, MAX_HASH_SIZE], so the rate is always at least hashSize bytes, and
     // never below 68 — which is what lets ComputeHash write its 20- and 32-byte inputs, and their

@@ -102,7 +102,7 @@ public sealed partial class KeccakHash
     internal static partial void DonateConsumedInput(ReadOnlySpan<byte> consumed) { }
 
     // update the state with given number of rounds
-    private static partial void KeccakF(Span<ulong> st)
+    internal static partial void KeccakF(Span<ulong> st)
     {
         Debug.Assert(st.Length == STATE_LANES);
 
