@@ -152,6 +152,7 @@ public class FlatTrieVerifierStreamingTests
     [TestCase(Corruption.FlatAccountChanged)]
     [TestCase(Corruption.FlatAccountRemoved)]
     [TestCase(Corruption.TruncatedExtraAccount)]
+    [TestCase(Corruption.MalformedSlotExtraAccount)]
     [TestCase(Corruption.StateNodeChanged)]
     [TestCase(Corruption.StateNodeMissing)]
     public void Verify_CorruptedStateTrie_CountsAccountsAsTheTrieWalk(Corruption corruption)
@@ -207,6 +208,7 @@ public class FlatTrieVerifierStreamingTests
         FlatAccountChanged,
         FlatAccountRemoved,
         TruncatedExtraAccount,
+        MalformedSlotExtraAccount,
         StateNodeChanged,
         StateNodeMissing,
     }
@@ -255,6 +257,10 @@ public class FlatTrieVerifierStreamingTests
             case Corruption.TruncatedExtraAccount:
                 _db.GetColumnDb(FlatDbColumns.Account).PutSpan(TestItem.AddressA.ToAccountPath.Bytes[..20], [0xc4, 0x80]);
                 break;
+            case Corruption.MalformedSlotExtraAccount:
+                WriteFlatAccount(TestItem.AddressA, new Account(1, 1, Keccak.Compute("extra"), Keccak.OfAnEmptyString));
+                WriteFlatSlot(TestItem.AddressA, 0, Enumerable.Repeat((byte)0xEE, 200).ToArray());
+                break;
             case Corruption.FlatAccountRemoved:
                 WriteFlatAccount(_addresses[5], null);
                 break;
@@ -275,7 +281,7 @@ public class FlatTrieVerifierStreamingTests
             case Corruption.FlatSlotChanged:
                 Assert.That(stats.MismatchedSlot, Is.EqualTo(1));
                 break;
-            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount:
+            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount or Corruption.MalformedSlotExtraAccount:
                 Assert.That(stats.MissingInTrie, Is.GreaterThanOrEqualTo(1));
                 break;
             case Corruption.FlatSlotRemoved:
