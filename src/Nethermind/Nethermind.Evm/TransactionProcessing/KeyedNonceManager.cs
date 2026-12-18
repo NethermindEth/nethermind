@@ -144,7 +144,7 @@ public static class KeyedNonceManager
     /// <remarks>
     /// Requires <paramref name="nonceKeys"/> to be well-formed (see <see cref="AreNonceKeysWellFormed"/>). The empty set
     /// requires the account nonce to equal <paramref name="nonceSeq"/>, which must be below <see cref="Eip8250Constants.MaxNonceSeq"/>.
-    /// Otherwise every key must be at <paramref name="nonceSeq"/> (per <see cref="CurrentNonceSeq"/>), or unused when
+    /// Otherwise <c>NONCE_MANAGER</c> must hold <see cref="Eip8250Constants.NonceManagerCode"/> and every key must be at <paramref name="nonceSeq"/> (per <see cref="CurrentNonceSeq"/>), or unused when
     /// <paramref name="nonceSeq"/> is <see cref="Eip8250Constants.MaxNonceSeq"/>. Safe to call on undecoded/untrusted input.
     /// </remarks>
     [SkipLocalsInit]
@@ -158,6 +158,11 @@ public static class KeyedNonceManager
         if (nonceKeys.IsEmpty)
         {
             return nonceSeq < Eip8250Constants.MaxNonceSeq && state.GetNonce(sender) == nonceSeq;
+        }
+
+        if (!HoldsNonceManagerCode(state))
+        {
+            return false;
         }
 
         ulong expected = nonceSeq == Eip8250Constants.MaxNonceSeq ? 0 : nonceSeq;
@@ -187,6 +192,10 @@ public static class KeyedNonceManager
 
         return true;
     }
+
+    /// <summary>Whether <c>NONCE_MANAGER</c> holds <see cref="Eip8250Constants.NonceManagerCode"/>, without which no keyed nonce is valid.</summary>
+    internal static bool HoldsNonceManagerCode(IReadOnlyStateProvider state) =>
+        state.GetCodeHash(Eip8250Constants.NonceManagerAddress) == Eip8250Constants.NonceManagerCodeHash;
 
     /// <summary>Computes the NONCE_MANAGER storage index for each key in <paramref name="nonceKeys"/>, batching the Keccak hashes with AVX-512 where possible.</summary>
     [SkipLocalsInit]

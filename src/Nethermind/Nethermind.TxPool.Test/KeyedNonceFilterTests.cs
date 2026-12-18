@@ -36,10 +36,15 @@ internal class KeyedNonceFilterTests
             .WithSenderAddress(Sender)
             .TestObject;
 
-    private static TestReadOnlyStateProvider StateWith(ulong storedSeq)
+    private static TestReadOnlyStateProvider StateWith(ulong storedSeq, bool nonceManagerCode = true)
     {
         TestReadOnlyStateProvider state = new();
         state.CreateAccount(Sender, UInt256.One, AccountNonce);
+        if (nonceManagerCode)
+        {
+            state.InsertCode(Eip8250Constants.NonceManagerCode.ToArray(), Eip8250Constants.NonceManagerAddress);
+        }
+
         if (storedSeq != 0)
         {
             state.Set(KeyedNonceManager.StorageSlot(Sender, NonceKey), (UInt256)storedSeq);
@@ -73,6 +78,15 @@ internal class KeyedNonceFilterTests
         {
             Assert.That(result.ToString(), Does.Contain(TxPoolErrorMessages.KeyedNonceUnmet));
         }
+    }
+
+    [Test]
+    public void Rejects_a_keyed_set_while_the_nonce_manager_lacks_its_code()
+    {
+        // An unused key at sequence 0 matches, so only the manager's code can reject it.
+        AcceptTxResult result = Accept(KeyedTx([NonceKey], 0), StateWith(0, nonceManagerCode: false));
+
+        Assert.That(result.ToString(), Does.Contain(TxPoolErrorMessages.KeyedNonceUnmet));
     }
 
     [Test]

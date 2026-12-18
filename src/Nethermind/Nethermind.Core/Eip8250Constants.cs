@@ -19,7 +19,11 @@ public static class Eip8250Constants
     public static readonly Address NonceManagerAddress = new("0x8250968C12e01A19d6F667b9B2F3b3A4d0e51cB7");
 
     /// <summary>The canonical runtime code of <c>NONCE_MANAGER</c>.</summary>
-    /// <remarks>It reverts on every call, so only the protocol writes keyed nonces.</remarks>
+    /// <remarks>
+    /// <c>NONCE_MANAGER_CODE</c> in the EIP-8250 Constants table, a runtime equivalent to <c>revert(0, 0)</c>, so only the
+    /// protocol writes keyed nonces. The protocol does not install it: per EIP-8250 Activation, the chain must already hold
+    /// it at <see cref="NonceManagerAddress"/>, from the keyless deployment transaction or from genesis.
+    /// </remarks>
     public static ReadOnlyMemory<byte> NonceManagerCode { get; } = Bytes.FromHexString("0x60006000fd");
 
     public static ValueHash256 NonceManagerCodeHash { get; } = ValueKeccak.Compute(NonceManagerCode.Span);

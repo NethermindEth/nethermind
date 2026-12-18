@@ -388,6 +388,13 @@ public class TestBlockchain : IDisposable
 
             DeployRequestPredeploys(state, specProvider.GetFinalSpec(), specProvider.GenesisSpec);
 
+            // EIP-8250 requires NONCE_MANAGER in the state before activation.
+            if (specProvider.GetFinalSpec()?.IsEip8250Enabled is true)
+            {
+                state.CreateAccount(Eip8250Constants.NonceManagerAddress, 0, 1);
+                state.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, specProvider.GenesisSpec);
+            }
+
             BlockBuilder genesisBlockBuilder = Builders.Build.A.Block.Genesis;
 
             if (specProvider.GenesisSpec.IsEip4844Enabled)

@@ -29,6 +29,7 @@ public class KeyedNonceManagerTests
         _scope = _state.BeginScope(IWorldState.PreGenesis);
         _state.CreateAccount(TestItem.AddressA, 1.Ether);
         _state.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, 1);
+        _state.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, Spec);
         _state.Commit(Spec);
         _state.CommitTree(0);
     }
@@ -267,6 +268,23 @@ public class KeyedNonceManagerTests
 
         Assert.That(KeyedNonceManager.CurrentNonceSeq(_state, TestItem.AddressA, (UInt256)5), Is.EqualTo(ulong.MaxValue));
         Assert.That(KeyedNonceManager.IsNonceSetValid(_state, TestItem.AddressA, [(UInt256)5], nonceSeq: ulong.MaxValue), Is.False);
+    }
+
+    [Test]
+    public void IsNonceSetValid_requires_the_nonce_manager_code_only_for_keyed_sets([Values] bool managerAbsent)
+    {
+        _state.DeleteAccount(Eip8250Constants.NonceManagerAddress);
+        if (!managerAbsent)
+        {
+            _state.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, 1);
+            _state.InsertCode(Eip8250Constants.NonceManagerAddress, Prepare.EvmCode.Op(Instruction.STOP).Done, Spec);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(KeyedNonceManager.IsNonceSetValid(_state, TestItem.AddressA, [(UInt256)5], nonceSeq: 0), Is.False);
+            Assert.That(KeyedNonceManager.IsNonceSetValid(_state, TestItem.AddressA, [], nonceSeq: 0), Is.True);
+        }
     }
 
     [Test]

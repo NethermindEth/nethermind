@@ -3304,7 +3304,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
-            Assert.That(result.ErrorDescription, Is.EqualTo("nonce manager missing"));
+            Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.NonceManagerCodeMismatch));
             Assert.That(StorageAt(KeyedNonceManager.StorageSlot(Sender, 1)), Is.EqualTo(UInt256.Zero));
         }
     }

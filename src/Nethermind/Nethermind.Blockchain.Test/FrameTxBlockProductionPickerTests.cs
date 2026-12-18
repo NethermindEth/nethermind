@@ -239,13 +239,37 @@ public class FrameTxBlockProductionPickerTests
         }
     }
 
-    private static KeyedNonceStateScope KeyedNonceState()
+    [Test]
+    public void A_keyed_candidate_is_skipped_while_the_nonce_manager_lacks_its_code()
+    {
+        BlockProcessor.BlockProductionTransactionPicker picker = CreatePicker(KeyedNonceSpec);
+        using KeyedNonceStateScope scope = KeyedNonceState(nonceManagerCode: false);
+
+        // Key 1 at sequence 0 reads as unused, so only the manager's code can skip it.
+        Transaction tx = FrameTx(nonce: 0, [UInt256.One], executionGasLimit: 100_000, stateGasLimit: 0);
+        Block block = Build.A.Block.WithGasLimit(30_000_000).TestObject;
+
+        BlockProcessor.AddingTxEventArgs args = picker.CanAddTransaction(
+            block, tx, new HashSet<Transaction>(), scope.State, block.GasUsed, 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(args.Action, Is.EqualTo(BlockProcessor.TxAction.Skip));
+            Assert.That(args.Reason, Is.EqualTo($"Invalid nonce sequence - {FrameTxValidation.NonceManagerCodeMismatch}"));
+        }
+    }
+
+    private static KeyedNonceStateScope KeyedNonceState(bool nonceManagerCode = true)
     {
         IWorldState state = TestWorldStateFactory.CreateForTest();
         IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
         state.CreateAccount(TestItem.AddressA, UInt256.Zero, AccountNonce);
         state.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, 1);
-        state.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, KeyedNonceSpec);
+        if (nonceManagerCode)
+        {
+            state.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, KeyedNonceSpec);
+        }
+
         state.Commit(KeyedNonceSpec);
         state.CommitTree(0);
         return new KeyedNonceStateScope(state, scope);

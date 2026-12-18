@@ -106,6 +106,8 @@ namespace Nethermind.TxPool.Test
             _specProvider = MainnetSpecProvider.Instance;
             _ethereumEcdsa = new EthereumEcdsa(_specProvider.ChainId);
             _stateProvider = new TestReadOnlyStateProvider();
+            // EIP-8250 requires the nonce manager in the state before activation.
+            _stateProvider.InsertCode(Eip8250Constants.NonceManagerCode.ToArray(), Eip8250Constants.NonceManagerAddress);
             _blockTree = new TestBlockTree();
             Block block = Build.A.Block.WithNumber(10000000 - 1).WithBaseFeePerGas(0)
                 .WithGasLimit(FixtureHeadGasLimit).WithTimestamp(FixtureHeadTimestamp).TestObject;

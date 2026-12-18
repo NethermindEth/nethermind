@@ -743,6 +743,7 @@ public abstract class BlockchainTestBase
             yield return ("TransactionException.TYPE_6_INVALID_SIGNATURE", fragment);
         foreach (string fragment in FrameExceptionFragments.Execution)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_EXECUTION", fragment);
+        yield return ("TransactionException.TYPE_6_NONCE_MANAGER_MISSING", FrameTxValidation.NonceManagerCodeMismatch);
         foreach (string fragment in FrameExceptionFragments.Decode)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)

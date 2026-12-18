@@ -146,6 +146,11 @@ namespace Nethermind.Consensus.Processing
                     return "Invalid nonce sequence - malformed key set";
                 }
 
+                if (!KeyedNonceManager.HoldsNonceManagerCode(stateProvider))
+                {
+                    return $"Invalid nonce sequence - {FrameTxValidation.NonceManagerCodeMismatch}";
+                }
+
                 ulong expected = currentTx.Nonce == Eip8250Constants.MaxNonceSeq ? 0 : currentTx.Nonce;
                 foreach (ref readonly UInt256 nonceKey in nonceKeys.AsSpan())
                 {
