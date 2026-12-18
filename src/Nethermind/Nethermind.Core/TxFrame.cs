@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 
 namespace Nethermind.Core;
@@ -141,6 +142,27 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     /// <summary>Whether the frame runs in a read-only context.</summary>
     public bool IsStatic => Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
+
+    /// <summary><c>len(rlp(frame))</c>: the length of the frame as encoded in the transaction payload.</summary>
+    public int EncodedLength => RlpSequenceLength(
+        RlpIntegerLength((ulong)Mode)
+        + RlpIntegerLength((ulong)Flags)
+        + (Target is null ? 1 : 1 + Address.Size)
+        + RlpSequenceLength(RlpIntegerLength(ExecutionGasLimit) + RlpIntegerLength(StateGasLimit))
+        + RlpIntegerLength(Value)
+        + RlpByteStringLength(Data.Span));
+
+    private static int RlpIntegerLength(ulong value) => value < 0x80 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes(value);
+
+    private static int RlpIntegerLength(in UInt256 value) => value.IsUint64 ? RlpIntegerLength(value.u0) : 1 + (value.BitLen + 7) / 8;
+
+    private static int RlpByteStringLength(ReadOnlySpan<byte> data) =>
+        data.Length == 1 && data[0] < 0x80 ? 1 : RlpPrefixLength(data.Length) + data.Length;
+
+    private static int RlpSequenceLength(int contentLength) => RlpPrefixLength(contentLength) + contentLength;
+
+    private static int RlpPrefixLength(int contentLength) =>
+        contentLength < 56 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes((ulong)contentLength);
 
     /// <summary>EIP-8141 <c>claim_length</c>: the length of the claim at the head of <paramref name="data"/>, if its <c>k</c>
     /// and <c>m</c> lie in 32 to 64 and <paramref name="data"/> holds both fields.</summary>
