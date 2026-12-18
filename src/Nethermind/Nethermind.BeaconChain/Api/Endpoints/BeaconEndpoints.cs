@@ -51,7 +51,7 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
         return ApiResults.SszOrJson(
             ssz: () => ApiResults.Ssz(SignedExecutionPayloadEnvelope.Encode(envelope)),
             // types/primitive.yaml ExecutionOptimistic is about the payload served, not the block that committed to it.
-            json: () => ApiResults.VersionedEnvelope(ResponseEnvelope.ForkName(BeaconFork.Gloas),
+            json: () => ApiResults.VersionedEnvelope(BeaconFork.Gloas.Name,
                 ResponseEnvelope.PayloadExecutionOptimistic(spec, store, view, resolved),
                 ResponseEnvelope.IsFinalized(spec, store, view, resolved.Slot, resolved.Root),
                 s =>
@@ -81,10 +81,10 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
             ForkedSignedBeaconBlock.OfFulu fulu when fork != BeaconFork.Gloas => w => BeaconJsonWriter.WriteAttestations(w, fulu.Block.Message!.Body!.Attestations!),
             ForkedSignedBeaconBlock.OfGloas gloas when fork == BeaconFork.Gloas => w => BeaconJsonWriter.WriteAttestations(w, gloas.Block.Message!.Body!.Attestations!),
             _ => throw new BeaconStateException(
-                $"Block {resolved.Root} at slot {slot} was read as {resolved.Block.GetType().Name}, which is not the shape of the {ResponseEnvelope.ForkName(fork)} fork"),
+                $"Block {resolved.Root} at slot {slot} was read as {resolved.Block.GetType().Name}, which is not the shape of the {fork.Name} fork"),
         };
 
-        return ApiResults.VersionedEnvelope(ResponseEnvelope.ForkName(fork),
+        return ApiResults.VersionedEnvelope(fork.Name,
             ResponseEnvelope.ExecutionOptimistic(spec, store, view, resolved.Root),
             ResponseEnvelope.IsFinalized(spec, store, view, slot, resolved.Root),
             s =>
@@ -188,7 +188,7 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
         IResult result = ApiResults.Envelope(entries,
             optimistic,
             finalized && entries.Count > 0);
-        return fork is not null && !mixedForks ? result.WithConsensusVersion(fork.Value) : result;
+        return fork is not null && !mixedForks ? result.WithConsensusVersion(fork) : result;
     }
 
     /// <summary>Reads an indexed child that passes <paramref name="slotFilter"/>, decoding it only once its stored slot matches.</summary>
@@ -258,12 +258,12 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
             ForkedSignedBeaconBlock.OfFulu fulu when fork != BeaconFork.Gloas => w => BeaconJsonWriter.WriteSignedBeaconBlock(w, fulu.Block),
             ForkedSignedBeaconBlock.OfGloas gloas when fork == BeaconFork.Gloas => w => BeaconJsonWriter.WriteSignedBeaconBlock(w, gloas.Block),
             _ => throw new BeaconStateException(
-                $"Block {resolved.Root} at slot {slot} was read as {resolved.Block.GetType().Name}, which is not the shape of the {ResponseEnvelope.ForkName(fork)} fork"),
+                $"Block {resolved.Root} at slot {slot} was read as {resolved.Block.GetType().Name}, which is not the shape of the {fork.Name} fork"),
         };
 
         return ApiResults.SszOrJson(
             ssz: () => ApiResults.Ssz(SignedBeaconBlockCodec.Encode(resolved.Block, spec)),
-            json: () => ApiResults.VersionedEnvelope(ResponseEnvelope.ForkName(fork),
+            json: () => ApiResults.VersionedEnvelope(fork.Name,
                 ResponseEnvelope.ExecutionOptimistic(spec, store, view, resolved.Root),
                 ResponseEnvelope.IsFinalized(spec, store, view, slot, resolved.Root),
                 s =>

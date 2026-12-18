@@ -155,6 +155,23 @@ internal class PenaltyTests
         Assert.That(penalties, Has.Length.EqualTo(2));
     }
 
+    [Test]
+    public void TestHookPenaltyUpgradeAppliesFromTheEpochSwitchBlock()
+    {
+        ulong thirdEpoch = EpochLength * 3UL;
+        MockedPenaltyContext context = CreateMockedPenaltyContext(
+            targetEpoch: thirdEpoch,
+            limitPenaltyEpoch: 2,
+            shouldPenalizeAtSwitch: _ => true,
+            penaltyUpgradeBlock: thirdEpoch);
+        CacheSigningTxAt(context, thirdEpoch - MergeSignRange);
+        CacheSigningTxAt(context, thirdEpoch - MergeSignRange * 2, nonce: 1);
+
+        // The upgrade activates at the switch block itself, so its parole rules apply rather than the parent's.
+        Address[] penalties = context.PenaltyHandler.HandlePenalties(thirdEpoch, context.BlockHeaders[(int)(thirdEpoch - 1)].Hash!, context.MasternodesAddress);
+        Assert.That(penalties, Has.Length.EqualTo(1));
+    }
+
     private static PenaltyHandler CreatePenaltyHandler(XdcTestBlockchain chain)
     {
         ISigningTxCache signingTxCache = chain.Container.Resolve<ISigningTxCache>();
@@ -186,7 +203,8 @@ internal class PenaltyTests
     private static MockedPenaltyContext CreateMockedPenaltyContext(
         ulong targetEpoch,
         int limitPenaltyEpoch,
-        System.Func<ulong, bool> shouldPenalizeAtSwitch)
+        System.Func<ulong, bool> shouldPenalizeAtSwitch,
+        ulong penaltyUpgradeBlock = 0)
     {
         PrivateKey[] masternodes = XdcTestHelper.GeneratePrivateKeys(TestMasternodeCount);
         Address[] masternodesAddress = masternodes.Select(privateKey => privateKey.Address).ToArray();
@@ -225,41 +243,50 @@ internal class PenaltyTests
             .Returns(ci => hashToBlock.TryGetValue(ci.ArgAt<Hash256>(0), out Block? block) ? block : null);
         blockTree.Head.Returns(blocks.Last());
 
-        IXdcReleaseSpec xdcSpec = Substitute.For<IXdcReleaseSpec>();
-        xdcSpec.EpochLength.Returns((ulong)EpochLength);
-        xdcSpec.SwitchBlock.Returns(0UL);
-        xdcSpec.MergeSignRange.Returns((ulong)MergeSignRange);
-        xdcSpec.IsTipUpgradePenaltyEnabled.Returns(true);
-        xdcSpec.LimitPenaltyEpoch.Returns((ulong)limitPenaltyEpoch);
-        xdcSpec.MinimumSigningTx.Returns(2UL);
-        xdcSpec.MinimumMinerBlockPerEpoch.Returns(1UL);
+        IXdcReleaseSpec xdcSpec = CreatePenaltySpec(limitPenaltyEpoch, isPenaltyUpgradeEnabled: true);
+        IXdcReleaseSpec preUpgradeSpec = CreatePenaltySpec(limitPenaltyEpoch, isPenaltyUpgradeEnabled: false);
 
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcSpec);
+        specProvider.GetSpec(Arg.Any<ForkActivation>())
+            .Returns(ci => ci.ArgAt<ForkActivation>(0).BlockNumber >= penaltyUpgradeBlock ? xdcSpec : preUpgradeSpec);
 
         IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>())
             .Returns(ci => ((XdcBlockHeader)ci.Args()[0]).Number % EpochLength == 0);
+        epochSwitchManager.FindEpochSwitchHeader(Arg.Any<XdcBlockHeader>())
+            .Returns(ci => blockHeaders[(int)(ci.ArgAt<XdcBlockHeader>(0).Number / EpochLength * EpochLength)]);
+        // As after a fast sync, where only the epoch being closed has its snapshot: epochs older than the newest one
+        // queried have no info, so earlier penalties must be read without it.
+        ulong newestSwitchQueried = 0;
         epochSwitchManager.GetEpochSwitchInfo(Arg.Any<Hash256>()).Returns(ci =>
         {
             XdcBlockHeader header = hashToHeader[(Hash256)ci.Args()[0]];
             ulong switchEpoch = header.Number / EpochLength * EpochLength;
+            if (switchEpoch < newestSwitchQueried) return null;
+            newestSwitchQueried = switchEpoch;
             return new EpochSwitchInfo(
                 masternodesAddress,
                 [],
                 blockHeaders[(int)switchEpoch].PenaltiesAddress?.ToArray() ?? [],
                 new BlockRoundInfo(blockHeaders[(int)switchEpoch].Hash!, switchEpoch, switchEpoch));
         });
-        epochSwitchManager.GetBlockByEpochNumber(Arg.Any<ulong>()).Returns(ci =>
-        {
-            ulong blockNumber = EpochLength * (ulong)ci.Args()[0];
-            XdcBlockHeader header = blockHeaders[(int)blockNumber];
-            return new BlockRoundInfo(header.Hash!, blockNumber, blockNumber);
-        });
 
         ISigningTxCache signingTxCache = new SigningTxCache(blockTree, specProvider);
         PenaltyHandler penaltyHandler = new(blockTree, specProvider, epochSwitchManager, signingTxCache);
         return new MockedPenaltyContext(blockHeaders, masternodesAddress, penaltySigner, xdcSpec, signingTxCache, penaltyHandler);
+    }
+
+    private static IXdcReleaseSpec CreatePenaltySpec(int limitPenaltyEpoch, bool isPenaltyUpgradeEnabled)
+    {
+        IXdcReleaseSpec spec = Substitute.For<IXdcReleaseSpec>();
+        spec.EpochLength.Returns((ulong)EpochLength);
+        spec.SwitchBlock.Returns(0UL);
+        spec.MergeSignRange.Returns((ulong)MergeSignRange);
+        spec.IsTipUpgradePenaltyEnabled.Returns(isPenaltyUpgradeEnabled);
+        spec.LimitPenaltyEpoch.Returns((ulong)limitPenaltyEpoch);
+        spec.MinimumSigningTx.Returns(2UL);
+        spec.MinimumMinerBlockPerEpoch.Returns(1UL);
+        return spec;
     }
 
     private static void CacheSigningTxAt(MockedPenaltyContext context, ulong signedBlockNumber, ulong nonce = 0)

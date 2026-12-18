@@ -2465,6 +2465,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         {
             tracer.ReportActionStateGasReservoir(200);
             tracer.ReportAction(50000, 0, TestItem.AddressB, TestItem.AddressC, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+            tracer.ReportActionStateGasUsed(300);
             tracer.ReportActionEnd(30000, ReadOnlyMemory<byte>.Empty);
         }
         tracer.ReportActionEnd(withSubFrame ? 10000ul : 40000ul, ReadOnlyMemory<byte>.Empty);
@@ -2501,7 +2502,11 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(json.RootElement.GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0x12c"));
-            Assert.That(json.RootElement.GetProperty("calls")[0].GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0xc8"));
+            JsonElement child = json.RootElement.GetProperty("calls")[0];
+            Assert.That(child.GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0xc8"));
+            Assert.That(child.GetProperty("stateGasUsed").GetString(), Is.EqualTo("0x12c"));
+            Assert.That(child.GetProperty("regularGasUsed").GetString(), Is.EqualTo("0x4dbc"));
+            Assert.That(child.TryGetProperty("gasRefund", out _), Is.False);
         }
     }
 
@@ -2540,7 +2545,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Test_CallTrace_Amsterdam_SubFrames_OmitTwoDimensionalGas()
+    public void Test_CallTrace_Amsterdam_SubFrames_OmitTransactionSettlement()
     {
         using GethLikeTxTrace trace = TraceAmsterdamTopCall(withSubFrame: true);
         NativeCallTracerCallFrame frame = (NativeCallTracerCallFrame)trace.CustomTracerResult!.Value;
@@ -2549,7 +2554,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         {
             Assert.That(frame.Eip8037Gas, Is.Not.Null, "top frame carries the two-dimensional gas");
             Assert.That(frame.Calls, Has.Count.EqualTo(1));
-            Assert.That(frame.Calls[0].Eip8037Gas, Is.Null, "sub-frames must omit the two-dimensional gas");
+            Assert.That(frame.Calls[0].Eip8037Gas, Is.Null, "sub-frames omit transaction settlement");
         }
     }
 
@@ -2604,7 +2609,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         string json = JsonSerializer.Serialize(root, EthereumJsonSerializer.JsonOptions);
 
-        Assert.That(json, Is.EqualTo("""{"type":"CALL","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gas":"0x186a0","gasUsed":"0xc350","regularGasUsed":"0x61a8","stateGasUsed":"0x1388","gasRefund":"0x2328","stateGasReservoir":"0x0","input":"0x1234","output":"0xab","error":"execution reverted","revertReason":"reason","logs":[{"address":"0x76e68a8696537e4141926f3e528733af9e237d69","data":"0xcd","topics":["0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760"],"index":"0x3","position":"0x1"}],"calls":[{"type":"STATICCALL","from":null,"gas":"0x1","gasUsed":"0x0","stateGasReservoir":"0x0","input":"0x"}]}"""));
+        Assert.That(json, Is.EqualTo("""{"type":"CALL","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gas":"0x186a0","gasUsed":"0xc350","regularGasUsed":"0x61a8","stateGasUsed":"0x1388","gasRefund":"0x2328","stateGasReservoir":"0x0","input":"0x1234","output":"0xab","error":"execution reverted","revertReason":"reason","logs":[{"address":"0x76e68a8696537e4141926f3e528733af9e237d69","data":"0xcd","topics":["0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760"],"index":"0x3","position":"0x1"}],"calls":[{"type":"STATICCALL","from":null,"gas":"0x1","gasUsed":"0x0","regularGasUsed":"0x0","stateGasUsed":"0x0","stateGasReservoir":"0x0","input":"0x"}]}"""));
     }
 
     [Test]

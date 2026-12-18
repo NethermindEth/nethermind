@@ -94,6 +94,27 @@ public class XdcChainSpecTests
         }
     }
 
+    // The reference client's MainnetV2Configs: from round 17,579,700 mainnet waits 60 seconds before timing out a round.
+    [TestCase(17_579_699UL, 10)]
+    [TestCase(17_579_700UL, 60)]
+    [TestCase(30_000_000UL, 60)]
+    public void Mainnet_timeout_period_follows_the_v2_config(ulong round, int timeoutPeriod)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.TimeoutPeriod, Is.EqualTo(timeoutPeriod));
+            Assert.That(spec.CertificateThreshold, Is.EqualTo(0.667));
+            Assert.That(spec.TimeoutSyncThreshold, Is.EqualTo(3));
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(108));
+            Assert.That(spec.MinePeriod, Is.EqualTo(2UL));
+        }
+    }
+
     // The reference client's TestnetChainConfig.PragueBlock. Its PrecompiledContractsPrague adds EIP-2537 at 0x0b-0x11
     // and the point evaluation stub at 0x0a, which no earlier set has, EIP-4844 or not.
     [TestCase("xdc-testnet.json", 71_551_800UL, false)]

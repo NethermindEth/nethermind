@@ -22,7 +22,6 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Threading;
 using Nethermind.Core.Timers;
-using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
@@ -121,7 +120,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(_handler.Name, Is.EqualTo("eth62"));
                 Assert.That(_handler.ProtocolVersion, Is.EqualTo(62));
                 Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(8));
-                Assert.That(_handler.IncludeInTxPool, Is.True);
                 Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
                 Assert.That(_handler.HeadHash, Is.Null);
                 Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -304,6 +302,17 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             Assert.Throws<SubprotocolException>(
                 () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth62MessageCode.GetBlockHeaders }));
+        }
+
+        [Test]
+        public void Disconnects_peer_sending_start_block_selector_above_32_bytes()
+        {
+            HandleIncomingStatusMessage();
+            byte[] bytes = Bytes.FromHexString("e5a10102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021010201");
+            using DisposableByteBuffer packet = Unpooled.WrappedBuffer(bytes).AsDisposable();
+
+            Assert.Throws<RlpLimitException>(() => HandleZeroMessage(packet, Eth62MessageCode.GetBlockHeaders));
+            _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
         }
 
         [Test]
@@ -947,36 +956,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(tx.Nonce, Is.EqualTo(17));
                 Assert.That(tx.Signature, Is.Not.Null);
             }
-        }
-
-        [Test]
-        public void Blob_transaction_forgets_an_invalid_blob_proofs_verdict_before_its_only_submission([Values] bool frameTx)
-        {
-            MempoolTransaction tx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
-            if (frameTx)
-            {
-                tx.Type = TxType.FrameTx;
-                tx.Frames = [];
-                tx.Transaction.FrameSignatures = [];
-                tx.Hash = tx.Transaction.CalculateHash();
-            }
-
-            Hash256 hash = tx.Hash!;
-            _transactionPool.ForgetInvalidBlobProofs(hash).Returns(true);
-            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(AcceptTxResult.Accepted);
-            using TestEth62ProtocolHandler handler = new(
-                _session, _svc, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager, RunImmediatelyScheduler.Instance, _transactionPool, _gossipPolicy,
-                LimboLogs.Instance, _txGossipPolicy);
-
-            handler.HandleSlowPublic(new ArrayPoolList<MempoolTransaction>(1) { tx }, CancellationToken.None);
-
-            Received.InOrder(() =>
-            {
-                _transactionPool.ForgetInvalidBlobProofs(hash);
-                _transactionPool.SubmitTx(tx, TxHandlingOptions.None);
-            });
-            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
         }
 
         private sealed class TestEth62ProtocolHandler(

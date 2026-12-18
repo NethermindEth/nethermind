@@ -9,8 +9,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -21,6 +23,9 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Evm;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
@@ -518,19 +523,8 @@ public class GethStyleTracerTests
         Block block = Build.A.Block.WithTransactions(Build.A.Transaction.TestObject).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock(block.Number, BlockTreeLookupOptions.RequireCanonical).Returns(block);
-
-        GethStyleTracer tracer = new(
-            Substitute.For<IReceiptStorage>(),
-            blockTree,
-            Substitute.For<IBadBlockStore>(),
-            Substitute.For<ISpecProvider>(),
-            new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
-            Substitute.For<IFileSystem>(),
-            Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
-            NullPrefixStateSeedSource.Instance,
-            Substitute.For<IOverridableCodeInfoRepository>(),
-            LimboLogs.Instance,
-            NoPoS.Instance);
+        GethStyleTracer tracer = CreateTracer(blockTree, new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
+            NullCallTransactionProcessorDecorator.Instance);
 
 #pragma warning disable CS0618
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
@@ -540,11 +534,93 @@ public class GethStyleTracerTests
         Assert.That(exception.Message, Does.Contain("the requested tx index was -1"));
     }
 
+    [Test]
+    public void Trace_call_keeps_the_adapter_factory_when_the_call_decorator_throws()
+    {
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(Arg.Any<BlockParameter>(), Arg.Any<bool>()).Returns(Build.A.BlockHeader.TestObject);
+        ICallTransactionProcessorDecorator callDecorator = Substitute.For<ICallTransactionProcessorDecorator>();
+        callDecorator.AppliesTo.Returns(_ => throw new InvalidOperationException("plugin failure"));
+        ChangeableTransactionProcessorAdapter adapter = new(Substitute.For<ITransactionProcessor>());
+        TransactionProcessorAdapterFactory factory = adapter.CurrentAdapterFactory;
+        GethStyleTracer tracer = CreateTracer(blockTree, adapter, callDecorator);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
+            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception.Message, Is.EqualTo("plugin failure"));
+            Assert.That(adapter.CurrentAdapterFactory, Is.SameAs(factory), "later traces would run with the call's adapter");
+        }
+    }
+
+    [Test]
+    public void Receipt_replay_uses_parent_state_even_when_call_tracing_uses_block_state()
+    {
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        BlockchainProcessorFacade facade = new(processor, new TestSingleReleaseSpecProvider(Osaka.Instance), []);
+        Tracer tracer = new(Substitute.For<IStateReader>(), facade, facade,
+            traceOptions: TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase);
+        Block block = Build.A.Block.TestObject;
+
+        tracer.TraceReceipts(block);
+
+        processor.Received(1).ProcessOne(Arg.Any<Block>(),
+            TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.ForceSequentialBlockAccessList,
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void Synthetic_call_uses_the_selected_blocks_post_state([Values] bool useNumber)
+    {
+        const ulong height = 13;
+        IBlockTree tree = Build.A.BlockTree().OfChainLength(14).TestObject;
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        ISpecProvider specs = new TestSingleReleaseSpecProvider(Osaka.Instance);
+        BlockchainProcessorFacade facade = new(processor, specs, []);
+        GethStyleTracer.BlockProcessingComponents components = new(Substitute.For<IWorldState>(), facade, Substitute.For<IStateReader>());
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents> env = Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>();
+        env.TryBuildAndOverride(Arg.Is<BlockHeader>(h => h.Number == height), null, null, null, out Arg.Any<Scope<GethStyleTracer.BlockProcessingComponents>>())
+            .Returns(call =>
+            {
+                call[4] = new Scope<GethStyleTracer.BlockProcessingComponents>(components, Substitute.For<IDisposable>());
+                return true;
+            });
+        GethStyleTracer tracer = CreateTracer(tree, new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
+            Substitute.For<ICallTransactionProcessorDecorator>(), env, specs);
+        Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
+
+        using GethLikeTxTrace result = useNumber
+            ? tracer.Trace(height, tx, GethTraceOptions.Default, CancellationToken.None)
+            : tracer.Trace(new BlockParameter(height), tx, GethTraceOptions.Default, CancellationToken.None);
+
+        processor.Received(1).ProcessOne(Arg.Is<Block>(b => b.Number == height),
+            Arg.Is<ProcessingOptions>(o => o.ContainsFlag(ProcessingOptions.UseBlockAsBase)),
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
+    private static GethStyleTracer CreateTracer(IBlockTree blockTree, ChangeableTransactionProcessorAdapter adapter,
+        ICallTransactionProcessorDecorator callDecorator,
+        IOverridableEnv<GethStyleTracer.BlockProcessingComponents> env = null, ISpecProvider specs = null) => new(
+        Substitute.For<IReceiptStorage>(),
+        blockTree,
+        Substitute.For<IBadBlockStore>(),
+        specs ?? Substitute.For<ISpecProvider>(),
+        adapter,
+        Substitute.For<IFileSystem>(),
+        env ?? Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
+        NullPrefixStateSeedSource.Instance,
+        Substitute.For<IOverridableCodeInfoRepository>(),
+        LimboLogs.Instance,
+        NoPoS.Instance,
+        callDecorator);
+
     /// <remarks>
     /// Selectors outside native registrations and shipped JavaScript tracers are compiled as JavaScript
     /// expressions. Evaluation and callback validation are deferred until a transaction is traced.
     /// </remarks>
-    [TestCase("flatCallTracer", true)]
+    [TestCase("unregisteredTracerForDeferredEvaluation", true)]
     [TestCase("_bigInteger", true)]
     public async Task Create_options_tracer_defers_valid_javascript_expression_evaluation(string tracer, bool javascript)
     {

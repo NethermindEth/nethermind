@@ -64,6 +64,24 @@ public class HeaderValidatorTests
         _blockTree.SuggestBlock(_block);
     }
 
+    [Test]
+    public void Rejects_nonzero_base_fee_before_London([Values] bool orphaned)
+    {
+        BlockHeader header = _block.Header;
+        header.BaseFeePerGas = UInt256.One;
+        header.Hash = header.CalculateHash();
+
+        bool valid = orphaned
+            ? _validator.ValidateOrphaned(header, out string? error)
+            : _validator.Validate(header, _parentBlock.Header, false, out error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, UInt256.One)));
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Valid_when_valid()
     {
@@ -668,5 +686,42 @@ public class HeaderValidatorTests
         // Assert: Valid block should pass
         Assert.That(result, Is.True,
             "Block with correct baseFee should be accepted with NoProof seal engine");
+    }
+
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    public void BaseFee_at_max_value_is_valid_only_when_the_calculated_fee_fits(int parentBelowMaxValue, bool expectedResult)
+    {
+        OverridableReleaseSpec spec = new(London.Instance)
+        {
+            Eip1559TransitionBlock = 0,
+            BaseFeeMaxChangeDenominator = UInt256.MaxValue
+        };
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSpecProvider(spec), new OneLoggerLogManager(new(_testLogger)));
+
+        _parentBlock = Build.A.Block
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue - (UInt256)parentBelowMaxValue)
+            .WithGasUsed(150_000_001)
+            .WithGasLimit(300_000_000)
+            .WithNumber(5)
+            .TestObject;
+        _block = Build.A.Block
+            .WithParent(_parentBlock)
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue)
+            .WithGasUsed(0)
+            .WithGasLimit(300_000_000)
+            .WithNumber(_parentBlock.Number + 1)
+            .TestObject;
+        _block.Header.Hash = _block.CalculateHash();
+
+        bool result = _validator.Validate(_block.Header, _parentBlock.Header, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedResult));
+            Assert.That(error, Is.EqualTo(expectedResult ? null : BlockErrorMessages.BaseFeePerGasOverflow));
+        }
     }
 }

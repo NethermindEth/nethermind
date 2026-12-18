@@ -185,13 +185,18 @@ namespace Nethermind.Consensus.AuRa.Validators
             }
         }
 
+        internal static bool IsFinalizingChange(IValidatorStore validatorStore, ulong initBlockNumber, ulong blockNumber)
+        {
+            ValidatorInfo validatorsInfo = validatorStore.GetValidatorsInfo(blockNumber);
+            bool isInitialValidatorSet = validatorsInfo.FinalizingBlockNumber == initBlockNumber
+                                        && (validatorsInfo.PreviousFinalizingBlockNumber == ulong.MaxValue || validatorsInfo.PreviousFinalizingBlockNumber < initBlockNumber);
+
+            return initBlockNumber == blockNumber || (!isInitialValidatorSet && validatorsInfo.FinalizingBlockNumber == blockNumber - 1);
+        }
+
         private void FinalizePendingValidatorsIfNeeded(BlockHeader block, bool isProducingBlock)
         {
-            ValidatorInfo validatorsInfo = ValidatorStore.GetValidatorsInfo(block.Number);
-            bool isInitialValidatorSet = validatorsInfo.FinalizingBlockNumber == InitBlockNumber
-                                        && (validatorsInfo.PreviousFinalizingBlockNumber == ulong.MaxValue || validatorsInfo.PreviousFinalizingBlockNumber < InitBlockNumber);
-
-            if (InitBlockNumber == block.Number || (!isInitialValidatorSet && validatorsInfo.FinalizingBlockNumber == block.Number - 1))
+            if (IsFinalizingChange(ValidatorStore, InitBlockNumber, block.Number))
             {
                 if (_logger.IsInfo && !isProducingBlock)
                     _logger.Info($"Applying validator set change before block {block.ToString(BlockHeader.Format.Short)}.");

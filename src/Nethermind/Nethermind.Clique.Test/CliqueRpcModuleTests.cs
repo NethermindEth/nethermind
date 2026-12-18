@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Autofac;
@@ -17,6 +18,8 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Evm.State;
@@ -101,6 +104,29 @@ namespace Nethermind.Clique.Test
             IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
             CliqueRpcModule rpcModule = new(Substitute.For<ICliqueBlockProducerRunner>(), snapshotManager, blockFinder);
             Assert.That(rpcModule.clique_getBlockSigner(null).Result.ResultType, Is.EqualTo(ResultType.Failure));
+        }
+
+        [Test]
+        public void Snapshot_queries_fail_with_resource_not_found_when_block_is_unknown()
+        {
+            CliqueRpcModule rpcModule = new(Substitute.For<ICliqueBlockProducerRunner>(), Substitute.For<ISnapshotManager>(), Substitute.For<IBlockFinder>());
+            using (Assert.EnterMultipleScope())
+            {
+                foreach (Action query in new Action[]
+                {
+                    () => rpcModule.clique_getSnapshot(null),
+                    () => rpcModule.clique_getSnapshot(1),
+                    () => rpcModule.clique_getSnapshotAtHash(Keccak.Zero),
+                    () => rpcModule.clique_getSigners(),
+                    () => rpcModule.clique_getSignersAtNumber(1),
+                    () => rpcModule.clique_getSignersAtHash(Keccak.Zero),
+                    () => rpcModule.clique_getSignersAnnotated(),
+                    () => rpcModule.clique_getSignersAtHashAnnotated(Keccak.Zero),
+                })
+                {
+                    Assert.That(Assert.Throws<RpcErrorException>(() => query())!.Code, Is.EqualTo(ErrorCodes.ResourceNotFound));
+                }
+            }
         }
 
         [Test]

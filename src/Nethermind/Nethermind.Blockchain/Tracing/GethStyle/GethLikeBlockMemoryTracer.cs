@@ -14,6 +14,7 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
     private readonly bool _fixedDestroyRefund = specProvider is not null;
     private long _destroyRefund = destroyRefund;
     private bool _isEip8037Enabled = isEip8037Enabled;
+    private bool _isPostMerge;
 
     /// <summary>
     /// Creates a tracer that selects the self-destruct refund from the active specification for each block.
@@ -28,6 +29,7 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
     public override void StartNewBlockTrace(Block block)
     {
         base.StartNewBlockTrace(block);
+        _isPostMerge = block.Header.IsPostMerge;
 
         if (_specProvider is not null)
         {
@@ -37,7 +39,7 @@ public class GethLikeBlockMemoryTracer(GethTraceOptions options, long destroyRef
         }
     }
 
-    protected override GethLikeTxMemoryTracer OnStart(Transaction? tx) => new(tx, options, _destroyRefund, _isEip8037Enabled);
+    protected override GethLikeTxMemoryTracer OnStart(Transaction? tx) => new(tx, options, _destroyRefund, _isEip8037Enabled) { IsPostMerge = _isPostMerge };
 
     protected override GethLikeTxTrace OnEnd(GethLikeTxMemoryTracer txTracer) => txTracer.BuildResult();
 }

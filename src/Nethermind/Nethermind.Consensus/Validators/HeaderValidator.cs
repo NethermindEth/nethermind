@@ -103,6 +103,7 @@ namespace Nethermind.Consensus.Validators
                    && ValidateGasUsed(header, ref error)
                    && (orphaned || ValidateGasLimitRange(header, parent, spec, ref error))
                    && (orphaned || ValidateTimestamp(header, parent, ref error))
+                   && ValidateBaseFeeActivation(header, spec, ref error)
                    && (orphaned || Validate1559(header, parent, spec, ref error))
                    && ValidateWithdrawalsRoot(header, spec, ref error)
                    && ValidateBlobGasFields(header, spec, ref error)
@@ -185,11 +186,25 @@ namespace Nethermind.Consensus.Validators
             return true;
         }
 
+        private bool ValidateBaseFeeActivation(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (header.BaseFeePerGas.IsZero || spec.IsEip1559Enabled) return true;
+
+            if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - nonzero base fee before EIP-1559");
+            error = BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, header.BaseFeePerGas);
+            return false;
+        }
+
         protected virtual bool Validate1559(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
         {
             if (spec.IsEip1559Enabled)
             {
-                UInt256? expectedBaseFee = BaseFeeCalculator.Calculate(parent, spec);
+                if (!BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 expectedBaseFee))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.ToString(BlockHeader.Format.Short)}) incorrect base fee. Calculated base fee exceeds 2^256 - 1, Current base fee: {header.BaseFeePerGas} ");
+                    error = BlockErrorMessages.BaseFeePerGasOverflow;
+                    return false;
+                }
 
                 if (expectedBaseFee != header.BaseFeePerGas)
                 {
@@ -273,12 +288,12 @@ namespace Nethermind.Consensus.Validators
 
         protected virtual bool ValidateSeal(BlockHeader header, BlockHeader parent, bool isUncle, ref string? error)
         {
-            bool result = _sealValidator.ValidateParams(parent, header, isUncle);
+            bool result = _sealValidator.ValidateParams(parent, header, isUncle, out bool retryable);
 
             if (!result)
             {
                 if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - seal parameters incorrect");
-                error = BlockErrorMessages.InvalidSealParameters;
+                error = retryable ? BlockErrorMessages.FutureSealParameters : BlockErrorMessages.InvalidSealParameters;
             }
 
             return result;

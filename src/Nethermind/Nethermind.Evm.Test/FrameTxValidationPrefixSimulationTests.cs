@@ -202,9 +202,10 @@ public class FrameTxValidationPrefixSimulationTests
         BinaryPrimitives.WriteUInt64BigEndian(deadline, ulong.MaxValue);
 
         Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Secp256k1Proof(Sender),
             new TxFrame(FrameMode.Verify, FrameFlags.None, Eip8141Constants.ExpiryVerifierAddress, expiryGasLimit, UInt256.Zero, deadline),
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, Eip8038Constants.WarmAccess, UInt256.Zero, default));
-        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, null);
+            FrameTxTestFrames.SelfVerify(Eip8038Constants.WarmAccess));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
         AssertPrefixVerdictParity(tx, expectedValid);
     }
@@ -369,15 +370,21 @@ public class FrameTxValidationPrefixSimulationTests
     public void Simulate_PrefixCallsPrecompile_Allowed() =>
         AssertPrefixCallTarget(IdentityPrecompile, violates: false);
 
-    [Test]
-    public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation()
+    // The target is a contract, but its EIP-7702 authority can repoint the designation, and under EIP-7851 so can
+    // an ECDSA-disabled one by SETSELFDELEGATE, so the code the prefix runs is third-party mutable.
+    [TestCase(false, false, true)]
+    [TestCase(false, true, true)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, true)]
+    public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation(bool ecdsaDisabled, bool eip7851, bool violates)
     {
-        // The target is a contract, but its EIP-7702 authority can repoint the designation, so the code
-        // the prefix runs is third-party mutable.
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = eip7851 });
         DeployContract(TestItem.AddressE, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        DeployContract(TestItem.AddressC, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
+        DeployContract(TestItem.AddressC, ecdsaDisabled
+            ? Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressE)
+            : [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
 
-        AssertPrefixCallTarget(TestItem.AddressC, violates: true);
+        AssertPrefixCallTarget(TestItem.AddressC, violates);
     }
 
     // EXTCODECOPY's operands are all zero, which reads as a forbidden target itself, so only its allowed
@@ -470,6 +477,7 @@ public class FrameTxValidationPrefixSimulationTests
             IsEip5920Enabled = true,
             IsEip8298Enabled = true,
             IsEip8360Enabled = true,
+            IsEip7851Enabled = true,
         });
         using ExecutionEnvironment env = ExecutionEnvironment.Rent(
             new CodeInfo(new byte[] { (byte)Instruction.STOP }),
@@ -515,6 +523,7 @@ public class FrameTxValidationPrefixSimulationTests
         Assert.That(tracer.ViolationReason, enabled ? Is.EqualTo("banned opcode PAY in validation prefix") : Is.Null);
     }
 
+#if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     // Banned in every prefix frame, deploy-frame initcode at tx.sender included. With EIP-8298 off, SETCODEFROM is
     // undefined, so the prefix must fare exactly as with another undefined opcode (0xF6).
     [Test]
@@ -545,19 +554,28 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
-    // With EIP-8360 off, 0xF6 is undefined, so the prefix must fare exactly as with another undefined opcode (0x0C).
-    [Test]
-    public void Simulate_PrefixUsesTcreate_BannedOnlyUnderEip8360([Values] bool eip8360)
+#endif
+    // With its EIP off, the opcode is undefined, so the prefix must fare exactly as with another undefined opcode (0x0C).
+    [TestCase(Instruction.TCREATE, true)]
+    [TestCase(Instruction.TCREATE, false)]
+    [TestCase(Instruction.SETSELFDELEGATE, true)]
+    [TestCase(Instruction.SETSELFDELEGATE, false)]
+    public void Simulate_PrefixUsesGatedOpcode_BannedOnlyWhenItsEipIsEnabled(Instruction opcode, bool enabled)
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8360Enabled = eip8360 });
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance)
+        {
+            IsEip8141Enabled = true,
+            IsEip8360Enabled = enabled && opcode == Instruction.TCREATE,
+            IsEip7851Enabled = enabled && opcode == Instruction.SETSELFDELEGATE,
+        });
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateOpcodeBeforeApprove((byte)Instruction.TCREATE);
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateOpcodeBeforeApprove((byte)opcode);
 
-        if (eip8360)
+        if (enabled)
         {
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(tracer.ViolationReason, Is.EqualTo("banned opcode TCREATE in validation prefix"));
+                Assert.That(tracer.ViolationReason, Is.EqualTo($"banned opcode {opcode} in validation prefix"));
                 Assert.That(tracer.Payer, Is.Null);
             }
             return;
@@ -600,6 +618,7 @@ public class FrameTxValidationPrefixSimulationTests
     private void UseBogotaWithFrames(bool eip8298) =>
         UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
 
+#if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     // Under EIP-8298 a helper holding SETCODEFROM as an instruction is refused, and one that can only reach it by
     // delegating (DELEGATECALL, CALLCODE) is admitted but recorded as a code dependency. The same bytes as PUSH
     // data or EIP-8024 immediates cannot run. With it off, as on master.
@@ -635,6 +654,7 @@ public class FrameTxValidationPrefixSimulationTests
             : Is.Empty);
     }
 
+#endif
     // A proxy account delegating into an implementation that holds DELEGATECALL is admitted, with the
     // implementation recorded so the pool revalidates and caps on its code.
     [Test]
@@ -656,6 +676,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+#if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     [Test]
     public void Simulate_DeployFrameTargetWithMutableCode_IsClassifiedByItsCode(
         [Values] bool eip8298,
@@ -675,6 +696,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+#endif
     [Test]
     public void Simulate_MutableCodeVerdict_IsCachedPerCodeHashOnlyUnderEip8298([Values] bool eip8298)
     {
@@ -699,7 +721,7 @@ public class FrameTxValidationPrefixSimulationTests
     // prefix depends on a third party's code. Under EIP-8298, which lets that code change, a returned signer is recorded
     // like a delegating helper, tagged when a paymaster's pay frame recovered it. A withheld signer is not: its regular
     // code can only be replaced by other regular code, so it stays withheld.
-    // With EIP-8151 off recovery reads no account, and with EIP-8298 off no code change can flip the result.
+    // With EIP-8151 off recovery reads no account, and with EIP-8298 and EIP-7851 off no code change can flip the result.
     public sealed record EcRecoverSigner(string Name, byte[] Code, bool Approves)
     {
         public override string ToString() => Name;
@@ -717,9 +739,10 @@ public class FrameTxValidationPrefixSimulationTests
         [ValueSource(nameof(EcRecoverSigners))] EcRecoverSigner signer,
         [Values] bool eip8151,
         [Values] bool eip8298,
+        [Values] bool eip7851,
         [Values] bool inPayFrame)
     {
-        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = eip8151, IsEip8298Enabled = eip8298 });
+        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = eip8151, IsEip8298Enabled = eip8298, IsEip7851Enabled = eip7851 });
         if (signer.Code.Length > 0) DeployContract(OwnerKey.Address, signer.Code);
         Address checker = inPayFrame ? Sponsor : Sender;
         if (inPayFrame) DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
@@ -737,7 +760,7 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.EqualTo(signer.Approves || !eip8151), result.ErrorDescription);
             Assert.That(tracer.Payer, signer.Approves || !eip8151 ? Is.EqualTo(checker) : Is.Null);
-            Assert.That(tracer.CodeDependencies, eip8151 && eip8298 && signer.Approves
+            Assert.That(tracer.CodeDependencies, eip8151 && (eip8298 || eip7851) && signer.Approves
                 ? Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.Compute(signer.Code), inPayFrame) })
                 : Is.Empty);
         }
@@ -1293,7 +1316,7 @@ public class FrameTxValidationPrefixSimulationTests
         (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(deployed));
 
         Assert.That(tracer.ViolationReason, delegated
-            ? Does.Contain("is not an undelegated contract")
+            ? Does.Contain("is neither a precompile nor an undelegated contract")
             : Is.Null);
     }
 
@@ -1566,25 +1589,27 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_PrefixCarriesAMismatchedSigner_RejectedByTheSignatureCheck()
+    public void Simulate_PrefixLedByAProofThatDoesNotHold_RejectedAsAnInvalidClaim()
     {
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [MismatchedSignerSignature()];
+        Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
 
-        (TransactionResult result, _) = Simulate(tx);
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
-        Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxSignatureValidator.InvalidSecp256k1Signer));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
+            Assert.That(tracer.Payer, Is.Null);
+        }
     }
 
     [Test]
-    public void Simulate_CallerAssertsSignaturesPreValidated_SkipsTheDuplicateCheckAndResolvesThePayer()
+    public void Simulate_CallerAssertsProofsPreVerified_SkipsTheProtocolVerifierProofAndResolvesThePayer()
     {
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [MismatchedSignerSignature()];
+        Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx, extraOptions: ExecutionOptions.FrameSignaturesPreValidated);
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx, extraOptions: ExecutionOptions.FrameProofsPreVerified);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1593,30 +1618,71 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+    /// <summary>The pool evaluates only protocol verifier claims directly, so a contract verifier's proof frame still runs
+    /// under <see cref="ExecutionOptions.FrameProofsPreVerified"/>.</summary>
     [Test]
-    public void Process_MainPathWithSignaturesPreValidated_VerifiesTheSignaturesAnyway()
+    public void Simulate_ContractVerifierProof_RunsWhetherOrNotProofsArePreVerified([Values] bool preVerified, [Values] bool holds)
+    {
+        Address verifier = TestItem.AddressC;
+        DeployContract(verifier, holds ? Prepare.EvmCode.Op(Instruction.STOP).Done : Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], gasLimit: 10_000),
+            SelfVerifyFrame());
+
+        (TransactionResult result, _) = Simulate(tx, extraOptions: preVerified ? ExecutionOptions.FrameProofsPreVerified : ExecutionOptions.None);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
+    }
+
+    /// <summary>A proof frame's whole execution limit counts against <c>MAX_VERIFY_GAS</c>, whether it runs or the pool
+    /// already evaluated it.</summary>
+    [Test]
+    public void Simulate_ProofFrameLimit_CountsAgainstMaxVerifyGas([Values] bool preVerified, [Values] bool fits)
+    {
+        const ulong maxVerifyGas = 100_000;
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        // Too little is left behind the larger limit for the VERIFY frame to approve.
+        ulong proofLimit = fits ? FrameTxTestFrames.Secp256k1ProofGas : maxVerifyGas - 10;
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(Sender, proofLimit),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 50_000, UInt256.Zero, default));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
+        FrameTxValidationTracer tracer = new(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, maxVerifyGas: maxVerifyGas);
+
+        TransactionResult result = Run(tx, tracer, extraOptions: preVerified ? ExecutionOptions.FrameProofsPreVerified : ExecutionOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.EqualTo(fits), result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(fits ? Sender : null));
+            if (!fits) Assert.That(result.ErrorDescription, Does.Contain("MAX_VERIFY_GAS"));
+        }
+    }
+
+    [Test]
+    public void Process_MainPathWithProofsPreVerified_VerifiesTheProofsAnyway()
     {
         // The assertion is only legible to the prefix simulation, so a caller that sets it on any other
         // path — block execution, eth_call, eth_estimateGas, eth_simulate, debug_traceCall — gains nothing.
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [MismatchedSignerSignature()];
+        Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
 
-        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance, ExecutionOptions.FrameSignaturesPreValidated);
+        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance, ExecutionOptions.FrameProofsPreVerified);
 
-        Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxSignatureValidator.InvalidSecp256k1Signer));
+        Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
     }
 
-    /// <summary>A canonical SECP256K1 entry that recovers to an address other than the declared signer.</summary>
+    /// <summary>A canonical secp256k1 proof over the canonical signature hash that recovers to an address other than its key.</summary>
     /// <remarks><c>1^3 + 7</c> is a quadratic residue, so <c>r = 1</c> recovers rather than failing verification.</remarks>
-    private static TxFrameSignature MismatchedSignerSignature()
+    private static TxFrame MismatchedSignerProof()
     {
-        byte[] raw = new byte[TxFrameSignature.Secp256k1SignatureLength];
+        byte[] raw = new byte[Eip8141Constants.Secp256k1ProofLength];
         raw[32] = 1; // r = 1
         raw[64] = 1; // s = 1
-        return new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressB, default, raw);
+        return FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressB.Bytes, default, raw, FrameTxTestFrames.Secp256k1ProofGas);
     }
 
     private static TestCaseData ParityCase(string name, byte param, bool approveWhenZero, bool expectedValid) =>
@@ -1758,7 +1824,6 @@ public class FrameTxValidationPrefixSimulationTests
             Nonce = nonce,
             SenderAddress = Sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1,
             MaxFee = 1.Ether,
         };

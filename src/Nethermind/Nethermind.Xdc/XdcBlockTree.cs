@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -19,21 +20,23 @@ namespace Nethermind.Xdc;
 
 internal class XdcBlockTree(
     IXdcConsensusContext xdcConsensus,
-    IBlockStore? blockStore,
-    IHeaderStore? headerDb,
-    [KeyFilter("blockInfos")] IDb? blockInfoDb,
-    [KeyFilter("metadata")] IDb? metadataDb,
-    IBadBlockStore? badBlockStore,
-    IBlockAccessListStore? balStore,
-    IChainLevelInfoRepository? chainLevelInfoRepository,
-    ISpecProvider? specProvider,
-    ISyncConfig? syncConfig,
-    IStateBoundary? stateBoundary,
-    ILogManager? logManager,
+    IBlockStore blockStore,
+    IHeaderStore headerDb,
+    [KeyFilter("blockInfos")] IDb blockInfoDb,
+    [KeyFilter("metadata")] IDb metadataDb,
+    IBadBlockStore badBlockStore,
+    IBlockAccessListStore balStore,
+    IChainLevelInfoRepository chainLevelInfoRepository,
+    ISpecProvider specProvider,
+    ISyncConfig syncConfig,
+    IStateBoundary stateBoundary,
+    ILogManager logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber)
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
+
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(XdcBlockTree) && LookupDependenciesAreStackIndependent;
 
     protected override AddBlockResult Suggest(Block? block, BlockHeader header, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess)
     {
