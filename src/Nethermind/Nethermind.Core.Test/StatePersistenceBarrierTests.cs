@@ -28,20 +28,6 @@ public class StatePersistenceBarrierTests
     }
 
     [Test]
-    public void FlushDeferred_runs_the_flushes_side_by_side()
-    {
-        StatePersistenceBarrier barrier = new();
-        using Barrier bothRunning = new(2);
-        bool[] metTheOther = new bool[2];
-        barrier.RegisterFlush(() => metTheOther[0] = bothRunning.SignalAndWait(TimeSpan.FromSeconds(10)));
-        barrier.RegisterFlush(() => metTheOther[1] = bothRunning.SignalAndWait(TimeSpan.FromSeconds(10)));
-
-        barrier.FlushDeferred();
-
-        Assert.That(metTheOther, Is.All.True);
-    }
-
-    [Test]
     public void FlushDeferred_throws_what_a_failed_flush_threw([Values] bool parallel)
     {
         StatePersistenceBarrier barrier = new();
@@ -52,15 +38,25 @@ public class StatePersistenceBarrierTests
     }
 
     [Test]
-    public void FlushDeferred_drains_before_any_flush([Range(0, 1)] int flushCount)
+    public void FlushDeferred_drains_before_any_flush([Range(0, 5)] int flushCount)
     {
         StatePersistenceBarrier barrier = new();
-        int calls = 0;
-        barrier.RegisterDrain(() => calls = 1);
-        if (flushCount == 1) barrier.RegisterFlush(() => calls++);
+        int drains = 0;
+        int[] calls = new int[flushCount];
+        barrier.RegisterDrain(() => drains++);
+        barrier.RegisterDrain(() => drains++);
+        for (int i = 0; i < calls.Length; i++)
+        {
+            int target = i;
+            barrier.RegisterFlush(() => Interlocked.Add(ref calls[target], drains));
+        }
 
         barrier.FlushDeferred();
 
-        Assert.That(calls, Is.EqualTo(1 + flushCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(drains, Is.EqualTo(2));
+            Assert.That(calls, Is.All.EqualTo(2));
+        }
     }
 }

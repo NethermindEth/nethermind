@@ -29,11 +29,11 @@ public interface IStatePersistenceBarrier
     void RegisterDrain(Action drain);
 
     /// <summary>Registers a callback (one per block-data database) that fsyncs that database's write-ahead log.</summary>
+    /// <remarks>Flush callbacks may run concurrently and must be thread-safe.</remarks>
     void RegisterFlush(Action flush);
 
     /// <summary>
-    /// Invoked before a block's state is persisted: runs every registered drain, then every registered
-    /// flush, so all deferred block data is durable first.
+    /// Runs every drain before starting parallel flushes. Returns once all deferred block data is durable.
     /// </summary>
     void FlushDeferred();
 }
@@ -80,7 +80,11 @@ public sealed class StatePersistenceBarrier(ILogManager? logManager = null) : IS
         }
         catch (AggregateException e)
         {
-            ExceptionDispatchInfo.Capture(e.InnerExceptions[0]).Throw();
+            for (int i = 1; i < e.InnerExceptions.Count; i++)
+            {
+                if (_logger.IsError) _logger.Error("Additional block-data flush failed", e.InnerExceptions[i]);
+            }
+            ExceptionDispatchInfo.Throw(e.InnerExceptions[0]);
         }
     }
 
