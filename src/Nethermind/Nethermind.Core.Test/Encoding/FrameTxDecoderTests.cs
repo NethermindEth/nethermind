@@ -221,6 +221,19 @@ public class FrameTxDecoderTests
         }
     }
 
+    [Test]
+    public void FrameSigHash_PreHashSet_Dropped([Values] bool memory)
+    {
+        Transaction tx = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        byte[] encoding = EncodeConsensusPayload(tx);
+        Assert.That(tx.FrameSigHash, Is.Not.Null);
+
+        if (memory) tx.SetPreHashMemoryNoLock(encoding);
+        else tx.SetPreHash(encoding);
+
+        Assert.That(tx.FrameSigHash, Is.Null);
+    }
+
     /// <summary>EIP-8141 § Signature Hash: a proof frame's <c>data</c> is hashed as the RLP list
     /// <c>[claim, len(proof)]</c>.</summary>
     [TestCase(0)]
