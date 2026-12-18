@@ -1919,7 +1919,7 @@ public class BlockchainBridgeTests
         Assert.That(omittedGas.GasLimit, Is.EqualTo(expectedGasLimit));
     }
 
-    // Two empty unsigned frames reserve about 612,950 execution and 600,000 state gas: both fit a 1,000,000-gas
+    // Two empty unsigned frames reserve about 609,950 execution and 600,000 state gas: both fit a 1,000,000-gas
     // block although their summed gas limit (1,200,000) does not.
     [TestCase(300_000ul, false, TestName = "Simulate adapter admits a frame transaction whose reservations fit the block")]
     [TestCase(500_000ul, true, TestName = "Simulate adapter rejects a frame transaction whose execution reservation exceeds the block")]

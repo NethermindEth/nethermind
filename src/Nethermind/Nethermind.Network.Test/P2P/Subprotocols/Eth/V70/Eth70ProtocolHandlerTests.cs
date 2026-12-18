@@ -908,7 +908,7 @@ public class Eth70ProtocolHandlerTests
             {
                 TxType = TxType.FrameTx,
                 StatusCode = 1,
-                GasUsedTotal = 12_738,
+                GasUsedTotal = 9_738,
                 Payer = TestItem.AddressA,
                 Logs = [],
                 FrameReceipts = [new TxFrameReceipt(TxFrameReceipt.StatusSuccess, frameGasLimit, 0, [])],
