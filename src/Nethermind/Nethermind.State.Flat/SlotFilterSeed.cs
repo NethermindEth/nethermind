@@ -35,10 +35,14 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
+            int firstMissing = snapshots.Count;
             long missing = 0;
             for (int i = 0; i < snapshots.Count; i++)
             {
-                if (!Holds(snapshots[i].From, snapshots[i].To)) missing += snapshots[i].StoragesCount;
+                Snapshot snapshot = snapshots[i];
+                if (Holds(snapshot.From, snapshot.To)) continue;
+                firstMissing = Math.Min(firstMissing, i);
+                missing += snapshot.StoragesCount;
             }
 
             // Empty snapshots and competing forks can grow the graph without using any filter capacity.
@@ -48,16 +52,18 @@ internal sealed class SlotFilterSeed(double bitsPerKey) : IDisposable
                 _filter = null;
                 _held.Clear();
                 HeldCount = 0;
+                firstMissing = 0;
 
                 long capacity = 0;
                 for (int i = 0; i < snapshots.Count; i++) capacity += snapshots[i].StoragesCount;
                 _filter = new BloomFilter(Math.Max((long)(capacity * Headroom), 1), bitsPerKey);
             }
 
-            for (int i = 0; i < snapshots.Count; i++)
+            // Earlier insertions can complete a chain for a later compacted snapshot.
+            for (int i = firstMissing; i < snapshots.Count; i++)
             {
                 Snapshot snapshot = snapshots[i];
-                if (Holds(snapshot.From, snapshot.To)) continue;
+                if (i != firstMissing && Holds(snapshot.From, snapshot.To)) continue;
 
                 snapshot.AddStorageKeysTo(_filter);
                 if (!_held.TryGetValue(snapshot.From, out List<StateId>? to)) _held[snapshot.From] = to = [];
