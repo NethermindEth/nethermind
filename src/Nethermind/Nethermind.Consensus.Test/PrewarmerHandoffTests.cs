@@ -2709,7 +2709,8 @@ public class MempoolFootprintsTests
                 .SignedAndResolved(TestItem.PrivateKeys[i]).TestObject;
             StateEffect fee = new() { Kind = EffectKind.AddToBalanceAndCreateIfNotExists, Cell = new StorageCell(recorded.Coinbase, 0), Value = Fee };
             StateEffect write = new() { Kind = EffectKind.SetStorage, Cell = new StorageCell(TestItem.AddressC, (UInt256)i), Value = 1 };
-            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee, write], 0, default, default, default), predicted, Osaka.Instance);
+            StateEffect nextWrite = new() { Kind = EffectKind.SetStorage, Cell = new StorageCell(TestItem.AddressC, (UInt256)(i + 10)), Value = 2 };
+            recorded.Record(new TransactionFootprint(recordedTx, [], [], [fee, write, nextWrite], 0, default, default, default), predicted, Osaka.Instance);
             txs[i] = new Transaction();
             recordedTx.CopyTo(txs[i], copyHash: true);
         }
@@ -2731,6 +2732,7 @@ public class MempoolFootprintsTests
             scope.Received(stored).HintWarmAccount(TestItem.AddressF);
             scope.Received(cancelOnFee ? 0 : 2).HintWarmAccount(TestItem.AddressC);
             scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, UInt256.Zero);
+            scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, (UInt256)10);
             scope.DidNotReceive().HintWarmSlot(TestItem.AddressC, UInt256.One);
             scope.Received(cancelOnFee ? 0 : 1).HintWarmSlot(TestItem.AddressC, (UInt256)2);
             Assert.That(footprints.Get(0)?.FromMempool, Is.True);

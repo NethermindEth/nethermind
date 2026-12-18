@@ -91,22 +91,20 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// <summary>Hints the trie paths of the accounts and slots <paramref name="footprint"/> writes to <paramref name="scope"/>.</summary>
     private static void HintWrites(IWorldStateScopeProvider.IScope scope, TransactionFootprint footprint, CancellationToken cancellationToken)
     {
+        Address? lastAccount = null;
         foreach (ref readonly StateEffect effect in footprint.Effects)
         {
             if (cancellationToken.IsCancellationRequested) return;
-            switch (effect.Kind)
+            if (effect.Kind is EffectKind.ClearStorage or EffectKind.MarkStorageDestroyed) continue;
+            if (effect.Kind == EffectKind.SetStorage)
             {
-                case EffectKind.SetStorage:
-                    scope.HintWarmSlot(effect.Address, in effect.Cell.Index);
-                    if (cancellationToken.IsCancellationRequested) return;
-                    scope.HintWarmAccount(effect.Address);
-                    break;
-                case EffectKind.ClearStorage or EffectKind.MarkStorageDestroyed:
-                    break;
-                default:
-                    scope.HintWarmAccount(effect.Address);
-                    break;
+                scope.HintWarmSlot(effect.Address, in effect.Cell.Index);
+                if (cancellationToken.IsCancellationRequested) return;
             }
+
+            if (effect.Address == lastAccount) continue;
+            scope.HintWarmAccount(effect.Address);
+            lastAccount = effect.Address;
         }
     }
 
