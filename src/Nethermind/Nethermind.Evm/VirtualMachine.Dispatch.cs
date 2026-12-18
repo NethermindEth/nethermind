@@ -147,8 +147,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// transaction, and every opcode the pure context does not admit, halts exceptionally.
     /// </summary>
     /// <remarks>Rebuilt only when the source table changes; a filtered source refilled in place drops the cached build.
-    /// <c>STATICCALL</c> stays and refuses non-precompile targets. <c>PUSH2</c> runs unfused, as the untraced one otherwise
-    /// runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.</remarks>
+    /// <c>STATICCALL</c> stays and refuses non-precompile targets and, under EIP-8151, ECRECOVER. <c>PUSH2</c> runs
+    /// unfused, as the untraced one otherwise runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.</remarks>
     private void PreparePureOpcodes<TTracingInst, TCancelable>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag

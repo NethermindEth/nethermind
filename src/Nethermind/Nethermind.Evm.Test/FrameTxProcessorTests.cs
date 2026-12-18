@@ -535,19 +535,21 @@ public partial class FrameTxProcessorTests
 
     /// <summary>EIP-8141 § Pure Context: a STATICCALL to a precompile that reads state halts, as ECRECOVER does under EIP-8151.</summary>
     [Test]
-    public void Execute_ContractVerifierStaticCallsEcRecover_HaltsOnlyUnderEip8151([Values] bool eip8151)
+    public void Execute_ContractVerifierStaticCallsPrecompile_HaltsOnlyOnEcRecoverUnderEip8151([Values] bool eip8151, [Values] bool ecRecover)
     {
         _spec.IsEip8151Enabled = eip8151;
+        Address callee = ecRecover ? PrecompiledAddresses.ECRecover : PrecompiledAddresses.Sha256;
+        bool holds = !(eip8151 && ecRecover);
         Address verifier = TestItem.AddressD;
-        DeployContract(verifier, Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(PrecompiledAddresses.ECRecover)
+        DeployContract(verifier, Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(callee)
             .PushData(10_000).Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 100_000), SelfVerifyFrame());
 
         TransactionResult result = Process(tx);
 
-        Assert.That(result.TransactionExecuted, Is.EqualTo(!eip8151), result.ErrorDescription);
-        if (eip8151) AssertProofClaimDoesNotHold(result);
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) AssertProofClaimDoesNotHold(result);
     }
 
     private static IEnumerable<TestCaseData> PureContextCases()
