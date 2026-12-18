@@ -14,6 +14,8 @@ if (!new[] { "flat", "halfpath" }.Contains(mode.ToLowerInvariant()))
 }
 var flat = mode.Equals("flat", StringComparison.OrdinalIgnoreCase);
 var bad = new[] { "Exception", flat ? "Verification failed" : "Missing node found!" };
+// A consensus client aborting an SSZ engine request is logged as an error; it says nothing about the sync.
+var tolerated = new[] { "SSZ-REST handler error", "Unexpected end of request content" };
 var required = new Dictionary<string, int> { ["Processed"] = 20, [flat ? "Verification complete." : "Stats after finishing state"] = 1 };
 if (flat) required["MismatchedAccounts=0, MismatchedSlots=0, MissingInFlat=0, MissingInTrie=0"] = 1;
 if (!new[] { "joc-mainnet", "joc-testnet", "linea-mainnet", "linea-sepolia", "energyweb", "volta" }.Contains(network)) required["Synced Chain Head"] = 20;
@@ -35,7 +37,7 @@ try
             Console.WriteLine("Exiting after capturing extra logs due to error.");
             return 1;
         }
-        if (bad.Any(marker => line.Contains(marker, StringComparison.Ordinal)))
+        if (bad.Any(marker => line.Contains(marker, StringComparison.Ordinal)) && !tolerated.Any(marker => line.Contains(marker, StringComparison.Ordinal)))
         {
             Console.WriteLine($"Error: Found bad log in line: {line.Trim()}");
             failed = true;

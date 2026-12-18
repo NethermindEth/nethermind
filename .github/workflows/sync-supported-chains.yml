@@ -46,9 +46,9 @@ env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
   TERM: xterm
 
-# Queues a second dispatch rather than letting two full runs starve master validation.
+# Branch-only: each run is its own group, so two long runs follow the head side by side.
 concurrency:
-  group: sync-supported-chains-${{ github.ref_name }}
+  group: sync-supported-chains-${{ github.ref_name }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
