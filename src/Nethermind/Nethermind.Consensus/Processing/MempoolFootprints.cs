@@ -51,14 +51,16 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// Stores the footprints that hold in <paramref name="block"/> at their transactions' positions where no footprint is
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
+    /// <param name="progress">Skip transactions already reached unless the current sender is still being recovered.</param>
     /// <param name="cancellationToken">Ends the takeover at the next transaction once the warm pass is over.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
     /// Stopping early only stores fewer runs. Each store writes and indexes its footprint at once, and moves
     /// <see cref="BlockFootprints.WritesVersion"/> once, so a refresh is checked against the runs stored as if the ones
-    /// left out had never been recorded.
+    /// left out had never been recorded. The current transaction may still be recovering its sender before the lookup.
     /// </remarks>
-    public int SeedWhereEmpty(Block block, IReleaseSpec spec, BlockFootprints footprints, CancellationToken cancellationToken)
+    public int SeedWhereEmpty(Block block, IReleaseSpec spec, BlockFootprints footprints, IBlockProcessingProgress progress,
+        CancellationToken cancellationToken)
     {
         BlockHeader header = block.Header;
         if (!HoldsFor(header, out Address? coinbase)) return 0;
@@ -68,6 +70,14 @@ internal sealed class MempoolFootprints(BlockHeader head)
         for (int i = 0; i < transactions.Length; i++)
         {
             if (cancellationToken.IsCancellationRequested) break;
+            int current = progress.MainThreadTxIndex;
+            if (i <= current)
+            {
+                i = current;
+                if (i >= transactions.Length) break;
+                if (transactions[i].SenderAddress is not null) continue;
+            }
+
             // A position a warm run already filled is passed over before the run is adapted to the block; the store checks again.
             if (footprints.Get(i) is not null) continue;
             Transaction tx = transactions[i];
