@@ -1647,7 +1647,7 @@ public class FastHeadersSyncTests
         protected override void ResetPivot()
         {
             base.ResetPivot();
-            if (ExpectsThePivot) _expectedNextHeader = new NextHeader(_blockTree.SyncPivot.BlockHash, null);
+            if (ExpectsThePivot) _expectedNextHeader = new NextHeader(_blockTree.SyncPivot.BlockHash!, null);
         }
 
         protected override int InsertHeaders(HeadersSyncBatch batch)

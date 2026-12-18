@@ -28,6 +28,8 @@ public sealed class BeaconHeadersSyncRunner(
         while (true)
         {
             await syncModeSelector.WaitUntilMode(static mode => (mode & SyncMode.BeaconHeaders) != SyncMode.None, token);
+            // The wait above returns without checking the token when the mode is already active.
+            token.ThrowIfCancellationRequested();
             feed.InitializeFeed();
 
             using (CancellationTokenSource passCancellation = CancellationTokenSource.CreateLinkedTokenSource(token))

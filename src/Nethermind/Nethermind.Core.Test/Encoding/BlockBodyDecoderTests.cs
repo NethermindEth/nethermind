@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using NUnit.Framework;
 
@@ -140,8 +143,20 @@ public class BlockBodyDecoderTests
         ];
         Block block = Build.A.Block.WithTransactions(transactions).TestObject;
 
-        Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block)),
+        Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), Eip8141Prototype.Instance),
             Is.EqualTo(transactions.Select(static tx => tx.GasLimit)));
+    }
+
+    [Test]
+    public void Reads_the_full_gas_budget_of_a_frame_transaction()
+    {
+        Transaction frameTx = FrameTxTestFrames.FrameTx(
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 263, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
+        Block block = Build.A.Block.WithTransactions(frameTx).TestObject;
+
+        // Intrinsic 12,000 + one frame 475 + frame gas limit 263; the decoded GasLimit is only the 263.
+        Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), Eip8141Prototype.Instance),
+            Is.EqualTo(new[] { 12_738UL }));
     }
 
     [Test]

@@ -14,6 +14,10 @@ namespace Nethermind.State.Repositories
         void Delete(ulong number, BatchWrite? batch = null);
         void PersistLevel(ulong number, ChainLevelInfo level, BatchWrite? batch = null);
         BatchWrite StartBatch();
+
+        /// <summary>Returns true only if both hashes are canonical in the same committed view.</summary>
+        bool AreBothCanonical(ulong first, Hash256 firstHash, ulong second, Hash256 secondHash) => false;
+
         ChainLevelInfo? LoadLevel(ulong number);
 
         /// <summary>Loads a level as <see cref="LoadLevel"/> does, without caching a level read from the database.</summary>

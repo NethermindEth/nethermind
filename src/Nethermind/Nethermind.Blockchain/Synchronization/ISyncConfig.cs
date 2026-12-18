@@ -51,7 +51,7 @@ public interface ISyncConfig : IConfig
     bool DownloadBlockAccessListsInFastSync { get; set; }
 
     [ConfigItem(Description = "The total difficulty of the pivot block for the Fast sync mode.", DefaultValue = "null")]
-    string PivotTotalDifficulty { get; }
+    string? PivotTotalDifficulty { get; }
 
     [ConfigItem(Description = "The number of the pivot block for the Fast sync mode.", DefaultValue = "0")]
     ulong PivotNumber { get; set; }

@@ -270,6 +270,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         BlockHeader? parentHeader = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (parentHeader is null)
         {
+            if (block.Header.IsGenesis && block.Hash != _blockTree.Genesis?.Hash)
+            {
+                if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, "orphaned block is invalid: block number 0 is reserved for genesis"));
+                RecordBadBlock(block, parentExecuted: false);
+                return NewPayloadV1Result.Invalid(null, "Invalid block without parent: block number 0 is reserved for genesis.");
+            }
+
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
             if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
             {
@@ -299,7 +306,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
                 Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
-                return NewPayloadV1Result.Invalid(isOverItemLimit && _blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? parentHeaderHash : null, blockAccessListError);
+                // Paris reports a PoW latest valid ancestor as zero.
+                Hash256? latestValidHash = !isOverItemLimit || !_blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? null
+                    : _poSSwitcher.IsPostMerge(parentHeader) ? parentHeaderHash
+                    : Keccak.Zero;
+                return NewPayloadV1Result.Invalid(latestValidHash, blockAccessListError);
             }
 
             block.BlockAccessList = blockAccessList;
