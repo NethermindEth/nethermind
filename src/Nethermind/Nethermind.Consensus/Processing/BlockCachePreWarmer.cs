@@ -259,7 +259,20 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 // The coordinator owns the caller slot; all nested fan-outs share the remaining workers.
                 using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginLimitedWorkerScope(_concurrencyLevel);
                 using ParallelUnbalancedWork.BackgroundWork? seedWork = seeds
-                    ? ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ => SeedWhereEmpty(recorded!, suggestedBlock, spec, footprints!, token))
+                    ? ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ =>
+                    {
+                        SeedWhereEmpty(recorded!, suggestedBlock, spec, footprints!, token);
+                        // Drain on the seeding helper. Parking here would take the only helper at concurrency two.
+                        if (!footprints!.HasWork || !blockState.TryClaimRefreshing()) return;
+                        try
+                        {
+                            RefreshInvalidated(blockState, footprints, token, waitForWork: false);
+                        }
+                        finally
+                        {
+                            blockState.ReleaseRefreshing();
+                        }
+                    })
                     : null;
                 using ParallelUnbalancedWork.BackgroundWork addressWork = ParallelUnbalancedWork.BackgroundFor(
                     0, 1, HelperOptions, _ => ((IThreadPoolWorkItem)addressWarmer).Execute());
@@ -278,8 +291,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     });
                 try
                 {
-                    // Seeding can invalidate a chain of runs on a hot slot before the first warm job starts.
-                    if (seeds) StartRefreshing(blockState);
                     BeforeTransactionWorkers?.Invoke();
                     PreWarmCachesParallel(blockState, suggestedBlock, parallelOptions, addressWarmer,
                         suggestedBlock is BlockToProduce, suggestedBlock.Transactions.Length, token, addressWork);
@@ -2024,8 +2035,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     }
 
     /// <summary>
-    /// Starts the refresh worker with the warm pass when taking over mempool runs.
-    /// Otherwise it uses idle capacity once the pass has handed out its jobs.
+    /// Starts the waiting refresh worker once the warm pass has handed out its jobs.
+    /// The coordinator retries after joining any refreshes still running on the seeding helper.
     /// </summary>
     private void StartRefreshing(BlockState blockState)
     {
@@ -2038,7 +2049,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// Refreshes the footprints the block's earlier transactions invalidate, nearest to block processing first, and takes
     /// the writes block processing reports, until block processing starts the block's last transaction.
     /// </summary>
-    private void RefreshInvalidated(BlockState blockState, BlockFootprints footprints, CancellationToken token)
+    private void RefreshInvalidated(BlockState blockState, BlockFootprints footprints, CancellationToken token, bool waitForWork = true)
     {
         try
         {
@@ -2066,6 +2077,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     }
                 }
 
+                if (!waitForWork) return;
                 int processing = MainThreadTxIndex;
                 // Checked only when the worker wakes: block processing moving on signals nothing, so after the last report
                 // the worker waits for the session to end, holding no env.
@@ -2724,7 +2736,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private int _refreshingClaimed;
         private ParallelUnbalancedWork.BackgroundWork? _refreshing;
 
-        /// <summary>Whether this caller starts the block's refresh worker; only the first does.</summary>
+        public void ReleaseRefreshing() => Volatile.Write(ref _refreshingClaimed, 0);
+
         public bool TryClaimRefreshing() => Interlocked.Exchange(ref _refreshingClaimed, 1) == 0;
 
         public void SetRefreshing(ParallelUnbalancedWork.BackgroundWork work) => Volatile.Write(ref _refreshing, work);
