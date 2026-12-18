@@ -582,10 +582,10 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     public void Each_refresh_seeds_a_clean_world_state([Values] bool failFirst)
     {
         PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
-        StrongBox<int> seeds = new();
+        StrongBox<int> repeatedSeeds = new();
         StrongBox<int> dirtySeeds = new();
         using BlockCachePreWarmer preWarmer = new(
-            new OuterDecoratedEnvs(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches, state => new SeedProbe(state, seeds, dirtySeeds, failFirst)),
+            new OuterDecoratedEnvs(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches, state => new SeedProbe(state, repeatedSeeds, dirtySeeds, failFirst)),
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
@@ -594,15 +594,20 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             LimboLogs.Instance,
             handoff: true);
 
-        RunPreWarmCaches(preWarmer, BuildBlock(
-            Call(TestItem.PrivateKeyA, 0, Counter),
-            Call(TestItem.PrivateKeyB, 0, Counter),
-            Call(TestItem.PrivateKeyD, 0, Counter)));
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter),
+            Call(TestItem.PrivateKeyB, 0, Counter), Call(TestItem.PrivateKeyD, 0, Counter));
+        preWarmer.RunSpeculativePreWarm(Parent, Spec, block, () => preWarmer.SpeculativeMarkerPublished);
+        using ManualResetEventSlim seeded = new();
+        bool seededFirst = false;
+        preWarmer.Seeded = seeded.Set;
+        preWarmer.BeforeTransactionWorkers = () => seededFirst = seeded.Wait(TimeSpan.FromSeconds(10));
+        RunPreWarmCaches(preWarmer, block);
 
         BlockFootprints footprints = preWarmer.Footprints!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(seeds.Value, Is.GreaterThan(1));
+            Assert.That(seededFirst, Is.True);
+            Assert.That(repeatedSeeds.Value, Is.Positive, "two invalidations must seed the same scope");
             Assert.That(dirtySeeds.Value, Is.Zero, "the previous refresh left a slot in the shared scope");
             Assert.That(footprints.Get(1)!.Refreshed || footprints.Get(2)!.Refreshed, Is.True);
         }
@@ -1649,15 +1654,18 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         private sealed class Forwarding(IWorldState state) : WorldStateDecorator(state);
     }
 
-    private sealed class SeedProbe(IWorldState state, StrongBox<int> seeds, StrongBox<int> dirtySeeds, bool failFirst) : WorldStateDecorator(state)
+    private sealed class SeedProbe(IWorldState state, StrongBox<int> repeatedSeeds, StrongBox<int> dirtySeeds, bool failFirst) : WorldStateDecorator(state)
     {
+        private int _seeds;
+
         public override void Set(in StorageCell storageCell, in UInt256 newValue)
         {
             // The counter slot is zero in the parent and only refreshes seed it through this decorator.
             base.Get(in storageCell, out UInt256 parent);
             if (!parent.IsZero) Interlocked.Increment(ref dirtySeeds.Value);
             base.Set(in storageCell, in newValue);
-            if (Interlocked.Increment(ref seeds.Value) == 1 && failFirst) throw new InvalidOperationException("The first seed fails.");
+            if (++_seeds > 1) Interlocked.Increment(ref repeatedSeeds.Value);
+            else if (failFirst) throw new InvalidOperationException("The first seed fails.");
         }
     }
 }
