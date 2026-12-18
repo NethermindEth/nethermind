@@ -194,7 +194,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     public void VerifyProtocolVerifierClaims_ZeroMsg_ResolvesOnlyAt32Or40Bytes([Values(32, 33, 39, 40, 41, 64)] int msgLength)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
-            FrameTxTestFrames.Proof(Eip8141Constants.P256VerifierAddress, TestItem.AddressA.Bytes, new byte[msgLength], [0xde, 0xad], TxGasLimit),
+            FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.AddressA.Bytes, new byte[msgLength], [0xde, 0xad], TxGasLimit),
             FrameTxTestFrames.SelfVerify());
         byte[] expected = new byte[msgLength];
         if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, expected);
