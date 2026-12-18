@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,21 +59,18 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         BasePersistence.WriteTrieLayout(metadata, to);
         metadata.FlushOrThrow();
 
-        if (to.StorageTrieBucketSize > from.StorageTrieBucketSize)
-        {
-            Run("storage buckets", () => DeleteStorageBuckets(to.StorageTrieBucketSize, cancellationToken),
-                to.ElideStateLeaves && !from.ElideStateLeaves ? [FlatDbColumns.StorageNodes] : [FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes]);
-        }
-        else if (to.ElideStorageLeaves && !from.ElideStorageLeaves)
-        {
-            Run("storage leaves", () => DeleteStorageLeaves(cancellationToken),
-                to.ElideStateLeaves && !from.ElideStateLeaves ? [FlatDbColumns.StorageNodes] : [FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes]);
-        }
-
-        if (to.ElideStateLeaves && !from.ElideStateLeaves)
-        {
-            Run("state leaves", () => StubStateLeaves(cancellationToken), FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes);
-        }
+        // The phases write disjoint key ranges, so they run side by side; the state phase compacts the shared fallback column.
+        bool stubs = to.ElideStateLeaves && !from.ElideStateLeaves;
+        FlatDbColumns[] storageColumns = stubs ? [FlatDbColumns.StorageNodes] : [FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes];
+        Action? storagePhase = to.StorageTrieBucketSize > from.StorageTrieBucketSize
+            ? () => Run("storage buckets", () => DeleteStorageBuckets(to.StorageTrieBucketSize, cancellationToken), storageColumns)
+            : to.ElideStorageLeaves && !from.ElideStorageLeaves
+                ? () => Run("storage leaves", () => DeleteStorageLeaves(cancellationToken), storageColumns)
+                : null;
+        Action? statePhase = stubs
+            ? () => Run("state leaves", () => StubStateLeaves(cancellationToken), FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes, FlatDbColumns.FallbackNodes)
+            : null;
+        Parallel.Invoke(new ParallelOptions { CancellationToken = cancellationToken }, [.. new[] { storagePhase, statePhase }.OfType<Action>()]);
 
         if (_logger.IsInfo) _logger.Info($"Converted flat DB trie layout to {to} in {Stopwatch.GetElapsedTime(start)}");
     }
@@ -226,17 +224,18 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         public int KeyLength;
         public int Length;
         public bool HasParent;
-        public readonly List<TreePath> Unseen = [];
         public int Count;
-    }
 
-    private readonly struct UnseenChildren(List<TreePath> unseen) : StorageTrieBuckets.IHashedChildSlots
-    {
-        public int Count(in TreePath childPath, in ChildRef child, int limit)
-        {
-            unseen.Add(childPath);
-            return 0;
-        }
+        // A branch's children by hash not seen yet, by nibble; an extension's child by hash, when not seen yet.
+        public ushort Unseen;
+        public bool IsExtension;
+        public TreePath ExtensionChild;
+
+        public bool IsUnseenChild(in TreePath path) => IsExtension
+            ? Unseen != 0 && path == ExtensionChild
+            : path.Length == Path.Length + 1 && (Unseen & (1 << path[Path.Length])) != 0;
+
+        public void See(in TreePath path) => Unseen = IsExtension ? (ushort)0 : (ushort)(Unseen & ~(1 << path[Path.Length]));
     }
 
     private sealed class Scan(BatchWriter writer, Counts counts, int bucketSlots,
@@ -261,7 +260,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         public void Visit(in ValueHash256 address, List<Frame> stack, in TreePath path, ReadOnlySpan<byte> key, ReadOnlySpan<byte> rlp)
         {
             CloseAbove(address, stack, path, all: false);
-            bool hasParent = stack.Count > 0 && stack[^1].Unseen.Contains(path);
+            bool hasParent = stack.Count > 0 && stack[^1].IsUnseenChild(path);
             if (!hasParent && (stack.Count > 0 || (path.Length > 0 && parentlessCounts is null))) return;
 
             // A leaf has no subtree to wait for, and most nodes are leaves.
@@ -279,10 +278,75 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             frame.KeyLength = key.Length;
             frame.Length = rlp.Length;
             frame.HasParent = hasParent;
-            frame.Unseen.Clear();
-            UnseenChildren unseen = new(frame.Unseen);
-            frame.Count = StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref unseen);
+            frame.Count = ReadChildren(rlp, path, frame);
             stack.Add(frame);
+        }
+
+        /// <summary>Reads the children of a branch or extension into <paramref name="frame"/>.</summary>
+        /// <remarks>Reads the RLP items in place, as the scan meets some 550 million such nodes on mainnet.</remarks>
+        /// <returns>The slots of the embedded children.</returns>
+        private int ReadChildren(ReadOnlySpan<byte> rlp, in TreePath path, Frame frame)
+        {
+            frame.Unseen = 0;
+            int position = rlp[0] <= 0xf7 ? 1 : 1 + (rlp[0] - 0xf7);
+            (int keyStart, int keyLength, _) = ReadItem(rlp, position);
+            int childPosition = keyStart + keyLength;
+            (int childStart, int childLength, bool childIsList) = ReadItem(rlp, childPosition);
+            frame.IsExtension = childStart + childLength == rlp.Length;
+            if (frame.IsExtension)
+            {
+                ReadOnlySpan<byte> hexPrefix = rlp.Slice(keyStart, keyLength);
+                Span<byte> nibbles = stackalloc byte[64];
+                int count = NodeRlp.HexPrefixNibbleCount(hexPrefix);
+                NodeRlp.ReadHexPrefix(hexPrefix, 0, nibbles);
+                frame.ExtensionChild = path.Append(nibbles[..count]);
+                if (childIsList) return StorageTrieBuckets.CountSlots(rlp.Slice(childStart, childLength), TreePath.Empty, bucketSlots);
+                if (childLength == ValueHash256.MemorySize) frame.Unseen = 1;
+                return 0;
+            }
+
+            int slots = 0;
+            for (int child = 0; child < TrieNode.BranchesCount; child++)
+            {
+                (int start, int length, bool isList) = ReadItem(rlp, position);
+                if (isList) slots += StorageTrieBuckets.CountSlots(rlp.Slice(start, length), TreePath.Empty, bucketSlots);
+                else if (length == ValueHash256.MemorySize) frame.Unseen |= (ushort)(1 << child);
+                position = start + length;
+            }
+
+            return slots;
+        }
+
+        /// <summary>The span of the RLP item at <paramref name="position"/>: a string's payload, or a list with its header.</summary>
+        private static (int Start, int Length, bool IsList) ReadItem(ReadOnlySpan<byte> rlp, int position)
+        {
+            byte prefix = rlp[position];
+            switch (prefix)
+            {
+                case < 0x80:
+                    return (position, 1, false);
+                case <= 0xb7:
+                    return (position + 1, prefix - 0x80, false);
+                case <= 0xbf:
+                    {
+                        int lengthOfLength = prefix - 0xb7;
+                        return (position + 1 + lengthOfLength, ReadLength(rlp, position + 1, lengthOfLength), false);
+                    }
+                case <= 0xf7:
+                    return (position, 1 + prefix - 0xc0, true);
+                default:
+                    {
+                        int lengthOfLength = prefix - 0xf7;
+                        return (position, 1 + lengthOfLength + ReadLength(rlp, position + 1, lengthOfLength), true);
+                    }
+            }
+        }
+
+        private static int ReadLength(ReadOnlySpan<byte> rlp, int start, int lengthOfLength)
+        {
+            int length = 0;
+            for (int i = 0; i < lengthOfLength; i++) length = (length << 8) | rlp[start + i];
+            return length;
         }
 
         /// <summary>Closes the waiting nodes whose subtree the scan has passed at <paramref name="path"/>, or all of them.</summary>
@@ -292,18 +356,26 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             {
                 Frame frame = stack[^1];
                 stack.RemoveAt(stack.Count - 1);
-                int count = frame.Count;
-                foreach (TreePath child in frame.Unseen)
-                {
-                    count += deepCounts is not null && deepCounts.TryGetValue((address, child), out int deep) ? deep : 1;
-                    if (count > bucketSlots) break;
-                }
+                int count = frame.Count + UnseenSlots(address, frame);
 
                 count = Math.Min(count, bucketSlots + 1);
                 if (count >= 1 && count <= bucketSlots) Delete(frame.Key.AsSpan(0, frame.KeyLength), frame.Length);
                 Close(address, stack, frame.Path, count, frame.HasParent);
                 _frames.Push(frame);
             }
+        }
+
+        /// <summary>The slots of the children by hash the scan did not meet: elided leaves, or nodes of the deeper column.</summary>
+        private int UnseenSlots(in ValueHash256 address, Frame frame)
+        {
+            if (frame.Unseen == 0) return 0;
+            if (deepCounts is null || deepCounts.Count == 0) return frame.IsExtension ? 1 : BitOperations.PopCount(frame.Unseen);
+            if (frame.IsExtension) return deepCounts.TryGetValue((address, frame.ExtensionChild), out int deep) ? deep : 1;
+
+            int slots = 0;
+            for (int mask = frame.Unseen; mask != 0 && slots <= bucketSlots; mask &= mask - 1)
+                slots += deepCounts.TryGetValue((address, frame.Path.Append(BitOperations.TrailingZeroCount(mask))), out int deep) ? deep : 1;
+            return slots;
         }
 
         private void Delete(ReadOnlySpan<byte> key, int length)
@@ -319,7 +391,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
             if (hasParent)
             {
                 Frame parent = stack[^1];
-                parent.Unseen.Remove(path);
+                parent.See(path);
                 parent.Count += slots;
             }
             else parentlessCounts?.TryAdd((address, path), slots);
