@@ -54,6 +54,49 @@ public static class Metrics
     [ExponentialPowerHistogramMetric(Start = 1, Factor = 1.5, Count = 40)]
     public static IMetricObserver TrieNodePublishTime { get; set; } = new NoopMetricObserver();
 
+    // Probe (not for merge): how block persistence decides storage buckets, and the trie column sizes.
+    internal static long _bucketElidedFromCounts, _bucketElidedByRead, _bucketStoredFromCounts, _bucketStoredByRead;
+
+    [CounterMetric]
+    [Description("Storage nodes block persistence left out as buckets from recorded slot counts, with no read")]
+    public static long FlatBucketElidedFromCounts
+    {
+        get => Volatile.Read(ref _bucketElidedFromCounts);
+        set => Interlocked.Exchange(ref _bucketElidedFromCounts, value);
+    }
+
+    [CounterMetric]
+    [Description("Storage nodes block persistence left out as buckets after a range read")]
+    public static long FlatBucketElidedByRead
+    {
+        get => Volatile.Read(ref _bucketElidedByRead);
+        set => Interlocked.Exchange(ref _bucketElidedByRead, value);
+    }
+
+    [CounterMetric]
+    [Description("Storage nodes block persistence stored, known from recorded slot counts to be over the bucket size")]
+    public static long FlatBucketStoredFromCounts
+    {
+        get => Volatile.Read(ref _bucketStoredFromCounts);
+        set => Interlocked.Exchange(ref _bucketStoredFromCounts, value);
+    }
+
+    [CounterMetric]
+    [Description("Storage nodes block persistence stored after a range read")]
+    public static long FlatBucketStoredByRead
+    {
+        get => Volatile.Read(ref _bucketStoredByRead);
+        set => Interlocked.Exchange(ref _bucketStoredByRead, value);
+    }
+
+    [GaugeMetric]
+    [Description("Bytes in files of the flat StorageNodes column")]
+    public static long FlatStorageNodesColumnBytes { get; set; }
+
+    [GaugeMetric]
+    [Description("Bytes in files of all flat data columns")]
+    public static long FlatColumnsBytes { get; set; }
+
     [GaugeMetric]
     [Description("Bytes of trie node buffer generations readable in place.")]
     public static long NodeRecordBufferMemory { get; set; }

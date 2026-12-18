@@ -168,6 +168,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
                         else db.SyncWal();
                     }
                     logBatch.Confirm();
+                    if (!bypass) RecordColumnSizes();
                 }
                 finally
                 {
@@ -198,4 +199,17 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             _bucketCounts!);
     }
 
+    /// <summary>Probe (not for merge): publishes the trie column sizes after each block persistence batch.</summary>
+    private void RecordColumnSizes()
+    {
+        long total = 0;
+        foreach (FlatDbColumns column in Enum.GetValues<FlatDbColumns>())
+        {
+            long size = db.GetColumnDb(column).GatherMetric().Size;
+            total += size;
+            if (column == FlatDbColumns.StorageNodes) Metrics.FlatStorageNodesColumnBytes = size;
+        }
+
+        Metrics.FlatColumnsBytes = total;
+    }
 }

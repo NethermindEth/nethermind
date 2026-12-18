@@ -186,11 +186,20 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
             (ValueHash256 address, TreePath path, byte[] rlp) = _nodes[i];
             KnownChildren children = new(counts);
             int slots = Math.Min(StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref children), bucketSlots + 1);
-            if (children.AnyUnknown && slots <= bucketSlots) slots = CountByRebuild(address, path, rlp);
+            bool read = children.AnyUnknown && slots <= bucketSlots;
+            if (read) slots = CountByRebuild(address, path, rlp);
 
             counts.Record(ValueKeccak.Compute(rlp), slots);
-            if (slots >= 1 && slots <= bucketSlots) trie.DeleteStorageTrieNodeIfStored(address, path);
-            else inner.SetStorageTrieNode(address, path, rlp);
+            if (slots >= 1 && slots <= bucketSlots)
+            {
+                System.Threading.Interlocked.Increment(ref read ? ref Metrics._bucketElidedByRead : ref Metrics._bucketElidedFromCounts);
+                trie.DeleteStorageTrieNodeIfStored(address, path);
+            }
+            else
+            {
+                System.Threading.Interlocked.Increment(ref read ? ref Metrics._bucketStoredByRead : ref Metrics._bucketStoredFromCounts);
+                inner.SetStorageTrieNode(address, path, rlp);
+            }
         }
 
         _nodes.Clear();
