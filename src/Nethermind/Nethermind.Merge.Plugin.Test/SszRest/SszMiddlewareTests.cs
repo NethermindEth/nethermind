@@ -902,6 +902,39 @@ public class SszMiddlewareTests
     }
 
     [Test]
+    public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log([Values] bool aborted)
+    {
+        TestErrorLogManager logManager = new();
+        SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+        ctx.Request.Body = new UnexpectedEndStream();
+        using CancellationTokenSource cts = new();
+        if (aborted) cts.Cancel();
+        ctx.RequestAborted = cts.Token;
+        long serverErrors = Metrics.SszRestRequestsServerErrorTotal;
+
+        await middleware.InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logManager.Errors, Is.Empty);
+            Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors));
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(aborted ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest));
+        }
+        await _engineModule.DidNotReceive().engine_newPayloadV1(Arg.Any<ExecutionPayload>());
+    }
+
+    /// <summary>A request body that ends early, as Kestrel reports a client that closes the connection mid-body.</summary>
+    private sealed class UnexpectedEndStream : MemoryStream
+    {
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new BadHttpRequestException("Unexpected end of request content.");
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new BadHttpRequestException("Unexpected end of request content."));
+    }
+
+    [Test]
     public async Task Encoder_returning_zero_length_for_non_null_data_yields_204()
     {
         // Build a middleware whose only handler succeeds with a non-null result through
