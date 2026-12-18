@@ -295,7 +295,7 @@ public class BeaconChainSpecTests
         """;
 
     internal static BeaconChainSpec ForDevnet(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false) =>
-        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam, (configFile, chainSpec) =>
+        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam, bpo2Epoch: 0, (configFile, chainSpec) =>
         {
             if (!throughContainer)
                 return BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
@@ -304,8 +304,8 @@ public class BeaconChainSpecTests
             return container.Resolve<BeaconChainSpec>();
         });
 
-    internal static (BeaconChainSpec Spec, ConfigSpecOverrides Overrides) ForDevnetWithOverrides(string config, bool writeGenesisState, ulong? chainspecGenesisTime) =>
-        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam: false, static (configFile, chainSpec) =>
+    internal static (BeaconChainSpec Spec, ConfigSpecOverrides Overrides) ForDevnetWithOverrides(string config, bool writeGenesisState, ulong? chainspecGenesisTime, ulong bpo2Epoch = 0) =>
+        WithDevnet(config, writeGenesisState, chainspecGenesisTime, scheduleAmsterdam: false, bpo2Epoch, static (configFile, chainSpec) =>
         {
             using IContainer container = DevnetContainer(configFile, chainSpec);
             BeaconChainSpec spec = container.Resolve<BeaconChainSpec>();
@@ -319,7 +319,7 @@ public class BeaconChainSpecTests
             config: new BeaconChainConfig { NetworkConfigFile = configFile },
             execution: new ChainSpecBasedSpecProvider(chainSpec), chainSpec: chainSpec).Build();
 
-    private static T WithDevnet<T>(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool scheduleAmsterdam, Func<string, ChainSpec, T> load)
+    private static T WithDevnet<T>(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool scheduleAmsterdam, ulong bpo2Epoch, Func<string, ChainSpec, T> load)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
@@ -331,6 +331,7 @@ public class BeaconChainSpecTests
         JsonObject genesis = JsonNode.Parse(DevnetGenesis)!.AsObject();
         if (chainspecGenesisTime is not null) genesis["config"]!["beaconChainGenesisTimestamp"] = chainspecGenesisTime;
         if (scheduleAmsterdam) genesis["config"]!["amsterdamTime"] = 0;
+        if (bpo2Epoch > 0) genesis["config"]!["bpo2Time"] = DevnetGenesisTime + bpo2Epoch * 32 * 12;
         using MemoryStream genesisJson = new(Encoding.UTF8.GetBytes(genesis.ToJsonString()));
         ChainSpec chainSpec = new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(genesisJson);
         return load(configFile, chainSpec);

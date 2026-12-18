@@ -13,7 +13,7 @@ namespace Nethermind.BeaconChain.Api;
 /// Every other key keeps the value this node runs with.
 /// </remarks>
 /// <param name="Values">The single-valued keys to serve in place of the derived values.</param>
-/// <param name="BlobSchedule">The <c>BLOB_SCHEDULE</c> to serve.</param>
+/// <param name="BlobSchedule">The <c>BLOB_SCHEDULE</c> to serve, in ascending epoch order.</param>
 public sealed record ConfigSpecOverrides(IReadOnlyDictionary<string, string> Values, BlobScheduleEntry[] BlobSchedule)
 {
     /// <summary>The values of a built-in network: none beyond <paramref name="spec"/>'s blob schedule.</summary>
@@ -31,7 +31,7 @@ public sealed record ConfigSpecOverrides(IReadOnlyDictionary<string, string> Val
             if (networkConfig.Value.Scalars.TryGetValue(key, out string? value)) values[key] = value;
         }
 
-        return new(values, networkConfig.Value.BlobSchedule);
+        return new(values, [.. networkConfig.Value.BlobSchedule.OrderBy(static entry => entry.Epoch)]);
     }
 
     private static readonly string[] NetworkKeys =

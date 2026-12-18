@@ -164,8 +164,9 @@ public class ConfigSpecEndpointTests
     {
         // The node runs with these whatever the file says, and ThrowIfContradicts does not check them.
         (string Key, string Value)[] runByThisNode = [("INCLUSION_LIST_DUE_BPS", "6667"), ("SUBNETS_PER_NODE", "2"), ("AGGREGATE_DUE_BPS", "6667"), ("SYNC_COMMITTEE_SIZE", "512")];
-        string config = BeaconChainSpecTests.DevnetConfig + "\nSUBNETS_PER_NODE: 4\nAGGREGATE_DUE_BPS: 5555\nSYNC_COMMITTEE_SIZE: 256";
-        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null);
+        string config = BeaconChainSpecTests.DevnetConfig.Replace("  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 21", "  - EPOCH: 5\n    MAX_BLOBS_PER_BLOCK: 21\n  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 15")
+            + "\nSUBNETS_PER_NODE: 4\nAGGREGATE_DUE_BPS: 5555\nSYNC_COMMITTEE_SIZE: 256";
+        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null, bpo2Epoch: 5);
         JsonElement served = await ServedSpecAsync(spec, overrides);
         Dictionary<string, string> configured = Scalars(config);
 
@@ -175,7 +176,7 @@ public class ConfigSpecEndpointTests
         Assert.That(configured.Where(entry => runByThisNode.All(run => run.Key != entry.Key) && (!served.TryGetProperty(entry.Key, out JsonElement actual) || actual.GetString() != entry.Value))
             .Select(entry => $"{entry.Key}={(served.TryGetProperty(entry.Key, out JsonElement actual) ? actual.ToString() : "missing")} (configured {entry.Value})"), Is.Empty);
         Assert.That(served.GetProperty("BLOB_SCHEDULE").EnumerateArray().Select(e => (e.GetProperty("EPOCH").GetString(), e.GetProperty("MAX_BLOBS_PER_BLOCK").GetString())),
-            Is.EqualTo(ScheduleEntry.Matches(BeaconChainSpecTests.DevnetConfig).Select(m => (m.Groups["epoch"].Value, m.Groups["blobs"].Value))));
+            Is.EqualTo(new[] { ("0", "15"), ("5", "21") }), "in ascending epoch order, whatever the file's order");
     }
 
     [TestCase("GAS_LIMIT_SCHEDULE: '[]'")]
