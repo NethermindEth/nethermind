@@ -810,20 +810,27 @@ namespace Nethermind.JsonRpc.Modules.Trace
             // Outermost, so a timeout during the block's system calls stops the call before its overrides are applied.
             blockTracer = blockTracer.WithCancellation(cancellationToken);
 
-            if (isSigned)
+            try
             {
-                components.Tracer.ExecuteSigned(block, blockTracer);
+                if (isSigned)
+                {
+                    components.Tracer.ExecuteSigned(block, blockTracer);
+                }
+                else
+                {
+                    try
+                    {
+                        components.Tracer.Trace(block, blockTracer);
+                    }
+                    catch (InvalidTransactionException e)
+                    {
+                        throw new RejectedCallException(e);
+                    }
+                }
             }
-            else
+            finally
             {
-                try
-                {
-                    components.Tracer.Trace(block, blockTracer);
-                }
-                catch (InvalidTransactionException e)
-                {
-                    throw new RejectedCallException(e);
-                }
+                overrideTracer?.Release();
             }
 
             if (overrideTracer is { IsApplied: false })

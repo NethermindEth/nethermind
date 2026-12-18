@@ -24,9 +24,17 @@ internal sealed class StateOverrideBlockTracer(
     IReleaseSpec spec) : IBlockTracer
 {
     private Block _block = null!;
+    private Dictionary<Address, AccountOverride>? _stateOverride = stateOverride;
 
     /// <summary>Whether the overrides were applied for the call.</summary>
     public bool IsApplied { get; private set; }
+
+    /// <summary>Drops the overrides, which are no longer applied after this.</summary>
+    /// <remarks>
+    /// The block processor keeps a block tracer attached after a block that fails, so a released tracer left there
+    /// does not keep the request's overrides, contract code included, alive.
+    /// </remarks>
+    public void Release() => _stateOverride = null;
 
     public bool IsTracingRewards => inner.IsTracingRewards;
 
@@ -38,9 +46,9 @@ internal sealed class StateOverrideBlockTracer(
 
     public ITxTracer StartNewTxTrace(Transaction? tx)
     {
-        if (!IsApplied && tx is not null && _block.Transactions is [Transaction call, ..] && ReferenceEquals(tx, call))
+        if (!IsApplied && _stateOverride is { } overrides && tx is not null && _block.Transactions is [Transaction call, ..] && ReferenceEquals(tx, call))
         {
-            worldState.ApplyStateOverrides(codeInfoRepository, stateOverride, spec, _block.Number, merkleize: false);
+            worldState.ApplyStateOverrides(codeInfoRepository, overrides, spec, _block.Number, merkleize: false);
 
             // The processor loaded the nonce before the overrides applied.
             if (tx.SenderAddress is { } sender && sender != Address.SystemUser) tx.Nonce = worldState.GetNonce(sender);
