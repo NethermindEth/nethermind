@@ -49,7 +49,7 @@ public sealed class BeaconApiHost(
     ISyncCommitteeApi syncCommitteeApi,
     CommitteeCacheLru committees,
     BeaconP2P? p2p = null,
-    PeerManager? peerManager = null,
+    BeaconPeerManager? peerManager = null,
     BeaconDiscovery? discovery = null,
     ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
     HeadSnapshotHolder? headSnapshots = null,

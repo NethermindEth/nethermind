@@ -384,7 +384,7 @@ namespace Nethermind.TxPool
                 new FrameTxMisplacedRecentRootFrameFilter(_logger, txPoolConfig.BlobsSupport.IsPersistentStorage()),
                 new ExpiredFrameTxFilter(chainHeadInfoProvider, _logger), // after MalformedTxFilter: reads the deadline from an already well-formed frame
                 new FrameTxVerifyGasFilter(txPoolConfig, _logger), // after MalformedTxFilter: reads gas limits from an already well-formed frame list
-                new FrameTxPayerlessFilter(_logger), // before FrameTxSignatureFilter: structural prefix verdicts need no signature work
+                new FrameTxPayerlessFilter(_logger), // before FrameTxProofFilter: structural prefix verdicts need no proof work
                 new FrameTxVerifyAfterPrefixFilter(_logger), // after MalformedTxFilter: matches the prefix grammar against an already recovered sender
 
                 new TxTypeTxFilter(_transactions,
@@ -398,8 +398,8 @@ namespace Nethermind.TxPool
                 new UnderpricedReplacementFilter(_transactions, _blobTransactions), // before the filters that recover signatures
                 new RecoverAuthorityFilter(ecdsa),
                 new DelegatedAccountFilter(_transactions, _blobTransactions, chainHeadInfoProvider.ReadOnlyStateProvider, _pendingDelegations),
-                new FrameTxSimulationBudgetFilter(frameTxPrefixSimulator, _logger), // before FrameTxSignatureFilter: no recoveries for a transaction the spent budget will defer anyway
-                new FrameTxSignatureFilter(_specProvider, ecdsa, _logger, _headInfo), // last: elliptic-curve work per signature, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
+                new FrameTxSimulationBudgetFilter(frameTxPrefixSimulator, _logger), // before FrameTxProofFilter: no verifications for a transaction the spent budget will defer anyway
+                new FrameTxProofFilter(_specProvider, _logger, _headInfo), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
             postHashFilters.AddRange(postHashPluginFilters);
@@ -943,6 +943,38 @@ namespace Nethermind.TxPool
             }
         }
 
+        /// <summary>How many blocks' worth of blobs, at the head's maximum, to keep loaded for engine_getBlobs.</summary>
+        private const int BlobWarmUpBlocks = 2;
+        private Task _warmingBestBlobsTask = Task.CompletedTask;
+
+        /// <summary>Loads the full forms of the blob transactions the next blocks are likeliest to include, off the head loop.</summary>
+        private void WarmBestBlobsInBackground()
+        {
+            if (_blobTransactions is not PersistentBlobTxDistinctSortedPool persistent
+                || persistent.Count == 0
+                || !_warmingBestBlobsTask.IsCompleted
+                || _cts.IsCancellationRequested) return;
+
+            ulong maxBlobCount = _specProvider.GetCurrentHeadSpec().MaxBlobCount;
+            int maxBlobs = maxBlobCount > (ulong)int.MaxValue / BlobWarmUpBlocks
+                ? int.MaxValue
+                : (int)(maxBlobCount * (uint)BlobWarmUpBlocks);
+            _warmingBestBlobsTask = Task.Run(() =>
+            {
+                try
+                {
+                    persistent.WarmBestBlobs(maxBlobs, _cts.Token);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                }
+                catch (Exception e)
+                {
+                    if (_logger.IsDebug) _logger.Debug($"Failed to warm the best blob transactions: {e}");
+                }
+            });
+        }
+
         private async Task ProcessNewHeadLoop()
         {
             while (await _headBlocksChannel.Reader.WaitToReadAsync(_cts.Token))
@@ -1036,6 +1068,7 @@ namespace Nethermind.TxPool
 
                         // Subscribers can re-enter the pool, so invoke them after releasing _newHeadLock.
                         TxPoolHeadChanged?.Invoke(this, args.Block);
+                        WarmBestBlobsInBackground();
                         Metrics.TransactionCount = _transactions.Count;
                         Metrics.BlobTransactionCount = _blobTransactions.Count;
                     }
@@ -1691,12 +1724,12 @@ namespace Nethermind.TxPool
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxPaymasterWidthUnmet);
                         return false;
                     }
-                    // Signature validation is state-independent; admission's verdict still holds.
+                    // Protocol-verifier claims are state-independent; admission's verdict still holds.
                     FrameTxSimulationResult simulated;
                     bool senderPaid = false;
                     try
                     {
-                        simulated = _frameTxPrefixSimulator.Simulate(tx, signaturesPreValidated: true, token: _cts.Token);
+                        simulated = _frameTxPrefixSimulator.Simulate(tx, proofsPreVerified: true, token: _cts.Token);
                         senderPaid = !simulated.NodeBound && _senderWidth.TrySpend(tx.SenderAddress!, widthCharge);
                     }
                     finally
@@ -1914,11 +1947,6 @@ namespace Nethermind.TxPool
                 }
             }
 
-            if ((handlingOptions & TxHandlingOptions.PersistentBroadcast) != 0 && tx.CarriesBlobs && tx.Hash is { } localHash)
-            {
-                _hashCache.TryDeleteInvalidBlobProofs(localHash);
-            }
-
             AcceptTxResult accepted = AcceptTxResult.Invalid;
 
             // The head spec is only readable under the lock below, so the state is declared here for the
@@ -1970,7 +1998,8 @@ namespace Nethermind.TxPool
                     }
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
-                        _hashCache.SetInvalidBlobProofs(tx.Hash);
+                        // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
+                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -2033,19 +2062,44 @@ namespace Nethermind.TxPool
             }
         }
 
+        public void NotifyUndelivered(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration) =>
+            _retryCache.Undelivered(in hash, requestHandler, requestGeneration);
+
+        public void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> hashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
+            _retryCache.Undelivered(hashes.Span, requestGenerations.Span, requestHandler);
+
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
+            => NotifyAboutTxCore(in hash, retryHandler, out _);
+
+        public AnnounceResult NotifyAboutTx(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+            => NotifyAboutTxCore(in hash, retryHandler, out requestGeneration);
+
+        private AnnounceResult NotifyAboutTxCore(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
         {
+            requestGeneration = 0;
             if (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)
             {
                 return AnnounceResult.Delayed;
             }
 
-            if (!_hashCache.Get(in hash) || _hashCache.HasInvalidBlobProofs(in hash))
+            if (!_hashCache.Get(in hash))
             {
-                return _retryCache.Announced(in hash, retryHandler);
+                return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
 
-            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler))
+            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler, out requestGeneration))
             {
                 return AnnounceResult.Delayed;
             }
@@ -2115,7 +2169,6 @@ namespace Nethermind.TxPool
             {
                 // Share the pool's live priority while keeping the inputs needed to reprice local frame announcements.
                 lightTx.Frames = fullBlobTx.Transaction.Frames;
-                lightTx.FrameSignatures = fullBlobTx.Transaction.FrameSignatures;
                 lightTx.FrameCalldataStats = fullBlobTx.Transaction.FrameCalldataStats;
             }
 
@@ -3389,7 +3442,7 @@ namespace Nethermind.TxPool
 
         public bool IsKnown(Hash256? hash) => hash is not null && IsKnown(in hash.ValueHash256);
 
-        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash) && !_hashCache.HasInvalidBlobProofs(in hash);
+        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash);
 
         public event EventHandler<TxEventArgs>? NewPending;
         public event EventHandler<TxEventArgs>? BlobDataReady;
@@ -3429,8 +3482,10 @@ namespace Nethermind.TxPool
             await _retryCache.DisposeAsync();
             await _headProcessing;
             await _revalidationProcessing;
+            await _warmingBestBlobsTask;
             _broadcaster.Dispose();
             (_blobTransactions as IDisposable)?.Dispose();
+            _cts.Dispose();
         }
 
         private void TimerOnElapsed(object? sender, EventArgs e)

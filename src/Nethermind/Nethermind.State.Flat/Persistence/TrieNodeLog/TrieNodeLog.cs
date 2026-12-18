@@ -355,26 +355,24 @@ public sealed class TrieNodeLog : ITrieNodeLog, IAsyncDisposable
 
         private sealed class Column(TrieNodeLog log, ArrayPoolList<TrieNodeLogView> views, byte column, IReadOnlyKeyValueStore inner) : IReadOnlyKeyValueStore
         {
-            public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
-                TryGet(key, out byte[]? value) ? value : inner.Get(key, flags);
-
-            public bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+            public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
             {
-                if (!TryGet(key, out byte[]? value)) return inner.TryGet(key, flags, action, arg);
-                if (value is null) return false;
-                action(value, arg);
-                return true;
+                byte[]? value = null;
+                return TryGet(key, static (span, target) => target[0] = span.ToArray(), new Span<byte[]?>(ref value), out _) ? value : inner.Get(key, flags);
             }
 
+            public bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+                TryGet(key, action, arg, out bool exists) ? exists : inner.TryGet(key, flags, action, arg);
+
             public bool KeyExists(ReadOnlySpan<byte> key) =>
-                TryGet(key, out byte[]? value) ? value is not null : inner.KeyExists(key);
+                TryGet(key, static (_, _) => { }, 0, out bool exists) ? exists : inner.KeyExists(key);
 
             /// <summary>The first level, then its second-level shard, which follows the first-level views.</summary>
-            private bool TryGet(ReadOnlySpan<byte> key, out byte[]? value)
+            private bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadOnlySpanAction<byte, TArg> action, TArg arg, out bool exists) where TArg : allows ref struct
             {
                 int shard = log.ShardIndex(column, key);
-                return views[shard].TryGet(column, key, out value)
-                    || (log._secondLevelShards.Length != 0 && views[log._shards.Length + shard].TryGet(column, key, out value));
+                return views[shard].TryGet(column, key, action, arg, out exists)
+                    || (log._secondLevelShards.Length != 0 && views[log._shards.Length + shard].TryGet(column, key, action, arg, out exists));
             }
         }
     }

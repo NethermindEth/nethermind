@@ -30,7 +30,7 @@ public abstract class ExecutionPayloadEnvelopesProtocolBase(BeaconChainSpec spec
     /// <c>block.slot != payload.slot_number</c>, so the two epochs agree.
     /// </remarks>
     protected byte[] ContextBytesFor(SignedExecutionPayloadEnvelope envelope) =>
-        ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber));
+        ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber)).ToArray();
 
     /// <param name="overallTimeout">Overrides <see cref="MaxEnvelopesResponseDuration"/>; test-only seam, production call sites omit it.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>

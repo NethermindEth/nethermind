@@ -44,7 +44,7 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
     public BeaconChainStore Store { get; }
     public BeaconApiHost Host { get; }
     public HttpClient Client { get; private set; } = null!;
-    public PeerManager? PeerManager { get; }
+    public BeaconPeerManager? PeerManager { get; }
 
     private BeaconApiTestHost(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, bool withPeerManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IValidatorApis? validatorApis, ConfigSpecOverrides? configSpecOverrides)
     {
@@ -60,7 +60,7 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         if (withPeerManager)
         {
             BeaconP2P p2p = new(chainConfig, spec, Store, StatusHolder, metadataSource, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance);
-            PeerManager = new PeerManager(p2p, chainConfig, StatusHolder, LimboLogs.Instance);
+            PeerManager = new BeaconPeerManager(p2p, chainConfig, StatusHolder, LimboLogs.Instance);
         }
 
         apiConfig ??= new BeaconApiConfig();
