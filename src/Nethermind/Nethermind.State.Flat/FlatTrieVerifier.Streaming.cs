@@ -24,7 +24,9 @@ public partial class FlatTrieVerifier
     private const int StoredNodeBufferLength = 1024;
 
     /// <summary>
-    /// Whether the reader has rebuilt an absent storage leaf. Stored leaves always take precedence.
+    /// The most leaves of an absent storage node the reader was seen to rebuild with the build's hash, 0 for none. An absent
+    /// node with no more leaves is taken as rebuilt: the reader would rebuild it from the flat slots the build just hashed.
+    /// Stored nodes are always read and compared.
     /// </summary>
     private int _elidedStorageLeaves;
 
@@ -317,6 +319,18 @@ public partial class FlatTrieVerifier
         return (start, end);
     }
 
+    /// <summary>Records that the reader rebuilt an absent storage node with <paramref name="leaves"/> leaves.</summary>
+    private void RecordElidedStorageNode(long leaves)
+    {
+        int current = Volatile.Read(ref _elidedStorageLeaves);
+        while (leaves > current)
+        {
+            int seen = Interlocked.CompareExchange(ref _elidedStorageLeaves, (int)Math.Min(leaves, int.MaxValue), current);
+            if (seen == current) return;
+            current = seen;
+        }
+    }
+
     /// <summary>Copies the node stored at <paramref name="path"/> of the storage trie of <paramref name="address"/>, or of the state trie when null.</summary>
     /// <returns>The node length, <see cref="IStoredTrieNodeReader.NotStored"/> or <see cref="IStoredTrieNodeReader.TooLong"/>.</returns>
     private static int CopyStoredNode(IStoredTrieNodeReader stored, Hash256? address, in TreePath path, Span<byte> buffer) =>
@@ -430,11 +444,11 @@ public partial class FlatTrieVerifier
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
             int length = CopyStoredNode(context.Stored, Address, path, Buffer);
-            if (length == IStoredTrieNodeReader.NotStored && isLeaf && Volatile.Read(ref context.Owner._elidedStorageLeaves) != 0) return true;
+            if (length == IStoredTrieNodeReader.NotStored && leaves <= Volatile.Read(ref context.Owner._elidedStorageLeaves)) return true;
             if (length > 0 && Buffer.AsSpan(0, length).SequenceEqual(rlp)) return true;
             if (!ReaderServes(context.NodeReader, Address.ValueHash256, path, hash)) return false;
 
-            if (isLeaf && length == IStoredTrieNodeReader.NotStored) Volatile.Write(ref context.Owner._elidedStorageLeaves, 1);
+            if (length == IStoredTrieNodeReader.NotStored) context.Owner.RecordElidedStorageNode(leaves);
             return true;
         }
 
