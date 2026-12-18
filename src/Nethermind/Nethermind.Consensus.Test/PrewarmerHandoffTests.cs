@@ -2695,7 +2695,7 @@ public class MempoolFootprintsTests
         bool seeds = recorded.ForSeeding(new BlockFootprints(block), block.Header, spec)?.Covers(0, tx) == true;
 
         BlockFootprints footprints = new(block);
-        int seeded = recorded.SeedWhereEmpty(block, difference == Difference.Spec ? Prague.Instance : Osaka.Instance, footprints, CancellationToken.None);
+        int seeded = recorded.SeedWhereEmpty(block, spec, footprints, CancellationToken.None);
 
         bool holds = difference is Difference.None or Difference.TimestampUnread or Difference.GasLimitUnread or Difference.RecordedAgainWhenFull;
         TransactionFootprint? stored = footprints.Get(0);
