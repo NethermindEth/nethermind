@@ -263,14 +263,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     {
                         SeedWhereEmpty(recorded!, suggestedBlock, spec, footprints!, token);
                         // Drain on the seeding helper. Parking here would take the only helper at concurrency two.
-                        if (!footprints!.HasWork || !blockState.TryClaimRefreshing()) return;
+                        if (!footprints!.HasWork || !blockState.TryClaimDrain()) return;
                         try
                         {
                             RefreshInvalidated(blockState, footprints, token, waitForWork: false);
                         }
                         finally
                         {
-                            blockState.ReleaseRefreshing();
+                            if (blockState.ReleaseDrain()) StartRefreshing(blockState);
                         }
                     })
                     : null;
@@ -351,6 +351,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     /// <summary>For tests: runs on the thread that took the mempool pass's runs over, once it has stored them.</summary>
     internal Action? Seeded { get; set; }
+
+    /// <summary>For tests: runs before the seeding helper returns or the refresh worker waits.</summary>
+    internal Action<bool>? RefreshIdle { get; set; }
 
     /// <summary>For tests: runs on a block's warm pass before it groups the transactions and starts their workers.</summary>
     internal Action? BeforeTransactionWorkers { get; set; }
@@ -2036,11 +2039,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     /// <summary>
     /// Starts the waiting refresh worker once the warm pass has handed out its jobs.
-    /// The coordinator retries after joining any refreshes still running on the seeding helper.
+    /// If the seeding helper is still draining, it starts the requested worker when it releases the drain.
     /// </summary>
     private void StartRefreshing(BlockState blockState)
     {
-        if (blockState.Footprints is not { } footprints || blockState.Token.IsCancellationRequested || !blockState.TryClaimRefreshing()) return;
+        if (blockState.Footprints is not { } footprints || blockState.Token.IsCancellationRequested || !blockState.TryRequestRefreshing()) return;
         CancellationToken token = blockState.Token;
         blockState.SetRefreshing(ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ => RefreshInvalidated(blockState, footprints, token)));
     }
@@ -2077,6 +2080,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     }
                 }
 
+                RefreshIdle?.Invoke(waitForWork);
                 if (!waitForWork) return;
                 int processing = MainThreadTxIndex;
                 // Checked only when the worker wakes: block processing moving on signals nothing, so after the last report
@@ -2733,12 +2737,17 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// <summary>Whether the block may hand one more transaction to discovery.</summary>
         public bool TryClaimDiscoveryHandOff() => Interlocked.Increment(ref _handOffClaims) <= MaxDiscoveryCandidates;
 
-        private int _refreshingClaimed;
+        private const int Draining = 1;
+        private const int WorkerRequested = 2;
+        private int _refreshState;
         private ParallelUnbalancedWork.BackgroundWork? _refreshing;
 
-        public void ReleaseRefreshing() => Volatile.Write(ref _refreshingClaimed, 0);
+        public bool TryClaimDrain() => Interlocked.CompareExchange(ref _refreshState, Draining, 0) == 0;
 
-        public bool TryClaimRefreshing() => Interlocked.Exchange(ref _refreshingClaimed, 1) == 0;
+        // A request racing the drain either starts the worker itself or leaves the request for the helper.
+        public bool TryRequestRefreshing() => Interlocked.Exchange(ref _refreshState, WorkerRequested) == 0;
+
+        public bool ReleaseDrain() => Interlocked.Exchange(ref _refreshState, 0) == WorkerRequested;
 
         public void SetRefreshing(ParallelUnbalancedWork.BackgroundWork work) => Volatile.Write(ref _refreshing, work);
 
@@ -2881,7 +2890,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 _scratch,
                 _jobs.AsSpan(0, txCount));
 
-            blockState.Footprints?.NotifySendersRecovered();
             _initialJobCount = initialJobs;
             _jobsTaken = 0;
             _totalJobCount = initialJobs;

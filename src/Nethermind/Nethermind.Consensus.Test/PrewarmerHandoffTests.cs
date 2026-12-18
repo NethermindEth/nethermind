@@ -2355,6 +2355,56 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     [Test]
+    public void A_late_sender_wakes_the_refresh_worker_requested_during_the_seed_drain()
+    {
+        Transaction late = Call(TestItem.PrivateKeyB, 0, Counter);
+        Block block = BuildBlock(Call(TestItem.PrivateKeyA, 0, Counter), late, Call(TestItem.PrivateKeyD, 0, Counter));
+        PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
+        using ManualResetEventSlim drained = new();
+        using ManualResetEventSlim release = new();
+        using ManualResetEventSlim waiting = new();
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        bool requestedDuringDrain = false;
+        bool waitingBeforeSender = false;
+        bool refreshedBeforeJoin = false;
+        LateSender recovery = new(late, TestItem.AddressB, () =>
+        {
+            // The first worker waiting for a late sender has already requested the refresh worker.
+            release.Set();
+            waitingBeforeSender = waiting.Wait(timeout);
+        });
+        using BlockCachePreWarmer preWarmer = new(
+            new BlockCachePreWarmer.ReadOnlyTxProcessingEnvPooledObjectPolicy(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches),
+            minPoolSize: 4, concurrency: 4, parallelExecutionBatchRead: true,
+            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance, senderRecovery: recovery, handoff: true);
+        preWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(block, null), () => preWarmer.SpeculativeMarkerPublished);
+        late.SenderAddress = null;
+        preWarmer.RefreshIdle = waitForWork =>
+        {
+            if (waitForWork)
+            {
+                if (preWarmer.Footprints?.PendingWakes == 0) waiting.Set();
+                return;
+            }
+
+            drained.Set();
+            requestedDuringDrain = release.Wait(timeout);
+        };
+        preWarmer.BeforeTransactionWorkers = () => drained.Wait(timeout);
+        preWarmer.BeforeSeedingJoin = () => refreshedBeforeJoin = SpinWait.SpinUntil(
+            () => preWarmer.Footprints?.Get(1) is { Refreshed: true }, timeout);
+
+        RunPreWarmCaches(preWarmer, block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(requestedDuringDrain, Is.True);
+            Assert.That(waitingBeforeSender, Is.True);
+            Assert.That(refreshedBeforeJoin, Is.True);
+        }
+    }
+
+    [Test]
     public void A_transaction_whose_sender_lands_after_its_run_was_taken_over_is_left_to_the_run([Values(2, 3)] int concurrency)
     {
         Transaction late = Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei);
@@ -2518,7 +2568,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
     }
 
     /// <summary>A recovery in flight whose one sender lands only once a warm worker waits for it, after the block's jobs were taken.</summary>
-    private sealed class LateSender(Transaction tx, Address sender) : ISenderRecoveryTracker, ISenderRecoveryProgress
+    private sealed class LateSender(Transaction tx, Address sender, Action? beforePublish = null) : ISenderRecoveryTracker, ISenderRecoveryProgress
     {
         private int _recovered;
         private int _landing;
@@ -2531,6 +2581,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         {
             if (Interlocked.Exchange(ref _landing, 1) == 0)
             {
+                beforePublish?.Invoke();
                 tx.SenderAddress = sender;
                 Volatile.Write(ref _recovered, 1);
             }
