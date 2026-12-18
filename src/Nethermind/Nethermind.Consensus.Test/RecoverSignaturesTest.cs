@@ -313,7 +313,7 @@ public class RecoverSignaturesTest
     private const int PollMs = 5;
 
     [Test]
-    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Range(0, 1)] int budget, [Values] bool shared)
+    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Values(0, 1, 3)] int budget, [Values] bool shared)
     {
         ConcurrentBag<int> observedBudgets = [];
         IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
@@ -355,6 +355,7 @@ public class RecoverSignaturesTest
         {
             Assert.That(observedBudgets.Count, Is.InRange(16, 20));
             int expectedBudget = group?.Concurrency ?? (background ? Math.Max(1, Environment.ProcessorCount / 2) : budget == 0 ? Environment.ProcessorCount : budget);
+            if (background && group is { Concurrency: > 2 }) expectedBudget--;
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));

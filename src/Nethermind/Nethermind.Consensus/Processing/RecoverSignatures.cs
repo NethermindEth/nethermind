@@ -166,9 +166,10 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            // A group's recovery leaves one of its cores to the hand-over to block processing, which otherwise waits behind
+            // A group with more than two workers leaves one core to the hand-over to block processing, which otherwise waits behind
             // the recovery workers for a CPU.
-            int concurrency = group is not null ? Math.Max(1, group.Concurrency - 1) : Math.Max(1, Environment.ProcessorCount / 2);
+            int concurrency = group is null ? Math.Max(1, Environment.ProcessorCount / 2)
+                : group.Concurrency > 2 ? group.Concurrency - 1 : group.Concurrency;
             Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, concurrency, cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
@@ -387,7 +388,7 @@ namespace Nethermind.Consensus.Processing
             {
                 try
                 {
-                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(concurrency);
+                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginLimitedWorkerScope(concurrency);
                     // Skip errors: one malformed signature must not abort the parallel loop and leave every
                     // later sender to the processing thread. A null sender still rejects the block.
                     if (txs.Length > 3)
