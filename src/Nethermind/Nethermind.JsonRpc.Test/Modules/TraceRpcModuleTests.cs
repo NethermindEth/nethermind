@@ -7,6 +7,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -3624,10 +3625,80 @@ public class TraceRpcModuleTests
             LimboLogs.Instance);
     }
 
-    private static void TraceCallWithOverride(TraceRpcModule module, bool streaming)
+    /// <summary>The block processor keeps the tracer of a block that fails attached, which must not keep the call's
+    /// overrides alive.</summary>
+    [Test]
+    public async Task Trace_call_does_not_retain_the_state_overrides([Values] bool rejected, [Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+
+        WeakReference overrides = TraceCallLeavingOnlyTheTraceWithOverrides(context.TraceRpcModule, streaming, rejected,
+            rejected ? Throws.ArgumentException.With.Message.Contains("is not a precompile") : Throws.Nothing);
+
+        AssertCollected(overrides);
+        GC.KeepAlive(context);
+    }
+
+    public enum TraceFailure { CallNotTraced, CancelledDuringSystemCalls, BlockFailed }
+
+    /// <remarks>The substituted tracer records the block tracer it was given, as the block processor keeps the tracer of
+    /// a block that fails.</remarks>
+    [Test]
+    [NonParallelizable]
+    public async Task Trace_call_releases_the_state_overrides_when_the_trace_fails([Values] TraceFailure failure, [Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        try
+        {
+            TraceRpcModule module = BuildModuleTracingWith(context, streaming, (block, tracer) =>
+            {
+                tracer.StartNewBlockTrace(block);
+                if (failure == TraceFailure.BlockFailed) throw new InvalidOperationException("The block failed.");
+                if (failure != TraceFailure.CancelledDuringSystemCalls) return;
+                timeout.Cancel();
+                tracer.StartNewTxTrace(block.Transactions[0]);
+            }, out _);
+
+            WeakReference overrides = TraceCallLeavingOnlyTheTraceWithOverrides(module, streaming, rejected: false,
+                failure == TraceFailure.CancelledDuringSystemCalls ? Throws.InstanceOf<OperationCanceledException>() : Throws.InvalidOperationException);
+
+            AssertCollected(overrides);
+            GC.KeepAlive(module);
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
+    }
+
+    /// <summary>Traces a call with overrides that nothing but the trace can reach once this returns.</summary>
+    /// <param name="rejected">Whether the overrides move a precompile from an ordinary account, which applying them rejects.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference TraceCallLeavingOnlyTheTraceWithOverrides(ITraceRpcModule module, bool streaming, bool rejected, IResolveConstraint outcome)
+    {
+        Dictionary<Address, AccountOverride> overrides = rejected
+            ? new() { [TestItem.AddressC] = new AccountOverride { MovePrecompileToAddress = TestItem.AddressD } }
+            : CallOverride;
+        Assert.That(() => TraceCallWithOverride(module, streaming, overrides), outcome);
+        return new WeakReference(overrides);
+    }
+
+    private static void AssertCollected(WeakReference reference)
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(reference.IsAlive, Is.False, "the overrides are still reachable");
+    }
+
+    private static void TraceCallWithOverride(ITraceRpcModule module, bool streaming, Dictionary<Address, AccountOverride>? overrides = null)
     {
         using ResultWrapper<ParityTxTraceFromReplay> result = module.trace_call(
-            new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB }, ["trace"], BlockParameter.Latest, CallOverride);
+            new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB }, ["trace"], BlockParameter.Latest, overrides ?? CallOverride);
         if (streaming)
         {
             ArrayBufferWriter<byte> buffer = new();
