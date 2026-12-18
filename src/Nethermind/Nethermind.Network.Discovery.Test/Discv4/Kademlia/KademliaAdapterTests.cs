@@ -20,6 +20,7 @@ using Nethermind.Network.Discovery.Discv4;
 using Nethermind.Network.Discovery.Discv4.Kademlia;
 using Nethermind.Network.Discovery.Discv4.Kademlia.Handlers;
 using Nethermind.Network.Discovery.Discv4.Messages;
+using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test;
@@ -76,26 +77,37 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
         private IMessageSerializationService _receiverSerializationManager;
         private Node _receiver;
 
+        private static async Task<bool> SentAfter(Task delivery)
+        {
+            await delivery;
+            return true;
+        }
+
         private void ConfigureBondCallback(
             IPEndPoint? pongFarAddress = null,
             ulong? pongEnrSequence = null,
             Action<PingMsg>? onWirePing = null) =>
             _msgSender
                 .SendMsg(Arg.Any<PingMsg>())
-                .Returns(ci =>
-                {
-                    PingMsg sent = (PingMsg)ci[0]!;
-                    byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
-                    PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
-                    onWirePing?.Invoke(msg);
-                    PongMsg pong = new(
-                        msg.FarPublicKey!,
-                        _timestamper.UnixTime.SecondsLong + 1,
-                        sent.Mdc!.Value,
-                        pongEnrSequence);
-                    pong.FarAddress = pongFarAddress ?? sent.FarAddress;
-                    return _adapter.OnIncomingMsg(pong);
-                });
+                .Returns(ci => SentAfter(_adapter.OnIncomingMsg(CreatePong((PingMsg)ci[0]!, pongFarAddress, pongEnrSequence, onWirePing))));
+
+        private PongMsg CreatePong(
+            PingMsg sent,
+            IPEndPoint? pongFarAddress = null,
+            ulong? pongEnrSequence = null,
+            Action<PingMsg>? onWirePing = null)
+        {
+            byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
+            PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
+            onWirePing?.Invoke(msg);
+            PongMsg pong = new(
+                msg.FarPublicKey!,
+                _timestamper.UnixTime.SecondsLong + 1,
+                sent.Mdc!.Value,
+                pongEnrSequence);
+            pong.FarAddress = pongFarAddress ?? sent.FarAddress;
+            return pong;
+        }
 
         private async Task BondReceiver(CancellationToken token)
         {
@@ -131,7 +143,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             _timestamper.UtcNow.Returns(now);
             _timestamper.UnixTime.Returns(new UnixTime(now));
             _msgSender = Substitute.For<IMsgSender>();
-            _msgSender.SendMsg(Arg.Any<DiscoveryMsg>()).Returns(Task.CompletedTask);
+            _msgSender.SendMsg(Arg.Any<DiscoveryMsg>()).Returns(true);
 
             _receiver = new(TestItem.PublicKeyB, "192.168.1.2", 30303);
             SerializationBuilder builder = new();
@@ -317,7 +329,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                         sent.Mdc!.Value,
                         advertisedSequence);
                     pong.FarAddress = sent.FarAddress;
-                    return _adapter.OnIncomingMsg(pong);
+                    return SentAfter(_adapter.OnIncomingMsg(pong));
                 });
 
             _msgSender
@@ -328,7 +340,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                     ValueHash256 requestHash = TestItem.KeccakA.ValueHash256;
                     sent.Hash = requestHash;
                     EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(responseEndpoint ?? _receiver.Address, remoteRecord, new Hash256(requestHash)));
-                    return _adapter.OnIncomingMsg(response);
+                    return SentAfter(_adapter.OnIncomingMsg(response));
                 });
 
             return remoteRecord;
@@ -419,11 +431,18 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             PingMsg? wirePing = null;
             ConfigureBondCallback(onWirePing: ping => wirePing = ping);
 
-            bool result = await _adapter.Ping(_receiver, token);
+            if (expectedSourceText is null)
+            {
+                // Without a source address of the receiver's family, no ping is sent.
+                await Assert.ThrowsAsync<TimeoutException>(async () => await _adapter.Ping(_receiver, token));
+            }
+            else
+            {
+                Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+            }
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result, Is.EqualTo(expectedSourceText is not null));
                 Assert.That(wirePing?.SourceAddress, Is.EqualTo(expectedSourceText is null ? null : new IPEndPoint(IPAddress.Parse(expectedSourceText), 30304)));
                 Assert.That(wirePing?.SourceTcpPort, Is.EqualTo(expectedSourceText is null ? null : expectedTcpPort));
             }
@@ -698,7 +717,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                 {
                     FarAddress = sent.FarAddress
                 };
-                return _adapter.OnIncomingMsg(pong);
+                return SentAfter(_adapter.OnIncomingMsg(pong));
             });
 
             foreach (Node node in nodes)
@@ -813,8 +832,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             {
                 EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
                 sent.Hash = TestItem.KeccakA.ValueHash256;
-                return _adapter.OnIncomingMsg(AddReceiverFarAddress(
-                    new EnrResponseMsg(_receiver.Address, _selfNodeRecord, TestItem.KeccakA)));
+                return SentAfter(_adapter.OnIncomingMsg(AddReceiverFarAddress(
+                    new EnrResponseMsg(_receiver.Address, _selfNodeRecord, TestItem.KeccakA))));
             });
 
             Assert.That(await _adapter.SendEnrRequest(_receiver, token), Is.Not.Null);
@@ -1103,6 +1122,125 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task Request_not_sent_should_not_record_failure([Values] NoResponseRequest request, CancellationToken token)
+        {
+            // 1 request per second: after the first ping, the next request waits about 1 s for a slot, past the 100 ms timeout.
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(ExpiringRequestTimeoutMs, maxOutgoingMessagePerSecond: 2);
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+            _nodeHealthTracker.ClearReceivedCalls();
+            _msgSender.ClearReceivedCalls();
+
+            NodeSession session = _adapter.GetSession(_receiver);
+            for (int i = 0; i < NodeSession.AuthenticatedRequestFailureLimit; i++) session.OnAuthenticatedRequestFailure();
+
+            if (request is NoResponseRequest.Ping)
+            {
+                await Assert.ThrowsAsync<TimeoutException>(async () => await _adapter.Ping(_receiver, token));
+            }
+            else
+            {
+                Assert.That(await HasResponse(request, token), Is.False);
+            }
+
+            _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
+            Assert.That(session.NotTooManyFailure, Is.True);
+            await _msgSender.DidNotReceive().SendMsg(Arg.Any<DiscoveryMsg>());
+        }
+
+        [Test]
+        [CancelAfter(5000)]
+        public async Task Request_whose_send_fails_should_record_failure_without_waiting_for_the_timeout([Values] NoResponseRequest request, CancellationToken token)
+        {
+            // The 10 s request timeout is past the 5 s test limit, so the failure must count before the timeout.
+            _msgSender.SendMsg(Arg.Any<DiscoveryMsg>()).Returns(false);
+            NodeSession session = _adapter.GetSession(_receiver);
+            // Skips the bond, so FINDNODE and ENRREQUEST are the requests whose send fails.
+            session.OnPingReceived(_receiver.DiscoveryAddress);
+            for (int i = 0; i < NodeSession.AuthenticatedRequestFailureLimit; i++) session.OnAuthenticatedRequestFailure();
+
+            Assert.That(await HasResponse(request, token), Is.False);
+
+            _nodeHealthTracker.Received(1).OnRequestFailed(Arg.Is<Node>(n => n.Id.Equals(_receiver.Id)));
+            Assert.That(session.NotTooManyFailure, Is.EqualTo(request is NoResponseRequest.Ping));
+        }
+
+        [Test]
+        [CancelAfter(5000)]
+        public async Task Refresh_should_remove_entry_whose_sends_always_fail(CancellationToken token)
+        {
+            _msgSender.SendMsg(Arg.Any<DiscoveryMsg>()).Returns(false);
+            _routingTable.TryAddOrRefresh(Arg.Any<ValueHash256>(), Arg.Any<Node>(), out _).Returns(call =>
+            {
+                call[2] = _receiver;
+                return BucketAddResult.Full;
+            });
+            TaskCompletionSource removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _routingTable.When(x => x.Remove(Arg.Any<ValueHash256>())).Do(_ => removed.TrySetResult());
+            await using NodeHealthTracker<PublicKey, Node, ValueHash256> tracker = new(
+                _kademliaConfig,
+                _routingTable,
+                new FromKeyNodeHashProvider<PublicKey, Node, ValueHash256>(new PublicKeyKeyOperator()),
+                _adapter);
+
+            tracker.OnIncomingMessageFrom(new Node(TestItem.PublicKeyC, "192.168.1.3", 30303));
+
+            await removed.Task.WaitAsync(token);
+            _routingTable.Received(1).Remove(_receiver.Id.Hash.ValueHash256);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Request_not_sent_should_not_reserve_an_outbound_slot(CancellationToken token)
+        {
+            // 1 request per second: the requests after the first ping cannot get a slot within the 100 ms timeout.
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(ExpiringRequestTimeoutMs, maxOutgoingMessagePerSecond: 2);
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+            for (int i = 0; i < 3; i++)
+            {
+                await Assert.ThrowsAsync<TimeoutException>(async () => await _adapter.Ping(_receiver, token));
+            }
+
+            _msgSender.ClearReceivedCalls();
+            // The slot after the first ping is free now. A slot kept by an unsent request would push this ping past its timeout.
+            await Task.Delay(TimeSpan.FromSeconds(1), token);
+
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+            await _msgSender.Received(1).SendMsg(Arg.Any<PingMsg>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Request_queued_for_an_outbound_slot_should_get_the_full_timeout_after_the_send(CancellationToken token)
+        {
+            // 1 request per second: the second ping waits about 1 s for a slot. Its pong comes 0.8 s after the send:
+            // later than 1.5 s after the call, but within 1.5 s of the send.
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(requestTimeoutMs: 1500, maxOutgoingMessagePerSecond: 2);
+            int sentPings = 0;
+            _msgSender
+                .SendMsg(Arg.Any<PingMsg>())
+                .Returns(ci =>
+                {
+                    PongMsg pong = CreatePong((PingMsg)ci[0]!);
+                    TimeSpan pongDelay = Interlocked.Increment(ref sentPings) == 1 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(800);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(pongDelay);
+                        await _adapter.OnIncomingMsg(pong);
+                    });
+                    return Task.FromResult(true);
+                });
+            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+            _nodeHealthTracker.ClearReceivedCalls();
+
+            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+            _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task FindNeighbours_should_not_send_find_node_when_bond_ping_times_out(CancellationToken token)
         {
             await UseExpiringRequestTimeouts();
@@ -1114,7 +1252,49 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             await _msgSender.DidNotReceive().SendMsg(Arg.Is<DiscoveryMsg>(m => m is FindNodeMsg));
         }
 
-        public enum CancellationStage { WaitingForPong, BondDelay, EnrRefresh }
+        [Test]
+        [CancelAfter(5000)]
+        public async Task FindNeighbours_should_not_wait_for_enr_refresh_after_bond(CancellationToken token)
+        {
+            // The test holds the ENR response until FINDNODE completes. A FINDNODE that waits for it would wait the 10 s timeout, past the 5 s test limit.
+            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                IPAddress.Parse("192.168.1.2"),
+                tcpPort: 30304,
+                udpPort: 30303,
+                enrSequence: 2);
+            ConfigureBondCallback(pongEnrSequence: 2);
+            TaskCompletionSource<EnrResponseMsg> enrSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _msgSender.SendMsg(Arg.Any<EnrRequestMsg>()).Returns(ci =>
+            {
+                EnrRequestMsg sent = (EnrRequestMsg)ci[0]!;
+                sent.Hash = TestItem.KeccakA.ValueHash256;
+                enrSent.TrySetResult(AddReceiverFarAddress(new EnrResponseMsg(_receiver.Address, remoteRecord, TestItem.KeccakA)));
+                return Task.FromResult(true);
+            });
+            Node[] expected = [new(TestItem.PublicKeyD, "192.168.1.3", 30303)];
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<FindNodeMsg>()))
+                .Do(_ =>
+                {
+                    NeighborsMsg neighbors = AddReceiverFarAddress(new NeighborsMsg(_receiver.Address, _timestamper.UnixTime.SecondsLong + 1, expected));
+                    Task.Run(() => _adapter.OnIncomingMsg(neighbors));
+                });
+
+            using (CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                Assert.That(await _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, caller.Token), Is.EquivalentTo(expected));
+                // The refresh must outlive the caller of the request that started the bond.
+                await caller.CancelAsync();
+            }
+
+            await _adapter.OnIncomingMsg(await enrSent.Task.WaitAsync(token));
+
+            Node peerNode = await ReadPeerCandidate(token);
+            Assert.That(peerNode.Enr?.GetHex(), Is.EqualTo(remoteRecord.GetHex()));
+        }
+
+        public enum CancellationStage { WaitingForPong, BondDelay }
 
         [Test]
         [CancelAfter(10000)]
@@ -1124,18 +1304,11 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             CancellationToken token)
         {
             await _adapter.DisposeAsync();
-            _adapter = CreateAdapter(FailsafeRequestTimeoutMs,
-                bondWaitTime: stage == CancellationStage.EnrRefresh ? 0 : FailsafeRequestTimeoutMs);
+            _adapter = CreateAdapter(FailsafeRequestTimeoutMs, bondWaitTime: FailsafeRequestTimeoutMs);
             if (stage != CancellationStage.WaitingForPong)
             {
-                ConfigureBondCallback(pongEnrSequence: stage == CancellationStage.EnrRefresh ? 2UL : null);
+                ConfigureBondCallback();
             }
-            TaskCompletionSource enrSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _msgSender.SendMsg(Arg.Any<EnrRequestMsg>()).Returns(_ =>
-            {
-                enrSent.TrySetResult();
-                return Task.CompletedTask;
-            });
 
             NodeSession session = _adapter.GetSession(_receiver);
             for (int i = 0; i < NodeSession.AuthenticatedRequestFailureLimit; i++) session.OnAuthenticatedRequestFailure();
@@ -1156,7 +1329,6 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                 operation = request == NoResponseRequest.FindNeighbours
                     ? _adapter.FindNeighbours(_receiver, TestItem.PublicKeyC, caller.Token)
                     : _adapter.SendEnrRequest(_receiver, caller.Token);
-                if (stage == CancellationStage.EnrRefresh) await enrSent.Task.WaitAsync(token);
                 Assert.That(operation.IsCompleted, Is.False);
                 await caller.CancelAsync();
                 await operation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -1177,7 +1349,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             }
             _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
             await _msgSender.DidNotReceive().SendMsg(Arg.Any<FindNodeMsg>());
-            await _msgSender.Received(stage == CancellationStage.EnrRefresh ? 1 : 0).SendMsg(Arg.Any<EnrRequestMsg>());
+            await _msgSender.DidNotReceive().SendMsg(Arg.Any<EnrRequestMsg>());
         }
 
         [Test]
@@ -1198,7 +1370,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             _msgSender.SendMsg(Arg.Any<PingMsg>()).Returns(callInfo =>
             {
                 sent = (PingMsg)callInfo[0]!;
-                return Task.FromException(new InvalidOperationException("send failed"));
+                return Task.FromException<bool>(new InvalidOperationException("send failed"));
             });
 
             await Assert.ThrowsAsync<InvalidOperationException>(async () => await _adapter.Ping(_receiver, token));

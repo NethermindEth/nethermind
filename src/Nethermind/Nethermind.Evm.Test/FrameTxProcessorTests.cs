@@ -255,13 +255,11 @@ public partial class FrameTxProcessorTests
 
     [Test]
     public void Simulate_UnprovenClaim_StillRunsCustomVerifier(
-        [ValueSource(nameof(ProtocolVerifiers))] Address verifier,
         [Values] bool emptyProof, [Values] bool reverts, [Values] bool simulation)
     {
         DeploySmartSender(reverts ? RevertWithWord(1) : ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        int length = verifier == Eip8141Constants.Secp256k1VerifierAddress ? Eip8141Constants.Secp256k1ProofLength : Eip8141Constants.P256ProofLength;
         Transaction tx = FrameTx(nonce: 0,
-            FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, emptyProof ? [] : new byte[length], VerifierProofGas),
+            FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, default, emptyProof ? [] : new byte[Eip8141Constants.Secp256k1ProofLength], VerifierProofGas),
             SelfVerifyFrame());
         Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
@@ -275,9 +273,7 @@ public partial class FrameTxProcessorTests
         else if (reverts) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
     }
 
-    private static readonly Address[] ProtocolVerifiers = [Eip8141Constants.Secp256k1VerifierAddress, Eip8141Constants.P256VerifierAddress];
-
-    /// <summary>Enough execution gas for any of the secp256k1 and P-256 protocol verifiers.</summary>
+    /// <summary>Enough execution gas for the secp256k1 protocol verifier.</summary>
     private const ulong VerifierProofGas = 10_000;
 
     [Test]
@@ -306,11 +302,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void InvalidProof_ReturnsMalformedTransactionUnlessSimulated([Values] bool simulate,
-        [ValueSource(nameof(ProtocolVerifiers))] Address verifier)
+    public void InvalidProof_ReturnsMalformedTransactionUnlessSimulated([Values] bool simulate)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, TestItem.AddressD.Bytes, default, new byte[65], VerifierProofGas), SelfVerifyFrame());
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressD.Bytes, default, new byte[65], VerifierProofGas), SelfVerifyFrame());
 
         TransactionResult result = simulate ? CallAndRestore(tx) : Process(tx);
 
@@ -355,7 +350,7 @@ public partial class FrameTxProcessorTests
         paddedKey[0] = 1;
 
         yield return new TestCaseData(matching, Array.Empty<byte>(), true).SetName("DefaultCodeVerify_MatchingProof_Approves");
-        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.P256VerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.P256ProofLength], VerifierProofGas),
+        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize], FrameTxTestFrames.LeanSphincsProofGas),
             Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongVerifier_Reverts");
         yield return new TestCaseData(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongKey_Reverts");
         yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, paddedKey, default, secp256k1Proof, FrameTxTestFrames.Secp256k1ProofGas),
@@ -413,9 +408,9 @@ public partial class FrameTxProcessorTests
     /// <summary>A contract verifier's claim holds if and only if the call succeeds; it is called by <c>ENTRY_POINT</c>
     /// with <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
     [Test]
-    public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata([Values] bool succeeds)
+    public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata([Values] bool succeeds, [Values] bool formerProtocolAddress)
     {
-        Address verifier = TestItem.AddressD;
+        Address verifier = formerProtocolAddress ? Address.FromNumber(0x81a2) : TestItem.AddressD;
         byte[] proofBytes = [0xde, 0xad];
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, proofBytes, 50_000), SelfVerifyFrame());
@@ -1733,7 +1728,7 @@ public partial class FrameTxProcessorTests
     public void Execute_HasClaim_TestsTheClaimSet(int claim, byte msg, bool dirtyVerifier, int expected)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        UInt256 verifier = AddressAsWord(claim == 2 ? Eip8141Constants.P256VerifierAddress : Eip8141Constants.Secp256k1VerifierAddress);
+        UInt256 verifier = AddressAsWord(claim == 2 ? Eip8141Constants.LeanSphincsVerifierAddress : Eip8141Constants.Secp256k1VerifierAddress);
         if (dirtyVerifier) verifier |= UInt256.One << 200;
         // Spec stack order: verifier on top, then key, then msg.
         DeployContract(Observer, Prepare.EvmCode
@@ -2034,6 +2029,7 @@ public partial class FrameTxProcessorTests
         const ulong blockGasLimit = 30_000_000;
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(),
             Frame(FrameMode.Sender, target: Recipient, stateGasLimit: 29_900_000));
+        tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         BlockHeader header = Build.A.BlockHeader.WithNumber(1)
             .WithBeneficiary(Beneficiary)
             .WithGasLimit(blockGasLimit).TestObject;
@@ -2432,7 +2428,6 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(bal.GetAccountChanges(Sender), Is.Not.Null, "the sender is accessed and recorded in the BAL");
             Assert.That(bal.GetAccountChanges(Eip8141Constants.Secp256k1VerifierAddress), Is.Null, "the proof frame reads no state");
-            Assert.That(bal.GetAccountChanges(Eip8141Constants.P256VerifierAddress), Is.Null);
         }
     }
 
@@ -3682,14 +3677,18 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>Difference in frame gas between two <c>DEFAULT</c> frames, isolating their entry charges.</summary>
+    /// <remarks>Both transactions also run a memory-expanding frame, so the execution side outweighs the calldata floor.</remarks>
     private long EntryGasDelta(Address target, Address baseline)
     {
+        Address floorClearing = TestItem.Addresses[64];
+        DeployContract(floorClearing, Prepare.EvmCode.PushData(0xFFFF).Op(Instruction.MLOAD).Op(Instruction.POP).Op(Instruction.STOP).Done);
+
         CallOutputTracer targetTracer = new();
-        Assert.That(Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: target)),
+        Assert.That(Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: floorClearing), Frame(FrameMode.Default, target: target)),
             tracer: targetTracer).TransactionExecuted, Is.True);
 
         CallOutputTracer baselineTracer = new();
-        Assert.That(Process(FrameTx(nonce: 1, SelfVerifyFrame(), Frame(FrameMode.Default, target: baseline)),
+        Assert.That(Process(FrameTx(nonce: 1, SelfVerifyFrame(), Frame(FrameMode.Default, target: floorClearing), Frame(FrameMode.Default, target: baseline)),
             tracer: baselineTracer).TransactionExecuted, Is.True);
 
         return (long)targetTracer.GasSpent - (long)baselineTracer.GasSpent;
@@ -4836,39 +4835,94 @@ public partial class FrameTxProcessorTests
         Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
         DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
         if (delegatesToStop) DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+        if (fromFrame) DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = fromFrame
+            ? FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: verifier))
+            : OrdinaryCall(verifier);
 
-        if (fromFrame)
+        FrameReceiptTracer tracer = ProcessVerifierCall(tx, verifier);
+
+        if (fromFrame) Assert.That(tracer.FrameReceipts?[1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+        else Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+    }
+
+    [Test]
+    public void Execute_NestedCallToAProtocolVerifier_RecordsVerifierWithoutDelegate(
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
+    {
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+        Prepare caller = call switch
         {
-            DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-            FrameReceiptTracer frameTracer = new();
-            TransactionResult frameResult = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: verifier)), tracer: frameTracer);
+            Instruction.CALL => Prepare.EvmCode.Call(verifier, 10_000),
+            Instruction.CALLCODE => Prepare.EvmCode.CallCode(verifier, 10_000),
+            Instruction.DELEGATECALL => Prepare.EvmCode.DelegateCall(verifier, 10_000),
+            Instruction.STATICCALL => Prepare.EvmCode.StaticCall(verifier, 10_000),
+            _ => throw new ArgumentOutOfRangeException(nameof(call))
+        };
+        DeployContract(Observer, caller.STOP().Done);
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(frameResult.TransactionExecuted, Is.True, frameResult.ErrorDescription);
-                Assert.That(frameTracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            }
-            return;
+        FrameReceiptTracer tracer = ProcessVerifierCall(OrdinaryCall(Observer), verifier);
+
+        Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+    }
+
+    private FrameReceiptTracer ProcessVerifierCall(Transaction tx, Address verifier)
+    {
+        (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(processor, tx, tracer: tracer);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        BlockAccessListAtIndex? bal = state.GetGeneratingBlockAccessList();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bal?.GetAccountChanges(verifier), Is.Not.Null);
+            Assert.That(bal?.GetAccountChanges(Recipient), Is.Null, "a verifier's stored delegation is ignored");
+        }
+        return tracer;
+    }
+
+    [Test]
+    public void Execute_DelegationToProtocolVerifier_RunsEmptyCodeOnlyAfterActivation([Values] bool enabled, [Values] bool useOverride)
+    {
+        _spec.IsEip8141Enabled = enabled;
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        DeployContract(Observer, [.. Eip7702Constants.DelegationHeader, .. verifier.Bytes]);
+        Transaction tx = OrdinaryCall(Observer);
+        byte[] code = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done;
+        OverridableCodeInfoRepository repository = new(new EthereumCodeInfoRepository(_stateProvider), _stateProvider);
+        if (useOverride)
+        {
+            _stateProvider.ApplyStateOverridesNoCommit(repository, new Dictionary<Address, AccountOverride> { [verifier] = new() { Code = code } }, Spec);
+        }
+        else
+        {
+            DeployContract(verifier, code);
         }
 
+        CallOutputTracer tracer = new();
+        TransactionResult result = Process(BuildProcessor(_stateProvider, repository), tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.StatusCode, Is.EqualTo(enabled ? StatusCode.Success : StatusCode.Failure));
+        }
+    }
+
+    private Transaction OrdinaryCall(Address target)
+    {
         DeployContract(TestItem.AddressD, [], 1.Ether);
-        Transaction tx = Build.A.Transaction
+        return Build.A.Transaction
             .WithType(TxType.EIP1559)
-            .WithTo(verifier)
+            .WithTo(target)
             .WithGasLimit(100_000)
             .WithMaxFeePerGas(1)
             .WithMaxPriorityFeePerGas(1)
             .WithChainId(TestBlockchainIds.ChainId)
             .SignedAndResolved(TestItem.PrivateKeyD).TestObject;
-        CallOutputTracer tracer = new();
-
-        TransactionResult result = Process(tx, tracer: tracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
-        }
     }
 
     // The opcodes are in the jump table for every transaction once EIP-7906 is on.
@@ -4878,17 +4932,7 @@ public partial class FrameTxProcessorTests
     {
         DeployContract(Recipient, Prepare.EvmCode
             .PushData(0).PushData(0).PushData(0).PushData(0).Op(opcode).Op(Instruction.STOP).Done);
-        DeployContract(TestItem.AddressD, [], 1.Ether);
-
-        Transaction tx = Build.A.Transaction
-            .WithType(TxType.EIP1559)
-            .WithTo(Recipient)
-            .WithGasLimit(100_000)
-            .WithMaxFeePerGas(1)
-            .WithMaxPriorityFeePerGas(1)
-            .WithChainId(TestBlockchainIds.ChainId)
-            .SignedAndResolved(TestItem.PrivateKeyD).TestObject;
-
+        Transaction tx = OrdinaryCall(Recipient);
         CallOutputTracer tracer = new();
         TransactionResult result = Process(tx, tracer: tracer);
 
@@ -5712,6 +5756,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(frames.GetArrayLength(), Is.EqualTo(3), "a default-code VERIFY frame is still a frame");
+            Assert.That(frames[0].GetProperty("type").GetString(), Is.EqualTo("STATICCALL"));
             Assert.That(frames[0].GetProperty("to").GetString(), Is.EqualTo(Eip8141Constants.Secp256k1VerifierAddress.ToString()));
             Assert.That(frames[1].GetProperty("type").GetString(), Is.EqualTo("STATICCALL"));
             Assert.That(frames[1].GetProperty("to").GetString(), Is.EqualTo(Sender.ToString()));

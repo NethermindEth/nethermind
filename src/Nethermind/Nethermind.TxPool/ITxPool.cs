@@ -120,12 +120,12 @@ namespace Nethermind.TxPool
         /// </summary>
         void ForgetRejectedBlobTransaction(Hash256 hash);
         /// <summary>
-        /// Forgets <paramref name="hash"/> only if a copy of it was rejected in the current block for its sidecar
-        /// (<see cref="AcceptTxResult.InvalidBlobProofs"/>, or <see cref="AcceptTxResult.Invalid"/> for a sidecar
-        /// defect), so a copy carrying another sidecar can be judged.
+        /// Does nothing. The pool forgets the hash when it rejects a copy for its sidecar.
         /// </summary>
-        /// <returns><c>true</c> if the hash was forgotten.</returns>
-        bool ForgetInvalidBlobProofs(Hash256 hash);
+        /// <remarks>Kept so that plugins compiled against an earlier version still load.</remarks>
+        /// <returns>Always <c>false</c>.</returns>
+        [Obsolete("The pool forgets the hash when it rejects a copy for its sidecar. Submit the corrected copy directly.")]
+        bool ForgetInvalidBlobProofs(Hash256 hash) => false;
         bool RemoveTransaction(Hash256? hash);
 
         /// <summary>

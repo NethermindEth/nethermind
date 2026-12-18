@@ -108,7 +108,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             engine.PrepareNullThrowCapture();
             try
             {
-                _tracer = engine.CreateTracer(options.Tracer);
+                _tracer = engine.CreateTracer(options.Tracer ?? throw new ArgumentException("No tracer is selected."));
                 _functions = CaptureFunctions((object)_tracer);
             }
             catch (Exception exception) when (_captureErrors && exception is ArgumentException or InvalidDataException)
@@ -535,7 +535,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
                 InvokeSelfDestructFrame();
         }
 
-        if (_contracts?.TryPop(out Log.Contract contract) == true)
+        if (_contracts?.TryPop(out Log.Contract? contract) == true)
         {
             _log.contract = contract;
         }
@@ -634,7 +634,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
 
         TracerFunctions Capture(TracerFunctions function, bool required = false)
         {
-            string name = FastEnum.GetName(function);
+            string name = FastEnum.GetName(function) ?? function.ToString();
             if (tracer is ScriptObject script && script.GetProperty(name) is ScriptObject callback
                 && callback is IJavaScriptObject { Kind: JavaScriptObjectKind.Function })
             {

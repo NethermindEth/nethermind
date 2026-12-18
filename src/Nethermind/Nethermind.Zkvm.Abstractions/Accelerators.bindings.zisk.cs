@@ -80,6 +80,51 @@ public static partial class Accelerators
     [SuppressGCTransition]
     private static unsafe partial Status zisklib_keccak256(byte* data, nuint len, byte* output);
 
+    // The state and storage tries of libziskos (its src/mpt), over the witness state nodes where the input holds them.
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_attach(byte* list, uint length);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_has_root(byte* root);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial void* zkvm_mpt_open(byte* root);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial void zkvm_mpt_clear(void* trie);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_root(void* trie, byte* @out);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_set_account(void* trie, byte* address, byte* value, uint len);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_get_slot(void* trie, uint* index, uint* value);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_set_slot(void* trie, uint* index, uint* value);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_get_account_fields(void* trie, byte* address, uint* @out, byte** value, uint* len);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial int zkvm_mpt_set_account_fields(void* trie, byte* address, uint* nonce, uint* balance, byte* storage_root, byte* code_hash);
+
+    [LibraryImport("__Internal")]
+    [SuppressGCTransition]
+    private static unsafe partial void* zkvm_mpt_open_storage(void* trie, byte* address, int* status);
+
     [LibraryImport("__Internal")]
     [SuppressGCTransition]
     private static partial Status zisklib_sha256(ReadOnlySpan<byte> data, nuint len, Span<byte> output);

@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
@@ -74,6 +76,17 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
             Gas = maxGas;
     }
 
+    /// <summary>Resolves an account nonce in the call's state, preserving keyed sequences and explicit fee budgets.</summary>
+    public static void ResolveCallNonce(Transaction tx, IAccountStateProvider state, IReleaseSpec spec, FrameTransactionForRpc? request)
+    {
+        if (KeyedNonceManager.UsesKeyedNonce(tx)) return;
+        ulong nonce = state.GetNonce(tx.SenderAddress ?? Address.Zero);
+        if (tx.Nonce == nonce) return;
+        tx.Nonce = nonce;
+        // EIP-8250 charges for the encoded nonce, which can change after overrides or earlier simulated calls.
+        if (spec.IsEip8250Enabled) request?.ApplyFeeBudget(tx, spec);
+    }
+
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
     {
         if (validateUserInput && MaxFee is not null && (MaxFeePerGas is not null || MaxFeePerBlobGas is not null))
@@ -99,14 +112,55 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         tx.NonceKeys = NonceKeys;
         tx.Frames = frames;
         tx.BlobVersionedHashes = BlobVersionedHashes;
-        // A call priced per gas is converted to the budget those prices buy: the per-gas cap over max_gas plus the
-        // per-blob cap over the blob gas.
-        tx.MaxFee = MaxFee ?? BudgetFor(tx, MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero, spec);
-        tx.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, totalFrameGas);
+        ApplyFeeBudget(tx, spec);
         return tx;
     }
 
+    /// <summary>Prices the transaction's current frame limits at the requested fees, retaining an explicit budget.</summary>
+    public void ApplyFeeBudget(Transaction tx, IReleaseSpec? spec)
+    {
+        // Block inclusion needs nonce calldata even for an unpriced call or an explicit max_fee.
+        if (spec?.IsEip8250Enabled == true && tx.NonceKeys is not { Length: > Eip8250Constants.MaxNonceKeys })
+            tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+        tx.MaxFee = MaxFee ?? BudgetFor(tx, MaxFeePerGas ?? GasPrice ?? UInt256.Zero, MaxFeePerBlobGas ?? UInt256.Zero, spec);
+        tx.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, tx.GasLimit);
+    }
+
     public override bool ShouldSetBaseFee() => base.ShouldSetBaseFee() || MaxFee.IsPositive();
+
+    /// <summary>Whether any frame omits a gas limit.</summary>
+    public bool NeedsFrameGas()
+    {
+        foreach (FrameForRpc? frame in Frames ?? [])
+            if (frame is not null && (frame.ExecutionGas is null || frame.StateGas is null)) return true;
+        return false;
+    }
+
+    /// <summary>Fills fixed proof limits on the converted transaction and marks the limits that need a search.</summary>
+    public (bool[] FillExecution, bool[] FillState) PrepareFrameGasEstimation(Transaction tx, IReleaseSpec spec)
+    {
+        ReadOnlySpan<FrameForRpc> input = Frames;
+        Span<TxFrame> frames = tx.Frames;
+        bool[] fillExecution = new bool[input.Length];
+        bool[] fillState = new bool[input.Length];
+        for (int i = 0; i < input.Length; i++)
+        {
+            TxFrame frame = frames[i];
+            fillExecution[i] = input[i].ExecutionGas is null;
+            // Proofs cannot spend state gas and pay their entire execution limit, even if the verifier exits early.
+            fillState[i] = input[i].StateGas is null && !frame.IsProof;
+            if (fillExecution[i] && frame.IsProof
+                && FrameTxProofVerifier.GetProtocolVerifier(frame.Target ?? tx.SenderAddress ?? Address.Zero) is { } verifier)
+            {
+                ulong gas = FrameTxProofVerifier.RequiredGas(frame, verifier, spec);
+                frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, gas, frame.StateGasLimit, frame.Value, frame.Data);
+                fillExecution[i] = false;
+            }
+        }
+
+        tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
+        return (fillExecution, fillState);
+    }
 
     /// <inheritdoc/>
     /// <remarks>A request naming a <c>max_fee</c> gets only the priority fee, since <c>max_fee</c> is its fee cap.</remarks>
@@ -145,9 +199,6 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         {
             return UInt256.MaxValue;
         }
-
-        // Measured as the processor does before pricing, so max_gas here is the one the budget is checked against.
-        tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
 
         return FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
             ? Price(tx, maxFeePerGas, maxFeePerBlobGas, maxGas)
