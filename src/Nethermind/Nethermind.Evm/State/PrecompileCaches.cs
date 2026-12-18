@@ -10,7 +10,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Config;
 using Nethermind.Core;
-using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -53,7 +52,7 @@ public sealed partial class PrecompileCaches
     private readonly FrozenDictionary<AddressAsKey, Partition> _partitions;
 
     /// <summary> Bounded by entry count and by <see cref="MaxSurvivingEntryBytes"/>, and is never cleared. </summary>
-    private readonly ClockCache<Key, Result<byte[]>> _survivingCache;
+    private readonly SurvivingCache _survivingCache;
 
     // ReSharper disable once UnusedMember.Global - used by DI
     /// <summary> Caches the results of every precompile from <paramref name="precompileProvider"/> that supports caching. </summary>
@@ -69,7 +68,7 @@ public sealed partial class PrecompileCaches
         // equal shares per precompile for now
         long partitionSize = precompiles.Count == 0 ? 0 : maxBytes / precompiles.Count;
         int survivingMaxEntries = precompiles.Count == 0 ? 0 : config.SurvivingPrecompileCacheMaxEntries;
-        _survivingCache = new ClockCache<Key, Result<byte[]>>(survivingMaxEntries, comparer: EqualityComparer<Key>.Default);
+        _survivingCache = new SurvivingCache(survivingMaxEntries);
 
         _partitions = precompiles.ToFrozenDictionary(
             static precompile => precompile.Address,
@@ -154,6 +153,56 @@ public sealed partial class PrecompileCaches
 
     private readonly record struct CacheablePrecompile(AddressAsKey Address, string Name);
 
+    internal sealed class SurvivingCache
+    {
+        private readonly Entry?[] _entries;
+        private int _count;
+
+        internal SurvivingCache(int capacity)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(capacity);
+            _entries = capacity == 0 ? [] : new Entry[capacity];
+        }
+
+        internal int Count => Volatile.Read(ref _count);
+
+        internal bool TryGet(in Key key, out Result<byte[]> result)
+        {
+            if (_entries.Length == 0)
+            {
+                result = default;
+                return false;
+            }
+
+            Entry? entry = Volatile.Read(ref _entries[GetIndex(key)]);
+            if (entry is not null && entry.Key.Equals(key))
+            {
+                result = entry.Result;
+                return true;
+            }
+
+            result = default;
+            return false;
+        }
+
+        internal void Set(in Key key, Result<byte[]> result)
+        {
+            if (_entries.Length == 0) return;
+
+            int index = GetIndex(key);
+            Entry? previous = Interlocked.Exchange(ref _entries[index], new Entry(key, result));
+            if (previous is null) Interlocked.Increment(ref _count);
+        }
+
+        private int GetIndex(in Key key) => (int)((uint)key.GetHashCode() % (uint)_entries.Length);
+
+        private sealed class Entry(Key key, Result<byte[]> result)
+        {
+            internal Key Key { get; } = key;
+            internal Result<byte[]> Result { get; } = result;
+        }
+    }
+
     // Host-only; the zkEVM guest publishes no metrics, so the call compiles away.
     partial void PublishMetrics();
 
@@ -166,7 +215,7 @@ public sealed partial class PrecompileCaches
     {
         private readonly ConcurrentDictionary<Key, Result<byte[]>> _entries;
 
-        private readonly ClockCache<Key, Result<byte[]>> _survivingCache;
+        private readonly SurvivingCache _survivingCache;
 
         private long _bytes;
 
@@ -180,7 +229,7 @@ public sealed partial class PrecompileCaches
         /// </remarks>
         internal long UsedBytes => Volatile.Read(ref _bytes);
 
-        internal Partition(string name, long maxBytes, ClockCache<Key, Result<byte[]>> survivingCache)
+        internal Partition(string name, long maxBytes, SurvivingCache survivingCache)
         {
             // prefer partition to never resize - resizing takes locks on the whole dictionary
             int maxEntries = (int)Math.Min(maxBytes / EntryOverheadBytes, MaxPartitionCapacity);
