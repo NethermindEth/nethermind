@@ -187,6 +187,14 @@ jobs:
               exit 1
             fi
 
+            # The emulator runs a guest past the ROM a proof holds, so only this catches a guest profile that
+            # outgrew it (see tools/GuestProfile).
+            rom=$(sed -nE 's/^ROM USAGE +[0-9,]+ +([0-9.]+)%.*/\1/p' "$RUNNER_TEMP/stats.log" | head -1)
+            if [ -n "$rom" ] && awk -v rom="$rom" 'BEGIN { exit !(rom >= 100) }'; then
+              echo "::error::the guest takes ${rom}% of the ROM a proof holds; shrink its profile"
+              exit 1
+            fi
+
             dotnet run --file "$BENCH_DEFINITIONS/scripts/zisk-bench/parse-stats.cs" -- \
               --input "${input}" --log "$RUNNER_TEMP/stats.log" --into "$RUNNER_TEMP/current.json"
           done
@@ -313,6 +321,14 @@ jobs:
             # As in the SSZ job: a guest that threw or rejected the block can still exit zero and print the right hash.
             if grep -nE 'Exception|Invalid Block' "$RUNNER_TEMP/stats.log"; then
               echo "::error::${input}: the run logged an exception or an invalid block"
+              exit 1
+            fi
+
+            # The emulator runs a guest past the ROM a proof holds, so only this catches a guest profile that
+            # outgrew it (see tools/GuestProfile).
+            rom=$(sed -nE 's/^ROM USAGE +[0-9,]+ +([0-9.]+)%.*/\1/p' "$RUNNER_TEMP/stats.log" | head -1)
+            if [ -n "$rom" ] && awk -v rom="$rom" 'BEGIN { exit !(rom >= 100) }'; then
+              echo "::error::the guest takes ${rom}% of the ROM a proof holds; shrink its profile"
               exit 1
             fi
 

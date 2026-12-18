@@ -111,6 +111,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>Notifies the precode-stub resolver that a transaction is starting, bounding its listener lifetime across all tracing modes.</summary>
     static partial void OnOpcodeTransactionPrepared();
 
+    /// <summary>Lets the zkVM guest's compiled segments see the transaction's spec (see <c>VirtualMachine.Aot.zkevm.cs</c>).</summary>
+    partial void PrepareCompiledSegments(IReleaseSpec spec);
+
     /// <summary>Resolves the dispatch table the coming transaction runs on.</summary>
     /// <remarks>
     /// Once per transaction rather than once per frame: the tracing and cancellation flags hold for the
@@ -137,6 +140,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // Per transaction, not per table build: a cached table would otherwise let a later block
         // outside the compiled fork range run against rules that do not describe it.
         SpecFlags.Validate(spec);
+        PrepareCompiledSegments(spec);
         OnOpcodeTransactionPrepared();
         OpcodeTable table = GetOpcodeTable();
 

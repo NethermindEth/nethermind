@@ -6,6 +6,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Int256;
 using Nethermind.Zkvm.Abstractions;
 
@@ -146,12 +147,15 @@ public sealed partial class CodeInfo
     /// </summary>
     /// <remarks>Another table, as a traced run uses, starts a new cache; one the budget refuses leaves the previous
     /// table's cache to the runs under that table.</remarks>
-    internal nint[]? GetHandlerCache(nint[] table, HandlerCaches caches)
+    internal unsafe nint[]? GetHandlerCache(nint[] table, HandlerCaches caches)
     {
         if (!ReferenceEquals(_handlerCacheTable, table))
         {
             nint[]? cache = caches.TryCreate(CodeLength);
             if (cache is null) return null;
+            // Only a cached code carries its hash, so only it can have compiled segments.
+            if (caches.InstallCompiledSegments is not null && CodeHash is { } codeHash && codeHash != default)
+                caches.InstallCompiledSegments(in codeHash, CodeLength, cache);
             _handlerCache = cache;
             _handlerCacheTable = table;
         }
@@ -163,8 +167,12 @@ public sealed partial class CodeInfo
     /// <remarks><see cref="HandlerCacheBudget"/> does not count the two templates. The bump allocator keeps every array a
     /// template has grown through, and each is a power of two at least the cache it served, so what a template keeps in all
     /// is under twice its last array and under four times the largest cache it served.</remarks>
-    internal sealed class HandlerCaches(nint writableSlot, nint readOnlySlot)
+    internal sealed unsafe class HandlerCaches(nint writableSlot, nint readOnlySlot)
     {
+        /// <summary>Puts the compiled segments of a code, by its hash and length, into its new cache; <see langword="null"/>
+        /// where the build has none.</summary>
+        internal delegate*<in ValueHash256, int, nint[], void> InstallCompiledSegments;
+
         private nint[]? _writableTemplate;
         private nint[]? _readOnly;
 
