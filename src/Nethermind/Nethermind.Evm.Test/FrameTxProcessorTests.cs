@@ -410,26 +410,39 @@ public partial class FrameTxProcessorTests
         if (!holds) AssertProofClaimDoesNotHold(result);
     }
 
+    /// <summary>A secp256k1 proof frame with a zero <c>msg</c> proves the signature hash of its length, so a 40-byte one fails
+    /// the 32-byte <c>msg</c> the verifier needs even when signed over the 32-byte hash.</summary>
+    [TestCase(32, true)]
+    [TestCase(40, false)]
+    public void Execute_Secp256k1ZeroMsg_ProvesTheSigHashOfItsLength(int msgLength, bool executed)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress,
+            TestItem.AddressB.Bytes, new byte[msgLength], new byte[Eip8141Constants.Secp256k1ProofLength],
+            FrameTxTestFrames.Secp256k1ProofGas), SelfVerifyFrame());
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+
+        Assert.That(Process(tx).TransactionExecuted, Is.EqualTo(executed));
+    }
+
     /// <summary>A contract verifier's claim holds if and only if the call succeeds; it is called by <c>ENTRY_POINT</c>
     /// with <c>k || m || key || msg || proof</c>, the signature hash of that length standing in for a <c>msg</c> of 32 or 40
-    /// zero bytes and a zero <c>msg</c> of any other length passed as is.</summary>
+    /// zero bytes after a key of any length and a zero <c>msg</c> of any other length passed as is.</summary>
     [Test]
     public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata(
-        [Values] bool succeeds, [Values(32, 33, 40, 41, 64)] int msgLength)
+        [Values] bool succeeds, [Values(32, 48)] int keyLength, [Values(32, 33, 40, 41, 64)] int msgLength)
     {
         Address verifier = TestItem.AddressD;
-        byte[] proofBytes = [0xde, 0xad];
+        byte[] key = new byte[keyLength];
+        Sender.Bytes.CopyTo(key.AsSpan(keyLength - Address.Size));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, new byte[msgLength], proofBytes, 50_000), SelfVerifyFrame());
-        byte[] msg = new byte[msgLength];
-        if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, msg);
-        int msgOffset = TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength;
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, key, new byte[msgLength], [0xde, 0xad, 0xbe, 0xef], 50_000), SelfVerifyFrame());
+        byte[] calldata = tx.Frames![0].Data.ToArray();
+        if (msgLength is 32 or 40) FrameTxSigHash.Compute(tx, calldata.AsSpan(TxFrame.ClaimHeaderLength + keyLength, msgLength));
         byte[] calldataMatches = Prepare.EvmCode
-            .PushData(TxFrame.ClaimHeaderLength).Op(Instruction.CALLDATALOAD).PushData(AddressAsWord(Sender)).Op(Instruction.EQ)
-            .PushData(msgOffset).Op(Instruction.CALLDATALOAD).PushData(new UInt256(msg.AsSpan(0, 32), isBigEndian: true)).Op(Instruction.EQ).Op(Instruction.AND)
-            .PushData(msgOffset + msgLength - 32).Op(Instruction.CALLDATALOAD).PushData(new UInt256(msg.AsSpan(msgLength - 32), isBigEndian: true)).Op(Instruction.EQ).Op(Instruction.AND)
-            .PushData(0).Op(Instruction.CALLDATALOAD).PushData(240).Op(Instruction.SHR).PushData(0x2000 + msgLength).Op(Instruction.EQ).Op(Instruction.AND)
-            .Op(Instruction.CALLDATASIZE).PushData(msgOffset + msgLength + proofBytes.Length).Op(Instruction.EQ).Op(Instruction.AND)
+            .Op(Instruction.CALLDATASIZE).PushData(0).PushData(0).Op(Instruction.CALLDATACOPY)
+            .Op(Instruction.CALLDATASIZE).PushData(0).Op(Instruction.KECCAK256)
+            .PushData(Keccak.Compute(calldata).BytesToArray()).Op(Instruction.EQ)
             .Op(Instruction.CALLVALUE).Op(Instruction.ISZERO).Op(Instruction.AND).Done;
         DeployContract(verifier, BranchOnStackTop(calldataMatches,
             succeeds ? Prepare.EvmCode.Op(Instruction.STOP).Done : RevertWithWord(1),
@@ -1767,6 +1780,27 @@ public partial class FrameTxProcessorTests
 
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
         AssertStorage(Observer, 0, (UInt256)expected);
+    }
+
+    /// <summary>HASCLAIM reads the claim at its memory offset, not at zero.</summary>
+    [Test]
+    public void Execute_HasClaim_ReadsTheClaimAtItsOffset()
+    {
+        UInt256 verifier = AddressAsWord(Eip8141Constants.Secp256k1VerifierAddress);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, TestClaimInMemory(Prepare.EvmCode.PushData(7), AddressAsWord(TestItem.AddressB), verifier, offset: 5)
+            .PushData(0).Op(Instruction.SSTORE)
+            .PushData(TxFrame.MinClaimLength).PushData(0).PushData(verifier).Op(Instruction.HASCLAIM)
+            .PushData(1).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame(),
+            Frame(FrameMode.Default, target: Observer));
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        AssertStorage(Observer, 0, UInt256.One);
+        AssertStorage(Observer, 1, UInt256.Zero);
     }
 
     /// <summary>A claim over the canonical signature hash matches <c>TXPARAM(0x08)</c>; a zero <c>msg</c> operand is the digest
@@ -4467,14 +4501,14 @@ public partial class FrameTxProcessorTests
 
     private static UInt256 AddressAsWord(Address address) => new(address.Bytes, isBigEndian: true);
 
-    /// <summary>Writes the claim <c>0x2020 || key || msg</c> to memory at zero, <c>msg</c> taken from the stack top, and
-    /// runs <c>HASCLAIM(verifier, 0, 66)</c>.</summary>
-    private static Prepare TestClaimInMemory(Prepare pushMsg, UInt256 key, UInt256 verifier) => pushMsg
-        .PushData(TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength).Op(Instruction.MSTORE)
-        .PushData(key).PushData(TxFrame.ClaimHeaderLength).Op(Instruction.MSTORE)
-        .PushData(TxFrame.MinClaimFieldLength).PushData(0).Op(Instruction.MSTORE8)
-        .PushData(TxFrame.MinClaimFieldLength).PushData(1).Op(Instruction.MSTORE8)
-        .PushData(TxFrame.MinClaimLength).PushData(0).PushData(verifier).Op(Instruction.HASCLAIM);
+    /// <summary>Writes the claim <c>0x2020 || key || msg</c> to memory at <paramref name="offset"/>, <c>msg</c> taken from the
+    /// stack top, and runs <c>HASCLAIM(verifier, offset, 66)</c>.</summary>
+    private static Prepare TestClaimInMemory(Prepare pushMsg, UInt256 key, UInt256 verifier, int offset = 0) => pushMsg
+        .PushData(offset + TxFrame.ClaimHeaderLength + TxFrame.MinClaimFieldLength).Op(Instruction.MSTORE)
+        .PushData(key).PushData(offset + TxFrame.ClaimHeaderLength).Op(Instruction.MSTORE)
+        .PushData(TxFrame.MinClaimFieldLength).PushData(offset).Op(Instruction.MSTORE8)
+        .PushData(TxFrame.MinClaimFieldLength).PushData(offset + 1).Op(Instruction.MSTORE8)
+        .PushData(TxFrame.MinClaimLength).PushData(offset).PushData(verifier).Op(Instruction.HASCLAIM);
 
     private static byte[] ApproveCode(FrameFlags scope) =>
         // APPROVE stack order (top to bottom): offset, length, scope.
