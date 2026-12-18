@@ -46,6 +46,13 @@ public class DirectResultSerializationTests
         public override void Write(Utf8JsonWriter writer, BlockForRpc value, JsonSerializerOptions options) => writer.WriteNullValue();
     }
 
+    private sealed class ThrowingResult : DirectResultWrapper<BlockForRpc?>
+    {
+        protected override BlockForRpc? CreateData() => throw new InvalidOperationException();
+
+        protected override void WriteResult(Utf8JsonWriter writer) => writer.WriteNullValue();
+    }
+
     private sealed class DerivedReceiptConverter : TxReceiptConverter;
 
     private sealed class CustomResolver(bool handlesBlock) : IJsonTypeInfoResolver
@@ -79,8 +86,15 @@ public class DirectResultSerializationTests
     }
 
     [Test]
-    public void Direct_path_is_taken_with_the_response_options() =>
-        Assert.That(DirectJson.CanWrite(EthereumJsonSerializer.JsonOptions), Is.True);
+    public void Direct_path_is_taken_with_the_response_options()
+    {
+        using ThrowingResult result = new();
+        ArrayBufferWriter<byte> buffer = new();
+
+        JsonRpcResponseWriter.Write(buffer, result, EthereumJsonSerializer.JsonOptions);
+
+        Assert.That(Encoding.UTF8.GetString(buffer.WrittenSpan), Is.EqualTo("""{"jsonrpc":"2.0","result":null,"id":null}"""));
+    }
 
     [Test]
     public void Direct_path_rejects_custom_result_converter()
@@ -148,6 +162,20 @@ public class DirectResultSerializationTests
         Assert.That(DirectJson.IsEligibleOptions(options), Is.True);
     }
 
+    [Test]
+    public void Materialized_block_model_is_written_after_being_mutated()
+    {
+        Block block = Build.A.Block.WithBeneficiary(TestItem.AddressA).WithNumber(1).TestObject;
+        TestSpecProvider specProvider = new(Osaka.Instance) { ChainId = ChainId };
+        using DirectBlockResult result = DirectBlockResult.Create(block, fullTransactions: false, specProvider, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        result.Data!.Miner = TestItem.AddressF;
+
+        string actual = Write(result);
+        string expected = Write(ResultWrapper<BlockForRpc?>.Success(result.Data));
+
+        Assert.That(actual, Is.EqualTo(expected));
+    }
+
     [TestCaseSource(nameof(SpecProviders))]
     public void Block_matches_its_model(ISpecProvider specProvider)
     {
@@ -197,6 +225,41 @@ public class DirectResultSerializationTests
         }
     }
 
+    [Test]
+    public void Frame_receipt_matches_its_model()
+    {
+        LogEntry[] logs =
+        [
+            Build.A.LogEntry.WithAddress(TestItem.AddressB).WithData([1, 2]).WithTopics(TestItem.KeccakA).TestObject,
+            Build.A.LogEntry.WithAddress(TestItem.AddressC).WithData([3, 4]).WithTopics(TestItem.KeccakB).TestObject,
+        ];
+        TxReceipt receipt = new()
+        {
+            TxType = TxType.FrameTx,
+            TxHash = TestItem.KeccakC,
+            BlockHash = TestItem.KeccakD,
+            BlockNumber = 7,
+            Index = 1,
+            GasUsed = 26_000,
+            GasUsedTotal = 42_000,
+            EffectiveGasPrice = 13,
+            Sender = TestItem.AddressA,
+            Recipient = TestItem.AddressB,
+            StatusCode = TxFrameReceipt.StatusFailure,
+            Logs = logs,
+            Bloom = new Bloom(logs),
+            Payer = TestItem.AddressD,
+            FrameReceipts =
+            [
+                new TxFrameReceipt(TxFrameReceipt.StatusSuccess, 21_000, 1_000, [logs[0]]),
+                new TxFrameReceipt(TxFrameReceipt.StatusFailure, 5_000, 0, [logs[1]]),
+            ],
+        };
+
+        using DirectReceiptResult result = new(TestItem.KeccakC, receipt, 1_700_000_000, new TxGasInfo(7), 3, null);
+        AssertSameAsModel(result, "frame receipt");
+    }
+
     [TestCaseSource(nameof(SpecProviders))]
     public void Block_receipts_match_their_model(ISpecProvider specProvider)
     {
@@ -205,7 +268,7 @@ public class DirectResultSerializationTests
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
 
         TxReceipt[] positional = transactions.Select((t, i) => Receipts(t, i, block).First()).ToArray();
-        TxReceipt[] shuffled = transactions.Select((t, i) => Receipts(t, transactions.Length - 1 - i, block).Last()).ToArray();
+        TxReceipt[] shuffled = transactions.Select((t, i) => Receipts(t, transactions.Length - 1 - i, block).First()).ToArray();
         foreach (TxReceipt[] receipts in new[] { positional, shuffled, positional[..2] })
         {
             foreach (bool perReceipt in new[] { false, true })

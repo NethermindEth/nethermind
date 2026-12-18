@@ -22,9 +22,10 @@ namespace Nethermind.JsonRpc;
 /// A successful result that writes its JSON straight from the objects it is built from, without building its RPC model.
 /// </summary>
 /// <remarks>
-/// <see cref="ResultWrapper{T}.Data"/> builds the model on first read, for callers in the process. Responses written
-/// with other options than <see cref="EthereumJsonSerializer.JsonOptions"/>, or with converters that are not the
-/// default ones, are written from the model, so the two paths always produce the same JSON.
+/// <see cref="ResultWrapper{T}.Data"/> builds the model on first read, for callers in the process. Once the model
+/// exists, responses use the base writer so mutations made by those callers are preserved. Before the model exists,
+/// responses use the direct writer when the options are <see cref="EthereumJsonSerializer.JsonOptions"/> with the
+/// default converters. Other options use the model writer, so the two paths always produce the same JSON.
 /// </remarks>
 /// <typeparam name="T">The RPC model the method declares.</typeparam>
 internal abstract class DirectResultWrapper<T> : ResultWrapper<T> where T : class?
@@ -54,7 +55,7 @@ internal abstract class DirectResultWrapper<T> : ResultWrapper<T> where T : clas
 
     internal override void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options)
     {
-        if (!DirectJson.CanWrite(options))
+        if (Volatile.Read(ref _data) is not null || !DirectJson.CanWrite(options))
         {
             base.WriteTo(writer, options);
             return;
