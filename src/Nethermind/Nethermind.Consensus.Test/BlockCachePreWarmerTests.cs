@@ -3063,6 +3063,26 @@ public class BlockCachePreWarmerTests
         }
     }
 
+    [TestCase(8, true, 1UL, 1, false, 4)]
+    [TestCase(9, true, 15_000_000UL, 128, false, 5)]
+    [TestCase(8, true, 0UL, 1, false, 8)]
+    [TestCase(8, true, 15_000_001UL, 1, false, 8)]
+    [TestCase(8, true, 1UL, 0, false, 8)]
+    [TestCase(8, true, 1UL, 129, false, 8)]
+    [TestCase(8, false, 1UL, 1, false, 8)]
+    [TestCase(8, true, 1UL, 1, true, 8)]
+    [TestCase(3, true, 1UL, 1, false, 3)]
+    public void GetExecutionConcurrency_CapsOnlyAutomaticLightNonBalBlocks(
+        int concurrency,
+        bool automaticConcurrency,
+        ulong gasUsed,
+        int transactionCount,
+        bool balFork,
+        int expected)
+        => Assert.That(
+            BlockCachePreWarmer.GetExecutionConcurrency(concurrency, automaticConcurrency, gasUsed, transactionCount, balFork),
+            Is.EqualTo(expected));
+
     [Test]
     public void Reactive_warmers_share_one_worker_budget([Values] bool cancel, [Values(1, 2, 4)] int budget, [Values] bool shared)
     {
