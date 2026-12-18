@@ -798,13 +798,17 @@ namespace Nethermind.JsonRpc.Modules.Trace
         /// Traces constructed <paramref name="block"/>: a signed transaction runs with its own nonce, which the processor
         /// validates with its other state checks, while an unsigned call is traced as eth_call runs it.
         /// </summary>
+        /// <exception cref="ArgumentException"><paramref name="stateOverride"/> moves a precompile it cannot move.</exception>
         /// <exception cref="InvalidOperationException">The block's call was not traced, so its state overrides were not applied.</exception>
         private void TraceConstructedBlock(BlockProcessingComponents components, Block block, IBlockTracer blockTracer, CancellationToken cancellationToken, bool isSigned, Dictionary<Address, AccountOverride>? stateOverride = null)
         {
             StateOverrideBlockTracer? overrideTracer = null;
             if (stateOverride is not null)
             {
-                blockTracer = overrideTracer = new StateOverrideBlockTracer(blockTracer, components.WorldState, components.CodeInfoRepository, stateOverride, specProvider.GetSpec(block.Header));
+                IReleaseSpec spec = specProvider.GetSpec(block.Header);
+                // Checked as eth_call checks them, so an invalid override fails before the block and its system calls run.
+                if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError) throw new ArgumentException(overrideError.Message);
+                blockTracer = overrideTracer = new StateOverrideBlockTracer(blockTracer, components.WorldState, components.CodeInfoRepository, stateOverride, spec);
             }
 
             // Outermost, so a timeout during the block's system calls stops the call before its overrides are applied.

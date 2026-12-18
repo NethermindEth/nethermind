@@ -23,6 +23,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Facade;
 using Nethermind.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Core.Test.IO;
@@ -3639,6 +3640,56 @@ public class TraceRpcModuleTests
 
         AssertCollected(overrides);
         GC.KeepAlive(context);
+    }
+
+    public enum InvalidOverride { MoveFromAccount, MoveOntoOverriddenAccount, NonceAboveMaximum }
+
+    /// <summary>An invalid override is rejected with its own error, and nothing reports it as a block processing failure.</summary>
+    /// <remarks>A nonce above the maximum is rejected while the request is read, before <c>trace_call</c> runs.</remarks>
+    [Test]
+    public async Task Trace_call_rejects_an_invalid_override_without_a_processing_warning([Values] InvalidOverride invalid, [Values] bool streaming)
+    {
+        TestLogger logger = new();
+        using Context context = new();
+        await context.Build(configurer: builder => builder.AddSingleton<ILogManager>(new OneLoggerLogManager(new ILogger(logger))));
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        string account = TestItem.AddressC.ToString();
+        string destination = TestItem.AddressD.ToString();
+        (Dictionary<string, object> overrides, string message) = invalid switch
+        {
+            InvalidOverride.MoveFromAccount => (new Dictionary<string, object> { [account] = new { movePrecompileToAddress = destination } }, "is not a precompile"),
+            InvalidOverride.MoveOntoOverriddenAccount => (new Dictionary<string, object>
+            {
+                ["0x0000000000000000000000000000000000000001"] = new { movePrecompileToAddress = destination },
+                [destination] = new { balance = "0x1" }
+            }, "is already overridden"),
+            _ => (new Dictionary<string, object> { [account] = new { nonce = "0x10000000000000000" } }, ""),
+        };
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call",
+            new { from = TestItem.AddressA.ToString(), to = TestItem.AddressB.ToString() }, new[] { "trace" }, "latest", overrides);
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement error = document.RootElement.GetProperty("error");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams), response);
+            Assert.That(error.GetProperty("message").GetString(), Does.Contain(message), response);
+            Assert.That(logger.GetSnapshot(), Has.None.Contains("while processing blocks"));
+        }
+    }
+
+    [Test]
+    public async Task Trace_call_rejects_an_invalid_override_before_the_block_runs([Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        bool traced = false;
+        TraceRpcModule module = BuildModuleTracingWith(context, streaming, (_, _) => traced = true, out _);
+
+        Assert.That(() => TraceCallWithOverride(module, streaming, new() { [TestItem.AddressC] = new AccountOverride { MovePrecompileToAddress = TestItem.AddressD } }),
+            Throws.ArgumentException.With.Message.Contains("is not a precompile"));
+        Assert.That(traced, Is.False, "the block ran");
     }
 
     public enum TraceFailure { CallNotTraced, CancelledDuringSystemCalls, BlockFailed }
