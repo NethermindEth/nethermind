@@ -2142,8 +2142,11 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
             () => _receiptsDb.GetColumnDb(ReceiptsColumns.Transactions)[receipts[0].TxHash!.Bytes],
             Is.Null.After(10000, 50)
             );
-        Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.Null);
-        Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.Null);
+            Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
