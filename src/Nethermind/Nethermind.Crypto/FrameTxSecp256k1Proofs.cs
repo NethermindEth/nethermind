@@ -52,7 +52,7 @@ public static class FrameTxSecp256k1Proofs
 
             ReadOnlySpan<byte> proof = frame.Proof.Span;
             ValueHash256 message = frame.ProvesSigHash
-                ? sigHash ??= FrameTxSigHash.ComputeValue(tx)
+                ? sigHash ??= FrameTxSigHash.GetValue(tx)
                 : new ValueHash256(frame.GetProofMsg());
             if (frame.TryGetSecp256k1Recovery(in message, out _)) continue;
 

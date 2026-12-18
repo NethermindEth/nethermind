@@ -64,6 +64,30 @@ public class SeqlockCacheTests
         }
     }
 
+    [Test]
+    public void Prefetch_leaves_what_the_cache_holds()
+    {
+        CheckPrefetch(CreateValue(1));
+        CheckPrefetch(UInt256.MaxValue);
+    }
+
+    private static void CheckPrefetch<T>(T value)
+    {
+        SeqlockCache<StorageCell, T> cache = new();
+        StorageCell held = CreateKey(1), absent = CreateKey(2);
+        cache.Set(in held, value);
+
+        cache.Prefetch(in held);
+        cache.Prefetch(in absent);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.TryGetValue(in held, out T? found), Is.True);
+            Assert.That(found, Is.EqualTo(value));
+            Assert.That(cache.TryGetValue(in absent, out _), Is.False);
+        }
+    }
+
     private static StorageCell CreateKey(int seed)
     {
         byte[] addressBytes = new byte[20];
