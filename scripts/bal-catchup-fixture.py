@@ -54,6 +54,8 @@ def main():
     parser.add_argument("--to", dest="last", type=int, required=True, help="last block, inclusive")
     parser.add_argument("--out", required=True, help="output directory")
     args = parser.parse_args()
+    if args.first < 0 or args.last < 0:
+        parser.error("block numbers must be non-negative")
     if args.last < args.first:
         parser.error("--to is below --from")
 
