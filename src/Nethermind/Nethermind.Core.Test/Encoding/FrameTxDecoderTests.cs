@@ -234,6 +234,23 @@ public class FrameTxDecoderTests
         Assert.That(tx.FrameSigHash, Is.Null);
     }
 
+    [Test]
+    public void FrameSigHash_DecodedIntoReusedDestinationExcludingHashes_Dropped()
+    {
+        Transaction? tx = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        Transaction other = CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x22)), Frame(gasLimit: 100_001)]);
+        Assert.That(tx.FrameSigHash, Is.Not.Null);
+
+        RlpReader reader = new(EncodeConsensusPayload(other));
+        _txDecoder.Decode(ref reader, ref tx, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx!.FrameSigHash, Is.Null);
+            Assert.That(FrameTxSigHash.GetValue(tx), Is.EqualTo(FrameTxSigHash.ComputeValue(other)));
+        }
+    }
+
     /// <summary>EIP-8141 § Signature Hash: a proof frame's <c>data</c> is hashed as the RLP list
     /// <c>[claim, len(proof)]</c>.</summary>
     [TestCase(0)]
