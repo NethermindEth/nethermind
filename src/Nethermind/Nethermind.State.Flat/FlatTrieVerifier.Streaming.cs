@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -161,7 +162,16 @@ public partial class FlatTrieVerifier
 
                 if (_verifyCode && account.HasCode) VerifyCodeHash(account.CodeHash, cancellationToken, context);
 
-                slots += VerifyStorageStreaming(storage, accountKey, account.StorageRoot);
+                try
+                {
+                    slots += VerifyStorageStreaming(storage, accountKey, account.StorageRoot);
+                }
+                catch (Exception ex) when (ex is RlpReaderException or InvalidConfigurationException)
+                {
+                    // The flat iterator rejects a malformed slot, but the account leaf is not yet compared with the
+                    // trie: only the trie walk can tell an extra flat account from damaged storage of a matching one.
+                    return default;
+                }
             }
         }
 
