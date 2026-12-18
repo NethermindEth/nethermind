@@ -2123,11 +2123,12 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 {
                     // Held only while there are refreshes to run.
                     IPrewarmerEnv env = _envPool.Get();
+                    IReadOnlyTxProcessingScope? scope = null;
                     try
                     {
                         do
                         {
-                            Refresh(env, blockState, footprints, position, token);
+                            Refresh(env, ref scope, blockState, footprints, position, token);
                             if (token.IsCancellationRequested) return;
                             footprints.ApplyExecuted();
                         }
@@ -2135,7 +2136,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     }
                     finally
                     {
-                        _envPool.Return(env);
+                        try
+                        {
+                            scope?.Dispose();
+                        }
+                        finally
+                        {
+                            _envPool.Return(env);
+                        }
                     }
                 }
 
@@ -2161,7 +2169,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     }
 
     /// <summary>Runs the transaction at <paramref name="position"/> again on the slot values the footprints before it leave.</summary>
-    private static void Refresh(IPrewarmerEnv env, BlockState blockState, BlockFootprints footprints, int position, CancellationToken token)
+    /// <param name="scope">The block's scope on <paramref name="env"/>, opened by the first refresh of the batch and reset for each one after it.</param>
+    /// <remarks>A refresh commits only to the world state's block changes, which the reset drops, never to the scope's backend.</remarks>
+    private static void Refresh(IPrewarmerEnv env, ref IReadOnlyTxProcessingScope? scope, BlockState blockState, BlockFootprints footprints, int position, CancellationToken token)
     {
         Blockchain.Metrics.PrewarmRefreshes++;
         if (footprints.Get(position) is not { } invalidated || env.Recorder is not { } recorder || footprints.ReadsUntrackedSlot(invalidated))
@@ -2171,9 +2181,17 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         Transaction tx = invalidated.Transaction;
-        BlockHeader header = blockState.Block.Header;
-        using IReadOnlyTxProcessingScope scope = env.BuildAtTarget(header);
-        scope.TransactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(header, blockState.Spec));
+        if (scope is null)
+        {
+            BlockHeader header = blockState.Block.Header;
+            scope = env.BuildAtTarget(header);
+            scope.TransactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(header, blockState.Spec));
+        }
+        else
+        {
+            scope.WorldState.Reset();
+        }
+
         IWorldState state = scope.WorldState;
         bool running = false;
         try
