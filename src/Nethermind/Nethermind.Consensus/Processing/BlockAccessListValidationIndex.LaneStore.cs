@@ -111,6 +111,9 @@ internal sealed partial class BlockAccessListValidationIndex
             _storage.SortTouchedRows();
         }
 
+        public int ChangeCount(int row) =>
+            _balance.RowLength(row) + _nonce.RowLength(row) + _code.RowLength(row) + _storage.RowLength(row);
+
         public bool ChangesEqual(LaneStore other, int row) =>
             _balance.ChangesEqual(other._balance, row) &&
             _nonce.ChangesEqual(other._nonce, row) &&
@@ -229,7 +232,7 @@ internal sealed partial class BlockAccessListValidationIndex
 
         protected int Capacity(int row) => rowStarts[row + 1] - rowStarts[row];
 
-        protected int RowLength(int row) => mutable is { } m ? m.RowFilled[row] : Capacity(row);
+        public int RowLength(int row) => mutable is { } m ? m.RowFilled[row] : Capacity(row);
 
         protected bool HasOverflow(int row) => mutable is { } m && m.RowOverflow[row];
 

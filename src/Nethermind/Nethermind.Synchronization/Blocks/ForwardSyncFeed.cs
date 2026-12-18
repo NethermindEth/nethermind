@@ -8,14 +8,12 @@ using Nethermind.Synchronization.Peers;
 
 namespace Nethermind.Synchronization.Blocks
 {
-    public class FullSyncFeed(IForwardSyncController forwardSyncController) : ActivatedSyncFeed<BlocksRequest?>
+    public class ForwardSyncFeed(IForwardSyncController forwardSyncController) : ActivatedSyncFeed<BlocksRequest?>
     {
         protected override SyncMode ActivationSyncModes { get; } = SyncMode.Full;
 
-        private static DownloaderOptions BuildOptions() => DownloaderOptions.Process;
-
         // ReSharper disable once RedundantTypeArgumentsOfMethod
-        public override Task<BlocksRequest?> PrepareRequest(CancellationToken token = default) => forwardSyncController.PrepareRequest(BuildOptions(), 0, token);
+        public override Task<BlocksRequest?> PrepareRequest(CancellationToken token = default) => forwardSyncController.PrepareRequest(token);
 
         public override SyncResponseHandlingResult HandleResponse(BlocksRequest? response, PeerInfo peer = null) => forwardSyncController.HandleResponse(response, peer);
 
@@ -23,7 +21,7 @@ namespace Nethermind.Synchronization.Blocks
 
         public override AllocationContexts Contexts => AllocationContexts.Blocks;
         public override bool IsFinished => false; // Check MultiSyncModeSelector
-        public override string FeedName => nameof(FullSyncFeed);
+        public override string FeedName => nameof(ForwardSyncFeed);
 
         public override void FallAsleep()
         {

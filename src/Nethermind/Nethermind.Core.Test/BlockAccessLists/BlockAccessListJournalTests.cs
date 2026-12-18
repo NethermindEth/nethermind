@@ -391,6 +391,25 @@ public class BlockAccessListJournalTests
     }
 
     [Test]
+    public void Restore_undoes_a_pre_block_storage_wipe_and_a_creation_outranks_a_touch([Values] bool revertCreation)
+    {
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+
+        slice.RecordPreBlockStorageWipe(TestItem.AddressA, PreBlockStorageWipe.Touched);
+        int afterTouch = slice.TakeSnapshot();
+        slice.RecordPreBlockStorageWipe(TestItem.AddressA, PreBlockStorageWipe.Created);
+        slice.RecordPreBlockStorageWipe(TestItem.AddressA, PreBlockStorageWipe.Touched);
+        if (revertCreation) slice.Restore(afterTouch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slice.GetAccountChanges(TestItem.AddressA)!.PreBlockStorageWipe,
+                Is.EqualTo(revertCreation ? PreBlockStorageWipe.Touched : PreBlockStorageWipe.Created));
+            Assert.That(slice.MayHavePreBlockStorageWipes, Is.True);
+        }
+    }
+
+    [Test]
     public void Clear_keeps_at_most_max_pooled_account_changes_for_reuse([Values(0, 1, 4)] int maxPooledAccountChanges)
     {
         Address[] addresses = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD, TestItem.AddressE, TestItem.AddressF];

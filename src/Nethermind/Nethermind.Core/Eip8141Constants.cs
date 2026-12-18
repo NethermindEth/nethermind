@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
 namespace Nethermind.Core;
@@ -16,11 +15,11 @@ public static class Eip8141Constants
     public const int MaxFrames = 64;
     public const long IntrinsicGasCost = 12_000;
     public const long PerFrameGasCost = 475;
+    public const ulong FloorGasPerByte = 64;
+    public const ulong ProofFloorGasPerByte = 48;
     public const ulong Secp256k1VerifierGasCost = 3_000;
-    public const ulong P256VerifierGasCost = 6_900;
     public const ulong LeanSphincsVerifierGasCost = 21_200;
     public const int Secp256k1ProofLength = 65;
-    public const int P256ProofLength = 128;
     public const int LeanSphincsPublicKeySize = 36;
     public const int LeanSphincsMessageSize = 36;
     public const int LeanSphincsSignatureSize = 5_646;
@@ -43,10 +42,9 @@ public static class Eip8141Constants
     public const int MaxPendingTxsUsingNonCanonicalPaymaster = 1;
 
     public static readonly Address EntryPointAddress = new("0x00000000000000000000000000000000000000aa");
-    // EIP8141-ISSUE: the spec leaves the three protocol verifier addresses TBD. These placeholders sit in the
+    // EIP8141-ISSUE: the spec marks the two protocol verifier addresses provisional. These placeholders sit in the
     // EIP-1352 precompile range, outside the active precompiles and the 0x0100-0x01ff range EIP-7587 reserves for RIPs.
     public static readonly Address Secp256k1VerifierAddress = new("0x00000000000000000000000000000000000081a1");
-    public static readonly Address P256VerifierAddress = new("0x00000000000000000000000000000000000081a2");
     public static readonly Address LeanSphincsVerifierAddress = new("0x00000000000000000000000000000000000081a3");
 
     /// <summary>The addresses of the EIP-8141 protocol verifiers.</summary>
@@ -54,7 +52,7 @@ public static class Eip8141Constants
     /// verifier by this list; a test pins it to the registry's keys.</remarks>
     public static ReadOnlySpan<Address> ProtocolVerifierAddresses => _protocolVerifierAddresses;
 
-    private static readonly Address[] _protocolVerifierAddresses = [Secp256k1VerifierAddress, P256VerifierAddress, LeanSphincsVerifierAddress];
+    private static readonly Address[] _protocolVerifierAddresses = [Secp256k1VerifierAddress, LeanSphincsVerifierAddress];
 
     /// <summary>Whether <paramref name="address"/> is one of the EIP-8141 protocol verifiers.</summary>
     /// <remarks>A protocol verifier is claim-only, not a precompile: only a proof frame evaluates it, and any other
@@ -71,12 +69,15 @@ public static class Eip8141Constants
         return false;
     }
 
+    /// <summary>Whether a proof frame's proof is floor-priced at <see cref="ProofFloorGasPerByte"/>: its target is a
+    /// protocol verifier EIP-8141 itself defines. An EIP that adds a verifier specifies its own rate.</summary>
+    public static bool IsProofFloorPriced(TxFrame frame) =>
+        frame.IsProof && (frame.Target == Secp256k1VerifierAddress || frame.Target == LeanSphincsVerifierAddress);
+
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");
-
-    public static readonly ValueHash256 ExpiryVerifierCodeHash = ValueKeccak.Compute(ExpiryVerifierCode);
 
     /// <summary>Execution gas a well-formed expiry frame must budget to run: its predeploy target's cold account
     /// access plus what <see cref="ExpiryVerifierCode"/> itself draws on the path that does not revert.</summary>

@@ -278,7 +278,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
 
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
-            if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateOrphanedBlock(block!, out error);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
                 RecordBadBlock(block, parentExecuted: false);
@@ -306,7 +309,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
                 Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
-                return NewPayloadV1Result.Invalid(isOverItemLimit && _blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? parentHeaderHash : null, blockAccessListError);
+                // Paris reports a PoW latest valid ancestor as zero.
+                Hash256? latestValidHash = !isOverItemLimit || !_blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? null
+                    : _poSSwitcher.IsPostMerge(parentHeader) ? parentHeaderHash
+                    : Keccak.Zero;
+                return NewPayloadV1Result.Invalid(latestValidHash, blockAccessListError);
             }
 
             block.BlockAccessList = blockAccessList;
@@ -389,7 +396,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateSuggestedBlock(block, parentHeader, out error, validateHashes: false);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
                 RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });
@@ -1023,11 +1033,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     private bool ValidateWhileRecoveringInclusionList(Block block, BlockHeader parent, ParallelUnbalancedWork.WorkerGroup workers, out string? message)
     {
+        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
         if (block.InclusionListTransactions is not { Length: > 0 } il || workers.Concurrency == 1
             || block.MatchingInclusionListPrefix(il) == il.Length)
             return ValidateWithBlockValidator(block, parent, out message);
 
-        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
         using ParallelUnbalancedWork.BackgroundWork recovery = ParallelUnbalancedWork.BackgroundFor(0, 1,
             ParallelUnbalancedWork.DefaultOptions, _ => _senderRecovery.RecoverInclusionList(block, _specProvider.GetSpec(block.Header)));
         if (!ValidateWithBlockValidator(block, parent, out message)) return false;

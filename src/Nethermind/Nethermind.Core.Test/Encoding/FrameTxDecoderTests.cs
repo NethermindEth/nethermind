@@ -190,9 +190,64 @@ public class FrameTxDecoderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(new Hash256(sigHash)));
+            Assert.That(tx.FrameSigHash, Is.EqualTo(new Hash256(sigHash)));
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(txHash)));
             Assert.That(tx.CalculateHash(), Is.EqualTo(new Hash256(txHash)));
-            Assert.That(FrameTxHash.ComputeValue(Bytes.FromHexString(raw)), Is.EqualTo(new ValueHash256(txHash)));
+            Assert.That(FrameTxHash.ComputeValue(Bytes.FromHexString(raw).AsSpan()), Is.EqualTo(new ValueHash256(txHash)));
+        }
+    }
+
+    [TestCase("0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014")]
+    public void ComputeValue_MemoryOverload_EqualsSpanOverload(string raw)
+    {
+        byte[] encoding = Bytes.FromHexString(raw);
+
+        Assert.That(FrameTxHash.ComputeValue(encoding.AsMemory()), Is.EqualTo(FrameTxHash.ComputeValue((ReadOnlySpan<byte>)encoding)));
+    }
+
+    [Test]
+    public void FrameSigHash_HashReset_Dropped([Values] bool viaCopy)
+    {
+        Transaction decoded = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        Transaction tx = viaCopy ? new Transaction() : decoded;
+        if (viaCopy) decoded.CopyTo(tx);
+        else tx.Hash = null;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.FrameSigHash, viaCopy ? Is.Not.Null : Is.Null);
+            Assert.That(tx.FrameSigHash, Is.Null);
+            Assert.That(FrameTxSigHash.GetValue(tx), Is.EqualTo(FrameTxSigHash.ComputeValue(decoded)));
+        }
+    }
+
+    [Test]
+    public void FrameSigHash_PreHashSet_Dropped([Values] bool memory)
+    {
+        Transaction tx = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        byte[] encoding = EncodeConsensusPayload(tx);
+        Assert.That(tx.FrameSigHash, Is.Not.Null);
+
+        if (memory) tx.SetPreHashMemoryNoLock(encoding);
+        else tx.SetPreHash(encoding);
+
+        Assert.That(tx.FrameSigHash, Is.Null);
+    }
+
+    [Test]
+    public void FrameSigHash_DecodedIntoReusedDestinationExcludingHashes_Dropped()
+    {
+        Transaction? tx = EncodeDecode(CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x11)), Frame()]));
+        Transaction other = CreateFrameTx(frames: [ProofFrame(0x00, FilledBytes(65, 0x22)), Frame(gasLimit: 100_001)]);
+        Assert.That(tx.FrameSigHash, Is.Not.Null);
+
+        RlpReader reader = new(EncodeConsensusPayload(other));
+        _txDecoder.Decode(ref reader, ref tx, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx!.FrameSigHash, Is.Null);
+            Assert.That(FrameTxSigHash.GetValue(tx), Is.EqualTo(FrameTxSigHash.ComputeValue(other)));
         }
     }
 
@@ -355,7 +410,7 @@ public class FrameTxDecoderTests
         yield return new TestCaseData(CreateFrameTx(frames:
         [
             ProofFrame(0x00, FilledBytes(Eip8141Constants.Secp256k1ProofLength, 0x11)),
-            ProofFrame(0xab, FilledBytes(Eip8141Constants.P256ProofLength, 0x22)),
+            ProofFrame(0xab, FilledBytes(Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize, 0x22)),
             ProofFrame(0x00, []),
             Frame(),
         ])).SetName("Roundtrip_ProofFrames");
