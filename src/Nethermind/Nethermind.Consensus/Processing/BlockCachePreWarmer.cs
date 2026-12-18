@@ -330,6 +330,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     private void SeedWhereEmpty(MempoolFootprints recorded, Block block, IReleaseSpec spec, BlockFootprints footprints, CancellationToken token)
     {
+        BeforeSeeding?.Invoke();
         try
         {
             Blockchain.Metrics.PrewarmMempoolRunsStored += recorded.SeedWhereEmpty(block, spec, footprints, token);
@@ -341,6 +342,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         Seeded?.Invoke();
     }
+
+    internal Action? BeforeSeeding { get; set; }
 
     /// <summary>For tests: runs on the thread that took the mempool pass's runs over, once it has stored them.</summary>
     internal Action? Seeded { get; set; }
