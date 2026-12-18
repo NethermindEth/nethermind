@@ -49,6 +49,56 @@ public static class Metrics
 
     public static void RecordTrieWarmerDroppedJob() => Interlocked.Increment(ref _trieWarmerDroppedJobs);
 
+    private static long _flatBucketCleanupQueued;
+
+    [CounterMetric]
+    [Description("Storage nodes block persistence stored without a slot count and queued for the bucket cleanup")]
+    public static long FlatBucketCleanupQueued
+    {
+        get => Volatile.Read(ref _flatBucketCleanupQueued);
+        set => Interlocked.Exchange(ref _flatBucketCleanupQueued, value);
+    }
+
+    private static long _flatBucketCleanupProcessed;
+
+    [CounterMetric]
+    [Description("Storage nodes the bucket cleanup checked")]
+    public static long FlatBucketCleanupProcessed
+    {
+        get => Volatile.Read(ref _flatBucketCleanupProcessed);
+        set => Interlocked.Exchange(ref _flatBucketCleanupProcessed, value);
+    }
+
+    private static long _flatBucketCleanupDeleted;
+
+    [CounterMetric]
+    [Description("Storage nodes the bucket cleanup deleted as their subtrees are buckets")]
+    public static long FlatBucketCleanupDeleted
+    {
+        get => Volatile.Read(ref _flatBucketCleanupDeleted);
+        set => Interlocked.Exchange(ref _flatBucketCleanupDeleted, value);
+    }
+
+    private static long _flatBucketCleanupDropped;
+
+    [CounterMetric]
+    [Description("Storage nodes not queued for the bucket cleanup as its queue was full; they stay stored")]
+    public static long FlatBucketCleanupDropped
+    {
+        get => Volatile.Read(ref _flatBucketCleanupDropped);
+        set => Interlocked.Exchange(ref _flatBucketCleanupDropped, value);
+    }
+
+    public static void RecordFlatBucketCleanupQueued() => Interlocked.Increment(ref _flatBucketCleanupQueued);
+
+    public static void RecordFlatBucketCleanupDropped() => Interlocked.Increment(ref _flatBucketCleanupDropped);
+
+    public static void RecordFlatBucketCleanupProcessed(int processed, int deleted)
+    {
+        Interlocked.Add(ref _flatBucketCleanupProcessed, processed);
+        Interlocked.Add(ref _flatBucketCleanupDeleted, deleted);
+    }
+
     [DetailedMetric]
     [Description("Time to publish the trie nodes a bulk set wrote into the snapshot bundle (Stopwatch ticks)")]
     [ExponentialPowerHistogramMetric(Start = 1, Factor = 1.5, Count = 40)]

@@ -977,12 +977,14 @@ public static class BasePersistence
     }
 
     /// <param name="trieLayout">The trie nodes the DB leaves out of its trie columns, rebuilt here from flat; every node is stored when null.</param>
+    /// <param name="bucketCounts">Receives the slot counts of the buckets rebuilt here, for block persistence; null for none.</param>
     public class Reader<TFlatReader, TTrieReader>(
         TFlatReader flatReader,
         TTrieReader trieReader,
         StateId currentState,
         IDisposable disposer,
-        FlatTrieLayout? trieLayout = null)
+        FlatTrieLayout? trieLayout = null,
+        StorageBucketCounts? bucketCounts = null)
         : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader, IStoredTrieNodeReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
@@ -991,6 +993,8 @@ public static class BasePersistence
         private TFlatReader _flatReader = flatReader;
         private readonly bool _elideStorageLeaves = trieLayout?.ElideStorageLeaves ?? false;
         private readonly bool _elideStateLeaves = trieLayout?.ElideStateLeaves ?? false;
+        private readonly int _bucketSlots = trieLayout?.StorageTrieBucketSize ?? 0;
+        private readonly long _bucketReaderId = trieLayout?.StorageTrieBucketSize > 0 ? StorageTrieBuckets.NextReaderId() : 0;
 
         public StateId CurrentState { get; } = currentState;
 
@@ -1046,14 +1050,24 @@ public static class BasePersistence
                 && (!isStub || StateLeafElision.TryRebuild(this, path, keySuffix.Bytes[..StateLeafElision.KeySuffixLength], hash, action, arg));
         }
 
-        /// <summary>Loads a storage node, rebuilding a leaf the layout does not store from the flat slot under its path.</summary>
+        /// <summary>Loads a storage node, rebuilding a leaf or bucket the layout does not store from the flat slots under its path.</summary>
         /// <remarks>
-        /// A stored node is used as it is. Without an expected hash, as in sync, the rebuilt leaf is returned unchecked, so a
-        /// caller that knows the hash compares it.
+        /// A stored node is used as it is. Without an expected hash, as in sync, the rebuilt node is returned unchecked, so a
+        /// caller that knows the hash compares it. With buckets, a node that is not stored below the bucket this reader last
+        /// rebuilt on the thread is served from its slots without another range read.
         /// </remarks>
-        private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
-            || (_elideStorageLeaves && StorageLeafElision.TryRebuild(this, address, path, hash, action, arg));
+        private bool LoadStorage<TArg>(in ValueHash256 address, in TreePath path, ValueHash256? hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            if (_bucketSlots == 0)
+            {
+                return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
+                    || (_elideStorageLeaves && StorageLeafElision.TryRebuild(this, address, path, hash, action, arg));
+            }
+
+            return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
+                || (hash is { } expected && StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, expected, action, arg))
+                || StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, _bucketSlots, hash, bucketCounts, action, arg);
+        }
 
         public int CopyStoredStateNode(in TreePath path, Span<byte> buffer)
         {

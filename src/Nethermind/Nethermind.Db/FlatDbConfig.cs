@@ -65,6 +65,7 @@ public class FlatDbConfig : IFlatDbConfig
     public FlatLayout Layout { get; set; } = FlatLayout.Auto;
     public bool? ElideStorageLeaves { get; set; }
     public bool? ElideStateLeaves { get; set; }
+    public int StorageTrieBucketSize { get; set; }
     public bool ConvertTrieLayout { get; set; }
     public ulong CompactSize { get; set; } = 32;
     public int MaxInFlightCompactJob { get; set; } = 32;
