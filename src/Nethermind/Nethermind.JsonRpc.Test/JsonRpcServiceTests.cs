@@ -481,16 +481,17 @@ public class JsonRpcServiceTests
         using CancellationTokenSource transport = new();
         transport.Cancel();
 
-        OperationCanceledException cancellation = Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        OperationCanceledException? cancellation = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
         {
             using JsonRpcResponse response = await service.SendRequestAsync(
                 RpcTest.BuildJsonRequest("test_cancellation_token", "a"), _context, transport.Token);
-        })!;
+        });
         await pool.DidNotReceive().GetModule(Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        Assert.That(cancellation, Is.Not.Null);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(cancellation.CancellationToken, Is.EqualTo(transport.Token));
+            Assert.That(cancellation!.CancellationToken, Is.EqualTo(transport.Token));
             module.DidNotReceive().test_cancellation_token(Arg.Any<string>(), Arg.Any<CancellationToken>());
         }
     }
