@@ -2179,6 +2179,45 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         Assert.That(_storage.MigratedBlockNumber, Is.EqualTo(3ul));
     }
 
+    [Test]
+    public void Insert_batch_invalidates_location_after_an_intervening_canonical_write()
+    {
+        _receiptConfig.CompactTxIndex = false;
+        CreateStorage();
+
+        Block staged = Build.A.Block
+            .WithNumber(1)
+            .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject)
+            .WithReceiptsRoot(TestItem.KeccakA)
+            .TestObject;
+        (staged, TxReceipt[] stagedReceipts) = PrepareBlock(staged);
+
+        using (IReceiptsInsertBatch batch = _storage.StartInsertBatch())
+        {
+            batch.Insert(staged, stagedReceipts);
+
+            Block intervening = Build.A.Block
+                .WithNumber(staged.Number)
+                .WithTransactions(staged.Transactions)
+                .WithReceiptsRoot(TestItem.KeccakB)
+                .WithExtraData([1])
+                .TestObject;
+            PrepareBlock(intervening);
+            _blockTree.FindBestSuggestedHeader().Returns(intervening.Header);
+            _storage.Insert(intervening, [Build.A.Receipt.TestObject]);
+            _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(intervening));
+
+            Assert.That(_storage.FindBlockHash(staged.Transactions[0].Hash!), Is.EqualTo(intervening.Hash));
+        }
+
+        Hash256 txHash = staged.Transactions[0].Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.FindBlockHash(txHash), Is.EqualTo(staged.Hash));
+            Assert.That(_receiptsDb.GetColumnDb(ReceiptsColumns.Transactions).Get(txHash), Is.EqualTo(staged.Hash!.BytesToArray()));
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Deriving_from_state_skips_bodies_on_the_processing_path()
     {
