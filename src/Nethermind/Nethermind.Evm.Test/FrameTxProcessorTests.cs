@@ -1820,22 +1820,29 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, zeroMsg ? UInt256.Zero : UInt256.One);
     }
 
-    [Test]
-    public void Execute_HasClaim_CostsThreeGas()
+    /// <summary>EIP-8141 § HASCLAIM: 3 plus 3 per word and memory expansion for a <c>length</c> a claim can have, a flat 3
+    /// and no memory touched for any other.</summary>
+    [TestCase(0, 3, 0)]
+    [TestCase(65, 3, 0)]
+    [TestCase(66, 21, 96)]
+    [TestCase(130, 33, 160)]
+    [TestCase(131, 3, 0)]
+    public void Execute_HasClaim_ChargesPerWordAndMemoryOnlyForAClaimLength(int length, int hasClaimGas, int memorySize)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(Observer, Prepare.EvmCode
             .Op(Instruction.GAS)
-            .PushData(0).PushData(0).PushData(0).Op(Instruction.HASCLAIM).Op(Instruction.POP)
+            .PushData(length).PushData(0).PushData(0).Op(Instruction.HASCLAIM).Op(Instruction.POP)
             .Op(Instruction.GAS).Op(Instruction.SWAP1).Op(Instruction.SUB).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.MSIZE).PushData(1).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
 
         TransactionResult result = Process(tx);
 
         Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        // Between the two GAS readings: three PUSH1, HASCLAIM, POP and the second GAS.
-        AssertStorage(Observer, 0, (UInt256)(3 * GasCostOf.VeryLow + GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Base));
+        AssertStorage(Observer, 0, (UInt256)(3 * GasCostOf.VeryLow + (ulong)hasClaimGas + GasCostOf.Base + GasCostOf.Base));
+        AssertStorage(Observer, 1, (UInt256)memorySize);
     }
 
     /// <summary>EIP-8141 <c>frame_data</c>: no frame reads a proof frame's data, so any read of it halts exceptionally, even a
