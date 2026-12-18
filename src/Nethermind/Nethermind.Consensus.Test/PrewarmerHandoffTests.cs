@@ -2340,6 +2340,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         using (Assert.EnterMultipleScope())
         {
             Assert.That(late.SenderAddress, Is.EqualTo(TestItem.AddressB), "precondition: the sender landed while the block was warmed");
+            Assert.That(preWarmer.LastTransactionJobCount, Is.Zero, "late grouping must also skip covered transactions");
             Assert.That(taken, Is.All.True);
             Assert.That(run.Results, Is.EqualTo(executed.Results));
             Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
@@ -2423,12 +2424,14 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         }
     }
 
+    /// <summary>Workers leave covered transactions to seeding even when it starts after the workers return.</summary>
     [Test]
-    public void A_transaction_the_seeding_has_not_reached_yet_is_left_to_its_run()
+    public void A_transaction_the_seeding_has_not_reached_yet_is_left_to_its_run([Values] bool allCovered)
     {
         Transaction recorded = Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 1.Wei);
         Block block = BuildBlock(Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei), recorded, Unrelated());
-        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(BuildBlock(recorded), null), () => PreWarmer.SpeculativeMarkerPublished);
+        Run executed = Process(block, adapter: null);
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(allCovered ? block : BuildBlock(recorded), null), () => PreWarmer.SpeculativeMarkerPublished);
 
         using ManualResetEventSlim workersReturned = new(initialState: false);
         bool seededAfterWorkers = false;
@@ -2449,11 +2452,17 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
             PreWarmer.BeforeSeedingJoin = null;
         }
 
+        TransactionFootprint? taken = PreWarmer.Footprints?.Get(1);
+        Run run = Process(block, ProductionAdapter);
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(PreWarmer.LastTransactionJobCount, Is.EqualTo(allCovered ? 0 : 2));
             Assert.That(seededAfterWorkers, Is.True, "seeding did not wait for the transaction workers");
             Assert.That(beforeSeeding, Is.Null, "a worker warmed a transaction the seeding stores a run for");
-            Assert.That(PreWarmer.Footprints?.Get(1)?.FromMempool, Is.True);
+            Assert.That(taken?.FromMempool, Is.True);
+            Assert.That(run.Results, Is.EqualTo(executed.Results));
+            Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
+            Assert.That(run.Tally.Replayed, Is.EqualTo(3));
         }
     }
 

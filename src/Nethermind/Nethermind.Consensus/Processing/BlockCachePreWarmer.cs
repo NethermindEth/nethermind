@@ -343,6 +343,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         Seeded?.Invoke();
     }
 
+    /// <summary>Test hook on the seeding thread before it stores any mempool runs.</summary>
     internal Action? BeforeSeeding { get; set; }
 
     /// <summary>For tests: runs on the thread that took the mempool pass's runs over, once it has stored them.</summary>
@@ -1347,6 +1348,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     // For tests: how many late-wave regroups the last warm pass ran.
     internal int LateRegroupCount => _warmupQueue.LateRegroupCount;
 
+    /// <summary>For tests, the initial and late transaction jobs grouped in the last warm pass.</summary>
+    internal int LastTransactionJobCount { get; private set; }
+
     // For tests: whether the session is in a pass, and whether a stopped session is still left to end on its own rather
     // than joined.
     internal bool SpeculativePassActive => Volatile.Read(ref _speculativePassActive) != 0;
@@ -1783,7 +1787,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             if ((speculativelyWarmed is not null && AllSpeculativelyWarmed(group, speculativelyWarmed))
                 || (seeded is not null && AllSeeded(group, seeded)))
             {
-                // Whole group already warmed speculatively or seeded from mempool runs — emit no jobs.
+                // The whole group was warmed speculatively or can be left to its mempool runs.
                 scratch.ReturnList(group);
                 continue;
             }
@@ -1801,7 +1805,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     if ((item.Tx.Hash is Hash256 hash && speculativelyWarmed?.Contains(hash) == true)
                         || (seeded is not null && seeded.Covers(item.Index, item.Tx)))
                     {
-                        // Already warmed speculatively or seeded — a singleton job for it would do no work.
+                        // A speculative warm or eligible mempool run already covers this transaction.
                         continue;
                     }
                     ArrayPoolList<(int Index, Transaction Tx)> single = scratch.RentList();
@@ -2968,6 +2972,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         {
             WaitForHelpers();
             int totalJobs = _totalJobCount;
+            PreWarmer.LastTransactionJobCount = totalJobs;
             WarmupJob[] jobs = _jobs;
             if (jobs.Length > 0)
             {
@@ -3000,8 +3005,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         /// <summary>
-        /// Whether a mempool run is seeded for every transaction of <paramref name="job"/>, which the job's own warm would
-        /// otherwise be the first to store a footprint for.
+        /// Whether every transaction in <paramref name="job"/> has a stored footprint or an eligible mempool run.
         /// </summary>
         public bool IsSeeded(in WarmupJob job) => _seeded is { } seeded && AllSeeded(job.Transactions, seeded);
 
@@ -3503,7 +3507,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 while (!token.IsCancellationRequested && queue.TryTakeJob(far, out WarmupJob job))
                 {
                     completed++;
-                    // Seeded by now: the job is left to the mempool runs, as grouping leaves a seeded transaction.
+                    // Coverage may have changed since grouping.
                     if (queue.IsSeeded(in job)) continue;
                     Warm(job.Transactions.AsSpan(), job.LastIndex);
                 }
