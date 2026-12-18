@@ -4,7 +4,9 @@
 using Nethermind.Int256;
 using System;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -319,7 +321,10 @@ public class SlowBlockIntegrationTests
             TrieCommitMetrics.AddStateBulkSetTicks(4_000);
             for (int i = 0; i < 3; i++) TrieCommitMetrics.AddSyncLoad(storage: false, 5_000);
             for (int i = 0; i < 4; i++) TrieCommitMetrics.AddSyncLoad(storage: true, 6_000);
-            Task.Run(static () => TrieCommitMetrics.AddSyncLoad(storage: true, 7_000)).Wait();
+            // A lookup off the block-processing thread counts in the storage time, not in the main thread's.
+            ProcessingThread.IsBlockProcessingThread = false;
+            TrieCommitMetrics.AddSyncLoad(storage: true, 7_000);
+            ProcessingThread.IsBlockProcessingThread = true;
             TrieCommitMetrics.IncrementLateAccountHint();
             Transaction(TrieCommitMetrics.HintSource.ReplayedMempool, accounts: 0, slots: 6);
             Transaction(TrieCommitMetrics.HintSource.ReplayedBlock, accounts: 7, slots: 0);
@@ -367,6 +372,120 @@ public class SlowBlockIntegrationTests
             c.LateHints.Accounts, c.LateHints.Slots, c.LateHints.ReplayedMempool, c.LateHints.ReplayedBlock, c.LateHints.Executed, c.LateHints.Tail,
             c.EarlyApply.Applied, c.EarlyApply.Reused, c.EarlyApply.Restored, c.EarlyApply.Abandoned
         ];
+    }
+
+    // Rounded one by one to 0.001 ms, two loads of 14 ticks would read 0.001 + 0.001 < 0.003.
+    [Test]
+    [NonParallelizable]
+    public void Commit_trie_load_times_are_written_exactly()
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+        ProcessingThread.IsBlockProcessingThread = true;
+        try
+        {
+            _stats.Start();
+            _stats.CaptureStartStats();
+            TrieCommitMetrics.AddSyncLoad(storage: false, 14);
+            TrieCommitMetrics.AddSyncLoad(storage: true, 14);
+            // The window the capture opened is read even when the switch has gone off since.
+            TrieCommitMetrics.SetEnabled(false);
+            _stats.UpdateStats(new[] { block }, Build.A.BlockHeader.TestObject, blockProcessingTimeInMicros: 100_000);
+        }
+        finally
+        {
+            ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
+        }
+
+        Assert.That(_slowBlockLogger.WaitForEntry(TimeSpan.FromSeconds(5)), Is.True, "Expected slow block log");
+        using JsonDocument json = JsonDocument.Parse(_slowBlockLogger.LogList.Last());
+        JsonElement loads = json.RootElement.GetProperty("commit_trie").GetProperty("sync_loads");
+        decimal state = loads.GetProperty("state_ms").GetDecimal();
+        decimal storage = loads.GetProperty("storage_ms").GetDecimal();
+        decimal main = loads.GetProperty("main_thread_ms").GetDecimal();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((state, storage, main), Is.EqualTo((0.0014m, 0.0014m, 0.0028m)));
+            Assert.That(main, Is.LessThanOrEqualTo(state + storage));
+        }
+    }
+
+    // A capture whose SlowBlocks logger is below Warn writes no record, so it opens no trie window: its record holds zeros
+    // whatever is counted before the update, and a fresh thread gets no transaction marks from it.
+    [Test]
+    [NonParallelizable]
+    public void Commit_trie_window_opens_only_for_a_capture_with_the_SlowBlocks_logger_at_Warn()
+    {
+        (TrieCommitMetrics.Counters muted, long mutedTailBefore, long mutedTailAfter) =
+            OnNewProcessingThread(static () => CaptureCountAndUpdate(NullLogger.Instance));
+        (TrieCommitMetrics.Counters warn, long warnTailBefore, long warnTailAfter) =
+            OnNewProcessingThread(static () => CaptureCountAndUpdate(new ILogger(new TestLogger())));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(muted, Is.EqualTo(default(TrieCommitMetrics.Counters)), "the muted record");
+            // Without marks, the tail of a thread that never opened a window keeps every late hint, so the transaction's
+            // hint adds to it; with a ring, the tail restarts at the transaction.
+            Assert.That(mutedTailAfter, Is.EqualTo(mutedTailBefore + 1), "the muted thread's tail");
+            Assert.That((warn.WriteBatches, warn.OutstandingWarmups, warn.StateLoads, warn.StateLoadTicks, warn.MainThreadLoadTicks),
+                Is.EqualTo((1L, 3L, 1L, 100L, 100L)), "the Warn record's counts");
+            Assert.That((warn.LateAccountHints, warn.LateSlotHints, warn.LateExecuted, warn.LateTail),
+                Is.EqualTo((1L, 1L, 1L, 1L)), "the Warn record's late hints");
+            Assert.That((warnTailBefore, warnTailAfter), Is.EqualTo((1L, 1L)), "the Warn thread's tail");
+        }
+    }
+
+    // Captures on the calling thread, counts one of each, reads the thread's tail around a transaction, then updates.
+    private static (TrieCommitMetrics.Counters Record, long TailBefore, long TailAfter) CaptureCountAndUpdate(ILogger slowBlockLogger)
+    {
+        TrieWindowStats stats = new(slowBlockLogger);
+        stats.CaptureStartStats();
+        TrieCommitMetrics.ReportWriteBatchStart(3);
+        TrieCommitMetrics.AddSyncLoad(storage: false, 100);
+        TrieCommitMetrics.IncrementLateAccountHint();
+        long tailBefore = TrieCommitMetrics.Read().LateTail;
+        long mark = TrieCommitMetrics.MarkTransactionStart();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.AddTransactionLateHints(mark, TrieCommitMetrics.HintSource.Executed);
+        long tailAfter = TrieCommitMetrics.Read().LateTail;
+        stats.UpdateStats(new[] { Build.A.Block.WithNumber(1).TestObject }, Build.A.BlockHeader.TestObject, blockProcessingTimeInMicros: 100_000);
+        return (stats.Record, tailBefore, tailAfter);
+    }
+
+    // A new thread flagged as block processing, so no window, mark or ring of another test is on it.
+    private static T OnNewProcessingThread<T>(Func<T> work)
+    {
+        T result = default!;
+        ExceptionDispatchInfo? error = null;
+        Thread thread = new(() =>
+        {
+            ProcessingThread.IsBlockProcessingThread = true;
+            try
+            {
+                result = work();
+            }
+            catch (Exception ex)
+            {
+                error = ExceptionDispatchInfo.Capture(ex);
+            }
+        })
+        { IsBackground = true };
+        thread.Start();
+        Assert.That(thread.Join(TimeSpan.FromSeconds(30)), Is.True, "the processing thread finished");
+        error?.Throw();
+        return result;
+    }
+
+    // Keeps its record's trie data instead of reporting it; production logs the record only with the SlowBlocks logger at Warn.
+    private sealed class TrieWindowStats(ILogger slowBlockLogger)
+        : ProcessingStats(Substitute.For<IStateReader>(), new ILogger(new TestLogger()), slowBlockLogger, slowBlockThresholdMs: 0)
+    {
+        private readonly TaskCompletionSource<TrieCommitMetrics.Counters> _record = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TrieCommitMetrics.Counters Record => _record.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
+        protected override void GenerateReport(BlockData data) => _record.TrySetResult(data.TrieCommit);
     }
 
     [Test]

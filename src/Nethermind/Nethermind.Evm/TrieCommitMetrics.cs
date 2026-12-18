@@ -14,11 +14,12 @@ namespace Nethermind.Evm;
 /// <remarks>
 /// The counting methods do not check the switch themselves: the production callers check <see cref="IsEnabled"/> before they
 /// count, so they count nothing until <see cref="SetEnabled"/> turns the counting on, and while it is off each counted site
-/// reads at most one static flag. The counters are not exported as metrics. They are process-wide, except the source split
-/// of the late hints and the start of the tail: each thread keeps its own split, and the window it opened with
-/// <see cref="BeginWindow"/> keeps its own transaction marks, so another processor in the process cannot add to the split or
-/// move the start of the tail. That processor's late hints still add to the totals and to the tail, which counts every late
-/// hint since its start.
+/// reads at most one static flag. The switch gates entry at those sites: a lookup already timed or a transaction already
+/// marked when it changes still finishes its count. The counters are not exported as metrics. They are process-wide, except
+/// the source split of the late hints and the start of the tail: each thread keeps its own split, and the window it opened
+/// with <see cref="BeginWindow"/> keeps its own transaction marks, so another processor in the process cannot add to the
+/// split or move the start of the tail. That processor's late hints still add to the totals and to the tail, which counts
+/// every late hint since its start.
 /// </remarks>
 public static class TrieCommitMetrics
 {
@@ -53,7 +54,10 @@ public static class TrieCommitMetrics
         public long StorageLoads;
         /// <summary>Time in those storage lookups, summed over the threads that made them.</summary>
         public long StorageLoadTicks;
-        /// <summary>The part of the load time spent on the block-processing thread.</summary>
+        /// <summary>
+        /// The part of the load time spent on threads flagged as block processing, taken from the same samples as
+        /// <see cref="StateLoadTicks"/> and <see cref="StorageLoadTicks"/>, so its delta never exceeds their sum.
+        /// </summary>
         public long MainThreadLoadTicks;
         /// <summary>
         /// Account warm-ups first asked for by the block-processing thread, also those the warmer's queue rejected. The
@@ -113,17 +117,20 @@ public static class TrieCommitMetrics
     public static bool IsEnabled => ExecutionMetricsFlag.IsActive && _enabled;
 
     /// <summary>
-    /// Turns the counting on or off; a slow-block capture with a threshold of 0 or more sets it from the SlowBlocks logger's
-    /// Warn level, and nothing turns it off at the end of a window.
+    /// Turns the counting on or off. The live processor's slow-block capture with a threshold of 0 or more sets it from its
+    /// SlowBlocks logger's Warn level; a negative threshold leaves it as it is, and nothing turns it off at the end of a window.
     /// </summary>
     public static void SetEnabled(bool enabled) => _enabled = enabled;
 
-    // Added to by the trie bulk-set workers, so each on its own cache line.
+    // Added to by the trie bulk-set workers, so each on its own cache line. A lookup adds its time to one of four cells, by
+    // kind and by whether a thread flagged as block processing made it, so Read derives the three load times from one
+    // sample of each cell.
     private static CacheLinePaddedLong _stateLoads;
-    private static CacheLinePaddedLong _stateLoadTicks;
     private static CacheLinePaddedLong _storageLoads;
-    private static CacheLinePaddedLong _storageLoadTicks;
-    private static CacheLinePaddedLong _mainThreadLoadTicks;
+    private static CacheLinePaddedLong _stateMainLoadTicks;
+    private static CacheLinePaddedLong _stateOtherLoadTicks;
+    private static CacheLinePaddedLong _storageMainLoadTicks;
+    private static CacheLinePaddedLong _storageOtherLoadTicks;
 
     private static long _writeBatches;
     private static long _outstandingWarmups;
@@ -157,20 +164,20 @@ public static class TrieCommitMetrics
     /// <paramref name="ticks"/>: hits in the persisted snapshots and the caller's callback included, so not disk wait.
     /// </summary>
     /// <param name="storage">Whether the node is in a storage trie.</param>
+    /// <param name="ticks">The lookup's duration in <see cref="TimeSpan"/> ticks, not negative.</param>
     public static void AddSyncLoad(bool storage, long ticks)
     {
+        bool main = ProcessingThread.IsBlockProcessingThread;
         if (storage)
         {
             Interlocked.Increment(ref _storageLoads.Value);
-            Interlocked.Add(ref _storageLoadTicks.Value, ticks);
+            Interlocked.Add(ref main ? ref _storageMainLoadTicks.Value : ref _storageOtherLoadTicks.Value, ticks);
         }
         else
         {
             Interlocked.Increment(ref _stateLoads.Value);
-            Interlocked.Add(ref _stateLoadTicks.Value, ticks);
+            Interlocked.Add(ref main ? ref _stateMainLoadTicks.Value : ref _stateOtherLoadTicks.Value, ticks);
         }
-
-        if (ProcessingThread.IsBlockProcessingThread) Interlocked.Add(ref _mainThreadLoadTicks.Value, ticks);
     }
 
     /// <summary>Counts an account warm-up first asked for, when the caller is the block-processing thread.</summary>
@@ -241,6 +248,7 @@ public static class TrieCommitMetrics
     /// The window's source split and transaction marks are this thread's own, so the same thread reads the end with
     /// <see cref="Read"/>.
     /// Also forgets, on this thread, a transaction that never ended, as one whose block was rejected by an exception.
+    /// It does not consult the switch; the first window on a thread allocates the thread's ring.
     /// </remarks>
     /// <returns>The start counters, whose late-hint totals are the tail's start while no transaction is marked.</returns>
     public static Counters BeginWindow()
@@ -259,8 +267,17 @@ public static class TrieCommitMetrics
     /// The process-wide totals, with the calling thread's cumulative source split of the late hints and the
     /// <see cref="Counters.LateTail"/> of its window.
     /// </summary>
+    /// <remarks>
+    /// Each load-time cell is read once and the three load times are sums of those samples, so between two reads
+    /// <see cref="Counters.MainThreadLoadTicks"/> grows by at most the growth of the two kind times together. The other
+    /// counters are read one by one, so a delta can hold the count of an event and not yet its time, or the reverse.
+    /// </remarks>
     public static Counters Read()
     {
+        long stateMainLoadTicks = Volatile.Read(ref _stateMainLoadTicks.Value);
+        long stateOtherLoadTicks = Volatile.Read(ref _stateOtherLoadTicks.Value);
+        long storageMainLoadTicks = Volatile.Read(ref _storageMainLoadTicks.Value);
+        long storageOtherLoadTicks = Volatile.Read(ref _storageOtherLoadTicks.Value);
         long lateAccountHints = Volatile.Read(ref _lateAccountHints);
         long lateSlotHints = Volatile.Read(ref _lateSlotHints);
         int transactions = _transactions;
@@ -272,10 +289,10 @@ public static class TrieCommitMetrics
             OutstandingWarmups = Volatile.Read(ref _outstandingWarmups),
             StateBulkSetTicks = Volatile.Read(ref _stateBulkSetTicks),
             StateLoads = Volatile.Read(ref _stateLoads.Value),
-            StateLoadTicks = Volatile.Read(ref _stateLoadTicks.Value),
+            StateLoadTicks = stateMainLoadTicks + stateOtherLoadTicks,
             StorageLoads = Volatile.Read(ref _storageLoads.Value),
-            StorageLoadTicks = Volatile.Read(ref _storageLoadTicks.Value),
-            MainThreadLoadTicks = Volatile.Read(ref _mainThreadLoadTicks.Value),
+            StorageLoadTicks = storageMainLoadTicks + storageOtherLoadTicks,
+            MainThreadLoadTicks = stateMainLoadTicks + storageMainLoadTicks,
             LateAccountHints = lateAccountHints,
             LateSlotHints = lateSlotHints,
             LateReplayedMempool = _lateReplayedMempool,

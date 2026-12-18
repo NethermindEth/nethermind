@@ -91,21 +91,10 @@ public class TrieCommitMetricsTests
     [Test]
     public void Late_hints_of_another_thread_do_not_count_for_the_transaction()
     {
+        using StepThread other = new();
         TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
         long mark = TrieCommitMetrics.MarkTransactionStart();
-        Task.Run(static () =>
-        {
-            bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
-            ProcessingThread.IsBlockProcessingThread = true;
-            try
-            {
-                TrieCommitMetrics.IncrementLateAccountHint();
-            }
-            finally
-            {
-                ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
-            }
-        }).Wait();
+        other.Run(TrieCommitMetrics.IncrementLateAccountHint);
         TrieCommitMetrics.IncrementLateSlotHint();
         TrieCommitMetrics.AddTransactionLateHints(mark, TrieCommitMetrics.HintSource.Executed);
         TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
@@ -222,8 +211,61 @@ public class TrieCommitMetricsTests
             Is.EqualTo((1L, 1L, 0L, 1L, 2L)));
     }
 
+    // Loads on the window's thread and on another flagged thread count in the main-thread time, loads on an unflagged thread
+    // only in their kind's time; totals from before the window stay out of it.
+    [Test]
+    public void Load_times_count_by_kind_and_thread_and_the_main_thread_time_stays_within_their_sum()
+    {
+        using StepThread window = new();
+        using StepThread other = new();
+        using StepThread helper = new();
+        window.Run(static () => TrieCommitMetrics.AddSyncLoad(storage: false, 5));
+        helper.Run(static () => Unflagged(static () => TrieCommitMetrics.AddSyncLoad(storage: true, 9)));
+        TrieCommitMetrics.Counters start = window.Run(OpenWindow);
+
+        (long, long, long, long, long)[] steps =
+        [
+            Step(window, static () => TrieCommitMetrics.AddSyncLoad(storage: false, 11)),
+            Step(other, static () => TrieCommitMetrics.AddSyncLoad(storage: true, 47)),
+            Step(helper, static () => Unflagged(static () => TrieCommitMetrics.AddSyncLoad(storage: false, 23))),
+            Step(helper, static () => Unflagged(static () => TrieCommitMetrics.AddSyncLoad(storage: true, 97))),
+        ];
+        TrieCommitMetrics.Counters next = window.Run(OpenWindow);
+        TrieCommitMetrics.Counters empty = window.Run(() => TrieCommitMetrics.Read().Since(in next));
+
+        using (Assert.EnterMultipleScope())
+        {
+            // (state loads, state ticks, storage loads, storage ticks, main-thread ticks) after each step.
+            Assert.That(steps, Is.EqualTo(new[] { (1L, 11L, 0L, 0L, 11L), (1L, 11L, 1L, 47L, 58L), (2L, 34L, 1L, 47L, 58L), (2L, 34L, 2L, 144L, 58L) }));
+            Assert.That((empty.StateLoads, empty.StateLoadTicks, empty.StorageLoads, empty.StorageLoadTicks, empty.MainThreadLoadTicks),
+                Is.EqualTo((0L, 0L, 0L, 0L, 0L)), "a new window");
+        }
+
+        (long, long, long, long, long) Step(StepThread thread, Action load)
+        {
+            thread.Run(load);
+            TrieCommitMetrics.Counters delta = window.Run(() => TrieCommitMetrics.Read().Since(in start));
+            Assert.That(delta.MainThreadLoadTicks, Is.LessThanOrEqualTo(delta.StateLoadTicks + delta.StorageLoadTicks));
+            return (delta.StateLoads, delta.StateLoadTicks, delta.StorageLoads, delta.StorageLoadTicks, delta.MainThreadLoadTicks);
+        }
+    }
+
     // As the slow-block capture opens its window.
     private static TrieCommitMetrics.Counters OpenWindow() => TrieCommitMetrics.BeginWindow();
+
+    private static void Unflagged(Action action)
+    {
+        bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+        ProcessingThread.IsBlockProcessingThread = false;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
+        }
+    }
 
     private static void Transaction(TrieCommitMetrics.HintSource source, int accounts, int slots)
     {
