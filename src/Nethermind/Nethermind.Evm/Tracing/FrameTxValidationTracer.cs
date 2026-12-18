@@ -118,9 +118,6 @@ public sealed class FrameTxValidationTracer(
 
     private List<FrameTxCodeDependency>? _codeDependencies;
 
-    /// <summary>Whether the executing frame is the pay frame of a paymaster other than tx.sender.</summary>
-    private bool _inPaymasterFrame;
-
     void IFrameTxPrefixTracer.StartPrefixFrame(TxFrame frame, bool isDeployFrame, Address target)
     {
         SettleCreate();
@@ -140,7 +137,6 @@ public sealed class FrameTxValidationTracer(
 
         _inProofFrame = frame.IsProof;
         _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
-        _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
         // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
         // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
@@ -338,9 +334,10 @@ public sealed class FrameTxValidationTracer(
     /// EIP-8151 withholds, and that form is irreversible, so the same accounts are recorded.
     /// Without either EIP nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
-    /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but
-    /// now applies to signing keys, so anyone holding one signature of a key can fill the slots that key has for verify
-    /// frames; a paymaster's pay frame uses a separate set of slots. tx.sender is exempt, its code hash being tracked already.</remarks>
+    /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode, EIP-8151's pending transaction limit)
+    /// bounds re-simulation amplification but now applies to signing keys, so anyone who knows a key's public key, which any
+    /// transaction it signed reveals, can craft ecRecover inputs that recover to it without any of its signatures and fill
+    /// that key's slots, a paymaster's pay frame recovering it included. tx.sender is exempt, its code hash being tracked already.</remarks>
     public override void ReportPrecompileAccountRead(Address address)
     {
         if (Violated || !(spec.IsEip8298Enabled || spec.IsEip7851Enabled) || address == sender) return;
@@ -424,9 +421,7 @@ public sealed class FrameTxValidationTracer(
             return;
         }
 
-        // The pay frame is the last frame of a prefix the public mempool admits, so an account it shares with a verify
-        // frame was already recorded there.
-        dependencies.Add(new FrameTxCodeDependency(target, codeHash, _inPaymasterFrame));
+        dependencies.Add(new FrameTxCodeDependency(target, codeHash));
     }
 
     internal enum CodeMutability : byte
