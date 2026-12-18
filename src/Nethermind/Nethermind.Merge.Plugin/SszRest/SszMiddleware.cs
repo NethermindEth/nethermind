@@ -254,6 +254,14 @@ public sealed class SszMiddleware
             Metrics.SszRestRequestsClientErrorTotal++;
             await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status413PayloadTooLarge, ex.Message);
         }
+        catch (Exception ex) when (!bodyRead && (ex is BadHttpRequestException or OperationCanceledException || ctx.RequestAborted.IsCancellationRequested))
+        {
+            // The client sent a bad body or went away before sending all of it, e.g. on its own request timeout.
+            Metrics.SszRestRequestsClientErrorTotal++;
+            if (_logger.IsDebug) _logger.Debug($"SSZ-REST request body not received at {ctx.Request.Path.Value}: {ex.Message}");
+            if (!ctx.RequestAborted.IsCancellationRequested)
+                await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "Request body not received");
+        }
         catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
         {
             // Malformed SSZ encoding is 400 with type=ssz-decode-error, no detail (execution-apis#793).
