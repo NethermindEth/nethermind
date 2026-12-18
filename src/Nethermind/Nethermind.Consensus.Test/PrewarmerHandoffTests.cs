@@ -980,6 +980,18 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             [.. (writes ?? []).Select(static write => new StateEffect { Kind = EffectKind.SetStorage, Cell = write.Cell, Value = write.Value })],
             writes?.Length ?? 0, default, default, default);
 
+    [TestCase(1, 15, 1)]
+    [TestCase(15, 15, 1)]
+    [TestCase(16, 16, 0)]
+    public void Prefetch_budget_includes_slots_in_replay_order(int accountsBefore, int expectedAccounts, int expectedSlots)
+    {
+        AccountPrecondition[] accounts = [.. Enumerable.Repeat(new AccountPrecondition { Address = TestItem.AddressA }, 20)];
+        SlotPrecondition slot = new() { Cell = new StorageCell(TestItem.AddressA, 1), AccountsBefore = accountsBefore };
+        TransactionFootprint footprint = new(new Transaction(), accounts, [slot], [], 0, default, default, default);
+
+        Assert.That(PreWarmer.PrefetchPreconditions(footprint), Is.EqualTo((expectedAccounts, expectedSlots)));
+    }
+
     [Test]
     public void A_run_stops_once_block_processing_starts_its_transaction_and_is_undone()
     {

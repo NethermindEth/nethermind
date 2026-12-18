@@ -1465,21 +1465,25 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return footprint;
     }
 
-    private void PrefetchPreconditions(TransactionFootprint footprint)
+    internal (int Accounts, int Slots) PrefetchPreconditions(TransactionFootprint footprint)
     {
-        // Each key hints two cache lines. Limit speculation to the first checks in replay order.
-        int remaining = 16;
-        foreach (ref readonly AccountPrecondition account in footprint.Accounts)
+        // Each key hints two cache lines. Follow Matches so the budget covers the first checks in replay order.
+        const int MaxPrefetchedPreconditions = 16;
+        ReadOnlySpan<AccountPrecondition> accounts = footprint.Accounts;
+        ReadOnlySpan<SlotPrecondition> slots = footprint.Slots;
+        int account = 0;
+        int slot = 0;
+        while (account + slot < MaxPrefetchedPreconditions)
         {
-            _preBlockCaches.StateCache.Prefetch(account.Address);
-            if (--remaining == 0) return;
+            if (slot < slots.Length && slots[slot].AccountsBefore <= account)
+                _preBlockCaches.StorageCache.Prefetch(in slots[slot++].Cell);
+            else if (account < accounts.Length)
+                _preBlockCaches.StateCache.Prefetch(accounts[account++].Address);
+            else
+                break;
         }
 
-        foreach (ref readonly SlotPrecondition slot in footprint.Slots)
-        {
-            _preBlockCaches.StorageCache.Prefetch(in slot.Cell);
-            if (--remaining == 0) return;
-        }
+        return (account, slot);
     }
 
     /// <summary>The mempool runs the block being processed may take over in parallel execution with its block access list.</summary>
