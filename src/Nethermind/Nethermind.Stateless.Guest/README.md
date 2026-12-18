@@ -1,8 +1,9 @@
 # Stateless zkVM guests
 
 The [ZisK](../Nethermind.Stateless.ZiskGuest/),
-[SP1](../Nethermind.Stateless.Sp1Guest/), and
-[OpenVM](../Nethermind.Stateless.OpenVMGuest/) projects compile the shared
+[SP1](../Nethermind.Stateless.Sp1Guest/),
+[OpenVM RV64](../Nethermind.Stateless.OpenVMGuest/), and
+[OpenVM RV32](../Nethermind.Stateless.OpenVM32Guest/) projects compile the shared
 Nethermind stateless executor for each host. Compiler settings are shared in
 [`build.mk`](build.mk); host Makefiles pin their execution images.
 
@@ -22,7 +23,7 @@ From the repository root, the following builds and executes mainnet block
 
 ```bash
 set -euo pipefail
-for host in Zisk Sp1 OpenVM; do
+for host in Zisk Sp1 OpenVM OpenVM32; do
     guest="src/Nethermind/Nethermind.Stateless.${host}Guest"
     make -C "$guest" build
     (
@@ -72,7 +73,8 @@ The guests can be proved, but this repository does not yet expose supported
 |---|---|---|---|
 | ZisK | `nethermindeth/zisk`, pinned in the [Makefile](../Nethermind.Stateless.ZiskGuest/Makefile) | Framed fixture | Matching GPU worker, coordinator, and proving keys |
 | SP1 | [bflat-sp1](https://github.com/NethermindEth/bflat-sp1/tree/main/runner) | Raw payload | CUDA-enabled SP1 SDK runner and matching GPU server |
-| OpenVM | [bflat-openvm](https://github.com/NethermindEth/bflat-openvm/tree/main/runner) | Raw payload | CUDA-enabled OpenVM SDK runner on `SdkVmConfig::standard()` |
+| OpenVM RV64 | [bflat-openvm](https://github.com/NethermindEth/bflat-openvm/tree/main/runner) | Raw payload | CUDA-enabled OpenVM SDK runner on `SdkVmConfig::standard()` |
+| OpenVM RV32 | [bflat-openvm](https://github.com/NethermindEth/bflat-openvm/tree/main/runner32) | Raw payload | RV32 runner on `SdkVmConfig::standard()` with optional `OPENVM_ARGS=--execute-only` |
 
 For ZisK, use matching versions of GPU binaries and proving keys; the emulator
 image alone is not a complete GPU proving installation.
