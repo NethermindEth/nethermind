@@ -27,6 +27,9 @@ namespace Nethermind.State.Flat.Persistence;
 internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, BaseFlatPersistence.Reader preState, BaseTriePersistence.WriteBatch trie, int bucketSlots)
     : IPersistence.IWriteBatch
 {
+    /// <summary>Probe (not for merge): the decisions of the last batch.</summary>
+    internal static string LastProbe = "";
+
     private readonly Dictionary<ValueHash256, AccountChanges> _changes = [];
     private readonly List<(ValueHash256 Address, TreePath Path, byte[] Rlp)> _nodes = [];
     private bool _disabled;
@@ -170,17 +173,26 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
     {
         if (_disabled || _nodes.Count == 0) return;
 
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (AccountChanges changes in _changes.Values) changes.Sort();
         bool[] elide = new bool[_nodes.Count];
         Parallel.For(0, _nodes.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) },
             i => elide[i] = IsBucket(_nodes[i].Address, _nodes[i].Path, _nodes[i].Rlp));
 
+        long elided = 0, elidedBytes = 0, decideTicks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
         for (int i = 0; i < _nodes.Count; i++)
         {
             (ValueHash256 address, TreePath path, byte[] rlp) = _nodes[i];
-            if (elide[i]) trie.DeleteStorageTrieNodeIfStored(address, path);
+            if (elide[i])
+            {
+                elided++;
+                elidedBytes += rlp.Length;
+                trie.DeleteStorageTrieNodeIfStored(address, path);
+            }
             else inner.SetStorageTrieNode(address, path, rlp);
         }
+
+        LastProbe = $"held={_nodes.Count} elided={elided} elidedBytes={elidedBytes} decideMs={decideTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0}";
 
         _nodes.Clear();
     }

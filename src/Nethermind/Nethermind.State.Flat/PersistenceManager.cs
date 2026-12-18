@@ -814,6 +814,7 @@ public class PersistenceManager(
         }
 
         Metrics.FlatPersistenceTime.Observe(Stopwatch.GetTimestamp() - sw);
+        if (_logger.IsInfo) _logger.Info($"PersistProbe {snapshot.From.BlockNumber}..{snapshot.To.BlockNumber} in {Stopwatch.GetElapsedTime(sw).TotalMilliseconds:F0} ms {Persistence.StorageBucketWriteBatch.LastProbe}");
     }
 
     internal void PersistPersistedSnapshot(PersistedSnapshot snapshot)
