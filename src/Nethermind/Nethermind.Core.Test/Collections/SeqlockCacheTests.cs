@@ -67,9 +67,14 @@ public class SeqlockCacheTests
     [Test]
     public void Prefetch_leaves_what_the_cache_holds()
     {
-        SeqlockCache<StorageCell, byte[]> cache = new();
+        CheckPrefetch(CreateValue(1));
+        CheckPrefetch(UInt256.MaxValue);
+    }
+
+    private static void CheckPrefetch<T>(T value)
+    {
+        SeqlockCache<StorageCell, T> cache = new();
         StorageCell held = CreateKey(1), absent = CreateKey(2);
-        byte[] value = CreateValue(1);
         cache.Set(in held, value);
 
         cache.Prefetch(in held);
@@ -77,8 +82,8 @@ public class SeqlockCacheTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(cache.TryGetValue(in held, out byte[]? found), Is.True);
-            Assert.That(found, Is.SameAs(value));
+            Assert.That(cache.TryGetValue(in held, out T? found), Is.True);
+            Assert.That(found, Is.EqualTo(value));
             Assert.That(cache.TryGetValue(in absent, out _), Is.False);
         }
     }

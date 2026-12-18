@@ -1456,18 +1456,15 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         BlockFootprints? footprints = Volatile.Read(ref _footprints);
         eligible = footprints is not null && BlockFootprints.IsRecordable(tx);
         if (footprints is null) return null;
-        TransactionFootprint? footprint = footprints.Find(_mainThreadTxIndex, tx, header);
-        // The next transaction's preconditions are checked right after this one; their cache entries load meanwhile.
-        int next = _mainThreadTxIndex + 1;
-        if (footprint is not null && System.Runtime.Intrinsics.X86.Sse.IsSupported && next < footprints.Count
-            && footprints.Get(next) is { } nextFootprint)
-            PrefetchPreconditions(nextFootprint);
+        TransactionFootprint? footprint = footprints.Find(_mainThreadTxIndex, tx, header,
+            System.Runtime.Intrinsics.X86.Sse.IsSupported, out TransactionFootprint? next);
+        if (next is not null) PrefetchPreconditions(next);
         return footprint;
     }
 
     internal (int Accounts, int Slots) PrefetchPreconditions(TransactionFootprint footprint)
     {
-        // Each key hints two cache lines. Follow Matches so the budget covers the first checks in replay order.
+        // Each key hints both ways. Follow Matches so the budget covers the first checks in replay order.
         const int MaxPrefetchedPreconditions = 16;
         ReadOnlySpan<AccountPrecondition> accounts = footprint.Accounts;
         ReadOnlySpan<SlotPrecondition> slots = footprint.Slots;

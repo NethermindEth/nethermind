@@ -980,6 +980,26 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             [.. (writes ?? []).Select(static write => new StateEffect { Kind = EffectKind.SetStorage, Cell = write.Cell, Value = write.Value })],
             writes?.Length ?? 0, default, default, default);
 
+    [Test]
+    public void Missing_current_footprint_still_exposes_the_next_one_only_for_the_same_block()
+    {
+        Block block = ThreeIndependentTransactions();
+        BlockFootprints footprints = new(block);
+        TransactionFootprint second = Footprint(block.Transactions[1]);
+        footprints.Store(1, second);
+        BlockHeader other = BuildBlock(Parent, 30_020_045, block.Transactions).Header;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprints.Find(0, block.Transactions[0], block.Header, true, out TransactionFootprint? next), Is.Null);
+            Assert.That(next, Is.SameAs(second));
+            footprints.Find(0, block.Transactions[0], other, true, out next);
+            Assert.That(next, Is.Null);
+            footprints.Find(0, block.Transactions[0], block.Header, false, out next);
+            Assert.That(next, Is.Null);
+        }
+    }
+
     [TestCase(1, 15, 1)]
     [TestCase(15, 15, 1)]
     [TestCase(16, 16, 0)]

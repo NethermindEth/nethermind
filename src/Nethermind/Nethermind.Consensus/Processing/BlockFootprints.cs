@@ -151,10 +151,13 @@ internal sealed class BlockFootprints(Block block)
     }
 
     /// <summary>The footprint of <paramref name="tx"/>, at <paramref name="index"/> in the block <paramref name="header"/> heads.</summary>
-    public TransactionFootprint? Find(int index, Transaction tx, BlockHeader header)
+    /// <param name="next">The next footprint for prefetch when requested, even if the current position has none.</param>
+    public TransactionFootprint? Find(int index, Transaction tx, BlockHeader header, bool includeNext, out TransactionFootprint? next)
     {
+        next = null;
         TransactionFootprint?[] footprints = _footprints;
         if ((uint)index >= (uint)footprints.Length || _blockHash is null || header.Hash != _blockHash) return null;
+        if (includeNext && index + 1 < footprints.Length) next = Get(index + 1);
         TransactionFootprint? footprint = Volatile.Read(ref footprints[index]);
         return footprint is not null && ReferenceEquals(footprint.Transaction, tx) ? footprint : null;
     }
