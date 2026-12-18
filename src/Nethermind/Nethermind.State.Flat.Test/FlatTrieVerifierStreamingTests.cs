@@ -141,6 +141,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     [TestCase(Corruption.FlatStorageRootChanged)]
     [TestCase(Corruption.FlatAccountChanged)]
     [TestCase(Corruption.FlatAccountRemoved)]
+    [TestCase(Corruption.TruncatedExtraAccount)]
     [TestCase(Corruption.StateNodeChanged)]
     [TestCase(Corruption.StateNodeMissing)]
     public void Verify_CorruptedStateTrie_CountsAccountsAsTheTrieWalk(Corruption corruption)
@@ -265,6 +266,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         FlatStorageRootChanged,
         FlatAccountChanged,
         FlatAccountRemoved,
+        TruncatedExtraAccount,
         StateNodeChanged,
         StateNodeMissing,
     }
@@ -303,6 +305,9 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             case Corruption.FlatAccountChanged:
                 WriteFlatAccount(_addresses[5], new Account(999, 999, _storageRoots[5], Keccak.OfAnEmptyString));
                 break;
+            case Corruption.TruncatedExtraAccount:
+                _db.GetColumnDb(FlatDbColumns.Account).PutSpan(TestItem.AddressA.ToAccountPath.Bytes[..20], [0xc4, 0x80]);
+                break;
             case Corruption.FlatAccountRemoved:
                 WriteFlatAccount(_addresses[5], null);
                 break;
@@ -327,7 +332,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             case Corruption.FlatSlotChanged when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MismatchedSlot, Is.EqualTo(1));
                 break;
-            case Corruption.FlatSlotAdded:
+            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount:
                 Assert.That(stats.MissingInTrie, Is.GreaterThanOrEqualTo(1));
                 break;
             case Corruption.FlatSlotRemoved when !_layout.ElideStorageLeaves:
