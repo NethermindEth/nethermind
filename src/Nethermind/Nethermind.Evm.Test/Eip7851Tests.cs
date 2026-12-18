@@ -160,7 +160,8 @@ public class Eip7851Tests : VirtualMachineTestsBase
     [Test]
     public void SetSelfDelegate_InInitcode_DepositsTheIndicatorAsTheCreatedCode([Values] Creation creation)
     {
-        byte[] initCode = Prepare.EvmCode.PushData(0xaa).PushData(0).Op(Instruction.SSTORE).SETSELFDELEGATE(NewDelegate).Done;
+        byte[] initCode = Prepare.EvmCode.PushData(0xaa).PushData(0).Op(Instruction.SSTORE).SETSELFDELEGATE(NewDelegate)
+            .PushData(0xbb).PushData(0).Op(Instruction.SSTORE).Done;
         byte[] indicator = Delegation(EcdsaDisabled, NewDelegate);
         Address created;
 
@@ -219,10 +220,15 @@ public class Eip7851Tests : VirtualMachineTestsBase
             Prepare factory = creation == Creation.Create
                 ? Prepare.EvmCode.Create(initCode.Done, UInt256.Zero)
                 : Prepare.EvmCode.Create2(initCode.Done, new byte[32], UInt256.Zero);
-            TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, factory.MSTORE(0).Return(32, 0).Done);
+            TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, factory
+                .Op(Instruction.DUP1).MSTORE(0)
+                .Op(Instruction.EXTCODEHASH).MSTORE(32)
+                .Return(64, 0).Done);
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
             Address returned = new(result.ReturnValue.AsSpan(12, Address.Size));
             Assert.That(returned, returnsCode ? Is.EqualTo(Address.Zero) : Is.Not.EqualTo(Address.Zero), "created address");
+            if (!returnsCode)
+                Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(Delegation(EcdsaDisabled, NewDelegate)).BytesToArray()), "code hash inside the transaction");
             created = creation == Creation.Create
                 ? ContractAddress.From(Recipient, 0)
                 : ContractAddress.From(Recipient, new byte[32], initCode.Done);
@@ -245,14 +251,47 @@ public class Eip7851Tests : VirtualMachineTestsBase
             .STOP().Done;
 
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Prepare.EvmCode
-            .Create(initCode, UInt256.Zero).MSTORE(0).Return(32, 0).Done);
+            .Create(initCode, UInt256.Zero)
+            .Op(Instruction.DUP1).MSTORE(0)
+            .Op(Instruction.EXTCODEHASH).MSTORE(32)
+            .Return(64, 0).Done);
         Address created = new(result.ReturnValue.AsSpan(12, Address.Size));
+        byte[] indicator = Delegation(EcdsaDisabled, lastReverts ? first : NewDelegate);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
             Assert.That(created, Is.Not.EqualTo(Address.Zero), "created address");
-            AssertCode(created, Delegation(EcdsaDisabled, lastReverts ? first : NewDelegate));
+            Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(indicator).BytesToArray()), "code hash inside the transaction");
+            AssertCode(created, indicator);
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_InAContractCreatedEarlierInTheTransaction_Halts([Values] bool fromALibrary)
+    {
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        byte[] runtime = fromALibrary
+            ? Prepare.EvmCode.DelegateCall(Helper, 50_000).MSTORE(0).Return(32, 0).Done
+            : Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done;
+        byte[] initCode = Prepare.EvmCode.ForInitOf(runtime).Done;
+        byte[] salt = new byte[32];
+        Address created = ContractAddress.From(Recipient, salt, initCode);
+
+        Prepare caller = Prepare.EvmCode
+            .Create2(initCode, salt, UInt256.Zero).POP()
+            .Call(created, 200_000).MSTORE(0);
+        if (fromALibrary) caller = caller.PushData(32).PushData(0).PushData(32).Op(Instruction.RETURNDATACOPY);
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, caller.Return(64, 0).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(Word(result, 0), Is.EqualTo(fromALibrary ? UInt256.One : UInt256.Zero), "call result");
+            if (fromALibrary)
+                Assert.That(Word(result, 1), Is.EqualTo(UInt256.Zero), "library call result");
+            AssertCode(created, runtime);
         }
     }
 
