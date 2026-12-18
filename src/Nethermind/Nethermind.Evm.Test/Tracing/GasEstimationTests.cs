@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
@@ -11,7 +12,9 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Evm.State;
@@ -816,6 +819,112 @@ namespace Nethermind.Evm.Test.Tracing
             }
         }
 
+        /// <summary>A transaction the settled search is compared on with the search that runs every step.</summary>
+        public sealed record SearchCase(string Name, string Code, ulong TxGasLimit = 1_000_000, ulong GasCap = 0, ulong ErrorMargin = GasEstimator.DefaultErrorMargin,
+            string? CalleeCode = null, string? LeafCode = null, int PresetSlots = 0, ulong Value = 0, bool Eoa = false)
+        {
+            public override string ToString() => Name;
+        }
+
+        private const string Callee = "000000000000000000000000000000000000c0de";
+        private const string Leaf = "000000000000000000000000000000000000f00d";
+
+        // CALL(GAS, target, 0, 0, 0, 0, 0) and DELEGATECALL(GAS, target, 0, 0, 0, 0), result popped.
+        private static string CallAll(string target) => $"6000600060006000600073{target}5af150";
+        private static string DelegateAll(string target) => $"600060006000600073{target}5af450";
+        private const string Store = "6001600055";
+        private const string Log = "60206000a0";
+
+        private static IEnumerable<SearchCase> SearchCases()
+        {
+            yield return new("Plain transfer to an account without code", "", Eoa: true, Value: 1);
+            yield return new("Transfer to an account without code with a gas cap", "", Eoa: true, Value: 1, GasCap: 30_000);
+            yield return new("Single store", Store + "00");
+            yield return new("Store and log", Store + Log + "00");
+            yield return new("Clearing a slot is refunded", "6000600055" + "00", PresetSlots: 1);
+            yield return new("Clearing five slots is refunded", "60006000556000600155600060025560006003556000600455" + "00", PresetSlots: 5);
+            yield return new("Cheap store at the end needs the store stipend", "60005450" + "6000600055" + "00");
+            yield return new("Call forwarding all gas", CallAll(Callee) + "00", CalleeCode: Store + Log + "00");
+            yield return new("Call forwarding all gas then storing", CallAll(Callee) + "6002600155" + "00", CalleeCode: Store + "00");
+            yield return new("Proxy delegating all gas", DelegateAll(Callee) + "00", CalleeCode: Store + Log + "00");
+            yield return new("Calls forwarding all gas two levels deep", CallAll(Callee) + "00", CalleeCode: CallAll(Leaf) + Store + "00", LeafCode: "6001600255" + Log + "00");
+            yield return new("Call with a fixed gas", "6000600060006000600073" + Callee + "61c350f150" + "00", CalleeCode: Store + "00");
+            yield return new("Caught out of gas of a callee looping forever", CallAll(Callee) + "6001600055" + "00", CalleeCode: "5b600056");
+            yield return new("Gas check far above the gas used", "620186a05a10600f576001600055005b6000806000fd");
+            yield return new("Self recursion with all gas", "5f5f5f5f5f305af1");
+            yield return new("Revert", "60006000fd");
+            yield return new("Loop forever", "5b600056");
+            yield return new("Store with a zero error margin", Store + Log + "00", ErrorMargin: 0);
+            yield return new("Call with a wide error margin", CallAll(Callee) + "00", CalleeCode: Store + Log + "00", ErrorMargin: 1_000);
+            yield return new("Store with a requested gas limit below the need", Store + "00", TxGasLimit: 30_000);
+            yield return new("Store with a gas cap above the need", Store + Log + "00", GasCap: 100_000);
+            yield return new("Call with a gas cap below the need", CallAll(Callee) + "00", CalleeCode: Store + Log + "00", GasCap: 30_000);
+            yield return new("Transfer above the balance", Store + "00", Value: 2_000_000_000_000_000_000);
+        }
+
+        [TestCaseSource(nameof(SearchCases))]
+        public void Settled_search_returns_what_the_full_search_does(SearchCase searchCase)
+        {
+            using TestEnvironment testEnvironment = new();
+            Address target = searchCase.Eoa ? TestItem.AddressE : TestItem.AddressB;
+            if (!searchCase.Eoa)
+            {
+                testEnvironment.InsertContract(target, Bytes.FromHexString(searchCase.Code));
+                if (searchCase.CalleeCode is not null) testEnvironment.InsertContract(new Address(Callee), Bytes.FromHexString(searchCase.CalleeCode));
+                if (searchCase.LeafCode is not null) testEnvironment.InsertContract(new Address(Leaf), Bytes.FromHexString(searchCase.LeafCode));
+                testEnvironment.PresetStorage(target, searchCase.PresetSlots);
+            }
+
+            Block block = Build.A.Block
+                .WithNumber(20_000_000)
+                .WithTimestamp(MainnetSpecProvider.CancunBlockTimestamp)
+                .WithGasLimit(30_000_000)
+                .TestObject;
+            BlockExecutionContext context = new(block.Header, testEnvironment._specProvider.GetSpec(block.Header));
+
+            (GasEstimation full, int fullRuns) = EstimateCounted(settles: false);
+            (GasEstimation settled, int settledRuns) = EstimateCounted(settles: true);
+            TestContext.Out.WriteLine($"{searchCase.Name}: {full.Gas} {full.Error}, runs {fullRuns} -> {settledRuns}");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(settled.Gas, Is.EqualTo(full.Gas), "estimate");
+                Assert.That(settled.Error, Is.EqualTo(full.Error), "error");
+                Assert.That(settled.Reverted, Is.EqualTo(full.Reverted), "reverted");
+                Assert.That(settled.RevertData, Is.EqualTo(full.RevertData), "revert data");
+                Assert.That(settled.RejectedGasLimit, Is.EqualTo(full.RejectedGasLimit), "rejected gas limit");
+            }
+
+            (GasEstimation, int) EstimateCounted(bool settles)
+            {
+                CountingTransactionProcessor processor = new(testEnvironment._transactionProcessor);
+                Transaction tx = Build.A.Transaction
+                    .WithGasLimit(searchCase.TxGasLimit)
+                    .WithGasPrice(0)
+                    .WithTo(target)
+                    .WithValue(searchCase.Value)
+                    .WithSenderAddress(TestItem.AddressA)
+                    .TestObject;
+                GasEstimator estimator = new(processor, testEnvironment._stateProvider) { SettlesSearchAhead = settles };
+                return (estimator.Estimate(tx, in context, searchCase.ErrorMargin, searchCase.GasCap), processor.Runs);
+            }
+        }
+
+        private sealed class CountingTransactionProcessor(ITransactionProcessor inner) : ITransactionProcessor
+        {
+            public int Runs { get; private set; }
+
+            public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options)
+            {
+                Runs++;
+                return inner.Process(transaction, txTracer, options);
+            }
+
+            public void SetBlockExecutionContext(BlockHeader blockHeader) => inner.SetBlockExecutionContext(blockHeader);
+
+            public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext) => inner.SetBlockExecutionContext(in blockExecutionContext);
+        }
+
         private class TestEnvironment : IDisposable
         {
             public ISpecProvider _specProvider;
@@ -853,6 +962,14 @@ namespace Nethermind.Evm.Test.Tracing
             {
                 _stateProvider.CreateAccount(contractAddress, 0);
                 _stateProvider.InsertCode(contractAddress, ValueKeccak.Compute(code), code, _specProvider.GenesisSpec);
+                _stateProvider.Commit(_specProvider.GenesisSpec);
+                _stateProvider.CommitTree(0);
+            }
+
+            public void PresetStorage(Address contractAddress, int slots)
+            {
+                for (int slot = 0; slot < slots; slot++)
+                    _stateProvider.Set(new StorageCell(contractAddress, (UInt256)slot), UInt256.One);
                 _stateProvider.Commit(_specProvider.GenesisSpec);
                 _stateProvider.CommitTree(0);
             }
