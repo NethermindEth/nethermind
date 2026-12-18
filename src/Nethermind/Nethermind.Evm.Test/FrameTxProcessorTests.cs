@@ -899,6 +899,39 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void Execute_TracedFrameSelfDestruct_ReportsNeitherGasCostNorStackFault([Values] bool populatedStack)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, populatedStack
+            ? Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done
+            : [(byte)Instruction.SELFDESTRUCT], 5);
+
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default);
+
+        Assert.That(Process(tx, tracer: tracer).TransactionExecuted, Is.True);
+
+        GethTxTraceEntry entry = tracer.BuildResult().Entries.Single(e => e.Opcode == nameof(Instruction.SELFDESTRUCT));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(entry.GasCost, Is.Zero);
+            Assert.That(entry.Error, Is.Not.EqualTo("stack underflow"));
+        }
+    }
+
+    [Test]
+    public void Execute_FrameSelfDestructTracedWithPrestateTracer_DoesNotRecordTheBeneficiary()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
+
+        using JsonDocument document = TraceThroughReceiptsTracer(
+            FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
+
+        Assert.That(document.RootElement.TryGetProperty(Recipient.ToString(), out _), Is.False);
+    }
+
+    [Test]
     public void Execute_FrameTcreatesContract_KeepsOnlyItsBalanceAfterTheFrameTx()
     {
         UseBogotaWithEip8360();
