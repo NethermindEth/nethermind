@@ -110,6 +110,11 @@
     "hash": "sha256-EYJZDbF1+QV3B4V6HfSLIXIm0HMnFs01P6SqRoPTjcs="
   },
   {
+    "pname": "Grpc.AspNetCore.Server",
+    "version": "2.84.0",
+    "hash": "sha256-S7cmtS2evfkoAcQvHzEF74lpAE0aGK7wmFS1Pxtyb3E="
+  },
+  {
     "pname": "Grpc.Core.Api",
     "version": "2.84.0",
     "hash": "sha256-pu7dnmgy//5GhIRS1zJ0hi+zGbjmwUHsetOYFa8VUGM="
