@@ -338,7 +338,10 @@ namespace Ethereum.Test.Base
             return transaction;
         }
 
-        public static IEnumerable<GeneralStateTest> Convert(string name, string category, GeneralStateTestJson testJson)
+        public static IEnumerable<GeneralStateTest> Convert(string name, string category, GeneralStateTestJson testJson) =>
+            Convert(name, category, testJson, FrozenDictionary<string, string>.Empty);
+
+        public static IEnumerable<GeneralStateTest> Convert(string name, string category, GeneralStateTestJson testJson, FrozenDictionary<string, string> forkAliases)
         {
             if (testJson.LoadFailure is not null)
             {
@@ -350,7 +353,7 @@ namespace Ethereum.Test.Base
             foreach (KeyValuePair<string, PostStateJson[]> postStateBySpec in testJson.Post)
             {
                 int iterationNumber = 0;
-                IReleaseSpec fork = LoadSpec(postStateBySpec.Key, testJson.Config?.BlobSchedule, FrozenDictionary<string, string>.Empty);
+                IReleaseSpec fork = LoadSpec(postStateBySpec.Key, testJson.Config?.BlobSchedule, forkAliases);
                 foreach (PostStateJson stateJson in postStateBySpec.Value)
                 {
                     GeneralStateTest test = new()
@@ -441,18 +444,21 @@ namespace Ethereum.Test.Base
         private const string NeitherShapeMessage = "Fixture matches neither the standard nor the trimmed blockchain test shape.";
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(string json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json));
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json), FrozenDictionary<string, string>.Empty);
 
         public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json) =>
-            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json));
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json), FrozenDictionary<string, string>.Empty);
 
-        private static List<GeneralStateTest> ConvertStateTests(Dictionary<string, GeneralStateTestJson> testsInFile)
+        public static IEnumerable<GeneralStateTest> ConvertStateTest(ReadOnlySpan<byte> json, FrozenDictionary<string, string> forkAliases) =>
+            ConvertStateTests(_serializer.Deserialize<Dictionary<string, GeneralStateTestJson>>(json), forkAliases);
+
+        private static List<GeneralStateTest> ConvertStateTests(Dictionary<string, GeneralStateTestJson> testsInFile, FrozenDictionary<string, string> forkAliases)
         {
             List<GeneralStateTest> tests = [];
             foreach (KeyValuePair<string, GeneralStateTestJson> namedTest in testsInFile)
             {
                 (string name, string category) = GetNameAndCategory(namedTest.Key);
-                tests.AddRange(Convert(name, category, namedTest.Value));
+                tests.AddRange(Convert(name, category, namedTest.Value, forkAliases));
             }
 
             return tests;
@@ -541,6 +547,9 @@ namespace Ethereum.Test.Base
 
             return testsByName;
         }
+
+        public static IEnumerable<BlockchainTest> ConvertToEngineReorgTests(ReadOnlySpan<byte> json) =>
+            ConvertToEngineReorgTests(json, []);
 
         public static IEnumerable<BlockchainTest> ConvertToEngineReorgTests(ReadOnlySpan<byte> json, FrozenDictionary<string, string> forkAliases)
         {

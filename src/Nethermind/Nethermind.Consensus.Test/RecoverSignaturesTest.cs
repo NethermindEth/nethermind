@@ -26,7 +26,6 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
-using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Autofac;
 

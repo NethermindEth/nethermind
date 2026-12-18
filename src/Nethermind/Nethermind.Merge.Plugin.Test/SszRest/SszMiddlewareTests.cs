@@ -2152,10 +2152,6 @@ public class SszMiddlewareTests
     [Test]
     public async Task GetInclusionList_bogota_is_not_a_standard_fork_route()
     {
-        InclusionListBytes inclusionList = new(1) { new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02]) };
-        _engineModule.engine_getInclusionListV1()
-            .Returns(ResultWrapper<InclusionListBytes>.Success(inclusionList));
-
         DefaultHttpContext ctx = MakeGetContext("/engine/v1/inclusion_list", fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
@@ -2167,10 +2163,6 @@ public class SszMiddlewareTests
     [Test]
     public async Task GetInclusionList_bogota_does_not_forward_the_parent_block_hash()
     {
-        InclusionListBytes inclusionList = new(1) { new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02]) };
-        _engineModule.engine_getInclusionListV1(TestItem.KeccakA)
-            .Returns(ResultWrapper<InclusionListBytes>.Success(inclusionList));
-
         DefaultHttpContext ctx = MakeGetContext($"/engine/v1/inclusion_list/{TestItem.KeccakA}", fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);

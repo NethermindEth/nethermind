@@ -51,7 +51,7 @@ internal static partial class JsonRpcGenerator
         [nameof(IEngineRpcModule.engine_newPayloadV5)] = "The `executionPayload` needs `withdrawals`, `blobGasUsed`, `excessBlobGas`, `blockAccessList` and `slotNumber`, " +
             "each present and not `null`. `parentBeaconBlockRoot` must not be `null`, and `executionRequests` is required. " +
             "For a block from Amsterdam on, including Bogota, while EIP-7805 is inactive. " + NewPayloadErrors,
-        [nameof(IEngineRpcModule.engine_newPayloadV6)] = "The `executionPayload` needs the fields of `engine_newPayloadV5`, for a block from Bogota with EIP-7805 enabled. " + NewPayloadErrors,
+        [nameof(IEngineRpcModule.engine_newPayloadV6)] = "The `executionPayload` needs the fields of `engine_newPayloadV5`, for a block from Amsterdam with EIP-7805 enabled. " + NewPayloadErrors,
 
         [nameof(IEngineRpcModule.engine_getPayloadV1)] = "Returns a payload built for a block before Cancun. " + UnsupportedFork,
         [nameof(IEngineRpcModule.engine_getPayloadV2)] = "Returns a payload built for a block before Cancun. " + UnsupportedFork,

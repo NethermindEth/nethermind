@@ -457,6 +457,12 @@ public class JsonRpcGeneratorTests
                 List<string> checkedForks = [];
                 bool eip7805 = note.Contains("EIP-7805 enabled", StringComparison.Ordinal);
 
+                if (method.Name == "engine_newPayloadV6")
+                {
+                    Assert.That(note, Does.Contain("from Amsterdam with EIP-7805 enabled"));
+                    Assert.That(bounds.Groups["from"].Value, Is.EqualTo(nameof(Amsterdam)));
+                }
+
                 Assert.That(bounds.Groups["from"].Success || bounds.Groups["before"].Success, Is.True, $"{method.Name} names no fork");
 
                 // A block of the fork it is from is taken and one of the fork before is not; the fork it is before the other way round

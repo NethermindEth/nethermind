@@ -79,6 +79,19 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
     /// </remarks>
     private static void ValidateForkOrder(GethGenesisConfigJson config)
     {
+        if (config.Eip7805PrototypeTime is { } eip7805PrototypeTime)
+        {
+            if (config.AmsterdamTime is not { } amsterdamTime)
+            {
+                throw new ArgumentException("Unsupported fork ordering: eip7805PrototypeTime enabled, but amsterdamTime is not enabled");
+            }
+
+            if (eip7805PrototypeTime < amsterdamTime)
+            {
+                throw new ArgumentException($"Unsupported fork ordering: eip7805PrototypeTime enabled at timestamp {eip7805PrototypeTime}, but amsterdamTime enabled at timestamp {amsterdamTime}");
+            }
+        }
+
         List<(string Name, ulong? Block, ulong? Timestamp, bool Optional)> forks =
         [
             ("homesteadBlock", config.HomesteadBlock, null, false),

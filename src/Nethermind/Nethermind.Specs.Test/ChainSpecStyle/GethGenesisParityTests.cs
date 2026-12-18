@@ -390,6 +390,8 @@ public class GethGenesisParityTests
         List<string> blobEntries = [];
         foreach ((NamedReleaseSpec f, ulong time) in Schedule(fork))
         {
+            if (f is Bogota) fields.Add($"\"bogotaTransitionTimestamp\": \"0x{time:x}\"");
+
             foreach (int eip in NewlyEnabledEips(f))
             {
                 string field = $"Eip{eip}TransitionTimestamp";

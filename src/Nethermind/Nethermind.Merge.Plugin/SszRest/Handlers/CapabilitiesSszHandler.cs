@@ -61,11 +61,34 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     }
 
     // The spec advertises POST bodies/hash and GET bodies together as one "bodies" family.
-    private static IEnumerable<string> ForkScopedEndpointNames(bool focil) =>
-        SszRestPaths.ForkScopedEndpoints
-            .Where(endpoint => focil || !endpoint.Resource.Equals(SszRestPaths.InclusionList, StringComparison.OrdinalIgnoreCase))
-            .Select(static endpoint => endpoint.Resource is SszRestPaths.PayloadBodiesByHash ? SszRestPaths.PayloadBodiesByRange : endpoint.Resource)
-            .Distinct(StringComparer.OrdinalIgnoreCase);
+    private static IEnumerable<string> ForkScopedEndpointNames(bool focil)
+    {
+        List<string> names = [];
+        HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase)];
+
+        foreach ((string HttpMethod, string Resource) endpoint in SszRestPaths.ForkScopedEndpoints)
+        {
+            if (!focil && endpoint.Resource.Equals(
+                    SszRestPaths.InclusionList,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string name =
+                endpoint.Resource.Equals(SszRestPaths.PayloadBodiesByHash, StringComparison.OrdinalIgnoreCase) ||
+                endpoint.Resource.Equals(SszRestPaths.PayloadBodiesByRange, StringComparison.OrdinalIgnoreCase)
+                    ? SszRestPaths.PayloadBodiesByRange
+                    : endpoint.Resource;
+
+            if (seen.Add(name))
+            {
+                names.Add(name);
+            }
+        }
+
+        return names;
+    }
 
     private static IEnumerable<string> BlobVersionNames() =>
         Enumerable.Range(EngineApiVersions.GetBlobs.V1, EngineApiVersions.GetBlobs.Latest - EngineApiVersions.GetBlobs.V1 + 1).Select(static version => $"v{version}");
