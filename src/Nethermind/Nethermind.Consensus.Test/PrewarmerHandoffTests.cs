@@ -2143,6 +2143,15 @@ public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
 [TestFixture]
 public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Instance)
 {
+    // A sender whose nonce-0 transaction the parent already includes.
+    private static readonly PrivateKey Included = TestItem.PrivateKeys[0x4d];
+
+    protected override void DeployGenesis(IWorldState worldState)
+    {
+        worldState.CreateAccount(Included.Address, 1_000.Ether);
+        worldState.IncrementNonce(Included.Address);
+    }
+
     [Test]
     public void Runs_recorded_on_the_parent_are_taken_over_into_the_state_and_receipts_of_executing_the_block()
     {
@@ -2255,6 +2264,28 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         PreWarmer.RunSpeculativePreWarm(Parent, spec, Predicted(block, null), () => PreWarmer.SpeculativeMarkerPublished);
 
         Assert.That(PreWarmer.MempoolRunsRecorded, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Only_account_nonce_frames_can_be_stale_against_the_sender_account([Values] bool keyed)
+    {
+        IWorldState state = Substitute.For<IWorldState>();
+        state.GetNonce(TestItem.AddressA).Returns(1UL);
+        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = keyed ? [UInt256.One] : [] };
+
+        Assert.That(BlockCachePreWarmer.HasStaleAccountNonce(state, tx, TestItem.AddressA), Is.EqualTo(!keyed));
+    }
+
+    [Test]
+    public void A_transaction_the_head_already_included_leaves_its_senders_next_ones_recorded()
+    {
+        Transaction included = Transfer(Included, 0, TestItem.AddressD, 1.Wei);
+        Block block = BuildBlock(Transfer(Included, 1, TestItem.AddressD, 1.Wei), Transfer(Included, 2, TestItem.AddressD, 1.Wei));
+
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(BuildBlock([included, .. block.Transactions]), null),
+            () => PreWarmer.SpeculativeMarkerPublished);
+
+        Assert.That(PreWarmer.MempoolRunsRecorded, Is.EqualTo(2));
     }
 
     [Test]

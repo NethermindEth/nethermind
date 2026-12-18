@@ -92,9 +92,19 @@ public static class Metrics
     [ExponentialPowerHistogramMetric(Start = 1, Factor = 1.5, Count = 30, LabelNames = ["payload"])]
     public static IMetricObserver FlatPersistenceSnapshotSize { get; set; } = new NoopMetricObserver();
 
+    private static long _activeSnapshotBundle;
+
     [GaugeMetric]
     [Description("Active snapshot bundles")]
-    public static long ActiveSnapshotBundle { get; set; }
+    public static long ActiveSnapshotBundle
+    {
+        get => Volatile.Read(ref _activeSnapshotBundle);
+        set => Interlocked.Exchange(ref _activeSnapshotBundle, value);
+    }
+
+    // Bundles are created and disposed on block processing, prewarmer and RPC threads at once; a plain ++/-- loses updates.
+    internal static void IncrementActiveSnapshotBundle() => Interlocked.Increment(ref _activeSnapshotBundle);
+    internal static void DecrementActiveSnapshotBundle() => Interlocked.Decrement(ref _activeSnapshotBundle);
 
     [GaugeMetric]
     [Description("Number of snapshots")]
