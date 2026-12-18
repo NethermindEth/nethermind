@@ -142,14 +142,14 @@ public abstract class PyspecBogotaEngineBlockchainTestFixture() : PyspecLinuxX64
 
     private static IEnumerable<TestCaseData> LoadFocilTests()
     {
-        ForkAliases.Set(["Bogota=Eip7805Prototype"]);
         return PyspecLoader.LoadCases<BlockchainTest>(
             new LoadPyspecTestsStrategy
             {
                 ArchiveVersion = Constants.FOCIL_ARCHIVE_VERSION,
                 ArchiveName = Constants.FOCIL_ARCHIVE_NAME,
             },
-            "fixtures/blockchain_tests_engine/for_bogota");
+            "fixtures/blockchain_tests_engine/for_bogota",
+            new Dictionary<string, string> { ["Bogota"] = "Eip7805Prototype" }.ToFrozenDictionary());
     }
 }
 
@@ -241,10 +241,10 @@ internal static class PyspecLoader
         LoadCases<T>(new LoadPyspecTestsStrategy(),
             $"fixtures/{root}/for_{TestDirectoryHelper.GetDirectoryByConvention<TSelf>(suffix)}");
 
-    public static IEnumerable<TestCaseData> LoadCases<T>(LoadPyspecTestsStrategy strategy, string testsDir) where T : EthereumTest
+    public static IEnumerable<TestCaseData> LoadCases<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
     {
         int index = 0;
-        foreach (RefEntry entry in TestChunkFilter.FilterByChunk(GetRefs<T>(strategy, testsDir)))
+        foreach (RefEntry entry in TestChunkFilter.FilterByChunk(GetRefs<T>(strategy, testsDir, forkAliases)))
         {
             yield return new TestCaseData(entry.Ref).SetName(GetTestCaseName(entry.Name, entry.Category, index++));
         }
@@ -323,9 +323,9 @@ internal static class PyspecLoader
     public static BlockchainTest LoadZkEvmTest(PyspecTestRef testRef) =>
         ZkEvmFixtures.ZkEvmMutatedWitnessIndex.StampMutatedBlocks([LoadTest<BlockchainTest>(testRef)]).First();
 
-    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir) where T : EthereumTest
+    private static IReadOnlyList<RefEntry> GetRefs<T>(LoadPyspecTestsStrategy strategy, string testsDir, FrozenDictionary<string, string>? forkAliases = null) where T : EthereumTest
     {
-        FrozenDictionary<string, string> aliases = ForkAliases.Capture();
+        FrozenDictionary<string, string> aliases = forkAliases ?? ForkAliases.Capture();
         DiscoveryKey key = new(strategy.ArchiveVersion, strategy.ArchiveName, testsDir, typeof(T).FullName, aliases);
         return s_refsCache.GetOrAdd(key, _ => new(() => BuildRefs<T>(strategy, testsDir, aliases), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }

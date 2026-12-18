@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -80,7 +81,9 @@ public class PyspecLoaderTests
     }
 
     [Test]
-    public void Discovered_references_keep_archive_specific_fork_aliases()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Discovery_order_does_not_change_archive_specific_fork_aliases(bool focilFirst)
     {
         File.WriteAllText(_file, """
             {
@@ -93,20 +96,35 @@ public class PyspecLoaderTests
             }
             """);
 
-        ForkAliases.Set(["Bogota=Eip7805Prototype"]);
-        TestCaseData[] focilCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests")];
+        FrozenDictionary<string, string> ordinaryAliases = FrozenDictionary<string, string>.Empty;
+        FrozenDictionary<string, string> focilAliases = new Dictionary<string, string> { ["Bogota"] = "Eip7805Prototype" }.ToFrozenDictionary();
+        TestCaseData[] focilCases;
+        TestCaseData[] ordinaryCases;
+        if (focilFirst)
+        {
+            focilCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", focilAliases)];
+            ordinaryCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", ordinaryAliases)];
+        }
+        else
+        {
+            ordinaryCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", ordinaryAliases)];
+            focilCases = [.. PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests", focilAliases)];
+        }
+
         PyspecTestRef focil = (PyspecTestRef)focilCases.Single().Arguments[0];
-        ForkAliases.Set([]);
-        PyspecTestRef ordinary = (PyspecTestRef)PyspecLoader.LoadCases<BlockchainTest>(_strategy, "blockchain_tests").Single().Arguments[0];
+        PyspecTestRef ordinary = (PyspecTestRef)ordinaryCases.Single().Arguments[0];
 
         BlockchainTest focilTest = PyspecLoader.LoadTest<BlockchainTest>(focil);
         BlockchainTest ordinaryTest = PyspecLoader.LoadTest<BlockchainTest>(ordinary);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(focil.ForkAliases, Is.SameAs(((PyspecTestRef)focilCases.Single().Arguments[0]).ForkAliases));
+            Assert.That(focil.ForkAliases, Is.SameAs(focilAliases));
+            Assert.That(ordinary.ForkAliases, Is.SameAs(ordinaryAliases));
             Assert.That(focilTest.Network, Is.SameAs(Eip7805Prototype.Instance));
             Assert.That(ordinaryTest.Network, Is.SameAs(Bogota.Instance));
+            Assert.That(focilTest.ForkName, Is.EqualTo("Bogota"));
+            Assert.That(ordinaryTest.ForkName, Is.EqualTo("Bogota"));
         }
     }
 
