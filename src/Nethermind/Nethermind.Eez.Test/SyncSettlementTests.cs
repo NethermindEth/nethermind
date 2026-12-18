@@ -10,11 +10,13 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Profiles;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -27,6 +29,9 @@ namespace Nethermind.Eez.Test;
 [NonParallelizable]
 public class SyncSettlementTests
 {
+    private static readonly Address OtherEezl2 = new("0x00000000000000000000000000000000000Ee702");
+    private static readonly EezChainRules OtherRules = Rollup0ExecutionProfile.Instance.Create(eezl2Address: OtherEezl2);
+
     private NativeDecoderScope _decoders = null!;
 
     [SetUp]
@@ -67,7 +72,7 @@ public class SyncSettlementTests
         SyncSettlementFixture fixture = new();
         ExecutionEntry entry = mutate(asOutbound ? fixture.OutboundDaEntry : fixture.InboundAction.ToEntry(RollupId));
         Assert.Throws<EezSettlementException>(() => SyncBlock.BuildNativeTransactions(asOutbound ? [(entry, fixture.UserTransaction)] : [], asOutbound ? [] : [entry],
-            RollupId, 0, Source));
+            RollupId, 0, EezConstants.Eezl2Address, Source));
     }
 
     [Test]
@@ -99,7 +104,7 @@ public class SyncSettlementTests
             fixture.Payload(), [], ulong.MaxValue, false);
         byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(batch);
 
-        ValueHash256 digest = EezSettlementVerifier.Verify(calldata, window, context, specs, Target);
+        ValueHash256 digest = EezSettlementVerifier.Verify(calldata, window, context, specs, EezChainRules.Rollup0, Target);
 
         ValueHash256 reference = PublicInputs.Compute(PostBatchRules.EntryHashes(batch), [], [], batch.CallData,
             [new RollupProofAssignment(RollupId, [0], [context.VerificationKey], Target.CustomData())], 1, Address.Zero)[0];
@@ -109,9 +114,9 @@ public class SyncSettlementTests
         Assert.That(digest, Is.EqualTo(reference), "the verified window signs the public inputs hash of its entries, DA and live L1 context");
         Assert.That(new EthereumEcdsa(0).RecoverAddress(new Signature(signature.AsSpan(0, 64), signature[64] - 27), in digest), Is.EqualTo(signer.Address),
             "the attester signs the raw digest");
-        Assert.That(EezSettlementVerifier.Verify(calldata, window, context, specs, Target with { Timestamp = Target.Timestamp + 1 }),
+        Assert.That(EezSettlementVerifier.Verify(calldata, window, context, specs, EezChainRules.Rollup0, Target with { Timestamp = Target.Timestamp + 1 }),
             Is.Not.EqualTo(digest), "the target time is part of the digest");
-        Assert.That(() => EezSettlementVerifier.Verify(calldata, window, context, specs, Target with { ParentHash = TestItem.KeccakA }),
+        Assert.That(() => EezSettlementVerifier.Verify(calldata, window, context, specs, EezChainRules.Rollup0, Target with { ParentHash = TestItem.KeccakA }),
             Throws.TypeOf<EezSettlementException>(), "the native source hashes bind the effects to the posting L1 parent");
     }
 
@@ -122,14 +127,14 @@ public class SyncSettlementTests
         SyncSettlementFixture f = new();
         L1PostingTarget? target = zeroParent ? Target with { ParentHash = Hash256.Zero } : null;
         Assert.That(Assert.Throws<EezSettlementException>(() =>
-            DaVerification.Verify(f.Payload(), f.Window, f.Outbound, f.Inbound, ChainId, RollupId, target, f.SettlingReceipts()))!.Message,
+            DaVerification.Verify(f.Payload(), f.Window, f.Outbound, f.Inbound, ChainId, RollupId, target, f.SettlingReceipts(), EezConstants.Eezl2Address))!.Message,
             Does.Contain("live L1 parent"));
     }
 
     [TestCase("L", TestName = "EffectTransactionsOf_BlockEndingInsideAGroup_Throws")]
     [TestCase("LD", TestName = "EffectTransactionsOf_LoadWithoutItsUser_Throws")]
     public void EffectTransactionsOf_IncompleteNativeGroup_Throws(string layout) =>
-        Assert.That(() => SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(Layout(layout)).TestObject), Throws.TypeOf<EezSettlementException>());
+        Assert.That(() => SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(Layout(layout)).TestObject, EezConstants.Eezl2Address), Throws.TypeOf<EezSettlementException>());
 
     [TestCase("", new int[0], TestName = "NoTransactions")]
     [TestCase("UUU", new int[0], TestName = "UserTransactionsEndNoEffect")]
@@ -138,7 +143,7 @@ public class SyncSettlementTests
     [TestCase("UD", new[] { 1 }, TestName = "TrailingDelivery")]
     [TestCase("LULU", new[] { 1, 3 }, TestName = "TwoOutboundPairs")]
     public void EffectTransactionsOf_EndsAnEffectAtEachCompleteNativeGroup(string layout, int[] expected) =>
-        Assert.That(SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(Layout(layout)).TestObject), Is.EqualTo(expected));
+        Assert.That(SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(Layout(layout)).TestObject, EezConstants.Eezl2Address), Is.EqualTo(expected));
 
     private static Transaction[] Layout(string layout) => Array.ConvertAll(layout.ToCharArray(), static c => c switch
     {
@@ -159,7 +164,7 @@ public class SyncSettlementTests
     public void Inspect_SyncBlock_ObservesTheDeliveryAndTheOutboundEvent()
     {
         SyncSettlementFixture fixture = new();
-        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(), RollupId);
+        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(), RollupId, EezConstants.Eezl2Address);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(observed.SystemTransactions, Is.EqualTo(new[] { true, false, true }));
         Assert.That(observed.EffectTransactions, Is.EqualTo(new[] { 1, 2 }));
@@ -171,7 +176,7 @@ public class SyncSettlementTests
     public void Inspect_RevertedLoad_Throws()
     {
         SyncSettlementFixture fixture = new();
-        EezSettlementException e = Assert.Throws<EezSettlementException>(() => SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(StatusCode.Failure), RollupId))!;
+        EezSettlementException e = Assert.Throws<EezSettlementException>(() => SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(StatusCode.Failure), RollupId, EezConstants.Eezl2Address))!;
         Assert.That((e.Message.Contains("reverted"), e.PoisonedTransactionIndex), Is.EqualTo((true, (int?)1)), "the user transaction the load stages can be evicted");
     }
 
@@ -181,7 +186,7 @@ public class SyncSettlementTests
         Block block = Build.A.Block.WithTransactions(SystemTransactions.Native(ChainId, data: [1, 2, 3, 4]),
             Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject).TestObject;
         EezSettlementException e = Assert.Throws<EezSettlementException>(() => SettlingBlock.Inspect(block,
-            [new TxReceipt { StatusCode = StatusCode.Failure, Logs = [] }, new TxReceipt { StatusCode = StatusCode.Success, Logs = [] }], RollupId))!;
+            [new TxReceipt { StatusCode = StatusCode.Failure, Logs = [] }, new TxReceipt { StatusCode = StatusCode.Success, Logs = [] }], RollupId, EezConstants.Eezl2Address))!;
 
         Assert.That(e.PoisonedTransactionIndex, Is.Null);
     }
@@ -190,7 +195,7 @@ public class SyncSettlementTests
     public void Inspect_RevertedDelivery_KeepsItAsAnInvalidCandidate()
     {
         SyncSettlementFixture fixture = new();
-        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(deliveryStatus: StatusCode.Failure), RollupId);
+        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(deliveryStatus: StatusCode.Failure), RollupId, EezConstants.Eezl2Address);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(observed.InboundCandidates, Has.Length.EqualTo(1));
         Assert.That((observed.InboundCandidates[0].TransactionIndex, observed.InboundCandidates[0].Observation), Is.EqualTo((2, (InboundObservation?)null)));
@@ -201,19 +206,71 @@ public class SyncSettlementTests
     public void EnsureNoEffects_RejectsEveryEffect(Func<SyncSettlementFixture, (Block, TxReceipt[])> window, bool throws)
     {
         (Block block, TxReceipt[] receipts) = window(new SyncSettlementFixture());
-        Action ensure = () => SettlingBlock.EnsureNoEffects(block, receipts);
+        Action ensure = () => SettlingBlock.EnsureNoEffects(block, receipts, EezConstants.Eezl2Address);
         if (throws) Assert.Throws<EezSettlementException>(ensure.Invoke);
         else Assert.DoesNotThrow(ensure.Invoke);
     }
 
     [TestCaseSource(nameof(EventLogs))]
     public bool Observe_EventLog_DecodesOnlyTheCanonicalEncoding(LogEntry log) =>
-        OutboundEvent.Observe([new TxReceipt { Logs = [log] }]) is [{ IsCanonical: true }];
+        OutboundEvent.Observe([new TxReceipt { Logs = [log] }], EezConstants.Eezl2Address) is [{ IsCanonical: true }];
 
     [Test]
     public void Observe_OtherEmitterOrEvent_IsIgnored() =>
-        Assert.That(OutboundEvent.Observe([new TxReceipt { Logs = [EventLog(default, emitter: L1Target), new(EezConstants.Eezl2Address, [], [Keccak.Zero])] }]),
+        Assert.That(OutboundEvent.Observe([new TxReceipt { Logs = [EventLog(default, emitter: L1Target), new(EezConstants.Eezl2Address, [], [Keccak.Zero])] }], EezConstants.Eezl2Address),
             Is.Empty);
+
+    [Test]
+    public void EnsureNoEffects_AnotherEezl2_SeesItsEvents()
+    {
+        Block preceding = new SyncSettlementFixture().PrecedingBlock;
+        TxReceipt[] receipts = [new TxReceipt { Logs = [EventLog(EventCallHash, emitter: OtherEezl2)] }];
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.DoesNotThrow(() => SettlingBlock.EnsureNoEffects(preceding, receipts, EezConstants.Eezl2Address));
+        Assert.Throws<EezSettlementException>(() => SettlingBlock.EnsureNoEffects(preceding, receipts, OtherEezl2));
+    }
+
+    [Test]
+    public void BuildNativeTransactions_AnotherEezl2_TargetsItAndGroupsAroundIt()
+    {
+        SyncSettlementFixture fixture = new();
+        byte[][] bytes = SyncBlock.BuildNativeTransactions([(fixture.OutboundDaEntry, fixture.UserTransaction)],
+            [fixture.InboundAction.ToEntry(RollupId)], RollupId, 0, OtherEezl2, Source);
+        using NativeDecoderScope decoders = new(OtherRules);
+        Transaction[] transactions = Array.ConvertAll(bytes, Decode);
+        Block block = Build.A.Block.WithTransactions(transactions).TestObject;
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((transactions[0].To, transactions[2].To), Is.EqualTo(((Address?)OtherEezl2, (Address?)OtherEezl2)));
+        Assert.That(SettlingBlock.EffectTransactionsOf(block, OtherEezl2), Is.EqualTo(new[] { 1, 2 }));
+        Assert.That(() => SettlingBlock.EffectTransactionsOf(block, EezConstants.Eezl2Address), Throws.TypeOf<EezSettlementException>());
+    }
+
+    [Test]
+    public void Derive_AnotherEezl2_TargetsItsSystemTransactions()
+    {
+        SyncSettlementFixture fixture = new();
+
+        DerivedBlock[] blocks = BatchDerivation.Derive(DaPayloadCodec.Decode(fixture.Payload()), new ProducingSlice(0, 2), ChainId, RollupId, L1Parent, OtherEezl2);
+
+        using NativeDecoderScope decoders = new(OtherRules);
+        Assert.That(Decode(blocks[^1].Transactions[0]).To, Is.EqualTo(OtherEezl2));
+    }
+
+    [Test]
+    public void Verify_WindowBuiltWithAnotherEezl2_PassesOnlyUnderIt()
+    {
+        SyncSettlementFixture fixture = new(OtherRules);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(fixture.Settling.Transactions[0].To, Is.EqualTo(OtherEezl2));
+        Assert.DoesNotThrow(() => DaVerification.Verify(fixture.Payload(), fixture.Window, fixture.Outbound, fixture.Inbound, ChainId, RollupId, Target,
+            fixture.SettlingReceipts(), OtherEezl2));
+        Assert.That(() => DaVerification.Verify(fixture.Payload(), fixture.Window, fixture.Outbound, fixture.Inbound, ChainId, RollupId, Target,
+            fixture.SettlingReceipts(), EezConstants.Eezl2Address), Throws.TypeOf<RlpReaderException>().With.Message.Contains("destination"),
+            "the default EEZL2 codec cannot carry a system transaction to another manager");
+    }
 
     [TestCase(true, TestName = "Verify_SyncBlockAndItsPayload_Passes")]
     [TestCase(false, TestName = "Verify_WindowWithoutEffects_PublishesTheSettlingBlockWhole")]
@@ -222,7 +279,7 @@ public class SyncSettlementTests
         SyncSettlementFixture fixture = new();
         Action verify = effects ? VerifyPayload(fixture, fixture.Payload())
             : () => DaVerification.Verify(DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [], [fixture.PrecedingTransaction])], []),
-                [fixture.PrecedingBlock], [], [], ChainId, RollupId, null, []);
+                [fixture.PrecedingBlock], [], [], ChainId, RollupId, null, [], EezConstants.Eezl2Address);
 
         Assert.DoesNotThrow(verify.Invoke);
     }
@@ -243,7 +300,7 @@ public class SyncSettlementTests
         const ulong gasLimit = 30_000_000;
         NativeRollup0Decoder decoder = new();
         byte[][] bytes = SyncBlock.BuildNativeTransactions([(fixture.OutboundDaEntry, fixture.UserTransaction)],
-            [fixture.InboundAction.ToEntry(RollupId)], RollupId, 0, source, receipts, gasLimit);
+            [fixture.InboundAction.ToEntry(RollupId)], RollupId, 0, EezConstants.Eezl2Address, source, receipts, gasLimit);
         Transaction[] transactions = Array.ConvertAll(bytes, encoded => decoder.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!);
         using (Assert.EnterMultipleScope())
         {
@@ -256,7 +313,7 @@ public class SyncSettlementTests
         Block settling = Build.A.Block.WithNumber(2).WithGasLimit(gasLimit).WithBeneficiary(Beneficiary).WithExtraData([9])
             .WithTransactions(transactions).TestObject;
         void Verify() => DaVerification.Verify(fixture.Payload(), [fixture.PrecedingBlock, settling], fixture.Outbound,
-            fixture.Inbound, ChainId, RollupId, new L1PostingTarget(123, parent), receipts);
+            fixture.Inbound, ChainId, RollupId, new L1PostingTarget(123, parent), receipts, EezConstants.Eezl2Address);
         if (mutation == "none") Assert.DoesNotThrow(Verify);
         else Assert.That(Verify, Throws.TypeOf<EezSettlementException>());
     }
@@ -266,7 +323,7 @@ public class SyncSettlementTests
     {
         SyncSettlementFixture fixture = new();
         Hash256 parent = Keccak.Compute("L1 parent");
-        DerivedBlock[] blocks = BatchDerivation.Derive(DaPayloadCodec.Decode(fixture.Payload()), new ProducingSlice(1, 1), ChainId, RollupId, parent);
+        DerivedBlock[] blocks = BatchDerivation.Derive(DaPayloadCodec.Decode(fixture.Payload()), new ProducingSlice(1, 1), ChainId, RollupId, parent, EezConstants.Eezl2Address);
         Assert.That(blocks[^1].Transactions, Has.Length.EqualTo(1));
         Transaction delivery = new NativeRollup0Decoder().Decode(blocks[^1].Transactions[0], RlpBehaviors.SkipTypedWrapping)!;
         NativeLiveSource source = new(ChainId, parent.ValueHash256);
@@ -305,7 +362,7 @@ public class SyncSettlementTests
             "the L1 entry publishes no result, so the DA entry starts without one");
         Assert.That(RollingHash.CallEnd(outbound[0].PendingRollingHash, true, fixture.OutboundDaEntry.ReturnData), Is.EqualTo(outbound[0].ClaimedRollingHash),
             "DA's result closes the rolling hash the L1 entry claims");
-        Assert.DoesNotThrow(() => DaVerification.Verify(fixture.Payload(), fixture.Window, outbound, inbound, ChainId, RollupId, Target, fixture.SettlingReceipts()),
+        Assert.DoesNotThrow(() => DaVerification.Verify(fixture.Payload(), fixture.Window, outbound, inbound, ChainId, RollupId, Target, fixture.SettlingReceipts(), EezConstants.Eezl2Address),
             "the authorized effects are exactly what the DA check consumes");
     }
 
@@ -345,7 +402,7 @@ public class SyncSettlementTests
     {
         SyncSettlementFixture fixture = new();
         (BoundEffect[] effects, _) = Bound(fixture);
-        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(deliveryStatus: StatusCode.Failure), RollupId);
+        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(deliveryStatus: StatusCode.Failure), RollupId, EezConstants.Eezl2Address);
         EezSettlementException e = Assert.Throws<EezSettlementException>(() => InboundDelivery.AuthorizeAll(effects, observed.InboundCandidates, RollupId))!;
         Assert.That((e.Failure, e.PoisonedEntryIndex, e.PoisonedTransactionIndex), Is.EqualTo((EezSettlementFailure.Rejected, (int?)2, (int?)null)));
     }
@@ -370,23 +427,23 @@ public class SyncSettlementTests
     }
 
     private static Action VerifyPayload(SyncSettlementFixture f, byte[] payload) =>
-        () => DaVerification.Verify(payload, f.Window, f.Outbound, f.Inbound, ChainId, RollupId, Target, f.SettlingReceipts());
+        () => DaVerification.Verify(payload, f.Window, f.Outbound, f.Inbound, ChainId, RollupId, Target, f.SettlingReceipts(), EezConstants.Eezl2Address);
 
     private static Action VerifySettling(SyncSettlementFixture f, Block settling, byte[]? payload = null) =>
         () => DaVerification.Verify(payload ?? f.Payload(), [f.PrecedingBlock, settling], f.Outbound, f.Inbound, ChainId, RollupId, Target,
-            [.. f.SettlingReceipts(), new TxReceipt()]);
+            [.. f.SettlingReceipts(), new TxReceipt()], EezConstants.Eezl2Address);
 
     private static Block SettlingWith(params Transaction[] transactions) =>
         Build.A.Block.WithNumber(2).WithGasLimit(GasLimit).WithBeneficiary(Beneficiary).WithExtraData([9]).WithTransactions(transactions).TestObject;
 
     private static Action InspectAlone(Transaction transaction) =>
-        () => SettlingBlock.Inspect(Build.A.Block.WithTransactions(transaction).TestObject, [new TxReceipt { StatusCode = StatusCode.Success }], RollupId);
+        () => SettlingBlock.Inspect(Build.A.Block.WithTransactions(transaction).TestObject, [new TxReceipt { StatusCode = StatusCode.Success }], RollupId, EezConstants.Eezl2Address);
 
     private static Action InspectMisdirected()
     {
         Block block = Build.A.Block.WithTransactions(SystemTransactions.Native(ChainId)).TestObject;
         block.Transactions[0].To = L1Target;
-        return () => SettlingBlock.Inspect(block, [new TxReceipt { StatusCode = StatusCode.Success }], RollupId);
+        return () => SettlingBlock.Inspect(block, [new TxReceipt { StatusCode = StatusCode.Success }], RollupId, EezConstants.Eezl2Address);
     }
 
     private static Transaction WithoutSender()
@@ -400,7 +457,7 @@ public class SyncSettlementTests
     {
         ExecutionEntry entry = new SyncSettlementFixture().InboundAction.ToEntry(RollupId);
         entry = entry with { DestinationRollupId = destination, Calls = entry.Calls[..calls] };
-        return () => SyncBlock.BuildNativeTransactions([], [entry], RollupId, 0, Source);
+        return () => SyncBlock.BuildNativeTransactions([], [entry], RollupId, 0, EezConstants.Eezl2Address, Source);
     }
 
     private static Action AuthorizeOutbound(SyncSettlementFixture f, Func<BoundEffect[], BoundEffect[]> tamper)
@@ -452,7 +509,7 @@ public class SyncSettlementTests
 
     private static TestCaseData[] Failures() =>
     [
-        Case("Inspect_ReceiptCountDiffers_IsTheCallersFault", static f => () => SettlingBlock.Inspect(f.Settling, [], RollupId),
+        Case("Inspect_ReceiptCountDiffers_IsTheCallersFault", static f => () => SettlingBlock.Inspect(f.Settling, [], RollupId, EezConstants.Eezl2Address),
             EezSettlementFailure.InternalInvariant),
         Case("Verify_EffectsTheSettlingBlockCannotHold_IsTheCallersFault", static f => VerifySettling(f, SettlingWith()), EezSettlementFailure.InternalInvariant),
         Case("Verify_AuthorizedEffectsThatCannotBeRebuilt_IsTheCallersFault", static f =>
@@ -462,7 +519,7 @@ public class SyncSettlementTests
             AuthorizedOutbound[] outbound =
                 [valid with { BaseDaEntry = failed, ClaimedRollingHash = RollingHash.CallEnd(valid.PendingRollingHash, false, f.OutboundDaEntry.ReturnData) }];
             byte[] payload = f.Payload(actions: [DaAction.FromEntry(failed with { ReturnData = f.OutboundDaEntry.ReturnData }, RollupId), f.InboundAction]);
-            return () => DaVerification.Verify(payload, f.Window, outbound, f.Inbound, ChainId, RollupId, Target, f.SettlingReceipts());
+            return () => DaVerification.Verify(payload, f.Window, outbound, f.Inbound, ChainId, RollupId, Target, f.SettlingReceipts(), EezConstants.Eezl2Address);
         }, EezSettlementFailure.InternalInvariant),
         Case("Verify_DaForAnotherRollup_IsInvalidDaPayload", static f => VerifyPayload(f, DaPayloadCodec.Encode(RollupId + 1, [new DaBlock(Beneficiary, [], [])], [])),
             EezSettlementFailure.InvalidDaPayload),
@@ -485,7 +542,7 @@ public class SyncSettlementTests
 
     private static (BoundEffect[] Effects, SettlingBlock Observed) Bound(SyncSettlementFixture fixture)
     {
-        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(), RollupId);
+        SettlingBlock observed = SettlingBlock.Inspect(fixture.Settling, fixture.SettlingReceipts(), RollupId, EezConstants.Eezl2Address);
         (ExecutionEntry outbound, RollupUpdate outboundUpdate, ExecutionEntry inbound, RollupUpdate inboundUpdate) =
             fixture.ClaimedEntries(fixture.Settling.ParentHash!.ValueHash256, Word(3), Word(4));
         return ([new BoundEffect(1, 1, EntryShape.Outbound, outbound, outboundUpdate), new BoundEffect(2, 2, EntryShape.Inbound, inbound, inboundUpdate)], observed);

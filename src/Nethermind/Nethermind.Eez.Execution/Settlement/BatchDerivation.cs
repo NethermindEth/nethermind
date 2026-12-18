@@ -31,7 +31,8 @@ public sealed record DerivedBlock(Address Beneficiary, byte[] ExtraData, byte[][
 public static class BatchDerivation
 {
     /// <param name="l1Parent">The parent of the L1 block that settled the batch, the source of the native transactions.</param>
-    public static DerivedBlock[] Derive(DaPayload payload, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent)
+    /// <param name="eezl2">The EEZL2 manager the rebuilt system transactions call.</param>
+    public static DerivedBlock[] Derive(DaPayload payload, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent, Address eezl2)
     {
         if (payload.RollupId != rollupId)
         {
@@ -54,12 +55,13 @@ public static class BatchDerivation
 
         byte[][] syncUsers = Published(span, next, span.TransactionCounts[^1]);
         blocks[^1] = new DerivedBlock(span.Beneficiaries[^1], span.ExtraData[^1].ToArray(),
-            SyncTransactions(payload.Actions, syncUsers, slice, chainId, rollupId, l1Parent))
+            SyncTransactions(payload.Actions, syncUsers, slice, chainId, rollupId, l1Parent, eezl2))
         { NativeEffectsStart = 0 };
         return blocks;
     }
 
-    private static byte[][] SyncTransactions(DaAction[] actions, byte[][] users, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent)
+    private static byte[][] SyncTransactions(DaAction[] actions, byte[][] users, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent,
+        Address eezl2)
     {
         List<ExecutionEntry> outbound = [with(actions.Length)];
         List<ExecutionEntry> inbound = [with(actions.Length)];
@@ -91,7 +93,7 @@ public static class BatchDerivation
         {
             if (l1Parent is null || l1Parent == Hash256.Zero)
                 throw new EezSettlementException("Native Rollup0 effects require the settling L1 block's parent.");
-            effects = SyncBlock.BuildNativeTransactions(paired, deliveries, rollupId, (ulong)(outboundSkip + inboundSkip),
+            effects = SyncBlock.BuildNativeTransactions(paired, deliveries, rollupId, (ulong)(outboundSkip + inboundSkip), eezl2,
                 new NativeLiveSource(chainId, l1Parent.ValueHash256));
         }
         int trailing = users.Length - outbound.Count;

@@ -29,7 +29,27 @@ public sealed record SettledRecord(L1Anchor L1, BlockHeader L2End)
 /// </summary>
 public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Address registry, ulong rollupId, ulong deployBlock, ulong scanBlocks)
 {
+    /// <summary>The topic of the registry log that registers a rollup and its initial commitment.</summary>
+    public static readonly Hash256 RollupCreatedTopic = Keccak.Compute("RollupCreated(uint64,address,bytes32)");
+
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(rollupId);
+
+    /// <returns>The initial root our rollup's registration names in L1 blocks <paramref name="fromBlock"/> to <paramref name="toBlock"/>, or <see langword="null"/> when they hold none.</returns>
+    /// <exception cref="L1SourceIncompleteException">L1 cannot serve the logs, or returned a log that is not the registration of this rollup.</exception>
+    public async Task<Hash256?> FindRegistration(ulong fromBlock, ulong toBlock, CancellationToken token)
+    {
+        List<EezL1Log> logs = await l1.GetAllLogs(registry, RollupCreatedTopic, _rollupTopic, fromBlock, toBlock, token);
+        if (logs.Count == 0) return null;
+
+        EezL1Log log = logs[0];
+        if (log.Address != registry || log.Topics is not [{ } topic, { } rollup, ..] || topic != RollupCreatedTopic || rollup != _rollupTopic
+            || log.BlockNumber < fromBlock || log.BlockNumber > toBlock || log.Data is not { Length: Hash256.Size } initialRoot)
+        {
+            throw new L1SourceIncompleteException(log.BlockNumber, "L1 returned a log that is not the registration of this rollup.");
+        }
+
+        return new Hash256(initialRoot);
+    }
 
     /// <returns>The last settlement the local chain holds, or <see langword="null"/> when none does.</returns>
     /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, reorganized during it, or returned a log that is not a settlement of this rollup.</exception>

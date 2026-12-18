@@ -136,9 +136,13 @@ public partial class StatelessBlockProcessingEnv(
 
     private IBlockValidator CreateBlockValidator()
     {
-        HeaderValidator headerValidator = new(BlockTree, sealValidator, specProvider, logManager);
+        IHeaderValidator headerValidator = CreateHeaderValidator(BlockTree);
         return CreateBlockValidator(headerValidator, new UnclesValidator(BlockTree, headerValidator, logManager));
     }
+
+    /// <summary>Builds the header validator over the witness's headers; the default validates Ethereum headers.</summary>
+    protected virtual IHeaderValidator CreateHeaderValidator(IBlockTree blockTree) =>
+        new HeaderValidator(blockTree, sealValidator, specProvider, logManager);
 
     protected virtual IBlockValidator CreateBlockValidator(IHeaderValidator headerValidator, IUnclesValidator unclesValidator) =>
         new BlockValidator(new TxValidator(specProvider.ChainId), headerValidator, unclesValidator, specProvider, logManager);

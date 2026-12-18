@@ -47,7 +47,8 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddSingleton<IExecutionRequestsProcessor>(EezEmptyExecutionRequestsProcessor.Instance)
             .AddSingleton<IBlockValidator, EezBlockValidator>()
             .AddKeyedSingleton<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey,
-                static ctx => new EezSpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId));
+                ctx => new EezSpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId, rules))
+            .AddDecorator<ITxValidator>((_, inner) => inner is EezSpecChangeTxValidator ? inner : new EezBlobFirstTxValidator(inner, rules.Fork));
 
         if (!rules.CallsBeaconRootsContract)
         {
@@ -107,6 +108,9 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
                 ctx.Resolve<IProcessExitSource>(), ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IEezConfig>() is { P2PEnabled: true, SequencerEnabled: false } ? ctx.Resolve<EezPeerNetwork>() : null,
                 ctx.Resolve<IEezConfig>() is { P2PEnabled: true, SequencerEnabled: true } ? ctx.Resolve<SequencerHeadPublisher>() : null));
+
+        if (rules.Fork is not null)
+            builder.AddStep(typeof(EezForkStartup));
 
         builder.AddStep(typeof(StartEezDriver));
 

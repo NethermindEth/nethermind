@@ -33,15 +33,17 @@ public sealed class SyncSettlementFixture
     public static readonly L1PostingTarget Target = new(123, L1Parent);
     internal static readonly NativeLiveSource Source = new(ChainId, L1Parent.ValueHash256);
 
-    public SyncSettlementFixture()
+    /// <param name="rules">The chain whose EEZL2 manager the system transactions call; Rollup0's by default.</param>
+    public SyncSettlementFixture(EezChainRules? rules = null)
     {
-        using NativeDecoderScope decoders = new(EezChainRules.Rollup0);
+        rules ??= EezChainRules.Rollup0;
+        using NativeDecoderScope decoders = new(rules);
         OutboundCall = new CrossChainCall(0, false, 0, L2Contract, RollupId, L1Target, 3, [4, 5]);
         OutboundDaEntry = new ExecutionEntry([], default, [OutboundCall], [], default, RollupId, true, [0xee]);
         InboundAction = new DaAction(0, RollupId, L1Sender, L2Contract, 7, 0, [1, 2, 3], true, [0xab]);
         Transaction user = Build.A.Transaction.WithNonce(0).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         UserTransaction = Encode(user);
-        SyncTransactions = SyncBlock.BuildNativeTransactions([(OutboundDaEntry, UserTransaction)], [InboundAction.ToEntry(RollupId)], RollupId, 0, Source);
+        SyncTransactions = SyncBlock.BuildNativeTransactions([(OutboundDaEntry, UserTransaction)], [InboundAction.ToEntry(RollupId)], RollupId, 0, rules.Eezl2Address, Source);
         Transaction[] settlingTransactions = Array.ConvertAll(SyncTransactions, Decode);
         settlingTransactions[1].SenderAddress = user.SenderAddress;
         Transaction preceding = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyB).TestObject;

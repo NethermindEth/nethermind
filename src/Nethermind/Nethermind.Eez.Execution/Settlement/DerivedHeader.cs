@@ -21,14 +21,23 @@ public static class DerivedHeader
     /// <summary>The header derivation builds on <paramref name="parent"/>, before execution fills in its roots and gas.</summary>
     /// <remarks>Carries the parent's total difficulty, which a zero difficulty leaves unchanged, so a block built on it can be processed.</remarks>
     public static BlockHeader Build(BlockHeader parent, IReleaseSpec spec, EezSettlementContext context, Address beneficiary, byte[] extraData) =>
-        new(parent.Hash!, Keccak.OfAnEmptySequenceRlp, beneficiary, UInt256.Zero, parent.Number + 1, context.GasLimit, Timestamp(parent, context), extraData)
+        Build(parent, spec, context.GasLimit, context.BlockTimeSeconds, beneficiary, extraData);
+
+    /// <inheritdoc cref="Build(BlockHeader, IReleaseSpec, EezSettlementContext, Address, byte[])"/>
+    internal static BlockHeader Build(BlockHeader parent, IReleaseSpec spec, ulong gasLimit, ulong blockTimeSeconds, Address beneficiary, byte[] extraData) =>
+        BuildCore(parent, spec, gasLimit, Timestamp(parent, blockTimeSeconds), Keccak.Zero, BlobGasCalculator.CalculateExcessBlobGas(parent, spec), beneficiary, extraData);
+
+    /// <summary>The fields every derived header shares; the caller decides the timestamp, prevRandao and excess blob gas.</summary>
+    internal static BlockHeader BuildCore(BlockHeader parent, IReleaseSpec spec, ulong gasLimit, ulong timestamp, Hash256 prevRandao, ulong? excessBlobGas,
+        Address beneficiary, byte[] extraData) =>
+        new(parent.Hash!, Keccak.OfAnEmptySequenceRlp, beneficiary, UInt256.Zero, parent.Number + 1, gasLimit, timestamp, extraData)
         {
             TotalDifficulty = parent.TotalDifficulty,
-            MixHash = Keccak.Zero,
+            MixHash = prevRandao,
             Nonce = 0,
             ParentBeaconBlockRoot = spec.IsBeaconBlockRootAvailable ? Keccak.Zero : null,
             BaseFeePerGas = spec.IsEip1559Enabled ? BaseFeeCalculator.Calculate(parent, spec) : UInt256.Zero,
-            ExcessBlobGas = BlobGasCalculator.CalculateExcessBlobGas(parent, spec),
+            ExcessBlobGas = excessBlobGas,
         };
 
     /// <summary>The withdrawals every derived block carries: none, as an empty list once the fork has them.</summary>
@@ -48,19 +57,39 @@ public static class DerivedHeader
     {
         BlockHeader header = block.Header;
         BlockHeader derived = Build(parent, spec, context, header.Beneficiary!, header.ExtraData);
-        bool derivedWithdrawals = Withdrawals(spec) is null ? block.Withdrawals is null : block.Withdrawals is { Length: 0 };
-        return header.Timestamp != derived.Timestamp ? $"timestamp {header.Timestamp}, not {derived.Timestamp}"
-            : header.GasLimit != derived.GasLimit ? $"gas limit {header.GasLimit}, not {derived.GasLimit}"
-            : header.MixHash != derived.MixHash ? "a non-zero prevRandao"
-            : header.ParentBeaconBlockRoot != derived.ParentBeaconBlockRoot ? "a parent beacon block root other than the fork's zero root"
-            : !derivedWithdrawals ? "withdrawals other than the fork's empty list"
-            : header.Difficulty != derived.Difficulty || header.Nonce != derived.Nonce || header.UnclesHash != derived.UnclesHash ? "proof-of-work fields"
-            : null;
+        return DerivedFields(header, derived) ?? WithdrawalsMismatch(block, spec) ?? ConsensusFields(header, derived);
     }
 
+    /// <returns>
+    /// The first field of <paramref name="header"/> that differs from the one derivation builds, without the withdrawals of the body,
+    /// or <see langword="null"/> when none does.
+    /// </returns>
+    internal static string? HeaderMismatch(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ulong gasLimit, ulong blockTimeSeconds)
+    {
+        BlockHeader derived = Build(parent, spec, gasLimit, blockTimeSeconds, header.Beneficiary ?? Address.Zero, header.ExtraData);
+        return DerivedFields(header, derived) ?? ConsensusFields(header, derived);
+    }
+
+    /// <returns>The withdrawals rule <paramref name="block"/> breaks, or <see langword="null"/>: none, as an empty list once the fork has them.</returns>
+    public static string? WithdrawalsMismatch(Block block, IReleaseSpec spec) =>
+        (Withdrawals(spec) is null ? block.Withdrawals is null : block.Withdrawals is { Length: 0 }) ? null : "withdrawals other than the fork's empty list";
+
+    /// <returns>"proof-of-work fields" when <paramref name="header"/> carries a difficulty, nonce or uncles that <paramref name="expected"/> does not.</returns>
+    internal static string? ConsensusFields(BlockHeader header, BlockHeader expected) =>
+        header.Difficulty != expected.Difficulty || header.Nonce != expected.Nonce || header.UnclesHash != expected.UnclesHash ? "proof-of-work fields" : null;
+
     /// <summary>The timestamp derivation gives the child of <paramref name="parent"/>.</summary>
-    public static ulong Timestamp(BlockHeader parent, EezSettlementContext context) =>
-        parent.Timestamp > ulong.MaxValue - context.BlockTimeSeconds ? ulong.MaxValue : parent.Timestamp + context.BlockTimeSeconds;
+    public static ulong Timestamp(BlockHeader parent, EezSettlementContext context) => Timestamp(parent, context.BlockTimeSeconds);
+
+    internal static ulong Timestamp(BlockHeader parent, ulong blockTimeSeconds) =>
+        parent.Timestamp > ulong.MaxValue - blockTimeSeconds ? ulong.MaxValue : parent.Timestamp + blockTimeSeconds;
+
+    private static string? DerivedFields(BlockHeader header, BlockHeader derived) =>
+        header.Timestamp != derived.Timestamp ? $"timestamp {header.Timestamp}, not {derived.Timestamp}"
+        : header.GasLimit != derived.GasLimit ? $"gas limit {header.GasLimit}, not {derived.GasLimit}"
+        : header.MixHash != derived.MixHash ? "a non-zero prevRandao"
+        : header.ParentBeaconBlockRoot != derived.ParentBeaconBlockRoot ? "a parent beacon block root other than the fork's zero root"
+        : null;
 }
 
 /// <summary>
