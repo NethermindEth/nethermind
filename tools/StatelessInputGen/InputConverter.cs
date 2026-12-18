@@ -25,8 +25,8 @@ internal static class InputConverter
         Directory.CreateDirectory(output);
         foreach (string file in files)
         {
-            byte[] data = await ReadStatelessInput(file, zisk, cancellationToken);
-            byte[] trusted = TrustedInput.FromStatelessInput(data, includeHints);
+            ReadOnlyMemory<byte> data = await ReadStatelessInput(file, zisk, cancellationToken);
+            byte[] trusted = TrustedInput.FromStatelessInput(data.Span, includeHints);
             byte[] result = StatelessValidationResult.Encode(new StatelessValidationResult
             {
                 NewPayloadRequestRoot = Keccak.Compute(TrustedInput.BlockHeaderOf(trusted)),
@@ -60,7 +60,7 @@ internal static class InputConverter
         Directory.CreateDirectory(output);
         foreach (string file in files)
         {
-            byte[] hinted = HintedStatelessInput.FromStatelessInput(await ReadStatelessInput(file, zisk, cancellationToken));
+            byte[] hinted = HintedStatelessInput.FromStatelessInput((await ReadStatelessInput(file, zisk, cancellationToken)).Span);
             string name = Path.ChangeExtension(Path.GetFileName(file), ".hssz");
             await File.WriteAllBytesAsync(Path.Join(output, name), zisk ? ZiskFrame.Wrap(hinted) : hinted, cancellationToken);
             Console.WriteLine(name);
@@ -69,7 +69,7 @@ internal static class InputConverter
         return 0;
     }
 
-    private static async Task<byte[]> ReadStatelessInput(string file, bool zisk, CancellationToken cancellationToken)
+    private static async Task<ReadOnlyMemory<byte>> ReadStatelessInput(string file, bool zisk, CancellationToken cancellationToken)
     {
         byte[] data = await File.ReadAllBytesAsync(file, cancellationToken);
         if (!zisk)
@@ -79,6 +79,6 @@ internal static class InputConverter
         if (length > (ulong)(data.Length - ZiskFrame.HeaderLength))
             throw new InvalidDataException($"{file}: the framed length {length} exceeds the {data.Length}-byte file");
 
-        return data.AsSpan(ZiskFrame.HeaderLength, (int)length).ToArray();
+        return data.AsMemory(ZiskFrame.HeaderLength, (int)length);
     }
 }

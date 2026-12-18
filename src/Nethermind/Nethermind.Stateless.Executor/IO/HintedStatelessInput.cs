@@ -45,6 +45,9 @@ public static class HintedStatelessInput
             throw new ArgumentException("Hinted stateless input out of bounds", nameof(data));
 
         statelessInput = data.Slice(HeaderLength, (int)inputLength);
+        // Malformed hints cannot be checked in a batch. Keep the payload and fall back to ordinary recovery.
+        if (senderLength % TrustedInput.SenderHintLength != 0 || recoveryLength % TrustedInput.RecoveryHintLength != 0)
+            return true;
         senderHints = data.Slice((int)senderStart, (int)senderLength);
         recoveryHints = data.Slice((int)(senderStart + senderLength), (int)recoveryLength);
         return true;

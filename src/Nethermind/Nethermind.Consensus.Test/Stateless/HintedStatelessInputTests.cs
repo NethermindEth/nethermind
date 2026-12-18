@@ -55,6 +55,24 @@ public class HintedStatelessInputTests
     }
 
     [Test]
+    public async Task Incomplete_hint_columns_leave_the_plain_input_available([Values(12, 16)] int lengthField)
+    {
+        (byte[] stateless, _) = await CreateInput(amsterdam: false);
+        byte[] hinted = HintedStatelessInput.FromStatelessInput(stateless);
+        Array.Resize(ref hinted, hinted.Length + 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(hinted.AsSpan(lengthField), 1);
+
+        bool split = HintedStatelessInput.TrySplit(hinted, out ReadOnlySpan<byte> input, out ReadOnlySpan<byte> senders,
+            out ReadOnlySpan<byte> recoveries);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(split, Is.True);
+            Assert.That(input.SequenceEqual(stateless), Is.True);
+            Assert.That(senders.IsEmpty && recoveries.IsEmpty, Is.True);
+        }
+    }
+
+    [Test]
     public async Task Stateless_input_is_not_split()
     {
         (byte[] stateless, _) = await CreateInput(amsterdam: false);
