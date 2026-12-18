@@ -10,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Logging;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -76,7 +77,7 @@ internal sealed class MempoolFootprints(BlockHeader head)
             // A recorded run's transaction was recordable, and the block's has its hash. The matching hash identifies the
             // transaction content; the recorded sender is checked when the footprint is replayed.
             if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
-            if (ForBlock(in entry, tx, header, spec, coinbase) is not { } footprint) continue;
+            if (ForBlock(in entry, tx, header, spec, coinbase, forBal: false, out _) is not { } footprint) continue;
             if (footprints.TryStoreIfEmpty(i, footprint))
             {
                 storedCount++;
@@ -87,6 +88,32 @@ internal sealed class MempoolFootprints(BlockHeader head)
         return storedCount;
     }
 
+    /// <summary>The footprints that hold in <paramref name="block"/>, at their transactions' positions.</summary>
+    /// <param name="count">How many hold.</param>
+    /// <returns><see langword="null"/> when none does.</returns>
+    public TransactionFootprint?[]? AdaptTo(Block block, IReleaseSpec spec, ILogger logger, out int count)
+    {
+        count = 0;
+        BlockHeader header = block.Header;
+        if (!HoldsFor(header, out Address? coinbase)) return null;
+
+        Transaction[] transactions = block.Transactions;
+        TransactionFootprint?[]? adapted = null;
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            Transaction tx = transactions[i];
+            if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
+            TransactionFootprint? footprint = ForBlock(in entry, tx, header, spec, coinbase, forBal: true, out EffectKind? unsupported);
+            if (unsupported is { } kind && logger.IsDebug)
+                logger.Debug($"Skipping mempool run for transaction {hash} at index {i} due to unsupported effect {kind}");
+            if (footprint is null) continue;
+            (adapted ??= new TransactionFootprint?[transactions.Length])[i] = footprint;
+            count++;
+        }
+
+        return adapted;
+    }
+
     /// <summary>Whether runs are recorded and the block <paramref name="header"/> heads follows the head they were recorded on; its coinbase when it does.</summary>
     private bool HoldsFor(BlockHeader header, [NotNullWhen(true)] out Address? coinbase)
     {
@@ -95,11 +122,33 @@ internal sealed class MempoolFootprints(BlockHeader head)
             && (coinbase = header.GasBeneficiary) is not null;
     }
 
-    private TransactionFootprint? ForBlock(in Entry entry, Transaction tx, BlockHeader header, IReleaseSpec spec, Address coinbase) =>
-        RanOnBlockContext(in entry, header, spec) && !DependsOnCoinbase(entry.Footprint, coinbase)
-            && WithFeeMoved(entry.Footprint, coinbase) is { } effects
-            ? entry.Footprint.For(tx, effects)
-            : null;
+    private TransactionFootprint? ForBlock(in Entry entry, Transaction tx, BlockHeader header, IReleaseSpec spec, Address coinbase,
+        bool forBal, out EffectKind? unsupported)
+    {
+        unsupported = null;
+        TransactionFootprint footprint = entry.Footprint;
+        if (!RanOnBlockContext(in entry, header, spec) || DependsOnCoinbase(footprint, coinbase)) return null;
+
+        // Only a single fee credit may touch the predicted coinbase. Check before copying the effects.
+        int feeIndex = -1;
+        for (int i = 0; i < footprint.Effects.Length; i++)
+        {
+            ref readonly StateEffect effect = ref footprint.Effects[i];
+            if (forBal && !BalFootprints.IsReplayable(in effect))
+            {
+                unsupported = effect.Kind;
+                return null;
+            }
+
+            Address address = effect.Address;
+            if (address == coinbase) return null;
+            if (address != Coinbase) continue;
+            if (feeIndex >= 0 || effect.Kind != EffectKind.AddToBalanceAndCreateIfNotExists) return null;
+            feeIndex = i;
+        }
+
+        return feeIndex < 0 ? null : footprint.For(tx, feeIndex, coinbase);
+    }
 
     /// <summary>Whether the run ran on <paramref name="spec"/> and every block context field it depends on is the same in <paramref name="header"/>.</summary>
     /// <remarks>A run that ran out of gas is refused too: it may have been charged for which account the coinbase is.</remarks>
@@ -108,6 +157,8 @@ internal sealed class MempoolFootprints(BlockHeader head)
         BlockHeader predicted = entry.Header;
         BlockContextReads reads = entry.Footprint.ContextReads;
         if ((reads & (BlockContextReads.Coinbase | BlockContextReads.PrevRandao | BlockContextReads.OutOfGas)) != 0) return false;
+        // An EIP-8037 top-level charge, such as the access to a delegation target, can run out of gas outside the VM.
+        if (entry.Footprint.Result.EvmExceptionType == EvmExceptionType.OutOfGas) return false;
         if ((reads & BlockContextReads.Timestamp) != 0 && predicted.Timestamp != header.Timestamp) return false;
         if ((reads & BlockContextReads.GasLimit) != 0 && predicted.GasLimit != header.GasLimit) return false;
         return ReferenceEquals(entry.Spec, spec)
@@ -131,27 +182,6 @@ internal sealed class MempoolFootprints(BlockHeader head)
         }
 
         return false;
-    }
-
-    /// <summary>The run's effects with its fee paid to <paramref name="coinbase"/> instead of <see cref="Coinbase"/>.</summary>
-    /// <returns><see langword="null"/> when the run changed <paramref name="coinbase"/>, or changed <see cref="Coinbase"/> other than by paying exactly one fee.</returns>
-    /// <remarks>The fee is the one change to the predicted coinbase: credited whether or not the account exists.</remarks>
-    private StateEffect[]? WithFeeMoved(TransactionFootprint footprint, Address coinbase)
-    {
-        StateEffect[] effects = footprint.Effects.ToArray();
-        int fees = 0;
-        for (int i = 0; i < effects.Length; i++)
-        {
-            ref StateEffect effect = ref effects[i];
-            Address address = effect.Address;
-            if (address == coinbase) return null;
-            if (address != Coinbase) continue;
-            if (effect.Kind != EffectKind.AddToBalanceAndCreateIfNotExists) return null;
-            fees++;
-            effect.Cell = new StorageCell(coinbase, effect.Cell.Index);
-        }
-
-        return fees == 1 ? effects : null;
     }
 
     private readonly record struct Entry(TransactionFootprint Footprint, BlockHeader Header, IReleaseSpec Spec);
