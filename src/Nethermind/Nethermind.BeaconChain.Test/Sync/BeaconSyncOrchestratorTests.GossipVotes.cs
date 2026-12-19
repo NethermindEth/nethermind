@@ -497,6 +497,23 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo(new[] { ticksBefore, ticksBefore + 1 }), "the current vote precedes the tick and the early vote follows it");
     }
 
+    // phase0 p2p-interface.md beacon_aggregate_and_proof: a future-slot aggregate is IGNOREd and MAY be queued, so it waits for its slot.
+    [Test]
+    public async Task Early_gossip_aggregate_waits_for_its_slot_tick()
+    {
+        (ulong slot, _, Harness harness) = CreatePayloadVoteHarness();
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        bool queued = harness.Orchestrator.TryQueueAggregateAndProof(GossipRouterTests.CreateAggregate(slot + 1), GossipVerdict.Local());
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        int beforeTick = harness.Importer.GossipOperations.Count;
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot + 1, CancellationToken.None);
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        Assert.That((queued, beforeTick, harness.Importer.GossipOperations.Count), Is.EqualTo((true, 0, 1)));
+    }
+
     [Test]
     public async Task Early_local_attestations_remain_bounded_until_their_tick_and_release_the_allowance_afterwards()
     {
@@ -804,7 +821,7 @@ public partial class BeaconSyncOrchestratorTests
         ulong slot = FirstGloasSlot + 1;
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
             BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
-        return (slot, router, CreateHarness(router: router));
+        return (slot, router, CreateHarness(wallSlot: slot, router: router));
     }
 
     private static MessageValidity PtcVoteWithoutPtc(GossipRouter router, ulong slot, ulong validatorIndex, byte signatureSeed = 0) =>

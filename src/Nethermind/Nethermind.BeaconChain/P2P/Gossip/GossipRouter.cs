@@ -76,14 +76,13 @@ public enum GossipDropReason
 /// </summary>
 /// <remarks>
 /// Each message is bounded and snappy-decompressed within its type's size, suppressed as a duplicate by its message id, then decoded
-/// and checked by its topic's <see cref="IGossipMessageCheck{T}"/>. A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
+/// and checked by its topic's <see cref="IGossipMessageCheck{T}"/>. A block or aggregate for the next slot that arrives early is ignored at once and raised for the consumer to hold until its slot starts.
 /// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="AttestationGossipCheck"/>
 /// checks every rule against the published head here, so it is accepted or refused before <see cref="IGossipConsumer.OnAcceptedAttestation"/>.
 /// </remarks>
-/// <param name="rules">Tells when a held next-slot message is due.</param>
 /// <param name="attestations">Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here.</param>
 /// <param name="seen">The messages the import pipeline verified, which later copies are ignored against.</param>
-public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, GossipRules rules,
+public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     IGossipMessageCheck<ForkedSignedBeaconBlock.OfFulu> fuluBlocks, IGossipMessageCheck<ForkedSignedBeaconBlock.OfGloas> gloasBlocks,
     IGossipMessageCheck<SignedAggregateAndProof> fuluAggregates, IGossipMessageCheck<SignedAggregateAndProofGloas> gloasAggregates,
     IGossipMessageCheck<AttesterSlashing> fuluSlashings, IGossipMessageCheck<AttesterSlashingGloas> gloasSlashings,
@@ -96,10 +95,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, G
     public const long MaximumGossipClockDisparityMs = 500;
 
     internal const int SeenCacheSize = 2048;
-
-    private const int MaxDeferredMessages = 64;
-    internal const int MaxDeferredBytes = 32 * 1024 * 1024;
-
 
     /// <summary>The most decoded bytes of envelopes for unseen blocks raised to the import pipeline and not yet taken from its queue or refused by it.</summary>
     /// <remarks>
@@ -129,11 +124,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, G
     private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
 
     private readonly ByteBudget _unseenBlockEnvelopes = new(UnseenBlockEnvelopeBytes, UnseenBlockEnvelopeCount);
-
-    private readonly Lock _deferredLock = new();
-    private readonly ByteBudget _deferredBytes = new(MaxDeferredBytes, MaxDeferredMessages);
-    private readonly List<(ulong Slot, Action Raise, ByteBudget.Charge Charge)> _deferred = [];
-    private int _deferredCount;
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
     /// <inheritdoc/>
@@ -296,7 +286,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, G
         LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class
     {
         seenMessages ??= _seenMessages;
-        ReleaseDueMessages();
 
         // phase0 p2p "Gossipsub size limits": the compressed payload is bounded by max_compressed_len(MAX_PAYLOAD_SIZE); the type bound caps only the uncompressed size.
         if (message.Length > Eth2MessageId.MaxCompressedGossipSize)
@@ -353,17 +342,19 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, G
             return MessageValidity.Throttled;
         }
 
-        if (verdict?.DeferToSlot is { } slot)
+        if (verdict is { DeferToSlot: not null })
         {
             // phase0 p2p: [IGNORE] a future slot, which MAY be queued; the message is ignored now, so no verdict waits for its slot.
+            // The consumer holds it until its slot starts: an aggregate waits in the vote queue, while a block is executed now and
+            // waits as a FutureSlot retry to enter fork choice, so it may be executed up to a slot early.
             GossipVerdict held = GossipVerdict.Local();
             held.ReleaseOnThrottle(releaseSeen);
-            ByteBudget.Charge? deferredCharge = _deferredBytes.TryCharge(payload!.Length);
-            if (deferredCharge is not null && Defer(slot, () => Raise(check, value, held), deferredCharge))
+            if (Raise(check, value, held))
+            {
+                Interlocked.Increment(ref Metrics.GossipAcceptedCount);
                 return MessageValidity.Ignored;
+            }
 
-            deferredCharge?.Release();
-            releaseSeen();
             releaseClaim?.Invoke(value);
             Interlocked.Increment(ref Metrics.GossipThrottledCount);
             return MessageValidity.Throttled;
@@ -408,52 +399,6 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager, G
 
         verdict.Complete(MessageValidity.Throttled);
         return false;
-    }
-
-    private bool Defer(ulong slot, Action raise, ByteBudget.Charge charge)
-    {
-        lock (_deferredLock)
-        {
-            if (_deferred.Count >= MaxDeferredMessages)
-            {
-                return false;
-            }
-
-            _deferred.Add((slot, raise, charge));
-            Volatile.Write(ref _deferredCount, _deferred.Count);
-            return true;
-        }
-    }
-
-    /// <inheritdoc/>
-    public void ReleaseDueMessages()
-    {
-        if (Volatile.Read(ref _deferredCount) == 0)
-        {
-            return;
-        }
-
-        List<Action>? due = null;
-        lock (_deferredLock)
-        {
-            for (int i = _deferred.Count - 1; i >= 0; i--)
-            {
-                if (rules.CheckNotFromFuture(_deferred[i].Slot) is null)
-                {
-                    (due ??= []).Insert(0, _deferred[i].Raise);
-                    _deferred[i].Charge.Release();
-                    _deferred.RemoveAt(i);
-                }
-            }
-
-            Volatile.Write(ref _deferredCount, _deferred.Count);
-        }
-
-        foreach (Action raise in due ?? [])
-        {
-            Interlocked.Increment(ref Metrics.GossipAcceptedCount);
-            raise();
-        }
     }
 
     /// <summary>Gloas when <paramref name="digest"/> is one of the digests in effect from the Gloas fork onward, otherwise Fulu.</summary>

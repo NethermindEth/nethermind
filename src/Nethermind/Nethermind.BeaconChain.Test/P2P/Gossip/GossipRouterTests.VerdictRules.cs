@@ -116,7 +116,7 @@ public partial class GossipRouterTests
             _ => GossipDropReason.InvalidField,
         };
         if (!parentValidated && earlyNextSlot)
-            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 0)), "an early block waits for its slot before parent validation");
+            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 1)), "an early block is raised for the consumer to hold until its slot, before parent validation");
         else
             AssertVerdict(router, validity, received, parentValidated ? reason : null, rejected: parentValidated && !earlyNextSlot);
 

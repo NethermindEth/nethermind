@@ -670,57 +670,20 @@ public partial class GossipRouterTests
 
     // phase0 p2p-interface.md beacon_block: future slots are IGNOREd and MAY be queued.
     [Test]
-    public void Early_blocks_are_bounded_and_can_be_retried_after_the_queue_drains([Values] bool byBytes)
-    {
-        ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time));
-        int raised = 0;
-        router.Consumer().BeaconBlockReceived += (_, _) => raised++;
-        byte[] transaction = new byte[byBytes ? 9 * 1024 * 1024 : 0];
-        new Random(42).NextBytes(transaction);
-        byte[] Message(int index)
-        {
-            SignedBeaconBlock block = CreateMinimalBlock(CurrentSlot + 1);
-            block.Message!.ProposerIndex = (ulong)index;
-            if (byBytes) block.Message.Body!.ExecutionPayload!.Transactions = [new SszTransaction { Bytes = transaction }];
-            return Snappy.CompressToArray(SignedBeaconBlock.Encode(block));
-        }
-
-        int capacity = byBytes ? 3 : 64;
-        for (int i = 0; i < capacity; i++)
-            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(i)), Is.EqualTo(MessageValidity.Ignored));
-        byte[] refused = Message(capacity);
-        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled));
-        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled), "refusal releases the seen claim");
-
-        time.UtcNow = time.UtcNow.AddSeconds(Spec.SecondsPerSlot);
-        router.ReleaseDueMessages();
-        router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(raised, Is.EqualTo(capacity + 1));
-            time.UtcNow = time.UtcNow.AddSeconds(-(double)Spec.SecondsPerSlot);
-            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(capacity + 1)), Is.EqualTo(MessageValidity.Ignored), "draining returns the byte charge");
-        }
-    }
-
-    [Test]
-    public void Early_next_slot_block_is_ignored_at_once_and_imported_once_its_slot_starts()
+    public void Early_next_slot_block_is_ignored_and_raised_at_once([Values] bool refused)
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper));
         List<GossipVerdict> raised = [];
         router.Consumer().BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
+        router.Consumer().Refuses = refused;
         GossipVerdict verdict = new(static _ => true, null);
 
         MessageValidity validity = router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(CurrentSlot + 1), verdict);
-        (bool handedOff, int raisedEarly) = (verdict.IsHandedOff, raised.Count);
-        timestamper.UtcNow = timestamper.UtcNow.AddSeconds(Spec.SecondsPerSlot);
-        router.ReleaseDueMessages();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That((validity, handedOff, raisedEarly), Is.EqualTo((MessageValidity.Ignored, false, 0)), "the caller gives the early block's IGNORE at once");
-        Assert.That(raised, Has.Count.EqualTo(1), "the held block is raised once its slot starts");
+        Assert.That((validity, verdict.IsHandedOff), Is.EqualTo((refused ? MessageValidity.Throttled : MessageValidity.Ignored, false)), "the caller gives the early block's IGNORE at once");
+        Assert.That(raised, Has.Count.EqualTo(1), "the consumer holds the block until its slot starts");
         Assert.That(raised.SingleOrDefault(), Is.Not.SameAs(verdict), "with a verdict no router waits on");
     }
 
@@ -734,8 +697,6 @@ public partial class GossipRouterTests
         ulong slot = heldForItsSlot ? CurrentSlot + 1 : CurrentSlot;
 
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(slot), new GossipVerdict(static _ => true, null));
-        timestamper.UtcNow = timestamper.UtcNow.AddSeconds(Spec.SecondsPerSlot);
-        router.ReleaseDueMessages();
         router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, BlockMessage(slot), new GossipVerdict(static _ => true, null));
 
         Assert.That((raised, router.GetDropCount(GossipDropReason.Duplicate)), Is.EqualTo((2, 0L)));

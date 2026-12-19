@@ -83,7 +83,6 @@ public partial class GossipValidationTests
             ],
             [("fulu", GossipTopics.BeaconBlock)] =
             [
-                ("block is from a future slot", RouterVerdict.Deferred),
                 ("block is not from a higher slot than its parent", RouterVerdict.Rejected(GossipDropReason.NotAboveParentSlot)),
                 ("block is not from a slot greater than the latest finalized slot", RouterVerdict.Ignored(GossipDropReason.BeforeFinalized)),
                 ("block is not the first valid block for this slot and proposer", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -115,7 +114,6 @@ public partial class GossipValidationTests
             [("gloas", GossipTopics.BeaconBlock)] =
             [
                 ("bid's parent does not equal block's parent", RouterVerdict.Rejected(GossipDropReason.InvalidField)),
-                ("block is from a future slot", RouterVerdict.Deferred),
                 ("block is not from a higher slot than its parent", RouterVerdict.Rejected(GossipDropReason.NotAboveParentSlot)),
                 ("block is not from a slot greater than the latest finalized slot", RouterVerdict.Ignored(GossipDropReason.BeforeFinalized)),
                 ("block is not the first valid block for this slot and proposer", RouterVerdict.Ignored(GossipDropReason.Duplicate)),
@@ -256,7 +254,7 @@ public partial class GossipValidationTests
         BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules, lazyConsumer);
         AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
         AttesterSlashingGossipCheck slashings = new(seen, lazyConsumer);
-        return new GossipRouter(spec, LimboLogs.Instance, rules, blocks, blocks, aggregates, aggregates, slashings, slashings,
+        return new GossipRouter(spec, LimboLogs.Instance, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipCheck(spec, clock, LimboLogs.Instance, store, failedBlocks, seen, rules, lazyConsumer),
             new PayloadAttestationGossipCheck(spec, clock, seen, rules, lazyConsumer),
             new AttestationGossipCheck(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
@@ -400,13 +398,12 @@ public partial class GossipValidationTests
                 ([GossipDropReason drop], 0, MessageValidity.Rejected) => RouterVerdict.Rejected(drop),
                 ([GossipDropReason drop], 0, MessageValidity.Ignored) => RouterVerdict.Ignored(drop),
                 ([], 1, MessageValidity.Ignored) => RouterVerdict.Raised,
-                ([], 0, MessageValidity.Ignored) => ReleasedAtNextSlot() ? RouterVerdict.Deferred : null,
                 _ => null,
             };
 
             if (verdict is not { } actual)
             {
-                failures.Add($"{label} but the router returned {validity} with drops [{string.Join(", ", drops)}] and {consumer.Raised - raisedBefore} events: undecoded, or held past the next slot");
+                failures.Add($"{label} but the router returned {validity} with drops [{string.Join(", ", drops)}] and {consumer.Raised - raisedBefore} events: undecoded, or never raised");
                 continue;
             }
 
@@ -443,15 +440,6 @@ public partial class GossipValidationTests
 
         if (uncheckedRejects.Count > 0)
             throw new NotImplementedInDriverException($"GossipRouter does not reject: {string.Join("; ", uncheckedRejects)}") { KnownUnsupported = true };
-
-        // A held message must be raised once the next slot starts, which tells a deferral from a drop that counted nothing.
-        bool ReleasedAtNextSlot()
-        {
-            int before = consumer.Raised;
-            timestamper.UtcNow = DateTimeOffset.FromUnixTimeMilliseconds(clock.SlotStartMilliseconds(clock.CurrentSlot + 1)).UtcDateTime;
-            router.ReleaseDueMessages();
-            return consumer.Raised == before + 1;
-        }
     }
 
     /// <summary>Counts the messages the router hands it, taking each, and keeps how the import pipeline would mark the last aggregate seen once it verifies.</summary>
@@ -654,8 +642,6 @@ internal enum RouterAction
 {
     Raised,
 
-    Deferred,
-
     Ignored,
     Rejected,
 }
@@ -663,7 +649,6 @@ internal enum RouterAction
 internal readonly record struct RouterVerdict(RouterAction Action, GossipDropReason? Drop = null)
 {
     public static readonly RouterVerdict Raised = new(RouterAction.Raised);
-    public static readonly RouterVerdict Deferred = new(RouterAction.Deferred);
 
     public static RouterVerdict Ignored(GossipDropReason drop) => new(RouterAction.Ignored, drop);
     public static RouterVerdict Rejected(GossipDropReason drop) => new(RouterAction.Rejected, drop);

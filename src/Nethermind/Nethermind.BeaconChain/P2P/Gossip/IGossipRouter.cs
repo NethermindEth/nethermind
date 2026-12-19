@@ -39,8 +39,4 @@ public interface IGossipRouter
 
     /// <summary>Counts a message on the topic <paramref name="name"/> dropped before it reached the consumer.</summary>
     void Drop(string name, GossipDropReason reason);
-
-    /// <summary>Hands the consumer the held next-slot messages whose slot has started.</summary>
-    /// <remarks>Runs before every handled message and on each slot tick, so a held message does not wait for later traffic.</remarks>
-    void ReleaseDueMessages();
 }

@@ -282,22 +282,6 @@ public class GossipMessageValidatorTests
         Assert.That(router.GetDropCount(GossipDropReason.Duplicate), Is.EqualTo(ignored ? 1 : 0));
     }
 
-    [Test]
-    public void Early_next_slot_block_is_held_and_consumed_once_its_slot_starts()
-    {
-        ManualTimestamper timestamper = new(SlotStart(WallSlot).AddSeconds(6));
-        (GossipMessageValidator validator, GossipRouter _, List<object> raised) = Create(timestamper);
-
-        MessageValidity early = validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock(WallSlot + 1))), GossipVerdict.None);
-        Assert.That((early, raised.Count), Is.EqualTo((MessageValidity.Ignored, 0)), "held, not raised, while its slot is more than the clock disparity away");
-
-        timestamper.Set(SlotStart(WallSlot + 1));
-        validator.Validate(Message(Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(slot: WallSlot + 1))), GossipVerdict.None);
-
-        Assert.That(raised.Select(static e => e.GetType()), Is.EqualTo(new[] { typeof(ForkedSignedBeaconBlock.OfGloas), typeof(SignedAggregateAndProofGloas) }),
-            "the held block is raised when the next message arrives in its slot, before that message");
-    }
-
     private static (GossipMessageValidator Validator, GossipRouter Router, List<object> Raised) Create(ManualTimestamper? timestamper = null)
     {
         timestamper ??= new ManualTimestamper(SlotStart(WallSlot).AddSeconds(6));

@@ -2986,7 +2986,6 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>Per-slot work: fork-choice tick, head step, BPO/fork digest rotation, and the once-per-epoch status log.</summary>
     internal async Task ProcessSlotAsync(ulong slot, CancellationToken token)
     {
-        gossipRouter.ReleaseDueMessages();
         SweepGossipVerdicts();
         columnRouter.RetryPendingGloas();
         _importer!.OnSlotTick(slot);
@@ -3047,10 +3046,12 @@ public sealed class BeaconSyncOrchestrator(
     public bool TryQueueBeaconBlock(ForkedSignedBeaconBlock block, GossipVerdict verdict) => _work.Writer.TryWrite(new GossipBlockItem(block, verdict));
 
     /// <inheritdoc/>
-    public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict) => QueueVote(new GossipAggregateItem(aggregate, verdict));
+    public bool TryQueueAggregateAndProof(SignedAggregateAndProof aggregate, GossipVerdict verdict) =>
+        QueueGossipAggregate(new GossipAggregateItem(aggregate, verdict), aggregate.Message!.Aggregate!.Data!.Slot);
 
     /// <inheritdoc/>
-    public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict) => QueueVote(new GossipGloasAggregateItem(aggregate, verdict));
+    public bool TryQueueGloasAggregateAndProof(SignedAggregateAndProofGloas aggregate, GossipVerdict verdict) =>
+        QueueGossipAggregate(new GossipGloasAggregateItem(aggregate, verdict), aggregate.Message!.Aggregate!.Data!.Slot);
 
     /// <inheritdoc/>
     public bool TryQueueAttesterSlashing(AttesterSlashing slashing, GossipVerdict verdict) => QueueVote(new GossipAttesterSlashingItem(slashing, verdict));
@@ -3074,6 +3075,9 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
     /// <returns><c>false</c> when the vote queue is full and the attestation is dropped.</returns>
     internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+
+    // An aggregate gossip delivers before its slot starts waits for that slot's tick.
+    private bool QueueGossipAggregate(WorkItem aggregate, ulong slot) => QueueVote(aggregate, slot > slotClock.CurrentSlot ? slot : 0);
 
     private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
     {

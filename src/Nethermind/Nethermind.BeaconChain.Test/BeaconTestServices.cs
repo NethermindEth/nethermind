@@ -102,7 +102,7 @@ internal static class BeaconTestServices
         BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules, lazyConsumer);
         AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
         AttesterSlashingGossipCheck slashings = new(seen, lazyConsumer);
-        GossipRouter router = new(spec, logManager, rules, blocks, blocks, aggregates, aggregates, slashings, slashings,
+        GossipRouter router = new(spec, logManager, blocks, blocks, aggregates, aggregates, slashings, slashings,
             new ExecutionPayloadEnvelopeGossipCheck(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
             new PayloadAttestationGossipCheck(spec, clock, seen, rules, lazyConsumer),
             new AttestationGossipCheck(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),

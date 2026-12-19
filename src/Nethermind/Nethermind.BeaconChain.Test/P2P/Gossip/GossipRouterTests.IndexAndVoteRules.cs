@@ -87,7 +87,7 @@ public partial class GossipRouterTests
         GossipDropReason? reason = !held ? GossipDropReason.UnknownBlock : index == 1 && finalizedAncestor && committeeIndex == 0 ? GossipDropReason.InvalidField : null;
         if (earlyNextSlot && reason is null && committeeIndex == 0)
         {
-            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 0)), "a valid early vote waits for its slot");
+            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 1)), "a valid early vote is raised for the consumer to hold until its slot");
         }
         else
         {
