@@ -33,7 +33,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private static readonly ValueHash256 Message = Keccak.Compute("message").ValueHash256;
     private static readonly byte[] LeanPublicKey = Patterned(Eip8141Constants.LeanSphincsPublicKeySize, 0x80);
     private static readonly byte[] LeanSignature = Patterned(Eip8141Constants.LeanSphincsSignatureSize, 0);
-    private static readonly byte[] LeanMessage = [.. Message.Bytes, 0, 0, 0, 0];
+    private static readonly byte[] LeanMessage = Patterned(Eip8141Constants.LeanSphincsMessageSize, 0x40);
 
     private readonly FakeLeanSphincsVerifier _leanVerifier = new();
 
@@ -354,9 +354,12 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         yield return Invalid(lean, "short", validLean[..^1]);
         yield return Invalid(lean, "long", [.. validLean, 0]);
         yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[leanMsg + 31] ^= 1));
+        yield return Invalid(lean, "wrong msg tail", Mutate(validLean, input => input[leanMsg + Eip8141Constants.LeanSphincsMessageSize - 1] ^= 1));
+        yield return Invalid(lean, "msg length 32", FrameTxTestFrames.ProofData(LeanPublicKey, LeanMessage[..Hash256.Size], LeanSignature));
+        yield return Invalid(lean, "msg length 41", FrameTxTestFrames.ProofData(LeanPublicKey, [.. LeanMessage, 0], LeanSignature));
         yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[h] ^= 1));
-        yield return Invalid(lean, "key length 32", FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, LeanSignature));
-        yield return Invalid(lean, "wrong signature", Mutate(validLean, input => input[leanMsg + Hash256.Size] ^= 1));
+        yield return Invalid(lean, "key length 32", FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, LeanMessage, LeanSignature));
+        yield return Invalid(lean, "wrong signature", Mutate(validLean, input => input[leanMsg + Eip8141Constants.LeanSphincsMessageSize] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
@@ -384,7 +387,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(TestItem.PrivateKeyB, in Message)));
 
     private static byte[] LeanInput() =>
-        FrameTxTestFrames.ProofData(LeanPublicKey, Message.Bytes, LeanSignature);
+        FrameTxTestFrames.ProofData(LeanPublicKey, LeanMessage, LeanSignature);
 
     private static byte[] Patterned(int length, byte first)
     {
