@@ -61,10 +61,12 @@ internal static partial class InputDecoder
         ForkActivation activation = new(executionPayload.BlockNumber, executionPayload.Timestamp);
         ISpecProvider specProvider = StatelessSpecProvider.Create(input.ChainId, protocolFork, activation);
         NewPayloadRequest<TExecutionPayload> newPayloadRequest = input.NewPayloadRequest;
-        bool requestsEnabled = specProvider.GetSpec(activation).RequestsEnabled;
+        IReleaseSpec spec = specProvider.GetSpec(activation);
+        bool requestsEnabled = spec.RequestsEnabled;
+        bool systemItemAllowance = spec.IsEip8483Enabled;
 
         return new(
-            GetBlock: () => newPayloadRequest.ToBlock(requestsEnabled)!,
+            GetBlock: () => newPayloadRequest.ToBlock(requestsEnabled, systemItemAllowance)!,
             Witness: input.Witness,
             EncodedTransactions: executionPayload.AsExecutionPayload().Transactions,
             ChainId: input.ChainId,
