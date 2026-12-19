@@ -2184,7 +2184,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     {
         _receiptConfig.CompactTxIndex = false;
         _receiptConfig.TxLookupLimit = 1ul;
-        CreateStorage();
 
         Transaction oldTransaction = Build.A.Transaction.SignedAndResolved().TestObject;
         Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(oldTransaction).TestObject;
