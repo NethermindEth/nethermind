@@ -169,7 +169,26 @@ public class SnapshotCompactor(
         }
 
         // The oldest pin covers every merged snapshot, whose pins may be released before the compacted snapshot.
-        return new Snapshot(from, to, content, _resourcePool, usage, OldestBufferPin(snapshots)?.Copy());
+        return new Snapshot(from, to, content, _resourcePool, usage, OldestBufferPin(snapshots)?.Copy())
+        {
+            BlockIds = CollectBlockIds(snapshots)
+        };
+    }
+
+    private static long[] CollectBlockIds(SnapshotPooledList snapshots)
+    {
+        int count = 0;
+        for (int i = 0; i < snapshots.Count; i++) count += snapshots[i].BlockIds.Length;
+
+        long[] ids = new long[count];
+        int offset = 0;
+        for (int i = 0; i < snapshots.Count; i++)
+        {
+            snapshots[i].BlockIds.CopyTo(ids, offset);
+            offset += snapshots[i].BlockIds.Length;
+        }
+
+        return ids;
     }
 
     private static void MergeRoots(SortedSnapshotContent content, SnapshotPooledList snapshots)
