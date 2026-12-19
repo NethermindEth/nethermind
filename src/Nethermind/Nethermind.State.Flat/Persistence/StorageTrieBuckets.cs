@@ -40,6 +40,28 @@ internal static class StorageTrieBuckets
 
     [ThreadStatic] private static Bucket? _lastBucket;
 
+    private sealed class RebuiltNode(in ValueHash256 hash, byte[] rlp)
+    {
+        public readonly ValueHash256 Hash = hash;
+        public readonly byte[] Rlp = rlp;
+    }
+
+    // Experiment: bucket nodes rebuilt by range reads, by hash, shared by every reader; a colliding insert evicts.
+    private static readonly RebuiltNode?[] _rebuilt = new RebuiltNode?[1 << 16];
+
+    private static int RebuiltIndex(in ValueHash256 hash) => (int)(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(hash.Bytes[8..]) & (_rebuilt.Length - 1));
+
+    private static void AddRebuilt(in ValueHash256 hash, ReadOnlySpan<byte> rlp) => Volatile.Write(ref _rebuilt[RebuiltIndex(hash)], new RebuiltNode(hash, rlp.ToArray()));
+
+    /// <summary>Serves a bucket node a range read rebuilt before, by its hash.</summary>
+    public static bool TryGetRebuilt<TArg>(in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+    {
+        RebuiltNode? node = Volatile.Read(ref _rebuilt[RebuiltIndex(hash)]);
+        if (node is null || node.Hash != hash) return false;
+        action(node.Rlp, arg);
+        return true;
+    }
+
     /// <summary>A unique id for a reader, which a cached bucket is tied to, as it holds the slots of that reader's snapshot.</summary>
     internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
 
@@ -109,6 +131,7 @@ internal static class StorageTrieBuckets
         if (hash is { } expected && rebuilt != expected) return false;
 
         counts?.Record(rebuilt, count);
+        if (counts is not null) AddRebuilt(rebuilt, rlp[..length]);
         bucket.ReaderId = readerId;
         bucket.Address = address;
         bucket.Root = path;
@@ -168,7 +191,12 @@ internal static class StorageTrieBuckets
     /// <summary>Records the slot count of every node below a rebuilt node that its parent references by hash.</summary>
     private readonly struct CountSink(StorageBucketCounts? counts)
     {
-        public void Add(in ValueHash256 hash, int slots) => counts?.Record(hash, slots);
+        public void Add(in ValueHash256 hash, int slots, ReadOnlySpan<byte> rlp)
+        {
+            if (counts is null) return;
+            counts.Record(hash, slots);
+            AddRebuilt(hash, rlp);
+        }
     }
 
     [SkipLocalsInit]
@@ -285,7 +313,7 @@ internal static class StorageTrieBuckets
         if (length < ValueHash256.MemorySize) return ChildRef.ForInline(rlp[..length]);
 
         ValueHash256 hash = ValueKeccak.Compute(rlp[..length]);
-        sink.Add(hash, slots.Length);
+        sink.Add(hash, slots.Length, rlp[..length]);
         return ChildRef.ForHash(hash, 0);
     }
 }

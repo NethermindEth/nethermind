@@ -1065,7 +1065,8 @@ public static class BasePersistence
             }
 
             return _trieReader.TryLoadStorageRlp(address, path, flags, action, arg)
-                || (hash is { } expected && StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, expected, action, arg))
+                || (hash is { } expected && (StorageTrieBuckets.TryRebuildCached(_bucketReaderId, address, path, expected, action, arg)
+                    || StorageTrieBuckets.TryGetRebuilt(expected, action, arg)))
                 || StorageTrieBuckets.TryRebuild(this, _bucketReaderId, address, path, _bucketSlots, hash, bucketCounts, action, arg);
         }
 
