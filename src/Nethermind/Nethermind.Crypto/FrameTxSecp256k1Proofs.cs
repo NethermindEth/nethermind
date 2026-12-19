@@ -35,7 +35,9 @@ public static class FrameTxSecp256k1Proofs
     internal static bool IsRecoverable(TxFrame frame, Address? sender) =>
         frame.IsProof
         && (frame.Target ?? sender) == Eip8141Constants.Secp256k1VerifierAddress
-        && frame.Data.Length == TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength
+        && frame.HasClaim
+        && frame.ClaimLength == TxFrame.MinClaimLength
+        && frame.Data.Length == TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength
         && IsCanonical(frame.Proof.Span);
 
     /// <summary>Records on each recoverable proof frame of <paramref name="tx"/> the signer its proof recovers to.</summary>
