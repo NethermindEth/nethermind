@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using InlineIL;
 using Nethermind.Core;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -349,6 +350,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TOpcode.TraceGasCost ?? TOpcode.GetSpecTraceGasCost(state.Vm.Spec), TOpcode.TraceStackInputs ?? TOpcode.StackInputs, TOpcode.StackGrowth);
             }
 
+            EvmExceptionType exceptionType;
+            if (typeof(TOpcode) == typeof(PushOpcode<EvmInstructions.Op1, OffFlag>)
+                && typeof(TTracingInst) == typeof(OffFlag)
+                && carriesExecutionGas
+                && !TCancelable.IsActive
+                && TContinuable.IsActive
+                && !state.Vm.IsTracingActions
+                && TryExecutePush1Add(ref stack, ref gas, ref pc, ref opCodeCount))
+            {
+                exceptionType = EvmExceptionType.None;
+                goto FusedPush1AddComplete;
+            }
+
             if (carriesExecutionGas && TOpcode.HasUntracedFastPath)
             {
                 // Fast probes promise to leave the stack and policy untouched when they return false. Keep the
@@ -388,7 +402,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         FastPathComplete:
             pc++;
             opCodeCount++;
-            EvmExceptionType exceptionType;
             if (!TTracingInst.IsActive
                 && (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)))
             {
@@ -573,6 +586,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     gas = GetExecutionGas(ref state.Gas);
             }
 
+        FusedPush1AddComplete:
             if (!TContinuable.IsActive)
                 goto Exit;
 
@@ -658,6 +672,31 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 state.Vm.TraceActionErrorDetails($"stack underflow ({stack.Head} <=> {traceStackInputs})");
             }
             return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
+        }
+
+        /// <summary>Executes an untraced <c>PUSH1 immediate ADD</c> pair without materializing the immediate.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryExecutePush1Add(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+        {
+            ulong fusedGasCost = GasPolicy.VeryLowGasCost.GasCost * 2;
+
+            if (gas < fusedGasCost || stack.Head <= 0 || stack.Head >= EvmStack.MaxStackSize - 1)
+                return false;
+
+            nint remainingCode = stack.CodeLength - pc;
+            if (remainingCode < 3 || Unsafe.Add(ref stack.Code, pc + 2) != (byte)Instruction.ADD)
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            EvmStack.ReadUInt256FromSlot(ref top, out UInt256 existing);
+            UInt256 addend = new(Unsafe.Add(ref stack.Code, pc + 1));
+            UInt256.Add(in existing, in addend, out UInt256 result);
+            EvmStack.WriteUInt256ToSlot(ref top, in result);
+
+            gas -= fusedGasCost;
+            pc += 3;
+            opCodeCount += 2;
+            return true;
         }
 
         /// <summary>
