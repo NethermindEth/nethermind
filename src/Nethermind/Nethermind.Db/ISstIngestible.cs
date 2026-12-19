@@ -11,7 +11,12 @@ namespace Nethermind.Db;
 public interface ISstIngestible
 {
     /// <param name="indexed">Whether the batch keeps a key index, so <see cref="ISstIngestWriteBatch.TryGetBuffered"/> can find what it holds.</param>
-    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false);
+    /// <param name="splitPrefixLength">
+    /// The length of the key prefix that names an owner, such as an account; when above 0 the batch is split at owner
+    /// boundaries into several files, so each file covers a narrow key range. 0 writes one file.
+    /// </param>
+    /// <param name="compress">Whether the files use the column's compression; uncompressed files are cheaper to write.</param>
+    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, int splitPrefixLength = 0, bool compress = true);
 
     /// <summary>The directory staged files are written to, on the same file system as the store so ingestion can move them.</summary>
     string IngestStagingDir { get; }
@@ -24,13 +29,13 @@ public interface ISstIngestible
 /// </summary>
 public interface ISstIngestWriteBatch : IWriteBatch
 {
-    /// <summary>Writes the buffered writes to one staged SST file and returns every staged file path; the batch takes no writes after.</summary>
+    /// <summary>Writes the buffered writes to staged SST files of disjoint key ranges and returns every staged file path; the batch takes no writes after.</summary>
     /// <remarks>The buffered writes stay readable through <see cref="TryGetBuffered"/> until the batch is disposed.</remarks>
     IReadOnlyList<string> SealToStagedFiles();
 
     /// <summary>Ingests all staged files into the column family in one atomic call.</summary>
-    /// <returns>The level the last ingested file landed in, or -1 when it cannot be found.</returns>
-    int IngestStagedFiles();
+    /// <returns>The level each ingested file landed in, in staged order, or -1 for one that cannot be found.</returns>
+    IReadOnlyList<int> IngestStagedFiles();
 
     /// <summary>Deletes staged files that were never ingested (failure cleanup).</summary>
     void DeleteStagedFiles();
@@ -45,10 +50,11 @@ public interface ISstIngestWriteBatch : IWriteBatch
     SstSealStats SealStats { get; }
 }
 
-/// <param name="Entries">The keys written to the file, the latest write of each.</param>
+/// <param name="Entries">The keys written to the files, the latest write of each.</param>
 /// <param name="Deletes">The keys of <paramref name="Entries"/> written as deletes.</param>
-/// <param name="FileBytes">The size of the file.</param>
+/// <param name="FileBytes">The size of the files.</param>
 /// <param name="WasPresorted">Whether the writes came in strictly ascending key order, so no sort was needed.</param>
 /// <param name="SortTicks">The <see cref="System.Diagnostics.Stopwatch"/> ticks spent sorting.</param>
-/// <param name="WriteTicks">The <see cref="System.Diagnostics.Stopwatch"/> ticks spent writing the file.</param>
-public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes, bool WasPresorted, long SortTicks, long WriteTicks);
+/// <param name="WriteTicks">The <see cref="System.Diagnostics.Stopwatch"/> ticks spent writing the files.</param>
+/// <param name="Files">The number of files written.</param>
+public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes, bool WasPresorted, long SortTicks, long WriteTicks, int Files = 1);

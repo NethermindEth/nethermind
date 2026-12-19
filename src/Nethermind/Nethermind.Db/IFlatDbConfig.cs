@@ -141,6 +141,12 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "During the snap sync state ranges, write the `StateNodes` and `StorageNodes` trie nodes of the `Flat` layout DB to sorted SST files and ingest them, as SnapIngestLeaves does for the flat leaves.", DefaultValue = "false")]
     bool SnapIngestTrieNodes { get; set; }
 
+    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, split the storage and storage trie node SST files at account boundaries into files of narrow key ranges, so RocksDB places more of them below level 0.", DefaultValue = "false")]
+    bool SnapIngestSplitByAccount { get; set; }
+
+    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, write the ingested SST files without compression, which is cheaper to write; compaction later rewrites them with the column's compression.", DefaultValue = "false")]
+    bool SnapIngestUncompressed { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

@@ -271,7 +271,7 @@ public class SnapLeafIngestionTests
                 Assert.That(batch.SealStats.Entries, Is.EqualTo(count));
             }
 
-            Assert.That(batch.IngestStagedFiles(), Is.InRange(0, 6), "the level the file landed in");
+            Assert.That(batch.IngestStagedFiles(), Has.All.InRange(0, 6), "the level each file landed in");
         }
 
         using (Assert.EnterMultipleScope())
@@ -286,6 +286,50 @@ public class SnapLeafIngestionTests
             BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(8), index);
             return key;
         }
+    }
+
+    [Test]
+    public void Split_batches_write_disjoint_files_at_account_boundaries([Values] bool compress)
+    {
+        // Account 1 holds more than 256 KiB, so it gets a file of its own between the files of accounts 0 and 2.
+        int[] slotsPerAccount = [10, 4000, 10];
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        IDb column = db.GetColumnDb(FlatDbColumns.Storage);
+
+        using (ISstIngestWriteBatch batch = ((ISstIngestible)column).StartSstIngestBatch(splitPrefixLength: 4, compress: compress))
+        {
+            for (int slot = 0; slot < slotsPerAccount[1]; slot++)
+            {
+                foreach (int account in (int[])[2, 0, 1])
+                {
+                    if (slot < slotsPerAccount[account]) batch.PutSpan(Key(account, slot), Value(account, slot));
+                }
+            }
+
+            batch.SealToStagedFiles();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(batch.SealStats.Files, Is.EqualTo(3));
+                Assert.That(batch.IngestStagedFiles(), Has.None.EqualTo(0), "disjoint files land below level 0");
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int account = 0; account < slotsPerAccount.Length; account++)
+                Assert.That(column.Get(Key(account, slotsPerAccount[account] - 1)), Is.EqualTo(Value(account, slotsPerAccount[account] - 1)));
+        }
+
+        static byte[] Key(int account, int slot)
+        {
+            byte[] key = new byte[52];
+            BinaryPrimitives.WriteInt32BigEndian(key, account);
+            BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(4), slot);
+            return key;
+        }
+
+        static byte[] Value(int account, int slot) => Keccak.Compute(Key(account, slot)).BytesToArray();
     }
 
     private static (SnapLeafIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes)

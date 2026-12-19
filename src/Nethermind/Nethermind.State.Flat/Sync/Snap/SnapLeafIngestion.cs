@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Persistence;
 
 namespace Nethermind.State.Flat.Sync.Snap;
 
@@ -59,19 +60,26 @@ public sealed class SnapLeafIngestion
     private readonly IngestedColumn?[] _byColumn = new IngestedColumn?[Enum.GetValues<FlatDbColumns>().Length];
     private readonly IngestedColumn[] _columns;
     private readonly long _bucketBytes;
+    private readonly bool _splitByAccount;
+    private readonly bool _compress;
     private readonly ILogger _logger;
     private volatile bool _isActive;
     private volatile Exception? _failure;
 
     public SnapLeafIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager)
-        : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, logManager)
+        : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, logManager, config.SnapIngestSplitByAccount, !config.SnapIngestUncompressed)
     {
     }
 
-    internal SnapLeafIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, ILogManager logManager)
+    /// <param name="splitByAccount">Whether storage and storage trie node batches are split into files at account boundaries.</param>
+    /// <param name="compress">Whether the files use the column's compression.</param>
+    internal SnapLeafIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, ILogManager logManager,
+        bool splitByAccount = false, bool compress = true)
     {
         _logger = logManager.GetClassLogger<SnapLeafIngestion>();
         _bucketBytes = bucketBytes;
+        _splitByAccount = splitByAccount;
+        _compress = compress;
         List<IngestedColumn> columns = [];
         if (ingestLeaves) AddColumns(db, columns, indexed: false, FlatDbColumns.Account, FlatDbColumns.Storage);
         if (ingestTrieNodes) AddColumns(db, columns, indexed: true, FlatDbColumns.StateNodes, FlatDbColumns.StorageNodes);
@@ -117,7 +125,7 @@ public sealed class SnapLeafIngestion
         _failure = null;
         foreach (IngestedColumn column in _columns) column.StartWorker();
         _isActive = true;
-        if (_logger.IsInfo) _logger.Info($"Snap sync ingests {string.Join(", ", _columns.Select(static c => c.Column))} as SST files ({BucketCount} buckets per column of {_bucketBytes / (1024 * 1024)} MiB for leaves, half that for trie nodes).");
+        if (_logger.IsInfo) _logger.Info($"Snap sync ingests {string.Join(", ", _columns.Select(static c => c.Column))} as SST files ({BucketCount} buckets per column of {_bucketBytes / (1024 * 1024)} MiB for leaves, half that for trie nodes{(_splitByAccount ? "; storage files split by account" : "")}{(_compress ? "" : "; uncompressed")}).");
     }
 
     /// <summary>Ingests every buffered write, waiting for ingests in flight.</summary>
@@ -200,6 +208,8 @@ public sealed class SnapLeafIngestion
         public readonly ISstIngestible Target;
         public readonly IReadOnlyKeyValueStore Live;
         public readonly bool IsIndexed;
+        // Storage and storage trie node keys start with the account prefix.
+        public readonly int SplitPrefixLength;
         public readonly int EntryOverhead;
         public readonly long BucketBytes;
         public readonly Bucket[] Buckets = new Bucket[BucketCount];
@@ -216,6 +226,7 @@ public sealed class SnapLeafIngestion
             Target = target;
             Live = live;
             IsIndexed = indexed;
+            SplitPrefixLength = owner._splitByAccount && column is FlatDbColumns.Storage or FlatDbColumns.StorageNodes ? BasePersistence.StoragePrefixPortion : 0;
             EntryOverhead = indexed ? IndexedEntryOverhead : SnapLeafIngestion.EntryOverhead;
             // Trie node buckets are half the size, which keeps the buffers of all four columns within about 3 GiB.
             BucketBytes = indexed ? owner._bucketBytes / 2 : owner._bucketBytes;
@@ -277,8 +288,8 @@ public sealed class SnapLeafIngestion
             batch.SealToStagedFiles();
             SstSealStats seal = batch.SealStats;
             long start = Stopwatch.GetTimestamp();
-            int level = batch.IngestStagedFiles();
-            Stats.OnIngested(seal, Stopwatch.GetTimestamp() - start, level);
+            IReadOnlyList<int> levels = batch.IngestStagedFiles();
+            Stats.OnIngested(seal, Stopwatch.GetTimestamp() - start, levels);
         }
     }
 
@@ -308,7 +319,7 @@ public sealed class SnapLeafIngestion
         /// <returns>Whether the batch filled and was swapped out, to be handed to the worker outside the lock.</returns>
         private bool AppendLocked(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
         {
-            _batch ??= column.Target.StartSstIngestBatch(column.IsIndexed);
+            _batch ??= column.Target.StartSstIngestBatch(column.IsIndexed, column.SplitPrefixLength, column.Owner._compress);
             if (isDelete) _batch.Remove(key);
             else _batch.PutSpan(key, value);
             _bytes += key.Length + value.Length + column.EntryOverhead;
@@ -469,19 +480,19 @@ public sealed class SnapLeafIngestion
         // The last counts files whose level was not found.
         public readonly long[] FilesPerLevel = new long[LevelCount + 1];
 
-        public void OnIngested(in SstSealStats seal, long ingestTicks, int level)
+        public void OnIngested(in SstSealStats seal, long ingestTicks, IReadOnlyList<int> levels)
         {
             if (seal.Entries == 0) return;
 
-            Interlocked.Increment(ref Files);
+            Interlocked.Add(ref Files, seal.Files);
             Entries += seal.Entries;
             Deletes += seal.Deletes;
             FileBytes += seal.FileBytes;
-            if (seal.WasPresorted) PresortedFiles++;
+            if (seal.WasPresorted) PresortedFiles += seal.Files;
             SortTicks += seal.SortTicks;
             WriteTicks += seal.WriteTicks;
             IngestTicks += ingestTicks;
-            FilesPerLevel[level is >= 0 and < LevelCount ? level : LevelCount]++;
+            foreach (int level in levels) FilesPerLevel[level is >= 0 and < LevelCount ? level : LevelCount]++;
         }
 
         public void Add(IngestStats other)

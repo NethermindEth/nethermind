@@ -25,23 +25,32 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
     /// <exception cref="NotSupportedException">Always thrown; clearing a single column family is not supported.</exception>
     public override void Clear() => throw new NotSupportedException();
 
-    public ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false) => new SstIngestWriteBatch(this, indexed);
+    public ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, int splitPrefixLength = 0, bool compress = true) =>
+        new SstIngestWriteBatch(this, indexed, splitPrefixLength, compress);
 
     public string IngestStagingDir => Path.Combine(_instance.FullPath, "sst_ingest");
 
     internal ILogger Logger => _logger;
 
-    internal ColumnFamilyOptions WriterOptions() =>
-        _instance.GetColumnFamilyOptions(Name)
+    /// <remarks>
+    /// The open column keeps its own copy of the options it was opened with, so turning compression off here changes
+    /// only the SST files written after; a process uses one setting for every writer.
+    /// </remarks>
+    internal ColumnFamilyOptions WriterOptions(bool compress)
+    {
+        ColumnFamilyOptions options = _instance.GetColumnFamilyOptions(Name)
             ?? throw new InvalidOperationException($"No column family options registered for column {Name}");
+        if (!compress) options.SetCompression(Compression.No);
+        return options;
+    }
 
     /// <summary>Ingests <paramref name="files"/> into the column family in one atomic call, moving them into the database.</summary>
     /// <param name="files">The files to ingest.</param>
-    /// <param name="fileBytes">The size of the last file, to find the level it landed in.</param>
-    /// <returns>The level the last file landed in, or -1 when it is not found, as when a compaction already moved it.</returns>
-    internal int IngestFiles(IReadOnlyList<string> files, long fileBytes)
+    /// <param name="fileBytes">The size of each file, to find the level it landed in.</param>
+    /// <returns>The level each file landed in, or -1 for one not found, as when a compaction already moved it.</returns>
+    internal int[] IngestFiles(IReadOnlyList<string> files, IReadOnlyList<long> fileBytes)
     {
-        if (files.Count == 0) return -1;
+        if (files.Count == 0) return [];
         try
         {
             _db.IngestExternalFiles([.. files], IngestOptions, _columnFamily);
@@ -52,23 +61,34 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
             throw;
         }
 
-        return FindLevel(fileBytes);
+        return FindLevels(fileBytes);
     }
 
     /// <remarks>
     /// An ingested file is moved as it is, so its size identifies it among the live files well enough for statistics;
     /// reading only the file metadata keeps the listing cheap.
     /// </remarks>
-    private int FindLevel(long fileBytes)
+    private int[] FindLevels(IReadOnlyList<long> fileBytes)
     {
+        int[] levels = new int[fileBytes.Count];
+        Array.Fill(levels, -1);
         List<LiveFileMetadata>? liveFiles = _db.GetLiveFilesMetadata(populateFileMetadataOnly: true);
-        if (liveFiles is null) return -1;
+        if (liveFiles is null) return levels;
+
+        Dictionary<long, List<int>> filesBySize = [];
+        for (int i = 0; i < fileBytes.Count; i++)
+        {
+            if (!filesBySize.TryGetValue(fileBytes[i], out List<int>? sameSize)) filesBySize[fileBytes[i]] = sameSize = [];
+            sameSize.Add(i);
+        }
 
         foreach (LiveFileMetadata file in liveFiles)
         {
-            if ((long)file.FileMetadata.FileSize == fileBytes) return file.FileMetadata.FileLevel;
+            if (!filesBySize.TryGetValue((long)file.FileMetadata.FileSize, out List<int>? sameSize) || sameSize.Count == 0) continue;
+            levels[sameSize[^1]] = file.FileMetadata.FileLevel;
+            sameSize.RemoveAt(sameSize.Count - 1);
         }
 
-        return -1;
+        return levels;
     }
 }
