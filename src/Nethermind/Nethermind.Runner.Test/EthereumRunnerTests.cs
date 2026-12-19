@@ -201,6 +201,7 @@ public class EthereumRunnerTests
     [TestCase("amsterdam", false, false)]
     [TestCase("amsterdam", true, false)]
     [TestCase("bogota", false, false)]
+    [TestCase("eip7805", false, false)]
     [TestCase("eip8483", false, false)]
     [TestCase("foundation", false, false, WarmupSecretChange.None, 10_000_000_000UL)]
     [TestCase("foundation", false, true, WarmupSecretChange.None, 0UL, true)]
@@ -251,7 +252,7 @@ public class EthereumRunnerTests
         await StartupPipelineWarmer.WarmupAsync(spec, liveConfig, flatState, cancellation.Token, authentication,
             configureContainer: builder =>
             {
-                if (chain == "bogota")
+                if (chain == "eip7805")
                 {
                     builder.AddDecorator<IJsonRpcConfig>((_, config) =>
                     {
@@ -797,7 +798,7 @@ public class EthereumRunnerTests
 
     private static ChainSpec LoadWarmupChainSpec(string chain = "foundation", ulong? genesisTimestamp = null)
     {
-        if (chain is "amsterdam" or "bogota" or "eip8483")
+        if (chain is "amsterdam" or "bogota" or "eip7805" or "eip8483")
         {
             using Stream source = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.hoodi.json")!;
             JsonNode genesis = JsonNode.Parse(source)!;
@@ -807,6 +808,7 @@ public class EthereumRunnerTests
                 config[fork] = 0;
             config["amsterdamTime"] = 0;
             if (chain == "bogota") config["bogotaTime"] = 0;
+            if (chain == "eip7805") config["eip7805PrototypeTime"] = 0;
             if (chain == "eip8483") config["eip8483PrototypeTime"] = 0;
             if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
