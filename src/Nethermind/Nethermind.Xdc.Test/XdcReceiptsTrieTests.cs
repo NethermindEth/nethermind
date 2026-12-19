@@ -115,10 +115,15 @@ internal class XdcReceiptsTrieTests
         TxReceipt[] received = [Received(new LogEntry(BlockSigner, [], []), txType), Received(new LogEntry(TestItem.AddressD, [], []), txType)];
         Hash256 headerRoot = Root(Received(new LogEntry(BlockSigner, [], []), TxType.Legacy), received[1]);
 
+        TxReceipt signReceipt = received[0];
+
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ReceiptsRootCalculator.Instance.GetReceiptsRoot(received, Spec, headerRoot), Is.Not.EqualTo(headerRoot));
             Assert.That(Calculator.GetReceiptsRoot(received, Spec, headerRoot), Is.EqualTo(headerRoot));
+            // The feed stores the array it passed in, so the legacy copies must not land in it.
+            Assert.That(received[0], Is.SameAs(signReceipt));
+            Assert.That(received[0].TxType, Is.EqualTo(txType));
         }
     }
 
@@ -131,10 +136,16 @@ internal class XdcReceiptsTrieTests
         Assert.That(Calculator.GetReceiptsRoot(received, Spec, typedRoot), Is.EqualTo(typedRoot));
     }
 
-    [Test]
-    public void ReceivedReceiptWithAnotherLog_KeepsItsType([Values] bool fromBlockSigner)
+    private static readonly TestCaseData[] OtherLogs =
+    [
+        new TestCaseData(new LogEntry(TestItem.AddressD, [], [])).SetArgDisplayNames("from another address"),
+        new TestCaseData(new LogEntry(BlockSigner, [], [TestItem.KeccakA])).SetArgDisplayNames("with a topic"),
+        new TestCaseData(new LogEntry(BlockSigner, [1], [])).SetArgDisplayNames("with data"),
+    ];
+
+    [TestCaseSource(nameof(OtherLogs))]
+    public void ReceivedReceiptWithAnotherLog_KeepsItsType(LogEntry log)
     {
-        LogEntry log = fromBlockSigner ? new LogEntry(BlockSigner, [], [TestItem.KeccakA]) : new LogEntry(TestItem.AddressD, [], []);
         TxReceipt[] received = [Received(log, TxType.EIP1559)];
         Hash256 legacyRoot = Root(Received(log, TxType.Legacy));
 

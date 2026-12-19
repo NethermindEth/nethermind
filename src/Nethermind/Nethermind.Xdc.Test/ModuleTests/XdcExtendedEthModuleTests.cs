@@ -341,7 +341,6 @@ public class XdcExtendedEthModuleTests
         return (stateReader, blockFinder, header);
     }
 
-    /// <summary>Builds the module with substitutes for everything the caller does not pin down.</summary>
     private static async Task<(Block Block, XdcTransactionAndReceiptProof Proof)> ProveSingleReceipt(
         TxReceipt receipt, Hash256 headerReceiptsRoot, IReleaseSpec? releaseSpec = null)
     {
@@ -370,6 +369,7 @@ public class XdcExtendedEthModuleTests
         return (block, result.Data!);
     }
 
+    /// <summary>Builds the module with substitutes for everything the caller does not pin down.</summary>
     private static XdcExtendedEthModule CreateModule(
         IBlockFinder? blockFinder = null,
         IReceiptFinder? receiptFinder = null,
