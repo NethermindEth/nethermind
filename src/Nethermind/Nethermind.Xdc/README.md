@@ -545,6 +545,11 @@ is not accepted by the log filter bounds of `eth_getLogs` and `eth_newFilter`, b
 | `eth_getRewardByHash(blockHash)` | Epoch reward breakdown for an epoch-switch block |
 | `eth_getTransactionAndReceiptProof(txHash)` | Merkle proofs for a transaction and its receipt |
 
+`eth_getTransactionAndReceiptProof` returns as `receiptRoot` the root of the trie its receipt proof is built from, as
+the reference client does. That trie holds each receipt with its transaction's type, while the header's `receiptsRoot`
+holds a sign transaction's receipt as a legacy receipt. In a block with a typed sign transaction the two roots
+therefore differ, for every transaction in the block, and the proof verifies against `receiptRoot` only.
+
 ---
 
 ## Configuration
