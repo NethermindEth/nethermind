@@ -153,6 +153,7 @@ public class XdcModule : Module
             .AddDecorator<IGasPriceOracle, XdcGasPriceOracle>()
 
             .RegisterSingletonJsonRpcModule<IXdcRpcModule, XdcRpcModule>()
+            .RegisterSingletonJsonRpcModule<IXdcExtendedRpcModule, XdcExtendedRpcModule>()
             .RegisterSingletonJsonRpcModule<IXdcExtendedEthRpcModule, XdcExtendedEthModule>()
             .RegisterSingletonJsonRpcModule<IXdcMasternodeEthRpcModule, XdcMasternodeEthModule>()
             .OnBuild(static _ => XdcBlockParameterConverter.Register());

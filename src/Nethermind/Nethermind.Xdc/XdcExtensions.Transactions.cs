@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Xdc.Spec;
 using System;
 
@@ -32,6 +33,10 @@ internal static partial class XdcExtensions
 
         return currentTx.Data.Span.Slice(0, 4).SequenceEqual(XdcConstants.SignMethod);
     }
+
+    /// <summary>The hash of the block a signing transaction signs, the last word of its calldata.</summary>
+    public static Hash256 GetSignedBlockHash(this Transaction signingTx) =>
+        new(signingTx.Data.Span[^Hash256.Size..]);
 
     public static bool IsSkipNonceTransaction(this Transaction currentTx, IXdcReleaseSpec spec) =>
         currentTx.To is not null
