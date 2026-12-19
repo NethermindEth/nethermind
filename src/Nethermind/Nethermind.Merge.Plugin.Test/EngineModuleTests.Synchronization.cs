@@ -1250,7 +1250,6 @@ public partial class EngineModuleTests
             chain.BlockTree,
             fullStateFinder,
             new SyncConfig(),
-            Substitute.For<ISyncFeed<HeadersSyncBatch?>>(),
             Substitute.For<ISyncFeed<BodiesSyncBatch?>>(),
             Substitute.For<ISyncFeed<ReceiptsSyncBatch?>>(),
             Substitute.For<ISyncFeed<BlockAccessListsSyncBatch?>>());

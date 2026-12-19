@@ -327,6 +327,14 @@ public class StatelessInputGeneratorTests
         block.ExecutionRequests = [requests];
         block.Header.RequestsHash = ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(block.ExecutionRequests);
 
+        // The stateless input format has no EIP-8483 request groups yet, so it rejects them by name.
+        if (type is ExecutionRequestType.PqValidatorRegistrationRequest or ExecutionRequestType.PqBuilderRegistrationRequest)
+        {
+            Assert.That(() => NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)),
+                Throws.TypeOf<NotSupportedException>().With.Message.Contains("EIP-8483"));
+            return;
+        }
+
         byte[] encoded = NewPayloadRequest<SszExecutionPayload>.Encode(NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)));
         NewPayloadRequest<SszExecutionPayload>.Decode(encoded, out NewPayloadRequest<SszExecutionPayload> decoded);
 
