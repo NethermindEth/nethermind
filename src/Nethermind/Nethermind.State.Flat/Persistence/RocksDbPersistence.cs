@@ -5,11 +5,13 @@ using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 
 namespace Nethermind.State.Flat.Persistence;
 
 /// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns; every node is stored when null.</param>
-public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null) : IPersistence
+/// <param name="snapLeafIngestion">Takes the flat leaves of snap sync batches while it is active.</param>
+public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null, SnapLeafIngestion? snapLeafIngestion = null) : IPersistence
 {
     private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
@@ -99,8 +101,9 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             throw;
         }
 
-        IWriteBatch accountBatch = _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
-        IWriteBatch storageBatch = _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
+        bool ingestLeaves = from == StateId.Sync && to == StateId.Sync && snapLeafIngestion is { IsActive: true };
+        IWriteBatch accountBatch = ingestLeaves ? snapLeafIngestion!.AccountWriter : _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
+        IWriteBatch storageBatch = ingestLeaves ? snapLeafIngestion!.StorageWriter : _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
         IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
         IWriteBatch stateNodesBatch = logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
         IWriteBatch storageNodesBatch = logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
