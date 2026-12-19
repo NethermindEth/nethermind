@@ -2133,8 +2133,7 @@ namespace Nethermind.TxPool
                 return AnnounceResult.Delayed;
             }
 
-            ValueHash256 poolHash = ResolveFullHash(in hash);
-            if (!_hashCache.Get(in poolHash))
+            if (!IsKnownResolved(in hash, out ValueHash256 poolHash))
             {
                 return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
@@ -3340,11 +3339,17 @@ namespace Nethermind.TxPool
             + _blobTransactions.GetRemovalGeneration(sender)
             + _broadcaster.GetRemovalGeneration(sender);
 
-        /// <summary>The hash of the pooled transaction that a p2p announcement hash names: the hash itself unless it is the
-        /// full hash of a frame transaction the pool has seen and does not know by its exact bytes (EIPs#12974).</summary>
-        private ValueHash256 ResolveFullHash(in ValueHash256 hash) =>
-            _hashCache.Get(in hash) ? hash
-            : _poolHashByFullHash.TryGetValue(hash, out ValueHash256 poolHash) || _frameHashByFullHash?.TryGet(hash, out poolHash) == true ? poolHash : hash;
+        /// <summary>Whether the pool knows the transaction a p2p announcement hash names. <paramref name="poolHash"/> is the hash
+        /// itself unless it is the full hash of a frame transaction the pool has seen and does not know by its exact bytes
+        /// (EIPs#12974).</summary>
+        private bool IsKnownResolved(in ValueHash256 hash, out ValueHash256 poolHash)
+        {
+            poolHash = hash;
+            if (_hashCache.Get(in hash)) return true;
+            if (!_poolHashByFullHash.TryGetValue(hash, out ValueHash256 mapped) && _frameHashByFullHash?.TryGet(hash, out mapped) != true) return false;
+            poolHash = mapped;
+            return _hashCache.Get(in mapped);
+        }
 
         public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
@@ -3500,7 +3505,7 @@ namespace Nethermind.TxPool
 
         public bool IsKnown(Hash256? hash) => hash is not null && IsKnown(in hash.ValueHash256);
 
-        public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(ResolveFullHash(in hash));
+        public bool IsKnown(in ValueHash256 hash) => IsKnownResolved(in hash, out _);
 
         public event EventHandler<TxEventArgs>? NewPending;
         public event EventHandler<TxEventArgs>? BlobDataReady;
