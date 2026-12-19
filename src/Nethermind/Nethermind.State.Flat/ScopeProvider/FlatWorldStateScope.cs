@@ -32,6 +32,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private readonly Lazy<WarmReadPool>? _warmReadPool;
     private readonly ILogManager _logManager;
     private readonly bool _isReadOnly;
+    private readonly bool _blockProcessing;
     private readonly bool _trieless;
     // Taken before the block's first trie write and handed to its snapshot at commit, so every node the block writes stays readable.
     private INodeRecordBufferPin? _bufferPin;
@@ -106,6 +107,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
         _warmer.OnEnterScope();
         _isReadOnly = isReadOnly;
+        _blockProcessing = snapshotBundle._usage == ResourcePool.Usage.MainBlockProcessing;
+        if (_blockProcessing) StorageBucketCleanup.OnBlockProcessingStarted();
         _trieless = snapshotBundle.IsHistorical;
         // A read-only env scope (calls, simulations, traces) that neither warms nor verifies the trie reads flat state
         // only until it writes, so the head pin and root lookup wait for its first write batch or commit.
@@ -145,6 +148,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _isDisposed, true, false)) return;
+        if (_blockProcessing) StorageBucketCleanup.OnBlockProcessingEnded();
         _earlyApplyClosed = true;
         // Nothing reads the warmed paths after this, so queued jobs skip their walk and the wait covers only walks in flight.
         Interlocked.Increment(ref _hintSequenceId);

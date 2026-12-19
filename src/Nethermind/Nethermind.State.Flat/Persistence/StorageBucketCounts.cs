@@ -18,8 +18,8 @@ namespace Nethermind.State.Flat.Persistence;
 /// </remarks>
 public sealed class StorageBucketCounts(int tableLog2 = StorageBucketCounts.DefaultTableLog2)
 {
-    // 2^20 entries of 40 bytes, 40 MiB.
-    internal const int DefaultTableLog2 = 20;
+    // 2^22 entries of 40 bytes, 160 MiB.
+    internal const int DefaultTableLog2 = 22;
 
     private struct Entry
     {

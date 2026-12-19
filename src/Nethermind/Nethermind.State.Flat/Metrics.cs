@@ -89,6 +89,18 @@ public static class Metrics
         set => Interlocked.Exchange(ref _flatBucketCleanupDropped, value);
     }
 
+    private static long _flatBucketCleanupPausedMs;
+
+    [CounterMetric]
+    [Description("Milliseconds the bucket cleanup waited for blocks to finish processing")]
+    public static long FlatBucketCleanupPausedMs
+    {
+        get => Volatile.Read(ref _flatBucketCleanupPausedMs);
+        set => Interlocked.Exchange(ref _flatBucketCleanupPausedMs, value);
+    }
+
+    public static void RecordFlatBucketCleanupPaused(TimeSpan paused) => Interlocked.Add(ref _flatBucketCleanupPausedMs, (long)paused.TotalMilliseconds);
+
     public static void RecordFlatBucketCleanupQueued() => Interlocked.Increment(ref _flatBucketCleanupQueued);
 
     public static void RecordFlatBucketCleanupDropped() => Interlocked.Increment(ref _flatBucketCleanupDropped);

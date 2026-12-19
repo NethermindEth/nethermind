@@ -33,6 +33,23 @@ internal sealed class StorageBucketCleanup(
     internal const int Capacity = 1 << 16;
     private const int ChunkSize = 64;
 
+    // Longest wait for a block to finish, so a scope left open by mistake only slows the cleanup.
+    private const int PauseTimeoutMs = 2000;
+
+    private static int _blockProcessingScopes;
+    private static readonly ManualResetEventSlim _noBlockProcessing = new(true);
+
+    /// <summary>Pauses every cleanup while a block is processed, so its reads do not compete with the block's.</summary>
+    internal static void OnBlockProcessingStarted()
+    {
+        if (Interlocked.Increment(ref _blockProcessingScopes) == 1) _noBlockProcessing.Reset();
+    }
+
+    internal static void OnBlockProcessingEnded()
+    {
+        if (Interlocked.Decrement(ref _blockProcessingScopes) == 0) _noBlockProcessing.Set();
+    }
+
     internal readonly record struct Entry(ValueHash256 Address, TreePath Path, byte[] Rlp);
 
     private readonly BlockingCollection<Entry> _queue = new(new ConcurrentQueue<Entry>(), Capacity);
@@ -73,6 +90,7 @@ internal sealed class StorageBucketCleanup(
             {
                 chunk.Add(entry);
                 while (chunk.Count < ChunkSize && _queue.TryTake(out Entry next)) chunk.Add(next);
+                WaitForNoBlockProcessing();
                 Process(chunk);
                 chunk.Clear();
             }
@@ -84,6 +102,14 @@ internal sealed class StorageBucketCleanup(
         {
             if (logger.IsWarn) logger.Warn($"Storage bucket cleanup stopped, the nodes it did not get to stay stored: {e}");
         }
+    }
+
+    private void WaitForNoBlockProcessing()
+    {
+        if (_noBlockProcessing.IsSet) return;
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        _noBlockProcessing.Wait(PauseTimeoutMs, _cancellation.Token);
+        Metrics.RecordFlatBucketCleanupPaused(System.Diagnostics.Stopwatch.GetElapsedTime(start));
     }
 
     /// <summary>Processes the queued entries on the calling thread.</summary>
