@@ -108,7 +108,7 @@ namespace Nethermind.Consensus.Validators
                    && (parent is null || Validate1559(header, parent, spec, ref error))
                    && ValidateWithdrawalsRoot(header, spec, ref error)
                    && ValidateBlobGasFields(header, spec, ref error)
-                   && (parent is null || ValidateExcessBlobGas(header, parent, spec, ref error))
+                   && (orphaned || ValidateExcessBlobGas(header, parent, spec, ref error))
                    && ValidateParentBeaconBlockRoot(header, spec, ref error)
                    && ValidateRequestsHash(header, spec, ref error)
                    && ValidateBlockAccessListHash(header, spec, ref error)
@@ -435,10 +435,10 @@ namespace Nethermind.Consensus.Validators
         }
 
         /// <summary>
-        /// Checks that <see cref="BlockHeader.ExcessBlobGas"/> matches the value derived from <paramref name="parent"/>.
+        /// Checks that <see cref="BlockHeader.ExcessBlobGas"/> matches the value derived from <paramref name="parent"/>, or the genesis value when <paramref name="parent"/> is <see langword="null"/>.
         /// </summary>
         /// <remarks>Assumes <see cref="ValidateBlobGasFields"/> has passed.</remarks>
-        protected virtual bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
+        protected virtual bool ValidateExcessBlobGas(BlockHeader header, BlockHeader? parent, IReleaseSpec spec, ref string? error)
         {
             if (!spec.IsEip4844Enabled)
             {
@@ -456,7 +456,7 @@ namespace Nethermind.Consensus.Validators
             return true;
         }
 
-        protected virtual ulong? CalculateExcessBlobGas(BlockHeader parent, IReleaseSpec spec) =>
+        protected virtual ulong? CalculateExcessBlobGas(BlockHeader? parent, IReleaseSpec spec) =>
             BlobGasCalculator.CalculateExcessBlobGas(parent, spec);
 
         protected bool ValidateBlockAccessListHash(BlockHeader header, IReleaseSpec spec, ref string? error)
