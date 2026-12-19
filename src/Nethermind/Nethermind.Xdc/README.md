@@ -595,7 +595,9 @@ on the block number *and* the consensus round.
 
 Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
 Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at
-its `PragueBlock`, scheduled on Apothem only.
+its `PragueBlock`, scheduled on Apothem only. Typed transactions follow their own EIP: access-list transactions are
+accepted from `eip2930Transition` and dynamic-fee transactions from `eip1559Transition`; there is no
+`eip2718Transition`.
 
 ### `v2Configs` — round-scoped parameters
 
