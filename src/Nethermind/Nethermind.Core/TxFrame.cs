@@ -65,6 +65,10 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
+
+    /// <summary>EIP-8141 <c>ELIDED_FLAG</c>: marks a proof frame whose proof is elided in the signature hash preimage.
+    /// Valid with no mode, so a transaction that sets it is invalid.</summary>
+    ElidedProof = 0x40,
 }
 
 /// <summary>

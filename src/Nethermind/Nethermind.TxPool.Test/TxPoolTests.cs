@@ -6984,7 +6984,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
 #pragma warning restore NUnit2045
-            Hash256 knownHash = yielded ? tx.Hash : FrameTxHash.GetFullHash(tx);
+            Hash256 knownHash = FrameTxHash.GetFullHash(tx);
             Assert.That(_txPool.IsKnown(knownHash), Is.EqualTo(!(yielded && announced)));
             if (yielded && !announced)
             {
@@ -6995,7 +6995,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning restore NUnit2045
                 Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), laterPeer), Is.EqualTo(AnnounceResult.Delayed));
                 Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
-                Assert.That(_txPool.IsKnown(tx.Hash), Is.False);
+                Assert.That(_txPool.IsKnown(knownHash), Is.False);
             }
 
             for (int resend = 0; resend < 3; resend++)
