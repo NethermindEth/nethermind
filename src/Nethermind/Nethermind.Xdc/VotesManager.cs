@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -8,6 +9,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Peers;
@@ -16,6 +18,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -39,6 +42,7 @@ internal class VotesManager : IVotesManager, IDisposable
     private readonly IForensicsProcessor _forensicsProcessor;
     private readonly ISpecProvider _specProvider;
     private readonly ISigner _signer;
+    private readonly IDb _metadataDb;
     private readonly ILogger _logger;
 
     private readonly XdcPool<Vote> _votePool = new();
@@ -60,6 +64,10 @@ internal class VotesManager : IVotesManager, IDisposable
     private const int _maxBlockDistance = 7; // Maximum allowed distance from the chain head
     private const int _maxRoundDistance = 7; // Maximum allowed distance from the current round
 
+    // Kept across restarts: a validator that forgets the round it voted in can vote again in that round after a
+    // restart, before a QC for it moves the current round past it.
+    private static readonly byte[] HighestVotedRoundKey = "XdcHighestVotedRound"u8.ToArray();
+
     // null means "never voted"; ulong.MaxValue is a valid round so null is the correct sentinel.
     private ulong? _highestVotedRound = null;
 
@@ -73,6 +81,7 @@ internal class VotesManager : IVotesManager, IDisposable
         ISpecProvider specProvider,
         ISigner signer,
         IForensicsProcessor forensicsProcessor,
+        [KeyFilter(DbNames.Metadata)] IDb metadataDb,
         ILogManager logManager)
     {
         _blockTree = tree;
@@ -84,7 +93,9 @@ internal class VotesManager : IVotesManager, IDisposable
         _forensicsProcessor = forensicsProcessor;
         _specProvider = specProvider;
         _signer = signer;
+        _metadataDb = metadataDb;
         _logger = logManager.GetClassLogger<VotesManager>();
+        _highestVotedRound = LoadHighestVotedRound();
         _blockTree.NewSuggestedBlock += OnNewBlock;
     }
 
@@ -120,6 +131,8 @@ internal class VotesManager : IVotesManager, IDisposable
         }
 
         Vote vote = new(blockInfo, gapNumber, isMyVote: true);
+        // Stored before signing, so a vote that leaves the node is never forgotten by a restart.
+        SaveHighestVotedRound(blockInfo.Round);
         // Sets signature and signer for the vote
         if (!TrySign(vote))
         {
@@ -130,6 +143,28 @@ internal class VotesManager : IVotesManager, IDisposable
         _highestVotedRound = blockInfo.Round;
 
         return OnReceiveVote(vote);
+    }
+
+    private ulong? LoadHighestVotedRound()
+    {
+        byte[]? stored = _metadataDb.Get(HighestVotedRoundKey);
+        if (stored is null)
+            return null;
+
+        if (stored.Length != sizeof(ulong))
+        {
+            if (_logger.IsError) _logger.Error($"Ignoring the stored highest voted round: expected {sizeof(ulong)} bytes, found {stored.Length}.");
+            return null;
+        }
+
+        return BinaryPrimitives.ReadUInt64BigEndian(stored);
+    }
+
+    private void SaveHighestVotedRound(ulong round)
+    {
+        Span<byte> value = stackalloc byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(value, round);
+        _metadataDb.PutSpan(HighestVotedRoundKey, value);
     }
 
     public Task HandleVote(Vote vote)
