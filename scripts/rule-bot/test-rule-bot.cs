@@ -243,6 +243,20 @@ var tests = new (string Name, Func<Task> Body)[]
         await Throws(() => Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)));
         True(!File.Exists(Path.Combine(directory.Path, "comments.json")) && !File.Exists(Path.Combine(directory.Path, "prs.json")));
     }),
+    ("test_collect_leaves_no_trusted_file_when_a_save_is_interrupted", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        Api = (args, _) => Task.FromResult(args[0].EndsWith("/permission", StringComparison.Ordinal) ? "write" : args[0] != "graphql"
+            ? Dumps(new List<ApiComment> { ApiRow(1, 7) })
+            : """{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+        File.WriteAllText(Path.Combine(directory.Path, "trusted.json"), """["previous"]""");
+        Directory.CreateDirectory(Path.Combine(directory.Path, "prs.json"));
+        var interrupted = false;
+        try { await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default)); }
+        catch (UnauthorizedAccessException) { interrupted = true; }
+        True(interrupted && !File.Exists(Path.Combine(directory.Path, "trusted.json")));
+    }),
     ("test_collect_trusts_an_admin_who_only_opened_the_pr", async () =>
     {
         using var scope = new Seams();

@@ -402,9 +402,11 @@ static partial class RuleBot
             }
         }
         if (trusted.Count == apps.Count && comments.Count > 0) throw new BotExit(1, "collect: no repo writer found among the authors, check the token can read collaborator permissions");
+        var trustedPath = Path.Combine(data, "trusted.json");
+        if (File.Exists(trustedPath)) File.Delete(trustedPath);
         Save(Path.Combine(data, "comments.json"), new CommentFile(since, comments.OrderBy(item => item.Key).Select(item => item.Value).ToList()));
         Save(Path.Combine(data, "prs.json"), prs);
-        Save(Path.Combine(data, "trusted.json"), trusted);
+        Save(trustedPath, trusted);
         Console.WriteLine($"collect: {comments.Count} inline review comments since {since}, {page} REST pages, {numbers.Count} PRs with a matching comment in {queries} GraphQL queries, {Math.Round(started.Elapsed.TotalSeconds, MidpointRounding.ToEven):0}s");
     }
 
