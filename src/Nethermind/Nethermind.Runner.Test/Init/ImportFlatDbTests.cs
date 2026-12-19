@@ -144,7 +144,7 @@ public class ImportFlatDbTests
         // The real policy records the start of the migration, as it does on a node start.
         FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = migrate }, new TestHardwareInfo(32.GiB),
             new Lazy<IColumnsDb<FlatDbColumns>>(() => _columnsDb), new Lazy<IDb>(() => _trieDb), Substitute.For<ISyncConfig>(),
-            Substitute.For<IInitConfig>(), Substitute.For<IFileSystem>(), LimboLogs.Instance);
+            Substitute.For<IInitConfig>(), Substitute.For<IFileSystem>(), LimboLogs.Instance, NoFlatTreeSyncSupport.Instance);
         Lazy<HalfPathMigrationCursor> migrationCursor = new(() => new HalfPathMigrationCursor(_columnsDb));
         Lazy<IPersistence> persistence = new(() => new HalfPathFallbackPersistence(_persistence, _nodeStorage, migrationCursor.Value));
         IPersistenceManager persistenceManager = Substitute.For<IPersistenceManager>();

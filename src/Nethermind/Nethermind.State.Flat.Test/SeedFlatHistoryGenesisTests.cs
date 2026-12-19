@@ -170,6 +170,7 @@ public class SeedFlatHistoryGenesisTests
             Substitute.For<ISyncConfig>(),
             initConfig,
             Substitute.For<IFileSystem>(),
-            LimboLogs.Instance);
+            LimboLogs.Instance,
+            NoFlatTreeSyncSupport.Instance);
     }
 }

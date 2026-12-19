@@ -2183,7 +2183,7 @@ namespace Nethermind.Db.Test
             patriciaState.Set([1], [1]);
             FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = true }, new TestHardwareInfo(32.GiB),
                 new Lazy<IColumnsDb<FlatDbColumns>>(flatDb), new Lazy<IDb>(patriciaState), new SyncConfig(), new InitConfig { BaseDbPath = DbPath },
-                new RealFileSystem(), LimboLogs.Instance);
+                new RealFileSystem(), LimboLogs.Instance, NoFlatTreeSyncSupport.Instance);
 
             using (Assert.EnterMultipleScope())
             {
