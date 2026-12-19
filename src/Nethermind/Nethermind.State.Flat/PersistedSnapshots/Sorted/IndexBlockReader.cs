@@ -67,8 +67,11 @@ internal static class IndexBlockReader
         byteOffset = 0;
         ceilingRecordEnd = 0;
 
+        // Keep one mutable copy so per-seek reader state, such as ArenaByteReader's last-page memo, is
+        // not lost to a defensive copy on every interface call.
+        TReader localReader = reader;
         Header header = default;
-        if (!reader.TryRead(blockStart, MemoryMarshal.AsBytes(new Span<Header>(ref header)))) return false;
+        if (!localReader.TryRead(blockStart, MemoryMarshal.AsBytes(new Span<Header>(ref header)))) return false;
         if (header.Flag != Block.FlagIndex || header.NumRestarts == 0) return false;
 
         long restartTableStart = blockStart + Unsafe.SizeOf<Header>();
@@ -92,10 +95,10 @@ internal static class IndexBlockReader
         {
             int mid = lo + ((hi - lo) >> 1);
             uint offset = 0;
-            if (!reader.TryRead(restartTableStart + (long)mid * sizeof(uint), MemoryMarshal.AsBytes(new Span<uint>(ref offset)))) return false;
+            if (!localReader.TryRead(restartTableStart + (long)mid * sizeof(uint), MemoryMarshal.AsBytes(new Span<uint>(ref offset)))) return false;
             long recStart = blockStart + CheckRestartOffset(offset, recordsStart, recordsEnd);
-            if (!reader.TryRead(recStart, MemoryMarshal.AsBytes(new Span<Block.IndexRecordHeader>(ref rec)))) return false;
-            using TPin keyPin = reader.PinBuffer(new Bound(recStart + Unsafe.SizeOf<Block.IndexRecordHeader>(), rec.SuffixLength));
+            if (!localReader.TryRead(recStart, MemoryMarshal.AsBytes(new Span<Block.IndexRecordHeader>(ref rec)))) return false;
+            using TPin keyPin = localReader.PinBuffer(new Bound(recStart + Unsafe.SizeOf<Block.IndexRecordHeader>(), rec.SuffixLength));
             if (keyPin.Buffer.SequenceCompareTo(target) <= 0) { found = mid; lo = mid + 1; }
             else hi = mid - 1;
         }
@@ -103,7 +106,7 @@ internal static class IndexBlockReader
         // target < firstKey ⇒ ceiling is the very first record; clamp the scan start to restart 0.
         int scanRestart = found < 0 ? 0 : found;
         uint scanOffset = 0;
-        if (!reader.TryRead(restartTableStart + (long)scanRestart * sizeof(uint), MemoryMarshal.AsBytes(new Span<uint>(ref scanOffset)))) return false;
+        if (!localReader.TryRead(restartTableStart + (long)scanRestart * sizeof(uint), MemoryMarshal.AsBytes(new Span<uint>(ref scanOffset)))) return false;
         long pos = blockStart + CheckRestartOffset(scanOffset, recordsStart, recordsEnd);
 
         // The value (a u48 byte offset) is stored little-endian as only the low bytes that changed from the
@@ -115,7 +118,7 @@ internal static class IndexBlockReader
         int prevKeyLen = 0;
         while (pos < end)
         {
-            if (!reader.TryRead(pos, MemoryMarshal.AsBytes(new Span<Block.IndexRecordHeader>(ref rec)))) return false;
+            if (!localReader.TryRead(pos, MemoryMarshal.AsBytes(new Span<Block.IndexRecordHeader>(ref rec)))) return false;
             int cp = rec.CommonPrefix;
             int suffixLen = rec.SuffixLength;
             int valChangedLen = rec.ValueChangedLength;
@@ -129,14 +132,14 @@ internal static class IndexBlockReader
                 SortedTable.ThrowCorrupt($"index record at byte {pos} declares key length {cp}+{suffixLen} exceeding the {keyBuf.Length}-byte reader buffer");
 
             long keyStart = pos + Unsafe.SizeOf<Block.IndexRecordHeader>();
-            if (!reader.TryRead(keyStart, keyBuf.Slice(cp, suffixLen))) return false; // keep [0..cp) from prev
+            if (!localReader.TryRead(keyStart, keyBuf.Slice(cp, suffixLen))) return false; // keep [0..cp) from prev
             int kLen = cp + suffixLen;
             prevKeyLen = kLen;
             long valueStart = keyStart + suffixLen;
 
             if (cp == 0) runningValue = 0;
             if (valChangedLen > 0 &&
-                !reader.TryRead(valueStart, MemoryMarshal.AsBytes(new Span<long>(ref runningValue))[..valChangedLen])) return false;
+                !localReader.TryRead(valueStart, MemoryMarshal.AsBytes(new Span<long>(ref runningValue))[..valChangedLen])) return false;
 
             if (target.SequenceCompareTo(keyBuf[..kLen]) <= 0)
             {
