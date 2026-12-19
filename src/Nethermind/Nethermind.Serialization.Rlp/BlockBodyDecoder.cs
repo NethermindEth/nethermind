@@ -24,10 +24,7 @@ namespace Nethermind.Serialization.Rlp;
 [method: DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(BlockBodyDecoder))]
 public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : RlpDecoder<BlockBody>
 {
-    public static RlpLimit TransactionsCountLimit => RlpLimit.For<BlockBody>(
-        checked((int)(RlpLimit.MaxBlockGas / Math.Min(GasCostOf.TransactionEip2780, (ulong)Eip8141Constants.IntrinsicGasCost) + 1)),
-        nameof(BlockBody.Transactions)
-    );
+    public static RlpLimit TransactionsCountLimit => RlpLimit.BlockTransactions;
 
     public static readonly RlpLimit UnclesCountLimit = RlpLimit.For<BlockBody>(2, nameof(BlockBody.Uncles));
 

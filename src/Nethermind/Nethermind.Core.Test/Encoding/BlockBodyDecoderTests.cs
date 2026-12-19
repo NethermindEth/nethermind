@@ -294,3 +294,38 @@ public class BlockBodyDecoderTests
         }
     }
 }
+
+[NonParallelizable]
+public class BlockTransactionCountLimitTests
+{
+    private ulong _maxBlockGas;
+
+    [SetUp]
+    public void RecordBlockGas() => _maxBlockGas = RlpLimit.MaxBlockGas;
+
+    [TearDown]
+    public void RestoreBlockGas() => RlpLimit.InitMaxBlockGas(_maxBlockGas);
+
+    [TestCase(1_000_000_000ul, 111_112)]
+    [TestCase(20_000_000_000_000ul, int.MaxValue - 3)]
+    [TestCase(ulong.MaxValue, int.MaxValue - 3)]
+    public void Transaction_count_limit_derives_from_the_block_gas_ceiling(ulong maxBlockGas, int expectedLimit)
+    {
+        RlpLimit.InitMaxBlockGas(maxBlockGas);
+
+        Assert.That(BlockBodyDecoder.TransactionsCountLimit.Limit, Is.EqualTo(expectedLimit));
+    }
+
+    [Test]
+    public void Small_body_decodes_under_a_block_gas_ceiling_above_the_int_range()
+    {
+        BlockBody body = new([Build.A.Transaction.Signed().TestObject], []);
+        byte[] bytes = BlockBodyDecoder.Instance.Encode(body);
+        RlpLimit.InitMaxBlockGas(20_000_000_000_000ul);
+
+        RlpReader reader = new(bytes);
+        BlockBody decoded = BlockBodyDecoder.Instance.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipPooledTransactions);
+
+        Assert.That(decoded.Transactions, Has.Length.EqualTo(1));
+    }
+}
