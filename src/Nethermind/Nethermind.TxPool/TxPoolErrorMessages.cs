@@ -47,6 +47,7 @@ public static class TxPoolErrorMessages
     public const string FrameTxMisplacedExpiryFrame = "frame transaction has an expiry verifier frame that does not lead its frame list";
     public const string FrameTxMisplacedRecentRootFrame = "frame transaction has a malformed or misplaced recent_root_verify frame";
     public const string FrameTxRecentRootWithPersistentBlobs = "blob-carrying frame transaction with a recent_root_verify frame is not accepted by a persistent blob pool";
+    public const string FrameTxSponsored = "frame transaction paid by a paymaster is not accepted in the mempool";
     public const string NonCanonicalPaymasterLimitReached = "non-canonical paymaster already sponsors the maximum number of pending frame transactions";
     public const string FrameTxCodeDependencyLimitReached = "frame transaction validation prefix relies on an account whose code can change, that EIP-8151 ecRecover returned, or that a paymaster delegates to under EIP-7702, already relied on by the maximum number of pending frame transactions";
     public const string WidthUnmet = "sender width insufficient for another pending keyed-nonce frame transaction";

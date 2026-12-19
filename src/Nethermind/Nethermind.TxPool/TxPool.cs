@@ -402,6 +402,11 @@ namespace Nethermind.TxPool
                 new FrameTxProofFilter(_specProvider, _logger, _headInfo), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
+            if (!txPoolConfig.FrameTxPaymastersEnabled)
+            {
+                postHashFilters.Insert(postHashFilters.FindIndex(static filter => filter is FrameTxPayerlessFilter), new FrameTxSponsoredFilter(_logger));
+            }
+
             postHashFilters.AddRange(postHashPluginFilters);
 
             postHashFilters.Add(new DeployedCodeFilter(chainHeadInfoProvider.ReadOnlyStateProvider));

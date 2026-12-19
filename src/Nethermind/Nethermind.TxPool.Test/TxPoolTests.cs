@@ -67,6 +67,7 @@ namespace Nethermind.TxPool.Test
         private const int Timeout = 10000;
         private static readonly TimeSpan HeadChangeTimeout = TimeSpan.FromMinutes(1);
         private ILogManager _logManager;
+        private bool _paymastersAdmitted;
         private IEthereumEcdsa _ethereumEcdsa;
         private ISpecProvider _specProvider;
         private TxPool _txPool;
@@ -110,6 +111,7 @@ namespace Nethermind.TxPool.Test
         [SetUp]
         public void Setup()
         {
+            _paymastersAdmitted = true;
             _logManager = LimboLogs.Instance;
             _specProvider = MainnetSpecProvider.Instance;
             _ethereumEcdsa = new EthereumEcdsa(_specProvider.ChainId);
@@ -5684,6 +5686,22 @@ namespace Nethermind.TxPool.Test
                 Is.EqualTo(sponsorCoversMaxCost ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxPayerExposureExceeded));
         }
 
+        [TestCase(true, TestName = "SubmitTx_SponsoredFrameTx_IsRejectedWhilePaymastersAreOff")]
+        [TestCase(false, TestName = "SubmitTx_SelfPayingFrameTx_IsAdmittedWhilePaymastersAreOff")]
+        public void SubmitTx_WhilePaymastersAreOff_AdmitsOnlySelfPayingFrameTxs(bool sponsored)
+        {
+            _paymastersAdmitted = false;
+            Address payer = sponsored ? TestItem.AddressD : TestItem.PrivateKeyA.Address;
+            CreatePoolWithSimulator(FrameTxSimulationResult.Accept(payer));
+            Transaction tx = sponsored
+                ? SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD)
+                : SelfPayingFrameTx(nonce: 0, feePerGas: 1_000_000_000);
+            EnsureSenderBalance(payer, MaxCostOf(tx));
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None),
+                Is.EqualTo(sponsored ? AcceptTxResult.FrameTxSponsored : AcceptTxResult.Accepted));
+        }
+
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
         [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]
@@ -9029,6 +9047,7 @@ namespace Nethermind.TxPool.Test
             txStorage ??= new BlobTxStorage();
 
             config ??= new TxPoolConfig() { GasLimit = TxGasLimit };
+            config.FrameTxPaymastersEnabled |= _paymastersAdmitted;
             _frameTxWidthLedger = TestFrameTxWidthLedger.For(config);
             _headInfo = chainHeadInfoProvider;
             _headInfo ??= new ChainHeadInfoProvider(
