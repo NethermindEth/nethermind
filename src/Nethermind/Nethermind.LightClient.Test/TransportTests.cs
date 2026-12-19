@@ -782,7 +782,6 @@ public class TransportTests
             original.Hash = original.CalculateHash();
         }
         original.Author = new Address("0x1234567890123456789012345678901234567890");
-        original.TotalDifficulty = 42;
         original.IsPostMerge = true;
         original.GasUsedPerDimension = (1, 2);
         Hash256 hash = new(original.Hash!.ValueHash256);
@@ -802,7 +801,6 @@ public class TransportTests
             Assert.That(repeated.BaseFeePerGas, Is.EqualTo(original.BaseFeePerGas));
             Assert.That(repeated.WithdrawalsRoot, Is.EqualTo(original.WithdrawalsRoot));
             Assert.That(repeated.Author, Is.EqualTo(original.Author));
-            Assert.That(repeated.TotalDifficulty, Is.EqualTo(original.TotalDifficulty));
             Assert.That(repeated.IsPostMerge, Is.True);
             Assert.That(repeated.GasUsedPerDimension, Is.EqualTo(original.GasUsedPerDimension));
             Assert.That(repeated.ExtraData, Is.EqualTo(original.ExtraData));
@@ -3092,7 +3090,7 @@ public class TransportTests
         await using ExecutionPeers peers = new(sibling ? 2 : 1, chainLength: 10);
         ExecutionPeer supplier = peers.Ordered[^1];
         if (sibling) peers.Ordered[0].DivergentAncestors = true;
-        using RpcBackend rpc = new(peers.Transport, () => peers.Head, 11155111, specProvider: peers.Transport.SpecProvider);
+        using RpcBackend rpc = new(peers.Transport, () => peers.Head, 11155111, specProvider: peers.Transport.SpecProvider, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement result = await rpc.GetFeeHistoryAsync(10, JsonSerializer.SerializeToElement("finalized"), [], token);
         JsonElement overlapping = await rpc.GetFeeHistoryAsync(5, JsonSerializer.SerializeToElement("0x8"), [], token);
@@ -4919,7 +4917,7 @@ public class TransportTests
             BlockHeader initial = EmptyHeader();
             initial.Bloom = Bloom.Empty;
             initial.Hash = initial.CalculateHash();
-            services.Resolve<IBlockTree>().Insert(initial, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            services.Resolve<IBlockTree>().Insert(initial, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
             Sessions = [new(this, services, initial, 1001, version), new(this, services, initial, 1002, version)];
             foreach (ReceiptPeer peer in Sessions) Pool.AddPeer(peer.SyncPeer);
             Primary = Sessions.Single(peer => ReferenceEquals(peer.SyncPeer, Pool.InitializedPeers.First().SyncPeer));
@@ -5647,7 +5645,7 @@ public class TransportTests
             Assert.That(genesis!.Header.Hash, Is.EqualTo(expected));
             Assert.That(genesis.Header.CalculateHash(), Is.EqualTo(expected));
             Assert.That(genesis.Header.StateRoot, Is.EqualTo(server.Genesis.StateRoot));
-            Assert.That(server.Head.TotalDifficulty, Is.EqualTo(server.Genesis.Difficulty));
+            Assert.That(server.GetTotalDifficulty(server.Head), Is.EqualTo(server.Genesis.Difficulty));
             Assert.That(server.Head.Timestamp, Is.EqualTo(server.Genesis.Timestamp));
             Assert.That(server.Head.StateRoot, Is.EqualTo(server.Genesis.StateRoot));
             Assert.That(Capacity(caches.StateCache), Is.EqualTo(4));
@@ -6717,7 +6715,7 @@ public class TransportTests
             initial.Bloom = Bloom.Empty;
             initial.Hash = initial.CalculateHash();
             // Admission must not queue a refresh that can overwrite scripted initialization.
-            Services(owner.Transport).Resolve<IBlockTree>().Insert(initial, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            Services(owner.Transport).Resolve<IBlockTree>().Insert(initial, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
             SyncPeer.HeadHash = initial.Hash;
             SyncPeer.GetHeadBlockHeader(Arg.Any<Hash256?>(), Arg.Any<CancellationToken>()).Returns(async call =>
             {
