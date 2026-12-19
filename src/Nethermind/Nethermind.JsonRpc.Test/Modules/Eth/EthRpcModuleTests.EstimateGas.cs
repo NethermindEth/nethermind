@@ -128,7 +128,8 @@ public partial class EthRpcModuleTests
             _ => BlockOverride.BeaconRootNotSupported
         };
 
-        AssertCallBlockOverrideError(JToken.Parse(response)["error"], expectedMessage, response);
+        int expectedCode = field == "null" && stateOverrideKind != "conflictingStorage" ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
+        AssertCallBlockOverrideError(JToken.Parse(response)["error"], expectedMessage, response, expectedCode);
     }
 
     [Test]

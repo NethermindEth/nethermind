@@ -166,7 +166,12 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            // The caller and a competing helper each need a slot. The recovery coordinator counts
+            // toward the remaining budget because it runs on a group helper itself.
+            // With three slots the coordinator recovers alone so the other helper stays available.
+            int concurrency = group is null ? Math.Max(1, Environment.ProcessorCount / 2)
+                : group.Concurrency > 2 ? group.Concurrency - 2 : group.Concurrency;
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, concurrency, cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
@@ -384,7 +389,7 @@ namespace Nethermind.Consensus.Processing
             {
                 try
                 {
-                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(concurrency);
+                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginLimitedWorkerScope(concurrency);
                     // Skip errors: one malformed signature must not abort the parallel loop and leave every
                     // later sender to the processing thread. A null sender still rejects the block.
                     if (txs.Length > 3)
