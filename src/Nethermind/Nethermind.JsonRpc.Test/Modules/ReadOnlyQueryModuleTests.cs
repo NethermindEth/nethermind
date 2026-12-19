@@ -191,6 +191,8 @@ public class ReadOnlyQueryModuleTests
     {
         null => null,
         StructLogger => new { },
+        // A cold JavaScript engine can overrun the default 5 s trace timeout on CI.
+        JavaScriptTracer => new { tracer, timeout = "30s" },
         _ => new { tracer },
     };
 
