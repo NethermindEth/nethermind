@@ -54,9 +54,13 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         public bool Cleared;
         public StorageTrieBuckets.Slot[] Sorted = [];
 
+        /// <summary>By sorted slot: 0 not looked up yet, 1 a slot the pre-batch flat storage lacks, 2 one it holds.</summary>
+        public byte[] Inserted = [];
+
         public void Sort()
         {
             Sorted = new StorageTrieBuckets.Slot[Slots.Count];
+            Inserted = new byte[Slots.Count];
             Slots.Values.CopyTo(Sorted, 0);
             Array.Sort(Sorted, static (a, b) => a.Key.CompareTo(b.Key));
         }
@@ -261,11 +265,22 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
 
         for (int i = first; i < written.Length && written[i].Key.CompareTo(upper) <= 0; i++)
         {
-            UInt256 value = default;
-            if (written[i].Length != 0 && (!preState.TryGetStorage(address, written[i].Key, ref value) || value.IsZero)) return Unknown.StoreAndQueue;
+            if (written[i].Length != 0 && IsInsert(address, changes!, i)) return Unknown.StoreAndQueue;
         }
 
         return Unknown.LeaveOut;
+    }
+
+    /// <summary>Whether the written slot at <paramref name="index"/> is absent from the pre-batch flat storage, looked up once per batch.</summary>
+    private bool IsInsert(in ValueHash256 address, AccountChanges changes, int index)
+    {
+        if (changes.Inserted[index] == 0)
+        {
+            UInt256 value = default;
+            changes.Inserted[index] = !preState.TryGetStorage(address, changes.Sorted[index].Key, ref value) || value.IsZero ? (byte)1 : (byte)2;
+        }
+
+        return changes.Inserted[index] == 1;
     }
 
     /// <summary>Counts a child by hash from the recorded counts, noting when one is unknown.</summary>
