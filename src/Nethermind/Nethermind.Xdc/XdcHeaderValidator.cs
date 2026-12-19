@@ -151,14 +151,14 @@ public class XdcHeaderValidator(
         return base.Validate1559(header, parent, spec, ref error);
     }
 
-    protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
+    protected override bool ValidateDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
     {
         if (header.Difficulty != 1)
         {
             error = "Difficulty must be 1.";
             return false;
         }
-        return base.ValidateTotalDifficulty(header, parent, ref error);
+        return base.ValidateDifficulty(header, parent, ref error);
     }
 
     protected override bool ValidateTimestamp(BlockHeader header, BlockHeader parent, ref string? error)

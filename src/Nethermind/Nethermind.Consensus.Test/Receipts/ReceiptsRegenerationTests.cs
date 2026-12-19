@@ -176,7 +176,6 @@ public class ReceiptsRegenerationTests
 
         Block reloaded = new(postMerge.Header.Clone(), postMerge.Body);
         reloaded.Header.IsPostMerge = false;
-        reloaded.Header.TotalDifficulty = null;
 
 #pragma warning disable NUnit2045 // Each state transition must succeed before the following operation or state check.
         Assert.That(regenerator.TryRegenerate(reloaded, out TxReceipt[] regenerated), Is.True,

@@ -230,9 +230,7 @@ public class TestingRpcModule(
             SlotNumber = payloadAttributes.SlotNumber
         };
 
-        UInt256 difficulty = UInt256.Zero;
-        header.Difficulty = difficulty;
-        header.TotalDifficulty = parent.TotalDifficulty + difficulty;
+        header.Difficulty = UInt256.Zero;
 
         header.IsPostMerge = true;
         header.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
