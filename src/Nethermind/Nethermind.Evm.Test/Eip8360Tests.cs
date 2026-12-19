@@ -473,7 +473,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [TestCase(true, CallGas, """["step:14000:","post:14000"]""", TestName = "SELFDESTRUCT step cost counts a TCREATE beneficiary's ACCOUNT_WRITE")]
-    [TestCase(true, 10_000L, """["step:14000:out of gas","post:14000"]""", TestName = "SELFDESTRUCT runs out of gas from the step on a TCREATE beneficiary's ACCOUNT_WRITE")]
+    [TestCase(true, 10_000L, """["step:0:out of gas","post:0"]""", TestName = "SELFDESTRUCT runs out of gas from the step on a TCREATE beneficiary's ACCOUNT_WRITE")]
     [TestCase(false, 0L, """["step:14000:","post:14000"]""", TestName = "SELFDESTRUCT step cost counts a TCREATE sender's ACCOUNT_WRITE")]
     public void Self_destruct_step_cost_counts_account_write(bool toTransientCreate, long libraryGas, string expected)
     {
