@@ -31,7 +31,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             // The hash is not that of the encoding (EIP-8141 § Transaction Hash), so it is computed here instead.
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) transaction!.Hash = FrameTxHash.Compute(transaction);
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!);
+            else transaction!.FrameSigHash = null;
         }
         catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)
         {

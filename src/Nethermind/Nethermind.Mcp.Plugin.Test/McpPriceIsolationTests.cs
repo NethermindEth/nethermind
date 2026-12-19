@@ -304,7 +304,7 @@ public class McpPriceIsolationTests
     [Test]
     public async Task Optional_price_clock_excludes_waiting_for_a_tool_slot()
     {
-        await using McpTestNode node = await CreateNode(1000, maxConcurrent: 1);
+        await using McpTestNode node = await CreateNode(2000, maxConcurrent: 1);
         await using McpClient client = await node.CreateClient();
         ((PriceRpcProvider)node.Chain.Container.Resolve<IRpcModuleProvider>()).BeforeCall = (method, args) =>
         {
@@ -323,9 +323,13 @@ public class McpPriceIsolationTests
         Task<CallToolResult> estimate = McpToolCalls.Call(client, "fee_estimate", []);
         try
         {
-            await Task.Delay(850);
+            // Long enough that a price clock counting the wait leaves no price budget (under 2 × 250 ms of the 2 s
+            // timeout), short enough to stay inside the 2 s slot wait.
+            await Task.Delay(1600);
             release.TrySetResult();
-            McpAssert.Success(await holder);
+            // The holder's own deadline may pass on a slow runner; its slot stays taken until its body returns, which is
+            // all the queued call needs.
+            await holder;
             CallToolResult call = await estimate;
             Assert.That(McpAssert.Success(call).GetProperty("transferCost").TryGetProperty("valueUsd", out _), Is.True,
                 "a queued call still has its full body budget when the slot is granted");

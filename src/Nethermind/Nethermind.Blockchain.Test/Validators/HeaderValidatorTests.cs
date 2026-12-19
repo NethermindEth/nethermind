@@ -246,6 +246,30 @@ public class HeaderValidatorTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Genesis_without_parent_validates_excess_blob_gas([Values(0ul, 131072ul)] ulong excessBlobGas)
+    {
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSingleReleaseSpecProvider(Cancun.Instance),
+            new OneLoggerLogManager(new(_testLogger)));
+        BlockHeader genesis = Build.A.BlockHeader
+            .WithNumber(0)
+            .WithTimestamp(1)
+            .WithWithdrawalsRoot(Keccak.EmptyTreeHash)
+            .WithBlobGasUsed(0)
+            .WithExcessBlobGas(excessBlobGas)
+            .WithParentBeaconBlockRoot(Keccak.Zero)
+            .TestObject;
+        genesis.Hash = genesis.CalculateHash();
+
+        bool result = _validator.Validate(genesis, null!, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(excessBlobGas == 0));
+            Assert.That(error, Is.EqualTo(excessBlobGas == 0 ? null : BlockErrorMessages.IncorrectExcessBlobGas(0, excessBlobGas)));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void When_orphaned_pre_fork_header_has_slot_number()
     {
         // Same presence rule as RequestsHash and BlockAccessListHash: a field from a
