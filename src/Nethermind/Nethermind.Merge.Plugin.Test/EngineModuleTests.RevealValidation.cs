@@ -42,8 +42,9 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV5_returns_invalid_for_builder_requests_the_block_does_not_produce(
-        [Values((byte)ExecutionRequestType.BuilderDepositRequest, (byte)ExecutionRequestType.BuilderExitRequest)] byte requestType)
+    public async Task NewPayloadV5_returns_invalid_for_requests_the_block_does_not_produce(
+        [Values((byte)ExecutionRequestType.BuilderDepositRequest, (byte)ExecutionRequestType.BuilderExitRequest,
+            (byte)ExecutionRequestType.PqValidatorRegistrationRequest, (byte)ExecutionRequestType.PqBuilderRegistrationRequest)] byte requestType)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
         BlockHeader parent = await ImportAmsterdamBlock(chain);
