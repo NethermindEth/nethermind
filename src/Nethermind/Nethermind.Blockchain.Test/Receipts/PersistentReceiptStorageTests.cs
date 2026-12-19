@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -1451,13 +1452,19 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         Assert.That(owner.DisposeCount, Is.EqualTo(1));
     }
 
-    private sealed class RecoveryMemory(byte[] bytes) : MemoryManager<byte>
+    private sealed class RecoveryMemory(byte[] bytes, Action? disposed = null) : MemoryManager<byte>
     {
-        public int DisposeCount { get; private set; }
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
         public override Span<byte> GetSpan() => bytes;
         public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
         public override void Unpin() { }
-        protected override void Dispose(bool disposing) => DisposeCount++;
+        protected override void Dispose(bool disposing)
+        {
+            Interlocked.Increment(ref _disposeCount);
+            disposed?.Invoke();
+        }
     }
 
     [Test]
@@ -2169,6 +2176,45 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         {
             Assert.That(_storage.FindBlockHash(receipts[0].TxHash!), Is.Null);
             Assert.That(_storage.HasBlock(receipts[0].BlockNumber, receipts[0].BlockHash!));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task PruneOldTxIndex_acquires_and_releases_the_recovery_lease_under_the_write_lock()
+    {
+        _receiptConfig.CompactTxIndex = false;
+        _receiptConfig.TxLookupLimit = 1ul;
+        CreateStorage();
+
+        Transaction oldTransaction = Build.A.Transaction.SignedAndResolved().TestObject;
+        Block oldBlock = Build.A.Block.WithNumber(1).WithTransactions(oldTransaction).TestObject;
+        Lock writeLock = (Lock)typeof(PersistentReceiptStorage)
+            .GetField("_writeLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(_storage)!;
+        TaskCompletionSource recoveryLeaseDisposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int leaseAcquiredUnderWriteLock = 0;
+        int leaseDisposedUnderWriteLock = 0;
+        RecoveryMemory owner = new(TxDecoder.Instance.Encode(oldTransaction), () =>
+        {
+            Interlocked.Exchange(ref leaseDisposedUnderWriteLock, writeLock.IsHeldByCurrentThread ? 1 : 0);
+            recoveryLeaseDisposed.TrySetResult();
+        });
+        ReceiptRecoveryBlock recoveryBlock = new(owner, oldBlock.Header, owner.Memory, 1);
+        _blockTree.FindBlockHash(oldBlock.Number).Returns(oldBlock.Hash);
+        _blockStore.GetReceiptRecoveryBlock(oldBlock.Number, oldBlock.Hash!).Returns(_ =>
+        {
+            Interlocked.Exchange(ref leaseAcquiredUnderWriteLock, writeLock.IsHeldByCurrentThread ? 1 : 0);
+            return recoveryBlock;
+        });
+
+        _blockTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(Build.A.Block.WithNumber(2).TestObject));
+        await recoveryLeaseDisposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(leaseAcquiredUnderWriteLock, Is.EqualTo(1), "the lease must be acquired under the shared write lock");
+            Assert.That(leaseDisposedUnderWriteLock, Is.EqualTo(1), "the lease must be disposed under the shared write lock");
+            Assert.That(owner.DisposeCount, Is.EqualTo(1), "the lease must be disposed once after pruning");
         }
     }
 

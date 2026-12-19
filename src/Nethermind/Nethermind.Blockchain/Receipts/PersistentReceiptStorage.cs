@@ -348,32 +348,50 @@ namespace Nethermind.Blockchain.Receipts
 
         private void PruneOldTxIndex(Block newMain)
         {
-            if (!TryGetOldTxIndexBlock(newMain, out ReceiptRecoveryBlock oldBlock)) return;
+            if (!TryGetOldTxIndexBlockNumber(newMain, out ulong oldBlockNumber)) return;
 
-            try
+            lock (_writeLock)
             {
-                lock (_writeLock)
+                if (!TryGetOldTxIndexBlock(oldBlockNumber, out ReceiptRecoveryBlock oldBlock)) return;
+
+                try
                 {
                     using IColumnsWriteBatch<ReceiptsColumns> batch = _database.StartWriteBatch();
                     IWriteBatch transactionBatch = batch.GetColumnBatch(ReceiptsColumns.Transactions);
                     TryRemoveBlockTx(ref oldBlock, transactionBatch);
                 }
-            }
-            finally
-            {
-                oldBlock.Dispose();
+                finally
+                {
+                    oldBlock.Dispose();
+                }
             }
         }
 
         private bool TryGetOldTxIndexBlock(Block newMain, out ReceiptRecoveryBlock oldBlock)
         {
             oldBlock = default;
-            if (_receiptConfig.TxLookupLimit is not > 0ul || newMain.Number <= _receiptConfig.TxLookupLimit.Value)
+            if (!TryGetOldTxIndexBlockNumber(newMain, out ulong oldBlockNumber)) return false;
+
+            return TryGetOldTxIndexBlock(oldBlockNumber, out oldBlock);
+        }
+
+        private bool TryGetOldTxIndexBlockNumber(Block newMain, out ulong oldBlockNumber)
+        {
+            ulong txLookupLimit = _receiptConfig.TxLookupLimit.GetValueOrDefault();
+            if (txLookupLimit == 0 || newMain.Number <= txLookupLimit)
             {
+                oldBlockNumber = default;
                 return false;
             }
 
-            ulong oldBlockNumber = newMain.Number - _receiptConfig.TxLookupLimit.Value;
+            oldBlockNumber = newMain.Number - txLookupLimit;
+            return true;
+        }
+
+        private bool TryGetOldTxIndexBlock(ulong oldBlockNumber, out ReceiptRecoveryBlock oldBlock)
+        {
+            oldBlock = default;
+
             Hash256? oldBlockHash = _blockTree.FindBlockHash(oldBlockNumber);
             if (oldBlockHash is null) return false;
 
