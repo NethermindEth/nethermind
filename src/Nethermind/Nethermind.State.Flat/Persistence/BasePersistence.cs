@@ -131,25 +131,19 @@ public static class BasePersistence
 
         byte[]? rented = size <= 4096 ? null : ArrayPool<byte>.Shared.Rent(size);
         Span<byte> bytes = rented is null ? stackalloc byte[size] : rented.AsSpan(0, size);
-        try
+        BinaryPrimitives.WriteUInt64BigEndian(bytes[..8], to.BlockNumber);
+        to.StateRoot.BytesAsSpan.CopyTo(bytes[8..]);
+        int offset = 8 + 32;
+        foreach ((FlatDbColumns column, string file) in files)
         {
-            BinaryPrimitives.WriteUInt64BigEndian(bytes[..8], to.BlockNumber);
-            to.StateRoot.BytesAsSpan.CopyTo(bytes[8..]);
-            int offset = 8 + 32;
-            foreach ((FlatDbColumns column, string file) in files)
-            {
-                bytes[offset++] = (byte)column;
-                int written = Encoding.UTF8.GetBytes(Path.GetFileName(file), bytes[(offset + 2)..]);
-                BinaryPrimitives.WriteUInt16BigEndian(bytes[offset..], (ushort)written);
-                offset += 2 + written;
-            }
+            bytes[offset++] = (byte)column;
+            int written = Encoding.UTF8.GetBytes(Path.GetFileName(file), bytes[(offset + 2)..]);
+            BinaryPrimitives.WriteUInt16BigEndian(bytes[offset..], (ushort)written);
+            offset += 2 + written;
+        }
 
-            kv.PutSpan(IngestMarkerKey, bytes);
-        }
-        finally
-        {
-            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
-        }
+        kv.PutSpan(IngestMarkerKey, bytes);
+        if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
     }
 
     internal static (StateId To, (FlatDbColumns Column, string Name)[] Files)? ReadIngestMarker(IReadOnlyKeyValueStore kv)
