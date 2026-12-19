@@ -52,7 +52,7 @@ public partial record struct RlpLimit
     }
 
     private static RlpLimit ForBlockTransactions(ulong maxBlockGas) =>
-        For<BlockBody>(
+        ForLocal<BlockBody>(
             (int)ulong.Min(maxBlockGas / ulong.Min(GasCostOf.TransactionEip2780, Eip8141Constants.IntrinsicGasCost) + 1, int.MaxValue - 3),
             nameof(BlockBody.Transactions));
 
