@@ -83,13 +83,18 @@ public sealed class BlockTransactions
         Transaction[] transactions = block.Transactions;
         if (transactions.Length == 0) return EmptyInstance;
 
-        // Fail while the response is built, not part-way through writing it.
+        ThrowIfAnyUnregistered(transactions);
+        return new BlockTransactions(block, chainId, spec, blockTimestampMs);
+    }
+
+    /// <summary>Fails while a response is built, not part-way through writing it, when a transaction's type has no registered RPC type.</summary>
+    /// <exception cref="ArgumentException">A transaction has a type with no registered RPC type.</exception>
+    internal static void ThrowIfAnyUnregistered(Transaction[] transactions)
+    {
         foreach (Transaction transaction in transactions)
         {
             if (TransactionForRpc.TransactionJsonConverter.GetRegisteredType(transaction.Type) is null) throw new ArgumentException("No converter for transaction type");
         }
-
-        return new BlockTransactions(block, chainId, spec, blockTimestampMs);
     }
 
     /// <summary>Wraps transaction hashes without an object per hash; the array is written as is and must not change.</summary>

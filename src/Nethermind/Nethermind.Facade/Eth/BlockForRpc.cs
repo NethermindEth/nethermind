@@ -41,6 +41,10 @@ public class BlockForRpc
 
     public BlockForRpc() { }
 
+    /// <summary>The block's encoded length, as <see cref="Size"/> reports it.</summary>
+    // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
+    internal static long GetSize(Block block) => block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+
     [SkipLocalsInit]
     public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
     {
@@ -88,8 +92,7 @@ public class BlockForRpc
         ParentHash = block.ParentHash;
         ReceiptsRoot = block.ReceiptsRoot;
         Sha3Uncles = block.UnclesHash;
-        // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
-        Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+        Size = GetSize(block);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
         TimestampMs = timestampMs;
