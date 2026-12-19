@@ -133,10 +133,11 @@ internal sealed class XdcConsensusMessageHandler(
     {
         // The message itself decodes to null from an empty RLP list, just like either certificate does.
         SyncInfo? syncInfo = syncInfoMsg.SyncInfo;
-        string? timeoutError = syncInfoManager.ProcessTimeoutCertificate(syncInfo?.HighestTimeoutCert);
+        // The QC goes first, as in XDPoSChain: the TC's new round may start a proposal, which must build on the newest QC.
         string? quorumError = syncInfoManager.ProcessQuorumCertificate(syncInfo?.HighestQuorumCert);
-        LogSkippedCertificate(timeoutError);
+        string? timeoutError = syncInfoManager.ProcessTimeoutCertificate(syncInfo?.HighestTimeoutCert);
         LogSkippedCertificate(quorumError);
+        LogSkippedCertificate(timeoutError);
 
         // Propagate only what moved us forward, so a message that taught us nothing stops here.
         if (timeoutError is null || quorumError is null)

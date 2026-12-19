@@ -58,7 +58,12 @@ internal class XdcSealValidator(
                 error = "Vote nonce in checkpoint block non-zero.";
                 return false;
             }
-            (masternodes, Address[] penalties) = MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec);
+            if (MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec) is not { } nextEpoch)
+            {
+                error = $"No snapshot found to calculate the masternodes of epoch switch block #{xdcHeader.Number}.";
+                return false;
+            }
+            (masternodes, Address[] penalties) = nextEpoch;
 
             if (!ValidateEpochFields(xdcHeader, masternodes, penalties, out error))
                 return false;
@@ -67,10 +72,12 @@ internal class XdcSealValidator(
         {
             if (!ValidateNonEpochFields(xdcHeader, out error))
                 return false;
-            EpochSwitchInfo epochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(xdcHeader);
-            masternodes = epochSwitchInfo.Masternodes;
+            masternodes = epochSwitchManager.GetEpochSwitchInfo(xdcHeader)?.Masternodes;
             if (masternodes is null || masternodes.Length == 0)
-                throw new InvalidOperationException($"Snap shot returned no master nodes for header \n{xdcHeader}");
+            {
+                error = $"No epoch switch info with masternodes found for block #{xdcHeader.Number}.";
+                return false;
+            }
         }
 
         ulong currentLeaderIndex = xdcHeader.ExtraConsensusData.BlockRound % xdcSpec.EpochLength % (ulong)masternodes.Length;
