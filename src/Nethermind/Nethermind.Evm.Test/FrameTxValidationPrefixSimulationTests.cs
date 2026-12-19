@@ -178,6 +178,44 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
+    public void SimulationAndExecution_DeployFrameInitcodeSetsSelfDelegate_ReachTheSameVerdict()
+    {
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Address deployed = InstallFactory(Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
+        FundAccount(deployed, 1.Ether);
+
+        AssertPrefixVerdictParity(DeployTx(deployed), expectedValid: true);
+    }
+
+    [Test]
+    public void SimulationAndExecution_DeployFrameInitcodeSetsSelfDelegateFromALibrary_ReachTheSameVerdict()
+    {
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(TestItem.AddressF, Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
+        Address deployed = InstallFactory(Prepare.EvmCode.DelegateCall(TestItem.AddressF, 50_000).STOP().Done);
+        FundAccount(deployed, 1.Ether);
+
+        AssertPrefixVerdictParity(DeployTx(deployed), expectedValid: true);
+    }
+
+    [Test]
+    public void Simulation_DeployFrameRedelegatesSenderAfterItsCreation_IsBanned()
+    {
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = true });
+        DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(TestItem.AddressF, Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressE).Done);
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(TestItem.AddressF).Done;
+        Address deployed = InstallFactory(initCode, epilogue: Prepare.EvmCode.Call(ContractAddress.From(Factory, Salt, initCode), 50_000).STOP().Done);
+        FundAccount(deployed, 1.Ether);
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(deployed));
+
+        Assert.That(tracer.ViolationReason, Is.EqualTo("banned opcode SETSELFDELEGATE in validation prefix"));
+    }
+
+    [Test]
     public void SimulationAndExecution_PayFrameTargetingTheBeneficiary_ReachTheSameVerdict()
     {
         // Budgeted between warm and cold access, so the frame succeeds only where the coinbase is pre-warmed:
