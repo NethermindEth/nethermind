@@ -765,7 +765,7 @@ namespace Nethermind.Serialization.Rlp
 
         [DoesNotReturn]
         [StackTraceHidden]
-        internal static void ThrowCountOverLimit(uint count, int bytesLeft, RlpLimit limit)
+        internal static void ThrowCountOverLimit(uint count, int bytesLeft, RlpLimit limit, bool fixedWidth = false)
         {
             if (_logger.IsTrace)
             {
@@ -774,10 +774,10 @@ namespace Nethermind.Serialization.Rlp
                     : $"Collection count {limit.CollectionExpression} of {count} is over limit {limit.Limit} or {bytesLeft} bytes left";
                 _logger.Error($"{message}; {new StackTrace()}");
 
-                throw new RlpLimitException(message);
+                throw fixedWidth ? new RlpFixedWidthException(message) : new RlpLimitException(message);
             }
 
-            throw new RlpLimitException("An RLP limit exceeded");
+            throw fixedWidth ? new RlpFixedWidthException("An RLP limit exceeded") : new RlpLimitException("An RLP limit exceeded");
         }
 
         [DoesNotReturn]

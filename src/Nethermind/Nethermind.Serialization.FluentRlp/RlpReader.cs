@@ -31,6 +31,9 @@ public class RlpReaderException : Exception
 /// <summary>The exception that is thrown when the input has more items or bytes than a caller allows.</summary>
 public class RlpLimitException(string message) : RlpReaderException(message);
 
+/// <summary>The exception that is thrown when a fixed-width field is wider than its type, a limit that no caller configures.</summary>
+public sealed class RlpFixedWidthException(string message) : RlpLimitException(message);
+
 /// <summary>
 /// Reads canonical RLP items from a span of bytes.
 /// </summary>
