@@ -173,7 +173,7 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         }
     }
 
-    /// <summary>Whether the decoder rejects a body for its bytes: <c>true</c> only for an <see cref="RlpReaderException"/> that is not an <see cref="RlpLimitException"/> (a configurable limit does not make a body invalid) or is an <see cref="RlpFixedWidthException"/> (a field wider than its type is invalid on every network).</summary>
+    /// <summary>Whether the decoder rejects a body for its bytes: <c>true</c> for any <see cref="RlpReaderException"/> but an <see cref="RlpLocalLimitException"/>: a limit the node sets for itself, from the block gas limit or its allocation bounds, does not make a body invalid, while a protocol limit such as the frame count does.</summary>
     public bool IsUndecodableByItsBytes(int index)
     {
         try
@@ -181,11 +181,7 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
             BlockBodyDecoder.ReturnTransactions(DecodeAlone(index));
             return false;
         }
-        catch (RlpFixedWidthException)
-        {
-            return true;
-        }
-        catch (RlpLimitException)
+        catch (RlpLocalLimitException)
         {
             return false;
         }

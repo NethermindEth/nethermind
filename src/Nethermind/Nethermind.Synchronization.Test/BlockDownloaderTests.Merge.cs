@@ -723,14 +723,14 @@ public partial class BlockDownloaderTests
     [TestCase(new byte[] { 0x8a, 0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], false, TestName = "Valid legacy transaction wrapped in a string leaves its block unmarked")]
     public async Task Records_block_whose_committed_body_does_not_decode(byte[] encodedTx, byte[] extraItems, bool tracked)
     {
-        byte[] leaf = encodedTx[0] >= Rlp.EmptyListByte ? encodedTx : encodedTx[1..];
+        byte[] leaf = encodedTx[0] >= Rlp.EmptyListByte ? encodedTx : encodedTx[(encodedTx[0] > 0xb7 ? 2 : 1)..];
         (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader invalidChild) =
             CreateMergeDownloaderWithChild(TxTrie.CalculateRoot([leaf]));
         await using IContainer container = node;
 
         BlocksRequest request = (await downloader.PrepareRequest(CancellationToken.None))!;
-        byte[] txs = [(byte)(Rlp.EmptyListByte + encodedTx.Length), .. encodedTx];
-        request.OwnedBodies = EncodedBodies([(byte)(Rlp.EmptyListByte + 1 + txs.Length + extraItems.Length), .. txs, Rlp.EmptyListByte, .. extraItems]);
+        byte[] txs = ListOf(encodedTx);
+        request.OwnedBodies = EncodedBodies(ListOf([.. txs, Rlp.EmptyListByte, .. extraItems]));
         PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
         SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
         using BlocksRequest? retry = await downloader.PrepareRequest(CancellationToken.None);
@@ -764,14 +764,31 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Body_with_a_transaction_over_a_nested_limit_leaves_its_block_unmarked()
+    public async Task Body_with_an_authorization_list_over_the_local_limit_leaves_its_block_unmarked()
+    {
+        ulong maxBlockGas = RlpLimit.MaxBlockGas;
+        RlpLimit.InitMaxBlockGas(0);
+        try
+        {
+            byte[] payload = [0x01, 0x80, 0x80, 0x80, 0x80, 0x80 + Address.Size, .. new byte[Address.Size], 0x80, 0x80, Rlp.EmptyListByte, 0xc2, Rlp.EmptyListByte, Rlp.EmptyListByte, 0x80, 0x80, 0x80];
+            byte[] leaf = [(byte)TxType.SetCode, (byte)(Rlp.EmptyListByte + payload.Length), .. payload];
+            byte[] txs = [(byte)(Rlp.EmptyListByte + leaf.Length + 1), (byte)(0x80 + leaf.Length), .. leaf];
+            byte[] content = [.. txs, Rlp.EmptyListByte];
+            await AssertBodyLeavesBlockUnmarked([(byte)(Rlp.EmptyListByte + content.Length), .. content], TxTrie.CalculateRoot([leaf]), null);
+        }
+        finally
+        {
+            RlpLimit.InitMaxBlockGas(maxBlockGas);
+        }
+    }
+
+    [Test]
+    public async Task Committed_body_with_more_frames_than_a_transaction_may_carry_marks_its_block_invalid()
     {
         byte[] frames = [0xf8, (byte)(Eip8141Constants.MaxFrames + 1), .. Enumerable.Repeat(Rlp.EmptyListByte, Eip8141Constants.MaxFrames + 1)];
         byte[] payload = [0x01, Rlp.EmptyListByte, 0x80, 0x80 + Address.Size, .. new byte[Address.Size], .. frames];
         byte[] leaf = [(byte)TxType.FrameTx, 0xf8, (byte)payload.Length, .. payload];
-        byte[] txs = [0xf8, (byte)(leaf.Length + 2), 0xb8, (byte)leaf.Length, .. leaf];
-        byte[] content = [.. txs, Rlp.EmptyListByte];
-        await AssertBodyLeavesBlockUnmarked([0xf8, (byte)content.Length, .. content], TxTrie.CalculateRoot([leaf]), null);
+        await Records_block_whose_committed_body_does_not_decode([0xb8, (byte)leaf.Length, .. leaf], [], true);
     }
 
     [Test]
@@ -796,6 +813,10 @@ public partial class BlockDownloaderTests
         }
         ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
     }
+
+    private static byte[] ListOf(byte[] content) => content.Length <= 55
+        ? [(byte)(Rlp.EmptyListByte + content.Length), .. content]
+        : [0xf8, (byte)content.Length, .. content];
 
     private async Task AssertBodyLeavesBlockUnmarked(byte[] body, Hash256 txRoot, Hash256? withdrawalsRoot)
     {
