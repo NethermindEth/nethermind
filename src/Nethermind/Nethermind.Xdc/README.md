@@ -519,7 +519,7 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getSnapshotAtHash(hash)` | Candidate snapshot at a block hash |
 | `XDPoS_getSigners(block)` | Authorised signers at a block number |
 | `XDPoS_getSignersAtHash(hash)` | Authorised signers at a block hash |
-| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block |
+| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block; once the tiered reward fork is active, also the protector and observer tiers, each tier present only when it has nodes |
 | `XDPoS_getLatestPoolStatus()` | Current vote pool and timeout pool, keyed by pool key |
 | `XDPoS_getV2BlockByNumber(block)` | V2 block info: round, QC, committed status |
 | `XDPoS_getV2BlockByHash(hash)` | Same, by hash |
@@ -572,6 +572,7 @@ on the block number *and* the consensus round.
 | `blockSignerContract` | address | Target of signing transactions |
 | `randomizeSMCBinary` | address | Randomize contract; fee-exempt |
 | `XDCXAddressBinary`, `XDCXLendingAddressBinary`, `XDCXLendingFinalizedTradeAddressBinary`, `tradingStateAddressBinary` | address | DEX/lending contracts with special transaction handling |
+| `trc21IssuerSMC`, `xdcxListingSMC`, `relayerRegistrationSMC`, `lendingRegistrationSMC` | address | Registration contracts reported by `XDPoS_networkInformation`; the zero address when unset |
 | `MergeSignRange` | blocks | Only blocks at multiples of this height are signed and counted for rewards. `15` |
 | `RangeReturnSigner` | blocks | Comeback scan window before `TIPUpgradePenalty`. `150` |
 | `genesisMasternodes` | address[] | Initial committee; parsed from genesis `extraData` when `switchBlock == 0` |

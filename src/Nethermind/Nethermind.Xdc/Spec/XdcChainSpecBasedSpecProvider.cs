@@ -99,6 +99,11 @@ public class XdcChainSpecBasedSpecProvider(ChainSpec chainSpec,
         releaseSpec.XDCXAddressBinary = chainSpecEngineParameters.XDCXAddressBinary;
         releaseSpec.TradingStateAddressBinary = chainSpecEngineParameters.TradingStateAddressBinary;
 
+        releaseSpec.TRC21IssuerSMC = chainSpecEngineParameters.TRC21IssuerSMC;
+        releaseSpec.XDCXListingSMC = chainSpecEngineParameters.XDCXListingSMC;
+        releaseSpec.RelayerRegistrationSMC = chainSpecEngineParameters.RelayerRegistrationSMC;
+        releaseSpec.LendingRegistrationSMC = chainSpecEngineParameters.LendingRegistrationSMC;
+
         releaseSpec.RangeReturnSigner = chainSpecEngineParameters.RangeReturnSigner;
 
         releaseSpec.ApplyV2Config(0);
