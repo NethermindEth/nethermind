@@ -148,6 +148,17 @@ public class XdcExtendedRpcModuleTests
         }
     }
 
+    [Test]
+    public void XDPoS_getSigningTxCountByEpoch_reports_unavailable_history_for_a_missing_body()
+    {
+        SigningChain chain = new(lastBlock: 10, epochSwitches: [0, 5, 10]);
+        chain.DropBody(7);
+
+        ResultWrapper<Dictionary<Address, ulong>> result = chain.CreateModule().XDPoS_getSigningTxCountByEpoch(new BlockParameter(10UL));
+
+        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.PrunedHistoryUnavailable));
+    }
+
     private static IXdcExtendedRpcModule CreateConfigModule(string chainSpecFile, Hash256 genesisHash, ulong head)
     {
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(chainSpecFile);
@@ -195,6 +206,7 @@ public class XdcExtendedRpcModuleTests
                 _headers[number] = header;
 
                 _blockTree.FindHeader(header.Hash, number).Returns(header);
+                _blockTree.FindBlock(header.Hash, number).Returns(new Block(header));
                 _epochSwitchManager.IsEpochSwitchAtBlock(header).Returns(epochSwitches.Contains(number));
                 ulong blockNumber = number;
                 _signingTxCache.GetSigningTransactions(header.Hash, number, Arg.Any<IXdcReleaseSpec>())
@@ -209,6 +221,8 @@ public class XdcExtendedRpcModuleTests
             spec.MergeSignRange = MergeSignRange;
             _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
         }
+
+        public void DropBody(ulong number) => _blockTree.FindBlock(_headers[number].Hash!, number).Returns((Block?)null);
 
         public void Sign(ulong inBlock, ulong signedBlock, params Address[] signers)
         {

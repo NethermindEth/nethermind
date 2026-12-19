@@ -87,6 +87,12 @@ internal sealed class XdcExtendedRpcModule(
                 signSlotHashes.Add(current.Hash!);
             }
 
+            // Bodies below the body barrier or pruned history are absent, and the signing cache throws for them.
+            if (blockTree.FindBlock(current.Hash!, number) is null)
+            {
+                return ResultWrapper<Dictionary<Address, ulong>>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable);
+            }
+
             foreach (Transaction tx in signingTxCache.GetSigningTransactions(current.Hash!, number, spec))
             {
                 tx.SenderAddress ??= ecdsa.RecoverAddress(tx);

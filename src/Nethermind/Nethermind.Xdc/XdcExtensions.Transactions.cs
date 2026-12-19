@@ -35,6 +35,7 @@ internal static partial class XdcExtensions
     }
 
     /// <summary>The hash of the block a signing transaction signs, the last word of its calldata.</summary>
+    /// <remarks>Expects a transaction that passed <see cref="IsSigningTransaction"/>, whose calldata length is checked.</remarks>
     public static Hash256 GetSignedBlockHash(this Transaction signingTx) =>
         new(signingTx.Data.Span[^Hash256.Size..]);
 
