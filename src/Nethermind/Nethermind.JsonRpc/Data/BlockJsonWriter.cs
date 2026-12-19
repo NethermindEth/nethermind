@@ -23,11 +23,12 @@ internal static class BlockJsonWriter
     /// <summary>Writes <paramref name="block"/> as the <see cref="BlockForRpc"/> the default factory builds for it.</summary>
     /// <param name="writer">The destination.</param>
     /// <param name="block">The block.</param>
+    /// <param name="totalDifficulty">The total difficulty resolved by the block model factory, or <see langword="null"/>.</param>
     /// <param name="specProvider">The chain's specs.</param>
     /// <param name="timestampMs">The block's millisecond timestamp, when the chain has one.</param>
     /// <param name="fullTransactions">Whether to write the transaction objects rather than their hashes.</param>
     /// <param name="transactionHashes">The hashes to write instead of those of the block's transactions, which it then lacks.</param>
-    public static void WriteBlock(Utf8JsonWriter writer, Block block, ISpecProvider specProvider, ulong? timestampMs, bool fullTransactions, ValueHash256[]? transactionHashes = null)
+    public static void WriteBlock(Utf8JsonWriter writer, Block block, UInt256? totalDifficulty, ISpecProvider specProvider, ulong? timestampMs, bool fullTransactions, ValueHash256[]? transactionHashes = null)
     {
         BlockHeader header = block.Header;
         IReleaseSpec spec = specProvider.GetSpec(header);
@@ -59,11 +60,10 @@ internal static class BlockJsonWriter
         WriteLong(writer, BlockForRpc.GetSize(block));
         WriteHashIfNotNull(writer, RpcPropertyNames.StateRoot, header.StateRoot);
 
-        // As BlockForRpc: only a chain that never merges reports the total difficulty.
-        if (specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null && header.TotalDifficulty is { } totalDifficulty)
+        if (totalDifficulty is { } difficulty)
         {
             writer.WritePropertyName(RpcPropertyNames.TotalDifficulty);
-            HexWriter.WriteUInt256HexRawValue(writer, totalDifficulty);
+            HexWriter.WriteUInt256HexRawValue(writer, difficulty);
         }
 
         writer.WritePropertyName(RpcPropertyNames.Timestamp);

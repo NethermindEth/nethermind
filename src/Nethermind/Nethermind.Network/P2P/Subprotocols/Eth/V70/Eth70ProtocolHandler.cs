@@ -40,8 +40,8 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private static readonly Action<ReadOnlySpan<byte>, GetReceiptsMessage70> ValidateReceipts =
         static (content, request) => ReceiptsResponseBudget.ThrowIfExceeded(content, 2, request.RequestedBlocks, request.MaxReceiptsPerBlock.Span, request.FirstBlockReceiptIndex);
 
-    // Before EIP-3529, refunds could reduce gas used by at most half.
-    private const ulong MinimumSupportedTransactionGas = GasCostOf.Transaction / 2;
+    // Before EIP-3529, refunds could reduce gas used by at most half; an EIP-8141 frame transaction can cost less still.
+    private static readonly ulong MinimumSupportedTransactionGas = Math.Min(GasCostOf.Transaction / 2, (ulong)Eip8141Constants.IntrinsicGasCost);
 
     private readonly MessageDictionary<GetReceiptsMessage70, ReceiptsMessage70> _receiptsRequests70;
     private readonly ISpecProvider _specProvider;

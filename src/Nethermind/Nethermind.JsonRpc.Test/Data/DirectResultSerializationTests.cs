@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
@@ -26,6 +27,7 @@ using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Data;
@@ -280,11 +282,14 @@ public class DirectResultSerializationTests
     {
         Assert.That(DirectJson.CanWrite(EthereumJsonSerializer.JsonOptions), Is.True);
         JsonSerializerOptions metadataOptions = GeneratedJsonWriters.CreateMetadataOptions(EthereumJsonSerializer.JsonOptions);
-        Dictionary<Type, HashSet<string>> emitted = new();
+        Dictionary<Type, HashSet<string>> emitted = [];
 
-        foreach (Block block in Blocks())
+        Block[] blocks = [.. Blocks()];
+        Block knownTotalDifficultyBlock = blocks.Single(static block => block.Number == 1);
+        IBlockFinder blockFinder = BlockFinderWithKnownTotalDifficulty(knownTotalDifficultyBlock);
+        foreach (Block block in blocks)
         {
-            BlockForRpcFactory factory = new(new FixedTimestampMsProvider());
+            BlockForRpcFactory factory = new(blockFinder, new FixedTimestampMsProvider());
             foreach (bool fullTransactions in new[] { false, true })
             {
                 using DirectBlockResult blockResult = DirectBlockResult.Create(block, fullTransactions, new TestSpecProvider(Amsterdam.Instance) { ChainId = ChainId }, factory);
@@ -330,11 +335,40 @@ public class DirectResultSerializationTests
     }
 
     [Test]
+    public void Direct_block_total_difficulty_uses_factory_lookup()
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        TestSpecProvider nonMerge = new(Amsterdam.Instance) { ChainId = ChainId };
+        IBlockFinder knownFinder = BlockFinderWithKnownTotalDifficulty(block);
+        using (DirectBlockResult known = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(knownFinder, NullBlockTimestampMsProvider.Instance)))
+        {
+            knownFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
+            Assert.That(Write(known), Does.Contain("\"totalDifficulty\":\"0x11\""));
+            knownFinder.Received(1).GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)));
+        }
+
+        IBlockFinder absentFinder = Substitute.For<IBlockFinder>();
+        using (DirectBlockResult absent = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(absentFinder, NullBlockTimestampMsProvider.Instance)))
+        {
+            Assert.That(Write(absent), Does.Not.Contain("\"totalDifficulty\""));
+        }
+
+        TestSpecProvider merge = new(Prague.Instance) { ChainId = ChainId, TerminalTotalDifficulty = 0 };
+        IBlockFinder mergeFinder = Substitute.For<IBlockFinder>();
+        mergeFinder.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns((UInt256?)17);
+        using (DirectBlockResult merged = DirectBlockResult.Create(block, false, merge, new BlockForRpcFactory(mergeFinder, NullBlockTimestampMsProvider.Instance)))
+        {
+            Assert.That(Write(merged), Does.Not.Contain("\"totalDifficulty\""));
+            mergeFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
+        }
+    }
+
+    [Test]
     public void Materialized_block_model_is_written_after_being_mutated()
     {
         Block block = Build.A.Block.WithBeneficiary(TestItem.AddressA).WithNumber(1).TestObject;
         TestSpecProvider specProvider = new(Osaka.Instance) { ChainId = ChainId };
-        using DirectBlockResult result = DirectBlockResult.Create(block, fullTransactions: false, specProvider, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using DirectBlockResult result = DirectBlockResult.Create(block, fullTransactions: false, specProvider, new BlockForRpcFactory(BlockFinderWithKnownTotalDifficulty(block), NullBlockTimestampMsProvider.Instance));
         result.Data!.Miner = TestItem.AddressF;
 
         string actual = Write(result);
@@ -350,7 +384,7 @@ public class DirectResultSerializationTests
         {
             foreach (IBlockTimestampMsProvider timestamps in new IBlockTimestampMsProvider[] { NullBlockTimestampMsProvider.Instance, new FixedTimestampMsProvider() })
             {
-                BlockForRpcFactory factory = new(timestamps);
+                BlockForRpcFactory factory = new(BlockFinderWithKnownTotalDifficulty(block), timestamps);
                 AssertSameAsModel(DirectBlockResult.Create(block, fullTransactions: true, specProvider, factory), $"block {block.Number}, full");
                 AssertSameAsModel(DirectBlockResult.Create(block, fullTransactions: false, specProvider, factory), $"block {block.Number}, hashes");
 
@@ -534,7 +568,7 @@ public class DirectResultSerializationTests
         Assert.That(value.ValueKind, Is.EqualTo(JsonValueKind.Object), modelType.Name);
         if (!emitted.TryGetValue(modelType, out HashSet<string>? properties))
         {
-            properties = new HashSet<string>(StringComparer.Ordinal);
+            properties = [];
             emitted.Add(modelType, properties);
         }
 
@@ -547,7 +581,7 @@ public class DirectResultSerializationTests
         Assert.That(typeInfo.Kind, Is.EqualTo(JsonTypeInfoKind.Object), modelType.Name);
         DirectWriterModelOnlyProperties.TryGetValue(modelType, out IReadOnlySet<string>? modelOnly);
 
-        HashSet<string> names = new(StringComparer.Ordinal);
+        HashSet<string> names = [];
         foreach (JsonPropertyInfo property in typeInfo.Properties)
         {
             if (property.Get is null || IsAlwaysIgnored(property) || modelOnly?.Contains(property.Name) == true) continue;
@@ -561,6 +595,13 @@ public class DirectResultSerializationTests
         property.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: true)
             .OfType<JsonIgnoreAttribute>()
             .Any(static attribute => attribute.Condition == JsonIgnoreCondition.Always) == true;
+
+    private static IBlockFinder BlockFinderWithKnownTotalDifficulty(Block block)
+    {
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header))).Returns((UInt256?)17);
+        return blockFinder;
+    }
 
     private static Type TransactionModelType(TxType type) => type switch
     {
@@ -613,7 +654,7 @@ public class DirectResultSerializationTests
             .WithWithdrawals(Build.A.Withdrawal.WithIndex(1).WithValidatorIndex(2).WithRecipient(TestItem.AddressB).WithAmount(3).TestObject, Build.A.Withdrawal.TestObject)
             .WithBlobGasUsed(131072).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakE).WithRequestsHash(TestItem.KeccakF)
             .WithBlockAccessListHash(TestItem.KeccakA).WithSlotNumber(7).TestObject;
-        yield return Build.A.Block.WithNumber(1).WithDifficulty(17).WithTotalDifficulty(17L).WithNonce(ulong.MaxValue).WithExtraData([1, 2, 3])
+        yield return Build.A.Block.WithNumber(1).WithDifficulty(17).WithNonce(ulong.MaxValue).WithExtraData([1, 2, 3])
             .WithUncles(Build.A.BlockHeader.TestObject, Build.A.BlockHeader.WithNumber(3).TestObject).WithTransactions(transactions[..3]).TestObject;
         yield return Build.A.Block.WithNumber(2).WithTransactions([]).WithWithdrawals([]).TestObject;
         yield return Build.A.Block.WithNumber(3).WithTransactions(transactions[5..]).WithBeneficiary(null!).WithMixHash(null!).TestObject;

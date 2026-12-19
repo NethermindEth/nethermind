@@ -66,6 +66,7 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Set between a CREATE2 and the creation frame it is expected to open.</summary>
     private bool _createPending;
+    private bool _senderCreationOpen;
 
     /// <summary>The <c>RECENT_ROOT_ADDRESS</c> storage keys the executing EIP-8272 <c>recent_root_verify</c> frame
     /// derives from its tuples, or <c>null</c> outside one.</summary>
@@ -112,8 +113,8 @@ public sealed class FrameTxValidationTracer(
 
     public ulong MaxVerifyGas => maxVerifyGas;
 
-    /// <summary>Accounts the prefix relied on whose code could change: EIP-8298 targets reachable through DELEGATECALL or
-    /// CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
+    /// <summary>Accounts the prefix relied on whose code could change: EIP-7702 delegates of paymasters, EIP-8298
+    /// targets reachable through DELEGATECALL or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies => _codeDependencies ?? (IReadOnlyList<FrameTxCodeDependency>)[];
 
     private List<FrameTxCodeDependency>? _codeDependencies;
@@ -125,6 +126,7 @@ public sealed class FrameTxValidationTracer(
     {
         SettleCreate();
         _inDeployFrame = isDeployFrame;
+        _senderCreationOpen = false;
         _recentRootKeys = null;
         if (FrameTxValidation.IsRecentRootVerifyFrame(frame))
         {
@@ -153,6 +155,48 @@ public sealed class FrameTxValidationTracer(
         else if (runsTargetCode && HasMutableCode(target))
         {
             Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} has mutable code");
+        }
+        else if (!isDeployFrame && target != sender && !spec.IsPrecompile(target))
+        {
+            CheckPrefixFrameTarget(target);
+        }
+    }
+
+    /// <summary>Applies the CALL* target rules to a prefix frame target other than tx.sender or a precompile.</summary>
+    /// <remarks>
+    /// A codeless EOA may run default verify code. A paymaster may be an EIP-7702 delegated account: it then runs
+    /// its delegate under the EIP-8141 paymaster cap, so the delegate must be an undelegated contract satisfying the
+    /// EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/>. Any other target must not be delegated.
+    /// </remarks>
+    private void CheckPrefixFrameTarget(Address target)
+    {
+        ValueHash256 codeHash = state.GetCodeHash(target);
+        if (codeHash == ValueKeccak.OfAnEmptyString) return;
+
+        if (!spec.IsEip7702Enabled || !ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(in codeHash), out Address? delegateAddress))
+        {
+            if (HasMutableCode(target, codeHash)) Violate($"prefix frame target {target} has mutable code");
+            return;
+        }
+
+        if (!_inPaymasterFrame)
+        {
+            Violate($"prefix frame target {target} is a delegated account");
+            return;
+        }
+
+        ValueHash256 delegateCodeHash = state.GetCodeHash(delegateAddress);
+        if (spec.IsPrecompile(delegateAddress) || delegateCodeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in delegateCodeHash))
+        {
+            Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
+        }
+        else if (HasMutableCode(delegateAddress, delegateCodeHash))
+        {
+            Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
+        }
+        else if (delegateAddress != sender)
+        {
+            AddCodeDependency(delegateAddress, delegateCodeHash);
         }
     }
 
@@ -225,8 +269,7 @@ public sealed class FrameTxValidationTracer(
             //     Violate($"banned opcode {opcode} in validation prefix");
             //     break;
             case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
-                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
-                Violate($"banned opcode {opcode} in validation prefix");
+                if (!_inDeployFrame || !_senderCreationOpen || env.ExecutingAccount != sender) Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CREATE:
                 // Its address is f(factory, factory.nonce), which any third party can move by making the
@@ -312,6 +355,7 @@ public sealed class FrameTxValidationTracer(
         if (!callType.IsAnyCreate()) return;
 
         _createPending = false;
+        if (to == sender) _senderCreationOpen = true;
         // The carve-out covers code installed at tx.sender only; a contract deployed anywhere else is a
         // state write whose result the prefix would silently depend on.
         if (!Violated && to != sender) Violate("CREATE outside tx.sender");
@@ -319,7 +363,11 @@ public sealed class FrameTxValidationTracer(
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => SettleCreate();
 
-    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) => SettleCreate();
+    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
+    {
+        if (deploymentAddress == sender) _senderCreationOpen = false;
+        SettleCreate();
+    }
 
     public override void ReportActionError(EvmExceptionType evmExceptionType) => SettleCreate();
 
@@ -392,11 +440,15 @@ public sealed class FrameTxValidationTracer(
     /// implementation, is admitted but recorded in <see cref="CodeDependencies"/>, so the pool revalidates
     /// when its code changes and caps how many pending transactions rely on that account.
     /// </remarks>
-    private bool HasMutableCode(Address target)
-    {
-        if (!spec.IsEip8298Enabled || target == sender || spec.IsPrecompile(target)) return false;
+    private bool HasMutableCode(Address target) =>
+        spec.IsEip8298Enabled && target != sender && !spec.IsPrecompile(target) && HasMutableCode(target, state.GetCodeHash(target));
 
-        ValueHash256 codeHash = state.GetCodeHash(target);
+    /// <inheritdoc cref="HasMutableCode(Address)"/>
+    /// <param name="codeHash">The code hash of <paramref name="target"/>, already read by the caller; <paramref name="target"/> must not be a precompile.</param>
+    private bool HasMutableCode(Address target, in ValueHash256 codeHash)
+    {
+        if (!spec.IsEip8298Enabled || target == sender) return false;
+
         (ValueHash256, bool) key = (codeHash, spec.IsEip8024Enabled);
         if (!MutableCodeCache.TryGet(key, out CodeMutability mutability))
         {

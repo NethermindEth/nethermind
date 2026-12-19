@@ -37,7 +37,7 @@ internal sealed class DirectBlockResult(
     }
 
     protected override void WriteResult(Utf8JsonWriter writer) =>
-        BlockJsonWriter.WriteBlock(writer, block, specProvider, _timestampMs, fullTransactions, transactionHashes);
+        BlockJsonWriter.WriteBlock(writer, block, factory.GetTotalDifficulty(block, specProvider), specProvider, _timestampMs, fullTransactions, transactionHashes);
 
     /// <summary>Creates the result, failing as building the model would for a transaction type with no RPC type.</summary>
     public static DirectBlockResult Create(

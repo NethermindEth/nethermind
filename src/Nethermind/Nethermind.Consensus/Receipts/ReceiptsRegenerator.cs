@@ -32,6 +32,7 @@ namespace Nethermind.Consensus.Receipts;
 public sealed class ReceiptsRegenerator(
     IShareableOverridableEnvSource<ReceiptsRegenerationEnv> envSource,
     ISpecProvider specProvider,
+    IReceiptsRootCalculator receiptsRootCalculator,
     IEthereumEcdsa ecdsa,
     IPoSSwitcher poSSwitcher,
     ILogManager logManager)
@@ -89,7 +90,7 @@ public sealed class ReceiptsRegenerator(
                 .ProcessOne(isolated, ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation,
                     NullBlockTracer.Instance, spec, CancellationToken.None);
 
-            Hash256 regeneratedRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(regenerated, spec, block.Header.ReceiptsRoot);
+            Hash256 regeneratedRoot = receiptsRootCalculator.GetReceiptsRoot(regenerated, spec, block.Header.ReceiptsRoot);
             if (regeneratedRoot != block.Header.ReceiptsRoot)
             {
                 if (_logger.IsError)

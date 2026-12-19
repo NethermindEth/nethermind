@@ -141,23 +141,17 @@ internal class VotesManager : IVotesManager, IDisposable
         }
 
         // Collect votes
-        _votePool.Add(vote);
-        IReadOnlyCollection<Vote> roundVotes = _votePool.GetItemsByKey(vote);
-        IReadOnlyCollection<Vote> roundVotesFromOtherKeys = _votePool.GetItemsFromRoundExcludingKey(vote);
-        // Forensics is expected to run asynchronously and must not block vote processing.
-        // The two calls are complementary: one checks signer conflicts across pool keys in the same round,
-        // the other validates against committed-QC ancestry.
-        _ = _forensicsProcessor.DetectEquivocationInVotePool(vote, roundVotesFromOtherKeys);
+        long pooledCount = _votePool.Add(vote);
         _ = _forensicsProcessor.ProcessVoteEquivocation(vote);
 
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
         {
             //This is a vote for a block we have not seen yet, just return for now
-            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={roundVotes.Count}.");
+            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={pooledCount}.");
             return Task.CompletedTask;
         }
 
-        return TryBuildQc(proposedHeader, roundVotes);
+        return TryBuildQc(proposedHeader, _votePool.GetItemsByKey(vote));
     }
 
     /// <remarks>
