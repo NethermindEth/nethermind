@@ -11,6 +11,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Serialization.Json;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -133,6 +134,7 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
         {
             Assert.That(trace.Entries[^1].Error, Is.EqualTo("out of gas"));
             Assert.That(trace.Entries[^1].GasCost, Is.Zero);
+            Assert.That(trace.Entries[^1].StateGasCost, Is.Zero);
             Assert.That(fileError, Is.EqualTo("out of gas"), "file error");
             Assert.That(fileGasCost, Is.EqualTo(expectedGasCost), "file gas cost");
         }
@@ -175,6 +177,7 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
         {
             Assert.That(trace.Entries[^1].Error, Is.EqualTo("out of gas"));
             Assert.That(trace.Entries[^1].GasCost, Is.Zero);
+            Assert.That(trace.Entries[^1].StateGasCost, Is.Zero);
             Assert.That(fileError, Is.EqualTo("out of gas"), "file error");
             Assert.That(fileGasCost, Is.EqualTo(expectedGasCost), "file gas cost");
         }
@@ -195,6 +198,102 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
         using GethLikeTxTrace trace = tracer.BuildResult();
         GethTxTraceEntry restore = trace.Entries.Where(static e => e.Opcode == "SSTORE").ElementAt(1);
         Assert.That(restore.GasCost, Is.EqualTo(Eip8038Constants.WarmAccess));
+    }
+
+    [Test]
+    public void Step_reports_the_state_gas_reservoir_before_the_operation_on_Amsterdam()
+    {
+        (Block block, Transaction transaction) = PrepareSetClearSetSlotTx(reservoirFunded: true);
+        GethLikeTxMemoryTracer tracer = new(transaction, GethTraceOptions.Default);
+
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        GethTxTraceEntry[] entries = [.. trace.Entries];
+        int[] sstores = [.. Enumerable.Range(0, entries.Length).Where(i => entries[i].Opcode == "SSTORE")];
+        ulong funded = (ulong)GasCostOf.SSetState - 20;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sstores.Select(i => entries[i].StateGasCost),
+                Is.EqualTo(new[] { GasCostOf.SSetState, -GasCostOf.SSetState, GasCostOf.SSetState }));
+            Assert.That(sstores.Select(i => entries[i].StateGasReservoir), Is.EqualTo(new[] { funded, 0UL, funded }));
+            Assert.That(entries[sstores[0] + 1].StateGasReservoir, Is.Zero);
+            Assert.That(entries[sstores[1] + 1].StateGasReservoir, Is.EqualTo(funded));
+        }
+    }
+
+    [Test]
+    public void Step_omits_state_gas_fields_before_Amsterdam()
+    {
+        byte[] code = Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+        (Block block, Transaction transaction) = PrepareTx(MainnetSpecProvider.CancunActivation, Eip7825Constants.DefaultTxGasLimitCap + 100_000, code,
+            blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        GethLikeTxMemoryTracer tracer = new(transaction, GethTraceOptions.Default);
+
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trace.Failed, Is.False);
+            Assert.That(trace.Entries.Select(static e => e.StateGasCost), Is.All.Zero);
+            Assert.That(trace.Entries.Select(static e => e.StateGasReservoir), Is.All.Zero);
+            Assert.That(trace.Eip8037Gas, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Step_that_halts_drops_its_state_gas_cost()
+    {
+        GethLikeTxMemoryTracer tracer = new(Build.A.Transaction.TestObject, GethTraceOptions.Default);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Address.Zero, Address.Zero, null, callDepth: 0, value: UInt256.Zero, inputData: default);
+        tracer.StartOperation(0, Instruction.SSTORE, 100, in environment);
+        tracer.ReportOperationStateGasReservoir(7);
+        tracer.ReportOperationStateGasCost(GasCostOf.SSetState);
+        tracer.ReportOperationError(EvmExceptionType.OutOfGas);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trace.Entries[0].StateGasCost, Is.Zero);
+            Assert.That(trace.Entries[0].StateGasReservoir, Is.EqualTo(7UL));
+        }
+    }
+
+    [Test]
+    public void Result_reports_gas_dimensions_on_Amsterdam([Values] bool isEip8037Enabled, [Values] bool failed)
+    {
+        byte[] code = failed
+            ? Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.INVALID).Done
+            : Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+        (Block block, Transaction transaction) = PrepareTx(MainnetSpecProvider.AmsterdamActivation, 1_000_000, code);
+        GethLikeTxMemoryTracer tracer = new(transaction, GethTraceOptions.Default, isEip8037Enabled: isEip8037Enabled);
+
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        string json = new EthereumJsonSerializer().Serialize(trace);
+        if (!isEip8037Enabled)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trace.Eip8037Gas, Is.Null);
+                Assert.That(json, Does.Not.Contain("regularGasUsed").And.Not.Contain("stateGasUsed").And.Not.Contain("gasRefund"));
+            }
+            return;
+        }
+
+        TwoDimensionalGas gas = trace.Eip8037Gas!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trace.Failed, Is.EqualTo(failed));
+            Assert.That(gas.StateGasUsed, Is.EqualTo(failed ? 0UL : (ulong)GasCostOf.SSetState));
+            Assert.That(gas.RegularGasUsed, Is.EqualTo(failed ? 1_000_000UL : trace.Gas - (ulong)GasCostOf.SSetState));
+            Assert.That(gas.GasRefund, Is.Zero);
+            Assert.That(json, Does.Contain($"\"gas\":{trace.Gas},\"regularGasUsed\":{gas.RegularGasUsed},\"stateGasUsed\":{gas.StateGasUsed},\"gasRefund\":0,"));
+            Assert.That(new EthereumJsonSerializer().Deserialize<GethLikeTxTrace>(json).Eip8037Gas, Is.EqualTo(gas));
+        }
     }
 
     private static TestCaseData[] AmsterdamOutOfGasOperations()
@@ -218,7 +317,7 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
     /// remaining gas shows only in <c>gas</c>.
     /// </remarks>
     [TestCaseSource(nameof(AmsterdamStateGasOperations))]
-    public void Operation_reports_its_execution_cost_on_Amsterdam(byte[] code, string opcode, ulong expectedGasCost, long? expectedRefund)
+    public void Operation_reports_its_execution_cost_on_Amsterdam(byte[] code, string opcode, ulong expectedGasCost, long? expectedRefund, long expectedStateGasCost)
     {
         (Block block, Transaction transaction) = PrepareTx(MainnetSpecProvider.AmsterdamActivation, 1_000_000, code);
         GethLikeTxMemoryTracer tracer = new(transaction, GethTraceOptions.Default);
@@ -233,6 +332,7 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
             Assert.That(entry.Error, Is.Null);
             Assert.That(entry.GasCost, Is.EqualTo(expectedGasCost));
             Assert.That(entry.Refund, Is.EqualTo(expectedRefund));
+            Assert.That(entry.StateGasCost, Is.EqualTo(expectedStateGasCost));
         }
     }
 
@@ -266,16 +366,16 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
         return
         [
             new TestCaseData(Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done, "SSTORE",
-                Eip8038Constants.ColdStorageAccess + Eip8038Constants.StorageWrite, null).SetArgDisplayNames("SSTORE new slot"),
-            new TestCaseData(RestoredSlotCode, "SSTORE", GasCostOf.WarmStateRead, null).SetArgDisplayNames("SSTORE restored slot"),
+                Eip8038Constants.ColdStorageAccess + Eip8038Constants.StorageWrite, null, GasCostOf.SSetState).SetArgDisplayNames("SSTORE new slot"),
+            new TestCaseData(RestoredSlotCode, "SSTORE", GasCostOf.WarmStateRead, null, -GasCostOf.SSetState).SetArgDisplayNames("SSTORE restored slot"),
             new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).Op(Instruction.CREATE).Op(Instruction.STOP).Done, "CREATE",
-                Eip8038Constants.CreateAccess, null).SetArgDisplayNames("CREATE new account"),
+                Eip8038Constants.CreateAccess, null, GasCostOf.CreateState).SetArgDisplayNames("CREATE new account"),
             new TestCaseData(Prepare.EvmCode.PushData(0).PushData(32).PushData(0).PushData(0).Op(Instruction.CREATE2).Op(Instruction.STOP).Done, "CREATE2",
-                Eip8038Constants.CreateAccess + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.Memory, null).SetArgDisplayNames("CREATE2 new account"),
+                Eip8038Constants.CreateAccess + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.Memory, null, GasCostOf.CreateState).SetArgDisplayNames("CREATE2 new account"),
             new TestCaseData(Prepare.EvmCode.CallWithValue(newAccount, 0, 1).Op(Instruction.STOP).Done, "CALL",
-                Eip8038Constants.ColdAccountAccess + Eip8038Constants.CallValue, null).SetArgDisplayNames("CALL value to new account"),
+                Eip8038Constants.ColdAccountAccess + Eip8038Constants.CallValue, null, GasCostOf.NewAccountState).SetArgDisplayNames("CALL value to new account"),
             new TestCaseData(Prepare.EvmCode.PushData(newAccount).Op(Instruction.SELFDESTRUCT).Done, "SELFDESTRUCT",
-                GasCostOf.SelfDestructEip150 + Eip8038Constants.ColdAccountAccess + Eip8038Constants.AccountWrite, null).SetArgDisplayNames("SELFDESTRUCT to new account"),
+                GasCostOf.SelfDestructEip150 + Eip8038Constants.ColdAccountAccess + Eip8038Constants.AccountWrite, null, GasCostOf.NewAccountState).SetArgDisplayNames("SELFDESTRUCT to new account"),
         ];
     }
 

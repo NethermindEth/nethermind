@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
@@ -17,6 +18,9 @@ public class GethLikeTxTrace : IDisposable
     public GethLikeTxTrace() { }
 
     public ulong Gas { get; set; }
+
+    // EIP-8037 two-dimensional gas of a struct-log trace; set for Amsterdam+, null (omitted) otherwise.
+    public TwoDimensionalGas? Eip8037Gas { get; set; }
 
     public bool Failed { get; set; }
 

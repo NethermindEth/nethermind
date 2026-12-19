@@ -11,7 +11,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
 
-public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, ITxTracer
+public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, ITraceOperationStateGas, ITxTracer
 {
     private readonly Transaction? _transaction;
     private readonly long _limit;
@@ -24,7 +24,7 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
     private bool LimitReached => (_limit != 0 && _resultSize > _limit)
         || (_stepLimit > 0 && Trace.Entries.Count >= _stepLimit);
 
-    public GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund = 0) : base(options, destroyRefund)
+    public GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund = 0, bool isEip8037Enabled = false) : base(options, destroyRefund, isEip8037Enabled)
     {
         _transaction = transaction;
         _limit = options.Limit;
@@ -69,6 +69,21 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
         }
         base.ReportOperationError(error);
         CurrentTraceEntry.GasCost = 0;
+        CurrentTraceEntry.StateGasCost = 0;
+    }
+
+    /// <inheritdoc/>
+    public void ReportOperationStateGasReservoir(ulong reservoir)
+    {
+        if (CurrentTraceEntry is not null)
+            CurrentTraceEntry.StateGasReservoir = reservoir;
+    }
+
+    /// <inheritdoc/>
+    public void ReportOperationStateGasCost(long stateGasCost)
+    {
+        if (CurrentTraceEntry is not null)
+            CurrentTraceEntry.StateGasCost = stateGasCost;
     }
 
     /// <remarks>

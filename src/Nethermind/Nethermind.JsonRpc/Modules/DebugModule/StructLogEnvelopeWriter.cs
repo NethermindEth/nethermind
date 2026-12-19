@@ -131,6 +131,7 @@ internal static class StructLogEnvelopeWriter
         byte[] returnValue = trace?.ReturnValue ?? [];
 
         writer.WriteNumber("gas"u8, gas);
+        if (trace is not null) GethLikeTxTraceConverter.WriteTwoDimensionalGas(writer, trace);
 
         writer.WritePropertyName("failed"u8);
         writer.WriteBooleanValue(failed);

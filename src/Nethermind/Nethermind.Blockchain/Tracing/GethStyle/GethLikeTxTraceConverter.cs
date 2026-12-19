@@ -52,6 +52,27 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
                 continue;
             }
 
+            if (reader.ValueTextEquals("regularGasUsed"u8))
+            {
+                reader.Read();
+                trace.Eip8037Gas = (trace.Eip8037Gas ?? default) with { RegularGasUsed = reader.GetUInt64() };
+                continue;
+            }
+
+            if (reader.ValueTextEquals("stateGasUsed"u8))
+            {
+                reader.Read();
+                trace.Eip8037Gas = (trace.Eip8037Gas ?? default) with { StateGasUsed = reader.GetUInt64() };
+                continue;
+            }
+
+            if (reader.ValueTextEquals("gasRefund"u8))
+            {
+                reader.Read();
+                trace.Eip8037Gas = (trace.Eip8037Gas ?? default) with { GasRefund = reader.GetUInt64() };
+                continue;
+            }
+
             if (reader.ValueTextEquals("failed"u8))
             {
                 reader.Read();
@@ -111,6 +132,8 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
             ForcedNumberConversion.Value = previousValue;
         }
 
+        WriteTwoDimensionalGas(writer, value);
+
         writer.WritePropertyName("failed"u8);
         TypeInfoJsonSerializer.Serialize(writer, value.Failed, options);
 
@@ -121,6 +144,16 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         WriteEntriesWithStorageForwardPass(writer, value.Entries);
 
         writer.WriteEndObject();
+    }
+
+    /// <summary>Writes the EIP-8037 gas fields of a struct-log result, which has them from Amsterdam.</summary>
+    internal static void WriteTwoDimensionalGas(Utf8JsonWriter writer, GethLikeTxTrace trace)
+    {
+        if (trace.Eip8037Gas is not { } eip8037Gas) return;
+
+        writer.WriteNumber("regularGasUsed"u8, eip8037Gas.RegularGasUsed);
+        writer.WriteNumber("stateGasUsed"u8, eip8037Gas.StateGasUsed);
+        writer.WriteNumber("gasRefund"u8, eip8037Gas.GasRefund);
     }
 
     private static void WriteEntriesWithStorageForwardPass(
@@ -172,6 +205,8 @@ public class GethLikeTxTraceConverter : JsonConverter<GethLikeTxTrace>
         writer.WriteString("op"u8, entry.Opcode);
         writer.WriteNumber("gas"u8, entry.Gas);
         writer.WriteNumber("gasCost"u8, entry.GasCost);
+        if (entry.StateGasCost != 0) writer.WriteNumber("stateGasCost"u8, entry.StateGasCost);
+        if (entry.StateGasReservoir != 0) writer.WriteNumber("stateGasReservoir"u8, entry.StateGasReservoir);
         writer.WriteNumber("depth"u8, entry.Depth);
         if (entry.Error is not null) writer.WriteString("error"u8, entry.Error);
         if (entry.Refund is { } refund) writer.WriteNumber("refund"u8, refund);

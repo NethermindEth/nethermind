@@ -264,7 +264,11 @@ public static partial class EvmInstructions
             // EIP-8037: as in Geth, the step's cost leaves out the new-account state gas spilled into gas_left.
             ulong stateSpill = TEip8037.IsActive ? (ulong)(TGasPolicy.GetStateGasSpill(in gas) - initialStateSpill) : 0;
             ulong traceGasCost = initialGas - TGasPolicy.GetRemainingGas(in gas) - stateSpill;
-            if (TEip8037.IsActive) vm.TraceOperationGasCost(traceGasCost);
+            if (TEip8037.IsActive)
+            {
+                vm.TraceOperationGasCost(traceGasCost);
+                if (chargesNewAccount) vm.TraceOperationStateGasCost(TGasPolicy.GetNewAccountStateCost());
+            }
             vm.TraceOperationReady(traceGasCost);
         }
 
@@ -433,6 +437,8 @@ public static partial class EvmInstructions
         state.AddAccountRead(target);
         bool chargesNewAccount = ChargesNewAccount<TSpec>(state, target, hasValueTransfer);
         if (chargesNewAccount && !TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref gas)) goto OutOfGas;
+        // A later halt drops the step's state gas cost, and a refill on low balance does not lower it, as for CALL.
+        if (TTracingInst.IsActive && TEip8037.IsActive && chargesNewAccount) vm.TraceOperationStateGasCost(TGasPolicy.GetNewAccountStateCost());
 
         // EIP-8279: both post balances, as for a value CALL.
         Address executingAccount = vmState.Env.ExecutingAccount;
@@ -441,10 +447,13 @@ public static partial class EvmInstructions
             goto OutOfGas;
         if (hasValueTransfer && state.GetBalance(executingAccount) < value)
         {
+            if (vm.IsTracingActions)
+            {
+                vm.TraceActionStateGasReservoir(in gas);
+                vm.TxTracer.ReportRejectedAction(0, 0, value, executingAccount, target, default, ExecutionType.CALL, EvmExceptionType.NotEnoughBalance);
+            }
             if (chargesNewAccount)
                 vm.CreditStateGasRefund<TEip8037>(ref gas, TGasPolicy.GetNewAccountStateCost());
-            if (vm.IsTracingActions)
-                vm.TxTracer.ReportRejectedAction(0, 0, value, executingAccount, target, default, ExecutionType.CALL, EvmExceptionType.NotEnoughBalance);
             return stack.PushZero<TTracingInst, OnFlag>();
         }
 
@@ -472,6 +481,7 @@ public static partial class EvmInstructions
         if (reportsAction)
         {
             if (TTracingInst.IsActive) vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+            vm.TraceActionStateGasReservoir(in gas);
             vm.TxTracer.ReportAction(0, value, executingAccount, target, default, ExecutionType.CALL);
         }
 
@@ -628,6 +638,7 @@ public static partial class EvmInstructions
         // The call already paid to expand memory over its input.
         bool loaded = vm.VmState.Memory.TryLoad(in dataOffset, in dataLength, out ReadOnlyMemory<byte> input);
         Debug.Assert(loaded, "The rejected call input was validated and expanded before its precheck.");
+        vm.TraceActionStateGasReservoir(in vm.VmState.Gas);
         vm.TxTracer.ReportRejectedAction(gas, gas, callValue, env.ExecutingAccount, codeSource, input, TOpCall.ExecutionType, error, isPrecompile);
     }
 
@@ -704,6 +715,7 @@ public static partial class EvmInstructions
         ExecutionEnvironment env = vm.VmState.Env;
         bool loaded = vm.VmState.Memory.TryLoad(in dataOffset, in dataLength, out ReadOnlyMemory<byte> input);
         Debug.Assert(loaded, "The rejected call input was validated and expanded before its precheck.");
+        vm.TraceActionStateGasReservoir(in vm.VmState.Gas);
         vm.TxTracer.ReportAction(gas, callValue, env.ExecutingAccount, codeSource, input, TOpCall.ExecutionType, isPrecompile);
         vm.TxTracer.ReportActionRevert(gasLeft, revertData);
     }
