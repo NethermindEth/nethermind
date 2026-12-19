@@ -320,7 +320,7 @@ public partial class GossipValidationTests
     }
 
     private static AggregateAttestations AddAggregates(GossipRouter router, CountingWorker worker, BeaconChainSpec spec, SlotClock clock, BeaconChainStore store, FailedBlockRoots failedBlocks, ColumnGossipRouter headers) =>
-        new(router, worker, new AggregateVerifier(spec, new PubkeyCache(), new CommitteeCacheLru()), spec, clock, store, failedBlocks, headers, LimboLogs.Instance);
+        new(router, worker, new PubkeyCache(), new CommitteeCacheLru(), spec, clock, store, failedBlocks, headers, LimboLogs.Instance);
 
     private static void MarkSeen(AggregateAttestations aggregates, byte[] ssz, bool gloas)
     {

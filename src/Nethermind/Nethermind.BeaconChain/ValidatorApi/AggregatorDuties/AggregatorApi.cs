@@ -31,7 +31,7 @@ public sealed class AggregatorApi(
     IGossipRouter gossip,
     AttestationPool attestationPool,
     AttestationSubnets attestationSubnets,
-    AggregateAttestations aggregateAttestations,
+    IAggregateAttestations aggregateAttestations,
     ValidatorApiHead apiHead) : IAggregatorApi
 {
     /// <summary>The longest a submitted aggregate waits for the worker's verdict: a third of a slot, so an aggregate due two thirds into its slot is still published within it.</summary>

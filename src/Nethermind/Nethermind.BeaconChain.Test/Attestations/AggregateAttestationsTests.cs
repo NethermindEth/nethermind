@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -21,7 +22,7 @@ public class AggregateAttestationsTests
     private const ulong Slot = 100;
 
     [Test]
-    public void Aggregate_is_verified_in_its_topics_container_and_a_full_queue_throttles_it([Values] bool gloas, [Values] bool early)
+    public void Aggregate_is_held_for_its_slot_and_a_full_queue_throttles_it([Values] bool gloas, [Values] bool early)
     {
         BeaconChainSpec spec = BeaconTestServices.FuluSpec;
         ManualTimestamper timestamper = new(SlotStart(early ? Slot - 1 : Slot).AddSeconds(1));
@@ -31,15 +32,13 @@ public class AggregateAttestationsTests
         IForkChoiceState forkChoice = Substitute.For<IForkChoiceState>();
         Queue<Action<IForkChoiceState>> queued = [];
         bool queueFull = true;
-        List<byte[]> verified = [];
         BeaconTestServices.AddAggregateAttestations(router,
             BeaconTestServices.CreateWorker(work =>
             {
                 if (!queueFull) queued.Enqueue(work);
                 return !queueFull;
             }),
-            new RecordingAggregateVerifier(signed => verified.Add(signed is SignedAggregateAndProofGloas g ? SignedAggregateAndProofGloas.Encode(g) : SignedAggregateAndProof.Encode((SignedAggregateAndProof)signed))),
-            spec, clock, store);
+            new PubkeyCache(), spec, clock, store);
         byte[] ssz = gloas ? SignedAggregateAndProofGloas.Encode(GossipMessageValidatorTests.GloasAggregate(Slot)) : SignedAggregateAndProof.Encode(GossipRouterTests.CreateAggregate(Slot));
 
         List<MessageValidity> refused = Deliver();
@@ -48,13 +47,14 @@ public class AggregateAttestationsTests
         router.ReleaseDueMessages();
         queueFull = false;
         List<MessageValidity> checkedAgain = Deliver();
+        int queuedOnceFree = queued.Count;
         while (queued.TryDequeue(out Action<IForkChoiceState>? work)) work(forkChoice);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(refused, Is.EqualTo(new[] { early ? MessageValidity.Ignored : MessageValidity.Throttled }), "an early aggregate is ignored at once and held for its slot");
         Assert.That(queuedBeforeItsSlot, Is.Zero);
-        Assert.That(checkedAgain, Is.EqualTo(new[] { MessageValidity.Accepted }), "a refusal for load marks nothing seen");
-        Assert.That(verified, Is.EqualTo(new[] { ssz }));
+        Assert.That(queuedOnceFree, Is.EqualTo(1), "a refusal for load marks nothing seen");
+        Assert.That(checkedAgain, Is.EqualTo(new[] { MessageValidity.Ignored }), "fork choice knows no block the aggregate votes for");
 
         List<MessageValidity> Deliver()
         {

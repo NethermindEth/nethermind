@@ -629,7 +629,7 @@ public class ForkChoiceRunnerTests
         UnsignedChain chain = UnsignedChain.Create();
         GossipStates states = new(chain.Anchor.AnchorState);
         ForkChoiceRunner runner = new(chain.Spec, chain.Anchor.AnchorState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         if (headComputed) runner.GetHead();
         int loadsBefore = states.Loads;
         SignedAggregateAndProof aggregate = GossipAggregate(chain, 0, chain.AnchorRoot, 0, 0, signingState: null);
@@ -666,7 +666,7 @@ public class ForkChoiceRunnerTests
         BeaconStateFulu headState = chain.Anchor.AnchorState.Clone();
         GossipStates states = new(headState) { Held = true };
         ForkChoiceRunner runner = new(chain.Spec, headState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         runner.GetHead();
         SignedAggregateAndProof aggregate = GossipAggregate(chain, 0, chain.AnchorRoot, 0, 0, signingState: null);
         aggregate.Message!.Aggregate!.CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [1] = true };
@@ -690,7 +690,7 @@ public class ForkChoiceRunnerTests
         InMemoryStates states = new();
         states.States[chain.AnchorRoot] = chain.Anchor.AnchorState;
         ForkChoiceRunner runner = new(chain.Spec, chain.Anchor.AnchorState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         TickToSlot(runner, slot);
         UnsignedChain.ChainBlock head = chain.Extend(chain.AnchorRoot, slot, payloadHashByte: 0xA1);
         states.States[head.Root] = head.PostState;
@@ -714,7 +714,7 @@ public class ForkChoiceRunnerTests
         const ulong targetEpoch = 2;
         ulong epochStart = targetEpoch * Presets.SlotsPerEpoch;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(epochStart + 6);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         // All past the decision slot 31, so the anchor fixes the epoch-2 shuffling of every one of them.
         List<UnsignedChain.ChainBlock> targets = ImportLine(chain, runner, chain.AnchorRoot, 33, 41, 50, 60, 63);
         runner.GetHead();
@@ -754,7 +754,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 6);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
         UnsignedChain.ChainBlock a = ImportLine(chain, runner, parent.Root, 31)[0];
         UnsignedChain.ChainBlock b = ImportLine(chain, runner, parent.Root, 32)[0];
@@ -776,7 +776,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt((targetEpoch + 1) * Presets.SlotsPerEpoch - 1);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
         UnsignedChain.ChainBlock a = ImportLine(chain, runner, parent.Root, 31)[0];
         UnsignedChain.ChainBlock b = ImportLine(chain, runner, parent.Root, 32)[0];
@@ -822,7 +822,7 @@ public class ForkChoiceRunnerTests
         UnsignedChain chain = UnsignedChain.Create();
         EvictableGossipStates states = new(chain);
         ForkChoiceRunner runner = new(chain.Spec, chain.Anchor.AnchorState, chain.Anchor.AnchorBlock.Message!, states, chain.Anchor.Pubkeys);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         BuildCounter builds = new(runner);
         TickToSlot(runner, targetEpoch * Presets.SlotsPerEpoch + 6);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
@@ -859,7 +859,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 30);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         List<UnsignedChain.ChainBlock> siblings = [];
         foreach (ulong slot in (ulong[])[28, 29, 30, 31])
         {
@@ -901,7 +901,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 6);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         List<UnsignedChain.ChainBlock> line = ImportLine(chain, runner, chain.AnchorRoot, 30, 31, 40);
         (BeaconStateFulu signingState, ulong voteSlot, int member) = FirstCommitteeMember(line[^1], targetEpoch);
 
@@ -917,7 +917,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 1;
         (UnsignedChain chain, ForkChoiceRunner runner) = CreateRunner(rejectEverySignature);
-        AggregateVerifier verifier = CreateVerifier(chain, rejectEverySignature);
+        AggregateAttestations verifier = CreateVerifier(chain, rejectEverySignature);
         TickToSlot(runner, 2 * Presets.SlotsPerEpoch - 1);
         List<UnsignedChain.ChainBlock> line = ImportLine(chain, runner, chain.AnchorRoot, 30, 32, 40);
         (BeaconStateFulu signingState, ulong voteSlot, int member) = FirstCommitteeMember(line[^1], targetEpoch);
@@ -936,7 +936,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong currentEpoch = 3;
         (UnsignedChain chain, ForkChoiceRunner runner) = CreateRunner();
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         TickToSlot(runner, (currentEpoch + 1) * Presets.SlotsPerEpoch - 1);
         List<UnsignedChain.ChainBlock> siblings = [];
         foreach (ulong slot in (ulong[])[29, 30, 31])
@@ -965,7 +965,7 @@ public class ForkChoiceRunnerTests
     {
         const ulong targetEpoch = 2;
         (UnsignedChain chain, ForkChoiceRunner runner, BuildCounter builds) = CountedRunnerAt(targetEpoch * Presets.SlotsPerEpoch + 6);
-        AggregateVerifier verifier = CreateVerifier(chain);
+        AggregateAttestations verifier = CreateVerifier(chain);
         UnsignedChain.ChainBlock parent = ImportLine(chain, runner, chain.AnchorRoot, 30)[0];
         UnsignedChain.ChainBlock a = chain.Extend(parent.Root, 31, payloadHashByte: 31);
         UnsignedChain.ChainBlock b = chain.Extend(parent.Root, 32, payloadHashByte: 32);
@@ -1128,7 +1128,7 @@ public class ForkChoiceRunnerTests
     {
         ForkCrossingChain chain = ForkCrossingChain.Instance;
         ForkChoiceRunner runner = FinalizedOnFirstGloasBlock(chain);
-        AggregateVerifier verifier = new(chain.Spec, new PubkeyCache(), new CommitteeCacheLru());
+        AggregateAttestations verifier = BeaconTestServices.CreateAggregateAttestations(chain.Spec, new PubkeyCache());
         runner.GetHead();
         const ulong voteEpoch = 2;
         AttestationData data = new()
@@ -1858,8 +1858,8 @@ public class ForkChoiceRunnerTests
         }
     }
 
-    private static AggregateVerifier CreateVerifier(UnsignedChain chain, bool rejectEverySignature = false) =>
-        new(chain.Spec, rejectEverySignature ? RejectingSignatureVerifier.PubkeysFor(chain.Anchor.AnchorState.Validators!) : chain.Anchor.Pubkeys, new CommitteeCacheLru());
+    private static AggregateAttestations CreateVerifier(UnsignedChain chain, bool rejectEverySignature = false) =>
+        BeaconTestServices.CreateAggregateAttestations(chain.Spec, rejectEverySignature ? RejectingSignatureVerifier.PubkeysFor(chain.Anchor.AnchorState.Validators!) : chain.Anchor.Pubkeys);
 
     private static (UnsignedChain Chain, ForkChoiceRunner Runner) CreateRunner(bool rejectEverySignature = false)
     {

@@ -29,7 +29,7 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     private readonly IContainer _container;
 
     public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null,
-        (IBeaconSyncOrchestrator Worker, IAggregateVerifier Verifier)? aggregateChecks = null)
+        IAggregateAttestations? aggregates = null)
     {
         BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch, SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance };
         Clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
@@ -37,8 +37,8 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
             .AddSingleton(spec)
             .AddSingleton<ITimestamper>(Clock)
             .AddSingleton<IBeaconP2P>(this);
-        if (aggregateChecks is { } checks)
-            builder.AddSingleton(checks.Worker).AddSingleton(checks.Verifier);
+        if (aggregates is not null)
+            builder.AddSingleton(aggregates);
         _container = builder.Build();
     }
 
@@ -59,7 +59,6 @@ public sealed class ValidatorNode : IDisposable, IBeaconP2P
     public GossipRouter Gossip => _container.Resolve<GossipRouter>();
     public AttestationPool Pool => _container.Resolve<AttestationPool>();
     public AttestationVotes Votes => _container.Resolve<AttestationVotes>();
-    public AggregateAttestations Aggregates => _container.Resolve<AggregateAttestations>();
     public AttestationSubnets Subnets => _container.Resolve<AttestationSubnets>();
     public LocalMetadataSource Metadata => _container.Resolve<LocalMetadataSource>();
     public BeaconDiscovery Discovery => _container.Resolve<BeaconDiscovery>();

@@ -484,7 +484,7 @@ public class GloasBlockImporterTests
         ColumnGossipRouter headers = new(_chain.Spec, clock, LimboLogs.Instance, forkChoice: snapshots);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store, headers: headers);
         await BeaconSyncOrchestratorTests.AssertAggregateVerdictAsync(importer, ForkSlot, router,
-            worker => BeaconTestServices.AddAggregateAttestations(router, worker, CreateAggregateVerifier(), _chain.Spec, clock, store, headers: headers),
+            worker => BeaconTestServices.AddAggregateAttestations(router, worker, Pubkeys(), _chain.Spec, clock, store, headers: headers),
             Snappy.CompressToArray(SignedAggregateAndProofGloas.Encode(aggregate)), gloas: true, !validSignature || finalizedAncestor ? MessageValidity.Rejected : MessageValidity.Ignored);
     }
 
@@ -510,7 +510,7 @@ public class GloasBlockImporterTests
 
         Assert.That(headers.HasFinalizedAncestor(block.Root), Is.True, "the same-slot payload claim must not bypass committee validation for a held finalized block");
         await BeaconSyncOrchestratorTests.AssertAggregateVerdictAsync(importer, currentSlot, router,
-            worker => BeaconTestServices.AddAggregateAttestations(router, worker, CreateAggregateVerifier(), _chain.Spec, clock, store, headers: headers),
+            worker => BeaconTestServices.AddAggregateAttestations(router, worker, Pubkeys(), _chain.Spec, clock, store, headers: headers),
             Snappy.CompressToArray(SignedAggregateAndProofGloas.Encode(aggregate)), gloas: true, MessageValidity.Rejected);
     }
 
@@ -711,7 +711,7 @@ public class GloasBlockImporterTests
         {
             GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, store);
             await BeaconSyncOrchestratorTests.AssertAggregateVerdictAsync(importer, ForkSlot, router,
-                worker => BeaconTestServices.AddAggregateAttestations(router, worker, CreateAggregateVerifier(), _chain.Spec, clock, store),
+                worker => BeaconTestServices.AddAggregateAttestations(router, worker, Pubkeys(), _chain.Spec, clock, store),
                 Snappy.CompressToArray(SignedAggregateAndProofGloas.Encode(SignedAggregate(block))), gloas: true, MessageValidity.Accepted, preceding);
         }
 
@@ -749,11 +749,13 @@ public class GloasBlockImporterTests
         await BeaconSyncOrchestratorTests.AssertOperationAfterSkippedTickAsync(importer, ForkSlot + 1, router, worker =>
         {
             _ = new AttesterSlashings(router, worker, BeaconTestServices.CreatePubkeys(_chain.AnchorState.Validators!), LimboLogs.Instance);
-            BeaconTestServices.AddAggregateAttestations(router, worker, CreateAggregateVerifier(), _chain.Spec, clock, store);
+            BeaconTestServices.AddAggregateAttestations(router, worker, Pubkeys(), _chain.Spec, clock, store);
         }, topic, Snappy.CompressToArray(payload), gloas: operation != SkippedTickOperation.FuluSlashing);
     }
 
-    private AggregateVerifier CreateAggregateVerifier() => new(_chain.Spec, BeaconTestServices.CreatePubkeys(_chain.AnchorState.Validators!), new CommitteeCacheLru());
+    private AggregateAttestations CreateAggregateVerifier() => BeaconTestServices.CreateAggregateAttestations(_chain.Spec, Pubkeys());
+
+    private PubkeyCache Pubkeys() => BeaconTestServices.CreatePubkeys(_chain.AnchorState.Validators!);
 
     public enum SkippedTickOperation { Aggregate, FuluSlashing, GloasSlashing }
 

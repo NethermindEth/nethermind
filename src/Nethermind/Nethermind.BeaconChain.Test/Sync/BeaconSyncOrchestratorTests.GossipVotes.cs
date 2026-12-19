@@ -305,40 +305,6 @@ public partial class BeaconSyncOrchestratorTests
         }
     }
 
-    // p2p-interface.md beacon_aggregate_and_proof: only accepted aggregates mark seen sets and suppress queued copies.
-    [Test]
-    public async Task Gossip_aggregate_marks_the_seen_sets_only_once_fork_choice_accepts_it([Values] bool accepted)
-    {
-        (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
-        harness.Importer.AcceptsGossipOperations = accepted;
-        harness.Orchestrator.RouteGossipEvents();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(Handle(Aggregate(participants: 2, aggregator: 7)), Is.EqualTo(MessageValidity.Ignored), "fixture: the aggregate is raised");
-            Assert.That(Handle(Aggregate(participants: 1, aggregator: 8)), Is.EqualTo(MessageValidity.Ignored), "fixture: the covered copy is raised before the first verifies");
-        }
-
-        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
-        long duplicatesBefore = router.GetDropCount(GossipDropReason.Duplicate);
-        Handle(Aggregate(participants: 1, aggregator: 9));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(accepted ? 1 : 2), "a queued copy the accepted aggregate covers is not verified");
-            Assert.That(router.GetDropCount(GossipDropReason.Duplicate) - duplicatesBefore, Is.EqualTo(accepted ? 1 : 0), "only an accepted aggregate covers later copies");
-        }
-
-        MessageValidity Handle(SignedAggregateAndProofGloas aggregate) =>
-            router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(aggregate));
-
-        SignedAggregateAndProofGloas Aggregate(int participants, ulong aggregator)
-        {
-            SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(slot, participants: participants);
-            aggregate.Message!.AggregatorIndex = aggregator;
-            return aggregate;
-        }
-    }
-
     // A peer's vote admitted before one of its votes is rejected may be a real one it relayed ahead of the mesh, whose other copies the router
     // dropped while it waited: it is checked as any other, so it is not lost.
     [Test]
@@ -779,7 +745,7 @@ public partial class BeaconSyncOrchestratorTests
         BeaconChainStore store = BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store);
         Harness harness = CreateHarness(router: router);
-        BeaconTestServices.AddAggregateAttestations(router, harness.Orchestrator, harness.Importer, Sepolia, clock, store);
+        AddScriptedAggregates(router, harness.Orchestrator, harness.Importer);
         return (slot, router, harness);
     }
 

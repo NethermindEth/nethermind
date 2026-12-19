@@ -7,7 +7,6 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
@@ -350,6 +349,39 @@ public partial class BeaconSyncOrchestratorTests
             "applying the skipped tick must restore the cached head before gossip uses the available validation state");
     }
 
+    // p2p-interface.md beacon_aggregate_and_proof: only an accepted aggregate marks its aggregator seen, so a forgery queued first does not hide the real one.
+    [Test]
+    public async Task Gossip_aggregate_marks_its_aggregator_seen_only_once_fork_choice_accepts_it([Values] bool forgeryFirst)
+    {
+        const ulong slot = 33;
+        SignedGloasChain chain = new();
+        BeaconChainStore store = chain.CreateStore();
+        SlotClock clock = new(chain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + slot * chain.Spec.SecondsPerSlot)));
+        BlockImporter importer = chain.CreateImporter(Substitute.For<IEngineDriver>(), store: store, clock: clock);
+        SignedGloasChain.Block block = chain.Next(null, slot - 1, full: false, 0xA1);
+        Assert.That(importer.Import(block.Forked, block.Root, verifySignatures: true), Is.EqualTo(BlockImportResult.Imported));
+        SignedAggregateAndProofGloas aggregate = GloasBlockImporterTests.SignedAggregate(block);
+        byte[] genuine = SignedAggregateAndProofGloas.Encode(aggregate);
+        aggregate.Signature = default;
+        byte[] forged = SignedAggregateAndProofGloas.Encode(aggregate);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
+        Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
+        BeaconTestServices.AddAggregateAttestations(router, harness.Orchestrator, BeaconTestServices.CreatePubkeys(chain.AnchorState.Validators!), chain.Spec, clock, store);
+        harness.Orchestrator.Initialize(importer, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
+        harness.Orchestrator.RouteGossipEvents();
+        await harness.Orchestrator.EnqueueSlotTickAsync(slot, CancellationToken.None);
+        (GossipVerdict first, List<MessageValidity> firstGiven) = RecordingVerdict();
+        (GossipVerdict second, List<MessageValidity> secondGiven) = RecordingVerdict();
+
+        router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, Snappy.CompressToArray(forgeryFirst ? forged : genuine), first);
+        router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, Snappy.CompressToArray(forgeryFirst ? genuine : forged), second);
+        await DrainQueuedWorkAsync(harness.Orchestrator, CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(firstGiven, Is.EqualTo(new[] { forgeryFirst ? MessageValidity.Rejected : MessageValidity.Accepted }));
+        Assert.That(secondGiven, Is.EqualTo(new[] { forgeryFirst ? MessageValidity.Accepted : MessageValidity.Ignored }), "a queued aggregate of an aggregator accepted meanwhile is not verified");
+    }
+
     [Test]
     public async Task Worker_accepts_gossip_queued_during_import_before_next_tick([Values] bool invalidImport, [Values] bool slashing)
     {
@@ -371,7 +403,7 @@ public partial class BeaconSyncOrchestratorTests
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
         PubkeyCache pubkeys = BeaconTestServices.CreatePubkeys(chain.AnchorState.Validators!);
         _ = new AttesterSlashings(router, harness.Orchestrator, pubkeys, LimboLogs.Instance);
-        BeaconTestServices.AddAggregateAttestations(router, harness.Orchestrator, new AggregateVerifier(chain.Spec, pubkeys, new CommitteeCacheLru()), chain.Spec, clock, store);
+        BeaconTestServices.AddAggregateAttestations(router, harness.Orchestrator, pubkeys, chain.Spec, clock, store);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         harness.Orchestrator.RouteGossipEvents();

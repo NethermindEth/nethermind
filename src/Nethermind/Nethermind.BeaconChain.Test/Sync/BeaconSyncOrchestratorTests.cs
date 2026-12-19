@@ -25,6 +25,7 @@ using Nethermind.Db;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Serialization.Ssz;
 using NSubstitute;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
@@ -1075,20 +1076,6 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
-    public async Task Gloas_gossip_aggregate_reaches_fork_choice()
-    {
-        Harness harness = CreateHarness();
-        harness.Orchestrator.RouteGossipEvents();
-
-        MessageValidity verdict = harness.Router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(GossipMessageValidatorTests.GloasAggregate(slot: WallSlot)));
-        await CompleteWorkerAsync(harness.Orchestrator, CancellationToken.None);
-
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(verdict, Is.EqualTo(MessageValidity.Ignored), "consumed by the router, not forwarded");
-        Assert.That(harness.Importer.GossipOperations.Select(static o => o.GetType()), Is.EqualTo(new[] { typeof(SignedAggregateAndProofGloas) }));
-    }
-
-    [Test]
     public async Task Gossip_aggregate_that_holds_the_worker_past_the_threshold_is_logged([Values] bool pastThreshold)
     {
         Nethermind.Core.Test.TestLogger logger = new();
@@ -1100,7 +1087,7 @@ public partial class BeaconSyncOrchestratorTests
         harness.Router.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: true, GossipMessageValidatorTests.Encode(aggregate));
         await CompleteWorkerAsync(harness.Orchestrator, CancellationToken.None);
 
-        string[] lines = [.. logger.LogList.Where(static l => l.StartsWith("Import worker spent") && l.Contains($" ms on the work queued by {typeof(AggregateAttestations)}"))];
+        string[] lines = [.. logger.LogList.Where(static l => l.StartsWith("Import worker spent") && l.Contains($" ms on the work queued by {typeof(BeaconSyncOrchestratorTests)}"))];
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(1), "fixture: the aggregate reaches fork choice");
         Assert.That(lines, Has.Length.EqualTo(pastThreshold ? 1 : 0));
@@ -1607,7 +1594,7 @@ public partial class BeaconSyncOrchestratorTests
             columnPool: sidecarPool,
             envelopePool: envelopePool,
             headSnapshots: headSnapshots);
-        if (ownRouter) BeaconTestServices.AddAggregateAttestations(router, orchestrator, importer, Spec, slotClock, votedBlocks);
+        if (ownRouter) AddScriptedAggregates(router, orchestrator, importer);
 
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(anchorSlot);
         orchestrator.PtcReader = (_, slot) => importer.Ptc(slot);
@@ -1642,7 +1629,31 @@ public partial class BeaconSyncOrchestratorTests
         public IBlockImporter Create(ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot) => importer;
     }
 
-    private sealed class ScriptedImporter : IBlockImporter, IAggregateVerifier
+    /// <summary>Adds aggregate topics standing in for <see cref="AggregateAttestations"/>: each aggregate is queued for <paramref name="importer"/> to judge.</summary>
+    private static void AddScriptedAggregates(IGossipRouter router, IBeaconSyncOrchestrator orchestrator, ScriptedImporter importer)
+    {
+        router.AddTopic(GossipTopics.BeaconAggregateAndProof, BeaconFork.Fulu, new ScriptedAggregateTopic<SignedAggregateAndProof>(orchestrator, importer));
+        router.AddTopic(GossipTopics.BeaconAggregateAndProof, BeaconFork.Gloas, new ScriptedAggregateTopic<SignedAggregateAndProofGloas>(orchestrator, importer));
+    }
+
+    private static void QueueForImporter(IBeaconSyncOrchestrator orchestrator, ScriptedImporter importer, object aggregate, GossipVerdict verdict)
+    {
+        if (!orchestrator.QueueWork(_ => verdict.Settle(importer.Consume(aggregate)), notBeforeSlot: 0)) verdict.Complete(MessageValidity.Throttled);
+    }
+
+    private sealed class ScriptedAggregateTopic<T>(IBeaconSyncOrchestrator orchestrator, ScriptedImporter importer) : IGossipTopicHandler where T : class, ISszCodec<T>
+    {
+        public int MaxMessageSize => 1 << 20;
+
+        public GossipTopicResult Handle(ReadOnlySpan<byte> payload)
+        {
+            if (!GossipPayload.TryDecode(payload, LimboLogs.Instance.GetClassLogger<BeaconSyncOrchestratorTests>(), out T? aggregate))
+                return GossipTopicResult.Drop(MessageValidity.Rejected, GossipDropReason.InvalidSsz);
+            return GossipTopicResult.Defer(verdict => QueueForImporter(orchestrator, importer, aggregate, verdict));
+        }
+    }
+
+    private sealed class ScriptedImporter : IBlockImporter
     {
         public ScriptedImporter() =>
             ForkChoice.When(static state => state.OnAttestation(Arg.Any<Attestation>(), Arg.Any<bool>(), Arg.Any<bool>())).Do(call => Apply(call.Arg<Attestation>()));
@@ -1810,16 +1821,13 @@ public partial class BeaconSyncOrchestratorTests
         public IForkChoiceState ForkChoice { get; } = Substitute.For<IForkChoiceState>();
         public Func<ulong, ulong[]?> Ptc { get; set; } = static _ => EveryValidator;
 
-        void IAggregateVerifier.Apply(IForkChoiceState state, SignedAggregateAndProof signed) => Apply(signed);
-        void IAggregateVerifier.Apply(IForkChoiceState state, SignedAggregateAndProofGloas signed) => Apply(signed);
-
         private void Apply(object operation)
         {
             bool? verdict = Consume(operation);
             if (verdict != true) throw new ForkChoiceException("scripted refusal") { RejectGossip = verdict == false };
         }
 
-        private bool? Consume(object operation)
+        public bool? Consume(object operation)
         {
             GossipOperations.Add(operation);
             TicksAtGossipOperations.Add(Ticks.Count);

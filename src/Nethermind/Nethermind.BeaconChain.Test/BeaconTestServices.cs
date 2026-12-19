@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
@@ -91,12 +92,16 @@ internal static class BeaconTestServices
     /// <summary>Adds the aggregate topics to <paramref name="router"/>, with a worker that only tells <paramref name="onQueued"/> of each queued aggregate.</summary>
     public static AggregateAttestations AddAggregateAttestations(IGossipRouter router, Action onQueued, BeaconChainSpec spec, SlotClock clock, BeaconChainStore store,
         FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null) =>
-        AddAggregateAttestations(router, CreateWorker(_ => { onQueued(); return true; }), new RecordingAggregateVerifier(static _ => { }), spec, clock, store, failedBlocks, headers);
+        AddAggregateAttestations(router, CreateWorker(_ => { onQueued(); return true; }), new PubkeyCache(), spec, clock, store, failedBlocks, headers);
 
     /// <summary>Adds the aggregate topics to <paramref name="router"/>; the default <paramref name="headers"/> has no fork-choice snapshot.</summary>
-    public static AggregateAttestations AddAggregateAttestations(IGossipRouter router, IBeaconSyncOrchestrator orchestrator, IAggregateVerifier verifier, BeaconChainSpec spec,
+    public static AggregateAttestations AddAggregateAttestations(IGossipRouter router, IBeaconSyncOrchestrator orchestrator, PubkeyCache pubkeys, BeaconChainSpec spec,
         SlotClock clock, BeaconChainStore store, FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null) =>
-        new(router, orchestrator, verifier, spec, clock, store, failedBlocks ?? new FailedBlockRoots(), headers ?? new ColumnGossipRouter(spec, clock, LimboLogs.Instance), LimboLogs.Instance);
+        new(router, orchestrator, pubkeys, new CommitteeCacheLru(), spec, clock, store, failedBlocks ?? new FailedBlockRoots(), headers ?? new ColumnGossipRouter(spec, clock, LimboLogs.Instance), LimboLogs.Instance);
+
+    /// <summary>Aggregates on a router and a worker that do nothing, for tests that call <see cref="AggregateAttestations.Apply(IForkChoiceState, SignedAggregateAndProof)"/> themselves.</summary>
+    public static AggregateAttestations CreateAggregateAttestations(BeaconChainSpec spec, PubkeyCache pubkeys) =>
+        AddAggregateAttestations(Substitute.For<IGossipRouter>(), Substitute.For<IBeaconSyncOrchestrator>(), pubkeys, spec, GenesisClock(spec), CreateBeaconChainStore());
 
     /// <summary>A worker whose <see cref="IBeaconSyncOrchestrator.QueueWork"/> gives the work to <paramref name="queue"/> and returns its answer.</summary>
     public static IBeaconSyncOrchestrator CreateWorker(Func<Action<IForkChoiceState>, bool> queue)
@@ -157,11 +162,4 @@ internal sealed class StubBeaconP2P(Func<string, ITopic> getTopic) : IBeaconP2P
     public Task StartAsync(CancellationToken token) => Task.CompletedTask;
     public ITopic GetTopic(string topicId) => getTopic(topicId);
     public void Publish(string topicId, byte[] data) { }
-}
-
-/// <summary>Accepts every aggregate that <paramref name="onApply"/> does not throw for, without reading the state.</summary>
-internal sealed class RecordingAggregateVerifier(Action<object> onApply) : IAggregateVerifier
-{
-    public void Apply(IForkChoiceState state, SignedAggregateAndProof signed) => onApply(signed);
-    public void Apply(IForkChoiceState state, SignedAggregateAndProofGloas signed) => onApply(signed);
 }
