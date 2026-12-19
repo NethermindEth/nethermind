@@ -162,7 +162,8 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Applies the CALL* target rules to a prefix frame target other than tx.sender or a precompile.</summary>
     /// <remarks>
-    /// A codeless EOA may run default verify code. A paymaster may be an EIP-7702 delegated account: it then runs
+    /// A codeless EOA or an account delegated to the default code may run default verify code, which reads only the
+    /// target's own key slots, tracked with the payer's account. A paymaster may be an EIP-7702 delegated account: it then runs
     /// its delegate under the EIP-8141 paymaster cap, so the delegate must be an undelegated contract satisfying the
     /// EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/>. Any other target must not be delegated.
     /// </remarks>
@@ -170,6 +171,7 @@ public sealed class FrameTxValidationTracer(
     {
         ValueHash256 codeHash = state.GetCodeHash(target);
         if (codeHash == ValueKeccak.OfAnEmptyString) return;
+        if (spec.IsEip8141Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(state.GetCodeSpan(in codeHash))) return;
 
         if (!spec.IsEip7702Enabled || !ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(in codeHash), out Address? delegateAddress))
         {
