@@ -92,7 +92,7 @@ public class ForkTests
             Assert.That(isEipEnabled(prototype), Is.True);
             Assert.That(prototype.IsEip7805Enabled, Is.False);
             Assert.That(SpecNameParser.Parse(prototype.Name), Is.SameAs(prototype));
-            Assert.That(isEipEnabled(Bogota.Instance), Is.False);
+            Assert.That(isEipEnabled(Eip7805Prototype.Instance), Is.False);
         }
     }
 
@@ -170,9 +170,9 @@ public class ForkTests
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
-            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.True);
-            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Eip7805Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Eip7805Prototype.Instance.IsEip7805Enabled, Is.True);
+            Assert.That(Eip7805Prototype.Instance.IsEip8141Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
         }
     }

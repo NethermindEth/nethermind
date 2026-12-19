@@ -330,7 +330,7 @@ public class HeaderDecoderTests
     [Test]
     public void Spec_aware_decoder_accepts_empty_rlp_string_bloom_only_when_eip7668_is_active([Values] bool eip7668)
     {
-        IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
+        IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true } : Eip7805Prototype.Instance;
         HeaderDecoder decoder = new(new TestSingleReleaseSpecProvider(spec));
         byte[] validRlp = Rlp.Encode(Build.A.BlockHeader.TestObject);
         byte[] crafted = HeaderRlpTestHelper.ReplaceFieldEncoding(validRlp, BloomFieldIndex, [0x80]);

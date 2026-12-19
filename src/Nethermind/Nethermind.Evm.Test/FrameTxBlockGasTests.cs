@@ -416,7 +416,7 @@ public class FrameTxBlockGasTests
     public void Execute_PayloadFrameRestoresSlots_SettlesTheRefund([Values] RefundScenario scenario, [Values] bool eip3298Enabled)
     {
         const int slots = 4;
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip3298Enabled = eip3298Enabled });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip3298Enabled = eip3298Enabled });
         UInt256 initialBalance = UInt256.Parse("100000000000000000000");
         Deploy(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), initialBalance);
         Prepare code = Prepare.EvmCode;

@@ -53,7 +53,7 @@ public class OldReceiptsSyncBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _spec = Eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
+        _spec = Eip7668 ? new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true } : Eip7805Prototype.Instance;
         _container = new ContainerBuilder().AddModule(new TestNethermindModule(_spec)).Build();
         ISpecProvider specProvider = _container.Resolve<ISpecProvider>();
         EthereumEcdsa ecdsa = new(specProvider.ChainId);

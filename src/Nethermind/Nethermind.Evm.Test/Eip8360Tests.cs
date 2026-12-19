@@ -38,10 +38,10 @@ namespace Nethermind.Evm.Test;
 /// </summary>
 public class Eip8360Tests : VirtualMachineTestsBase
 {
-    private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true };
+    private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8360Enabled = true };
     private static readonly ISpecProvider EnabledSpecProvider = new TestSpecProvider(EnabledSpec);
-    private static readonly IReleaseSpec SetSelfDelegateSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true };
-    private static readonly IReleaseSpec SetCodeFromSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip8298Enabled = true };
+    private static readonly IReleaseSpec SetSelfDelegateSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true };
+    private static readonly IReleaseSpec SetCodeFromSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8360Enabled = true, IsEip8298Enabled = true };
 
     private static readonly Address Factory = TestItem.AddressC;
     private static readonly Address Library = TestItem.AddressD;
@@ -97,7 +97,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     {
         InstallCode(Factory, TCreateAndStore(EmptyInit, 0));
 
-        TestAllTracerWithOutput tracer = Run(spec: enabled ? EnabledSpec : Bogota.Instance);
+        TestAllTracerWithOutput tracer = Run(spec: enabled ? EnabledSpec : Eip7805Prototype.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -110,7 +110,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     public void Finalizes_without_eip_161()
     {
         // EIP-8360 sets the TCREATE account's nonce to 1 on its own; finalization keys on that nonce.
-        IReleaseSpec noEip161 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip158Enabled = false };
+        IReleaseSpec noEip161 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8360Enabled = true, IsEip158Enabled = false };
         byte[] init = Prepare.EvmCode.ForInitOf([(byte)Instruction.PUSH0]).Done;
         Address tcreated = TCreateAddress(Factory, init);
         InstallCode(Factory, TCreateAndStore(init, 3), 10);
@@ -207,7 +207,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     [Test]
     public void Storage_is_transient_without_net_gas_metering()
     {
-        IReleaseSpec unmetered = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip1283Enabled = false, IsEip2200Enabled = false };
+        IReleaseSpec unmetered = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8360Enabled = true, IsEip1283Enabled = false, IsEip2200Enabled = false };
         byte[] init = Prepare.EvmCode.SSTORE(0, [7]).ForInitOf(ReturnWord(Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD))).Done;
         InstallCode(Factory, Prepare.EvmCode
             .Data(TCreateAndStore(init, UInt256.Zero))
@@ -365,7 +365,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
         InstallCode(Library, Prepare.EvmCode.SSTORE(0, [7]).Create2(EmptyInit, Salt, 0).Op(Instruction.POP).STOP().Done);
         InstallCode(Factory, Prepare.EvmCode.Call(Library, CallGas).Op(Instruction.POP).STOP().Done);
 
-        TestAllTracerWithOutput tracer = Run(spec: laterSpecEnables ? EnabledSpec : Bogota.Instance);
+        TestAllTracerWithOutput tracer = Run(spec: laterSpecEnables ? EnabledSpec : Eip7805Prototype.Instance);
 
         using (Assert.EnterMultipleScope())
         {

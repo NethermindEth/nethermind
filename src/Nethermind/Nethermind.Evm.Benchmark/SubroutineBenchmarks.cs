@@ -132,8 +132,8 @@ public class SubroutineBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        _eip7979Env = new BenchmarkEnvironment(new OverridableReleaseSpec(Bogota.Instance) { IsEip7979Enabled = true }, _header);
-        _plainEnv = new BenchmarkEnvironment(Bogota.Instance, _header);
+        _eip7979Env = new BenchmarkEnvironment(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7979Enabled = true }, _header);
+        _plainEnv = new BenchmarkEnvironment(Eip7805Prototype.Instance, _header);
 
         _callReturnLoopPush2 = new CodeInfo(CallReturnLoopPush2);
         _callReturnLoopPush1 = new CodeInfo(CallReturnLoopPush1);

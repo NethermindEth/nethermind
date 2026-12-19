@@ -497,8 +497,8 @@ public class ReceiptsSyncFeedTests
         // A number-only lookup misses a timestamp fork, so it would expect 256-byte blooms in the root.
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(static ci => ci.Arg<ForkActivation>().Timestamp is null
-            ? Bogota.Instance
-            : new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true });
+            ? Eip7805Prototype.Instance
+            : new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true });
         LoadScenario(new Scenario(specProvider, 1024, 1), _syncConfig, specProvider);
 
         using ReceiptsSyncBatch? batch = await _feed.PrepareRequest();

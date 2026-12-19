@@ -15,7 +15,7 @@ public class PrecompileListingTests
 {
     private static IEnumerable<NamedReleaseSpec> Forks()
     {
-        for (NamedReleaseSpec? fork = Bogota.Instance; fork is not null; fork = fork.Parent) yield return fork;
+        for (NamedReleaseSpec? fork = Eip7805Prototype.Instance; fork is not null; fork = fork.Parent) yield return fork;
     }
 
     [TestCaseSource(nameof(Forks))]

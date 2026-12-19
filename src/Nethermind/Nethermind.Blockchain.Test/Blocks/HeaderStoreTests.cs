@@ -299,7 +299,7 @@ public class HeaderStoreTests
     [Test]
     public void GetIfBloomMatches_passes_a_zero_length_bloom_as_empty()
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true };
         HeaderStore store = new(new MemDb(), new MemDb(), new HeaderDecoder(new TestSingleReleaseSpecProvider(spec)));
         BlockHeader header = Build.A.BlockHeader.WithNumber(100).WithBloom(Bloom.ZeroLength).TestObject;
         store.Insert(header);

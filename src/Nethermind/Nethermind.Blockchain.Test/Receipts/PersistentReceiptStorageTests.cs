@@ -1073,7 +1073,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test]
     public void Get_serves_zero_length_blooms_after_eip7668([Values] bool eip7668)
     {
-        _specProvider.NextForkSpec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
+        _specProvider.NextForkSpec = eip7668 ? new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true } : Eip7805Prototype.Instance;
         // The storage reads whether the chain ever schedules EIP-7668 on construction.
         CreateStorage();
         (Block block, _) = PrepareBlock();
@@ -1090,7 +1090,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     [Test]
     public void TryGetReceipt_matches_the_receipt_Get_recovers([Values] bool eip7668, [Values] bool eip8116, [Values] bool fromRlp, [Values] bool storeTxHashes)
     {
-        _specProvider.NextForkSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = eip7668, IsEip8116Enabled = eip8116 };
+        _specProvider.NextForkSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = eip7668, IsEip8116Enabled = eip8116 };
         CreateStorage();
         LogEntry log = new(TestItem.AddressA, [1, 2], [TestItem.KeccakA]);
         Block block = Build.A.Block.WithNumber(1).WithReceiptsRoot(TestItem.KeccakA).WithTransactions(

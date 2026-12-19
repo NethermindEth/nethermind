@@ -195,7 +195,7 @@ public class ReceiptsRecoveryTests
     {
         ulong[] gasUsed = [21_000, 30_000, 45_000];
         ulong[] gasField = eip8116Enabled ? gasUsed : [21_000, 51_000, 96_000];
-        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Bogota.Instance) { IsEip8116Enabled = eip8116Enabled });
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8116Enabled = eip8116Enabled });
         ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
 
         Transaction[] transactions = new Transaction[gasUsed.Length];

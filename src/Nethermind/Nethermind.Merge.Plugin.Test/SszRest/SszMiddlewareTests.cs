@@ -177,7 +177,7 @@ public class SszMiddlewareTests
         new TestCaseData(BPO5.Instance, "osaka"),
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
-        new TestCaseData(Bogota.Instance, "bogota"),
+        new TestCaseData(Eip7805Prototype.Instance, "bogota"),
     ];
 
     [TestCaseSource(nameof(NamedReleaseEngineApiForkCases))]

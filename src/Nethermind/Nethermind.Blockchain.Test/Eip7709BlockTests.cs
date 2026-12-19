@@ -84,7 +84,7 @@ public class Eip7709BlockTests
 
     private static async Task<BasicTestBlockchain> CreateChain(bool parallelExecution)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7709Enabled = true };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7709Enabled = true };
         return await BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
             .Intercept<IBlocksConfig>(blocksConfig => blocksConfig.ParallelExecution = parallelExecution)

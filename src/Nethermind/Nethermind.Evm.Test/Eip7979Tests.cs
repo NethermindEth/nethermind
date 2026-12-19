@@ -46,8 +46,8 @@ public class Eip7979Tests(bool traceInstructions, bool traceActions) : VirtualMa
     private ForkActivation Disabled => (BlockNumber, DisabledTimestamp);
 
     protected override ISpecProvider SpecProvider => new CustomSpecProvider(
-        ((ForkActivation)0, Bogota.Instance),
-        (Activation, new Bogota { IsEip7979Enabled = true }));
+        ((ForkActivation)0, Eip7805Prototype.Instance),
+        (Activation, new Eip7805Prototype { IsEip7979Enabled = true }));
 
     /// <summary>Maps the EIP's placeholder opcodes 0xb0-0xb2 in <paramref name="hex"/> to this implementation's values.</summary>
     private static byte[] FromEipVector(string hex)

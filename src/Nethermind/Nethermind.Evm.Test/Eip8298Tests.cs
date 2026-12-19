@@ -39,7 +39,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance)
+    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance)
     {
         IsEip8298Enabled = _eip8298Enabled,
         IsEip8483Enabled = true,
@@ -612,7 +612,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
     {
         protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
         protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-        protected override ISpecProvider SpecProvider => new TestSpecProvider(Bogota.Instance);
+        protected override ISpecProvider SpecProvider => new TestSpecProvider(Eip7805Prototype.Instance);
 
         [Test]
         public void Opcode_WhenDisabled_Fails()

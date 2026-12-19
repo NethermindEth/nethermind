@@ -46,7 +46,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = _eip7851Enabled, IsEip8298Enabled = _eip8298Enabled });
+    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7851Enabled = _eip7851Enabled, IsEip8298Enabled = _eip8298Enabled });
 
     // Disable access tracing so cold/warm account access is charged per EIP-2929.
     protected override TestAllTracerWithOutput CreateTracer() => new() { IsTracingAccess = false };
@@ -573,7 +573,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
     [TestCase(EcdsaDisabled, false, false)]
     public void TryGetDelegatedAddress_AcceptsEcdsaDisabledFormOnlyUnderEip7851(byte form, bool enabled, bool accepted)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = enabled };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7851Enabled = enabled };
 
         bool parsed = ICodeInfoRepository.TryGetDelegatedAddress(Delegation(form, Wallet), spec, out Address? delegated);
 

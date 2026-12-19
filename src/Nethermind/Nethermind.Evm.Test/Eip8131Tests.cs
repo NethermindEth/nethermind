@@ -26,10 +26,10 @@ namespace Nethermind.Evm.Test;
 public class Eip8131Tests : VirtualMachineTestsBase
 {
     // Without EIP-2780 the floor is anchored on TX_BASE = 21000.
-    private static readonly IReleaseSpec WithoutEip2780Spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip2780Enabled = false, IsEip8131Enabled = true };
+    private static readonly IReleaseSpec WithoutEip2780Spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip2780Enabled = false, IsEip8131Enabled = true };
 
     // With EIP-2780 the floor is anchored on the decomposed intrinsic base, which is 21000 for a value transfer to another account.
-    private static readonly IReleaseSpec WithEip2780Spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8131Enabled = true };
+    private static readonly IReleaseSpec WithEip2780Spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true };
 
     protected override ISpecProvider SpecProvider { get; } = new TestSpecProvider(WithoutEip2780Spec);
 
