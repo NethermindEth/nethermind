@@ -46,7 +46,7 @@ namespace Nethermind.Evm.Test;
 /// Runs through a <see cref="PrecompileCachedCodeInfoRepository"/>, as block processing does. Each measurement stores
 /// gas before, result, gas after, return data size and output word in consecutive storage slots.
 /// </remarks>
-public class Eip8151Tests : VirtualMachineTestsBase
+public partial class Eip8151Tests : VirtualMachineTestsBase
 {
     /// <remarks>Covers the EIP-8037 state gas of every measurement slot the transaction creates.</remarks>
     private const ulong TxGasLimit = 4_000_000;
