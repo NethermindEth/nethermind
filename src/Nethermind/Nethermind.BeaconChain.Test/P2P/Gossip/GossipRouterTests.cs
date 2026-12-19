@@ -716,7 +716,7 @@ public partial class GossipRouterTests
         EnvelopeFixture fixture = new();
         ulong now = EnvelopeFixture.WallSlot + slotsSinceWallSlot;
         fixture.Timestamper.Set(SepoliaSlotStart(now));
-        Hash256[] roots = [.. Enumerable.Range(0, ExecutionPayloadEnvelopeGossipCheck.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
+        Hash256[] roots = [.. Enumerable.Range(0, ExecutionPayloadEnvelopeGossipHandler.StoreDecodesPerSlot + 1).Select(i => fixture.PutGloasBlock(EnvelopeFixture.WallSlot, parentRoot: Keccak.Compute([(byte)i])))];
         fixture.Store.SetCanonicalRoot(EnvelopeFixture.WallSlot, fixture.BlockRoot);
 
         MessageValidity canonical = fixture.Handle(fixture.Envelope(builderIndex: EnvelopeFixture.BuilderIndex + 1));

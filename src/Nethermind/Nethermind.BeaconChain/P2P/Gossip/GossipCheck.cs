@@ -5,7 +5,7 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
-/// <summary>The outcome of a <see cref="IGossipMessageCheck{T}"/> check that did not simply pass.</summary>
+/// <summary>The outcome of a <see cref="IGossipMessageHandler{T}"/> check that did not simply pass.</summary>
 /// <param name="Settled">Whether the message is raised with <paramref name="Validity"/> given at once, rather than dropped or left to the consumer.</param>
 /// <param name="Release">Undoes the claims the checks made, for a settled message its consumer refuses for local load.</param>
 /// <param name="UnseenBlock">Whether the settled message waits for a block not seen yet, so it is charged to <see cref="GossipRouter.UnseenBlockEnvelopeBytes"/>.</param>

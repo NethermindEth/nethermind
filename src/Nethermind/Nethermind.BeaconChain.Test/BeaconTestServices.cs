@@ -99,13 +99,13 @@ internal static class BeaconTestServices
         headers ??= new ColumnGossipRouter(spec, clock, logManager);
         GossipRules rules = new(clock, logManager, store, status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks);
         Lazy<IGossipConsumer> lazyConsumer = new(consumer);
-        BeaconBlockGossipCheck blocks = new(spec, store, headers, seen, rules, lazyConsumer);
-        AggregateGossipCheck aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
-        AttesterSlashingGossipCheck slashings = new(seen, lazyConsumer);
+        BeaconBlockGossipHandler blocks = new(spec, store, headers, seen, rules, lazyConsumer);
+        AggregateGossipHandler aggregates = new(spec, clock, headers, seen, rules, lazyConsumer);
+        AttesterSlashingGossipHandler slashings = new(seen, lazyConsumer);
         GossipRouter router = new(spec, logManager, blocks, blocks, aggregates, aggregates, slashings, slashings,
-            new ExecutionPayloadEnvelopeGossipCheck(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
-            new PayloadAttestationGossipCheck(spec, clock, seen, rules, lazyConsumer),
-            new AttestationGossipCheck(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
+            new ExecutionPayloadEnvelopeGossipHandler(spec, clock, logManager, store, failedBlocks, seen, rules, lazyConsumer),
+            new PayloadAttestationGossipHandler(spec, clock, seen, rules, lazyConsumer),
+            new AttestationGossipHandler(new SingleAttestationValidator(spec, clock, new HeadSnapshotHolder(), new PubkeyCache(), new CommitteeCacheLru(), failedBlocks, new AttestationPool(clock)), lazyConsumer),
             seen,
             new Lazy<IBeaconP2P>(new StubBeaconP2P(getTopic ?? (static _ => new GossipDigestWindowTests.SilentTopic()))));
         GossipParts.Add(router, new GossipRouterParts(consumer, seen));

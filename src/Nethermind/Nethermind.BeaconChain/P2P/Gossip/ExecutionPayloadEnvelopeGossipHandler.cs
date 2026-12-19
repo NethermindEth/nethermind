@@ -23,8 +23,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// </summary>
 /// <param name="store">Where an envelope's block and bid are read from.</param>
 /// <param name="failedBlocks">Roots known to have failed block validation.</param>
-public sealed class ExecutionPayloadEnvelopeGossipCheck(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store,
-    FailedBlockRoots failedBlocks, GossipSeen seen, GossipRules rules, Lazy<IGossipConsumer> consumer) : IGossipMessageCheck<SignedExecutionPayloadEnvelope>
+public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore store,
+    FailedBlockRoots failedBlocks, GossipSeen seen, GossipRules rules, Lazy<IGossipConsumer> consumer) : IGossipMessageHandler<SignedExecutionPayloadEnvelope>
 {
     private const int EnvelopeBlockCacheSize = 1024;
 
@@ -36,7 +36,7 @@ public sealed class ExecutionPayloadEnvelopeGossipCheck(BeaconChainSpec spec, Sl
     /// </remarks>
     internal const int StoreDecodesPerSlot = 16;
 
-    private readonly ILogger _logger = logManager.GetClassLogger<ExecutionPayloadEnvelopeGossipCheck>();
+    private readonly ILogger _logger = logManager.GetClassLogger<ExecutionPayloadEnvelopeGossipHandler>();
     private readonly PerSlotBudget _envelopeBlockDecodes = new(StoreDecodesPerSlot);
 
     // A held block never changes, so its bid is decoded once, not once per envelope; a root not held is never cached, as it may arrive a moment later.

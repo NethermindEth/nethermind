@@ -5,13 +5,13 @@ using Nethermind.Libp2p.Core;
 
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
-/// <summary>Decodes the messages of one gossip topic and checks the rules of the topic that need no beacon state.</summary>
+/// <summary>Decodes the messages of one gossip topic, checks the rules of the topic that need no beacon state and hands them to the <see cref="IGossipConsumer"/>.</summary>
 /// <remarks>
 /// Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and signatures need the head state
 /// and run in the import pipeline behind the <see cref="IGossipConsumer"/>.
 /// </remarks>
 /// <typeparam name="T">The decoded message.</typeparam>
-public interface IGossipMessageCheck<T> where T : class
+public interface IGossipMessageHandler<T> where T : class
 {
     /// <summary>The most bytes the decompressed message may take.</summary>
     int MaxSize { get; }

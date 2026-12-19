@@ -10,28 +10,28 @@ using Nethermind.Network.Libp2p;
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
 /// <summary>Decodes and checks <c>attester_slashing</c> messages, as the slashing type of the topic's fork.</summary>
-public sealed class AttesterSlashingGossipCheck(GossipSeen seen, Lazy<IGossipConsumer> consumer) : IGossipMessageCheck<AttesterSlashing>, IGossipMessageCheck<AttesterSlashingGloas>
+public sealed class AttesterSlashingGossipHandler(GossipSeen seen, Lazy<IGossipConsumer> consumer) : IGossipMessageHandler<AttesterSlashing>, IGossipMessageHandler<AttesterSlashingGloas>
 {
     // gloas/p2p-interface.md type-specific SSZ bound: the Gloas lists are progressive, so the type itself carries none.
     private const int MaxAttesterSlashingSizeGloas = 2097616;
 
-    int IGossipMessageCheck<AttesterSlashing>.MaxSize => Eth2MessageId.MaxGossipSize;
+    int IGossipMessageHandler<AttesterSlashing>.MaxSize => Eth2MessageId.MaxGossipSize;
 
-    int IGossipMessageCheck<AttesterSlashingGloas>.MaxSize => MaxAttesterSlashingSizeGloas;
+    int IGossipMessageHandler<AttesterSlashingGloas>.MaxSize => MaxAttesterSlashingSizeGloas;
 
-    AttesterSlashing IGossipMessageCheck<AttesterSlashing>.Decode(byte[] payload, string topic) => GossipRules.Decode<AttesterSlashing>(payload);
+    AttesterSlashing IGossipMessageHandler<AttesterSlashing>.Decode(byte[] payload, string topic) => GossipRules.Decode<AttesterSlashing>(payload);
 
-    AttesterSlashingGloas IGossipMessageCheck<AttesterSlashingGloas>.Decode(byte[] payload, string topic) => GossipRules.Decode<AttesterSlashingGloas>(payload);
+    AttesterSlashingGloas IGossipMessageHandler<AttesterSlashingGloas>.Decode(byte[] payload, string topic) => GossipRules.Decode<AttesterSlashingGloas>(payload);
 
-    GossipCheck? IGossipMessageCheck<AttesterSlashing>.Check(AttesterSlashing slashing, PeerId? source) =>
+    GossipCheck? IGossipMessageHandler<AttesterSlashing>.Check(AttesterSlashing slashing, PeerId? source) =>
         ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: false);
 
-    GossipCheck? IGossipMessageCheck<AttesterSlashingGloas>.Check(AttesterSlashingGloas slashing, PeerId? source) =>
+    GossipCheck? IGossipMessageHandler<AttesterSlashingGloas>.Check(AttesterSlashingGloas slashing, PeerId? source) =>
         ValidateAttesterSlashing(slashing.Attestation1!.AttestingIndices!, slashing.Attestation1.Data!, slashing.Attestation2!.AttestingIndices!, slashing.Attestation2.Data!, gloas: true);
 
-    bool IGossipMessageCheck<AttesterSlashing>.Handle(AttesterSlashing slashing, GossipVerdict verdict) => consumer.Value.TryQueueAttesterSlashing(slashing, verdict);
+    bool IGossipMessageHandler<AttesterSlashing>.Handle(AttesterSlashing slashing, GossipVerdict verdict) => consumer.Value.TryQueueAttesterSlashing(slashing, verdict);
 
-    bool IGossipMessageCheck<AttesterSlashingGloas>.Handle(AttesterSlashingGloas slashing, GossipVerdict verdict) => consumer.Value.TryQueueGloasAttesterSlashing(slashing, verdict);
+    bool IGossipMessageHandler<AttesterSlashingGloas>.Handle(AttesterSlashingGloas slashing, GossipVerdict verdict) => consumer.Value.TryQueueGloasAttesterSlashing(slashing, verdict);
 
     // phase0 attester_slashing: IGNORE unless an intersecting index is not in the seen set, then REJECT non-slashable data.
     private GossipCheck? ValidateAttesterSlashing(ulong[] indices1, AttestationData data1, ulong[] indices2, AttestationData data2, bool gloas)

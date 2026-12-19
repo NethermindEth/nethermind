@@ -146,7 +146,7 @@ public partial class GossipRouterTests
         (GossipRouter router, BeaconChainStore store) = CreatePtcRouter(PtcSlot, millisecondsIntoSlot: 9000);
         int received = 0;
         router.Consumer().PayloadAttestationMessageReceived += (_, _) => received++;
-        MessageValidity[] verdicts = new MessageValidity[PayloadAttestationGossipCheck.PtcBlockSlotReadsPerSlot + 1];
+        MessageValidity[] verdicts = new MessageValidity[PayloadAttestationGossipHandler.PtcBlockSlotReadsPerSlot + 1];
         for (int i = 0; i < verdicts.Length; i++)
         {
             Hash256 root = Keccak.Compute($"ptc block at another slot {i}");
@@ -155,7 +155,7 @@ public partial class GossipRouterTests
         }
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(router.GetDropCount(GossipDropReason.InvalidField), Is.EqualTo(PayloadAttestationGossipCheck.PtcBlockSlotReadsPerSlot), "within the budget");
+        Assert.That(router.GetDropCount(GossipDropReason.InvalidField), Is.EqualTo(PayloadAttestationGossipHandler.PtcBlockSlotReadsPerSlot), "within the budget");
         Assert.That(received, Is.EqualTo(1), "past the budget the vote is consumed for fork choice, which checks the slot again");
         Assert.That(verdicts, Is.All.EqualTo(MessageValidity.Ignored));
     }

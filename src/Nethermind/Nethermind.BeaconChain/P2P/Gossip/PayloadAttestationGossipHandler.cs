@@ -18,8 +18,8 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// member's index would cost fork choice a BLS verify: a pair from each peer is raised at most <see cref="GossipSeen.PayloadAttestationVerifyAttempts"/> times
 /// until <see cref="GossipSeen.MarkPayloadAttestationVerified"/> records a vote that verified, and none once <see cref="GossipSeen.MarkPayloadAttestationRejected"/> records a vote of the peer for the slot.
 /// </remarks>
-public sealed class PayloadAttestationGossipCheck(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, GossipRules rules, Lazy<IGossipConsumer> consumer)
-    : IGossipMessageCheck<PayloadAttestationMessage>
+public sealed class PayloadAttestationGossipHandler(BeaconChainSpec spec, SlotClock slotClock, GossipSeen seen, GossipRules rules, Lazy<IGossipConsumer> consumer)
+    : IGossipMessageHandler<PayloadAttestationMessage>
 {
     // Fixed-size SSZ: validator_index (8), PayloadAttestationData (32 + 8 + 1 + 1) and the BLS signature (96).
     private const int PayloadAttestationMessageSize = 146;
