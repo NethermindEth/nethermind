@@ -75,6 +75,9 @@ public class VotesManagerTests
         Vote[] remainingCompetingVotes = [.. keysForMasternodes.Skip(quorumCount - 1).Select(k => XdcTestHelper.BuildSignedVote(competingInfo, 450, k))];
         yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. remainingCompetingVotes, .. belowQuorumVotes], info, 0)
             .SetName("CompetingBlockVotesInSameRoundDoNotCount");
+
+        yield return new TestCaseData(masternodes, header, currentRound, (Vote[])[.. belowQuorumVotes, .. remainingCompetingVotes], info, 0)
+            .SetName("CompetingBlockVotesInSameRoundDoNotCountMatchingFirst");
     }
 
     [TestCaseSource(nameof(HandleVoteCases))]
@@ -108,6 +111,8 @@ public class VotesManagerTests
             await voteManager.HandleVote(v);
 
         quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Any<QuorumCertificate>());
+        quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Is<QuorumCertificate>(qc =>
+            qc.ProposedBlockInfo.Hash == info.Hash && qc.Signatures.Length == (int)Math.Ceiling(masternodes.Length * 0.667)));
         if (expectedCalls > 0)
             Assert.That(voteManager.GetReceivedVotes(), Is.Not.Empty);
     }
