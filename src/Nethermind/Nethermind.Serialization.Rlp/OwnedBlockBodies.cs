@@ -173,13 +173,17 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         }
     }
 
-    /// <summary>Whether the decoder rejects a body for its bytes: <c>true</c> only for an <see cref="RlpReaderException"/> that is not an <see cref="RlpLimitException"/>, as a local limit does not make a body invalid.</summary>
+    /// <summary>Whether the decoder rejects a body for its bytes: <c>true</c> only for an <see cref="RlpReaderException"/> that is not an <see cref="RlpLimitException"/> (a configurable limit does not make a body invalid) or is an <see cref="RlpFixedWidthException"/> (a field wider than its type is invalid on every network).</summary>
     public bool IsUndecodableByItsBytes(int index)
     {
         try
         {
             BlockBodyDecoder.ReturnTransactions(DecodeAlone(index));
             return false;
+        }
+        catch (RlpFixedWidthException)
+        {
+            return true;
         }
         catch (RlpLimitException)
         {
