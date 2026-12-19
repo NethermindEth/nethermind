@@ -243,7 +243,6 @@ namespace Nethermind.Synchronization.Blocks
                         if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block from {peer:hide}, {errorMessage:hide}");
 
                         if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, $"invalid block received: {errorMessage}. Block: {currentBlock.Header.ToString(BlockHeader.Format.Short)}");
-                        ReportInvalidDownloadedBlock(currentBlock, entry.ParentHeader);
                         entry.RetryBlockRequest();
 
                         // At this point, the chain is somehow invalid. `IForwardHeaderProvider` returned a chain whose block
@@ -291,21 +290,6 @@ namespace Nethermind.Synchronization.Blocks
             }
 
             return _blockValidator.ValidateSuggestedBlock(block, parent, out errorMessage, validateHashes: false);
-        }
-
-        /// <summary>
-        /// Reports a downloaded block that stays invalid without the access list the peer served with it,
-        /// as its body is already bound to its header by the roots, so the block itself is invalid.
-        /// </summary>
-        private void ReportInvalidDownloadedBlock(Block block, BlockHeader parent)
-        {
-            if (!HeaderValidator.ValidateHash(block.Header, out _)) return;
-
-            Block withoutAccessList = new(block.Header, block.Body);
-            if (!_blockValidator.ValidateSuggestedBlock(withoutAccessList, parent, out _, validateHashes: false))
-            {
-                OnInvalidBlock(block.Header);
-            }
         }
 
         /// <summary>

@@ -910,39 +910,6 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Reports_downloaded_block_that_is_invalid_without_its_access_list()
-    {
-        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
-        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
-        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(false);
-        await using IContainer node = CreateNode(builder => builder
-            .AddSingleton(blockValidator)
-            .AddSingleton<BlockDownloader, InvalidBlockRecordingDownloader>());
-        Context ctx = node.Resolve<Context>();
-
-        Response options = Response.AllCorrect | Response.Consistent;
-        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
-        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
-        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
-        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
-            .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), options | Response.JustFirst));
-
-        PeerInfo peerInfo = new(syncPeer);
-        syncPeer.HeadNumber.Returns(1000UL);
-        ctx.ConfigureBestPeer(peerInfo);
-
-        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
-        BlockHeader firstHeader = blockRequest.BodiesRequests[0];
-        await ctx.FullSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
-        ctx.Feed.HandleResponse(blockRequest, peerInfo);
-        _ = await ctx.Feed.PrepareRequest(default);
-
-        InvalidBlockRecordingDownloader downloader = (InvalidBlockRecordingDownloader)ctx.FullSyncFeedComponent.BlockDownloader;
-        Assert.That(downloader.InvalidBlocks.Select(static h => h.Hash).ToArray(), Is.EqualTo(new[] { firstHeader.Hash }));
-    }
-
-    [Test]
     public async Task Reports_breach_on_body_that_does_not_decode([Values] bool rlpError)
     {
         await using IContainer node = CreateNode();

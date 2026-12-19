@@ -405,35 +405,6 @@ public partial class BlockDownloaderTests
         }
     }
 
-    [Test]
-    public async Task Leaves_block_unmarked_when_only_the_supplied_access_list_fails_validation()
-    {
-        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
-        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true, false);
-        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default)
-            .ReturnsForAnyArgs(static call => call.ArgAt<Block>(0).EncodedBlockAccessList is null);
-        await using CatchUp catchUp = CreateCatchUp(1, reconstruct: false, new BlocksConfig { ParallelExecution = true },
-            builder => builder.AddSingleton(blockValidator));
-        Block block = catchUp.Blocks[0];
-
-        BlocksRequest bodyRequest = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
-        bodyRequest.OwnedBodies = new OwnedBlockBodies([block.Body]);
-        catchUp.Downloader.HandleResponse(bodyRequest, catchUp.Peer);
-        using BlocksRequest accessListRequest = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
-        accessListRequest.BlockAccessLists = BuildBlockAccessLists(catchUp.Bal);
-        catchUp.Downloader.HandleResponse(accessListRequest, catchUp.Peer);
-        using BlocksRequest? next = await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(catchUp.InvalidChainTracker.IsOnKnownInvalidChain(block.Hash!, out _), Is.False);
-            catchUp.Ctx.PeerPool.Received(1).ReportBreachOfProtocol(
-                catchUp.Peer,
-                DisconnectReason.ForwardSyncFailed,
-                Arg.Is<string>(static message => message.Contains("invalid block received")));
-        }
-    }
-
     private static PeerInfo CreateBlockAccessListsPeer(ulong headNumber)
     {
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
