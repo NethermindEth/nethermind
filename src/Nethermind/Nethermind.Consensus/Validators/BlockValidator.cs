@@ -575,7 +575,7 @@ public class BlockValidator(
 
     private bool ValidateBlockLevelAccessListSize(Block block, int itemCount, [NotNullWhen(false)] ref string? error)
     {
-        if (ItemLimitError(block.Header, itemCount) is { } limitError)
+        if (ItemLimitError(block.Header, _specProvider.GetSpec(block.Header), itemCount) is { } limitError)
         {
             error = limitError;
             if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
@@ -585,12 +585,15 @@ public class BlockValidator(
         return true;
     }
 
-    /// <summary>EIP-7928: the error for an access list of <paramref name="itemCount"/> items over the limit of
-    /// <paramref name="header"/>'s gas limit / <see cref="Eip7928Constants.ItemCost"/>, or <c>null</c> within it.</summary>
-    internal static string? ItemLimitError(BlockHeader header, int itemCount) =>
-        Eip7928Constants.ExceedsItemLimit(itemCount, header.GasLimit)
-            ? BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, header.GasLimit / Eip7928Constants.ItemCost)
+    /// <summary>EIP-7928: the error for an access list of <paramref name="itemCount"/> items over the
+    /// <see cref="Eip7928Constants.MaxItems(ulong, IReleaseSpec)"/> limit of <paramref name="header"/>, or <c>null</c> within it.</summary>
+    internal static string? ItemLimitError(BlockHeader header, IReleaseSpec spec, int itemCount)
+    {
+        ulong maxItems = Eip7928Constants.MaxItems(header.GasLimit, spec);
+        return Eip7928Constants.ExceedsMaxItems(itemCount, maxItems)
+            ? BlockErrorMessages.BlockAccessListGasLimitExceeded((ulong)itemCount, maxItems)
             : null;
+    }
 
     // EIP-7928: BlockAccessIndex valid range is [0, txCount + 1]
     // (0 = pre-execution, 1..n = transactions, n+1 = post-execution).

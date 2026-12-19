@@ -55,7 +55,7 @@ public sealed class FinalizedBlockAccessListProcessor(
         if (block.BlockAccessList is not { } list) return Execute(BalCatchUpFallbackReason.NoBlockAccessList);
 
         // Applying the list skips the post-execution item limit check, so a list over the limit is executed instead.
-        if (Eip7928Constants.ExceedsItemLimit(list.ItemCount, block.GasLimit)) return Execute(BalCatchUpFallbackReason.ItemLimitExceeded);
+        if (Eip7928Constants.ExceedsMaxItems(list.ItemCount, Eip7928Constants.MaxItems(block.GasLimit, spec))) return Execute(BalCatchUpFallbackReason.ItemLimitExceeded);
 
         bool hasTransactions = block.Transactions.Length > 0;
         // The downloader stores receipts only after checking them against the receipts root.

@@ -23,6 +23,12 @@ public static class Eip8483Constants
     public const string PqValidatorRegistrationContractAddressKey = "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS";
     public const string PqBuilderRegistrationContractAddressKey = "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS";
 
+    /// <summary>
+    /// <c>BAL_SYSTEM_ITEMS</c>: block access list items allowed on top of <c>block_gas_limit // ITEM_COST</c>, which cover
+    /// the system contract dequeues and withdrawals (EIPs#12978).
+    /// </summary>
+    public const ulong BalSystemItems = 12_000;
+
     // 0x8874C93c00294137fc7f76089058d1cdf40A8483
     public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x88, 0x74, 0xc9, 0x3c, 0x00, 0x29, 0x41, 0x37, 0xfc, 0x7f, 0x76, 0x08, 0x90, 0x58, 0xd1, 0xcd, 0xf4, 0x0a, 0x84, 0x83]);
 

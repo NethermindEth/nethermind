@@ -101,7 +101,7 @@ public class WitnessCollector(
         if (!spec.BlockLevelAccessListsEnabled) return;
 
         int? itemCount = block.BlockAccessList?.ItemCount ?? processed.GeneratedBlockAccessList?.ItemCount;
-        if (itemCount is not null && BlockValidator.ItemLimitError(block.Header, itemCount.Value) is { } error)
+        if (itemCount is not null && BlockValidator.ItemLimitError(block.Header, spec, itemCount.Value) is { } error)
         {
             throw new InvalidBlockException(block, error);
         }
