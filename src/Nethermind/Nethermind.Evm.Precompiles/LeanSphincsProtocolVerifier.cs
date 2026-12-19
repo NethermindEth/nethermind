@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
@@ -12,15 +11,15 @@ using Nethermind.Crypto;
 namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a leanSPHINCS signature
-/// of <c>msg || 0x00000000</c> by the public key <c>key</c>.</summary>
-/// <remarks>Input <c>0x24 || 0x20 || public key (36) || msg (32) || signature (5646)</c>; any other input fails. A verifier without a verdict throws
+/// of <c>msg</c> by the public key <c>key</c>.</summary>
+/// <remarks>Input <c>0x28 || 0x28 || public key (40) || msg (40) || signature (6772)</c>; any other input fails. A verifier without a verdict throws
 /// <see cref="LeanBackendException"/>, a fault of the node rather than of the claim.
 /// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 /// <param name="verifier">Checks the signature; the native Lean backend in a node.</param>
 public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>, IProtocolVerifier
 {
-    private const int InputLength = TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize + Hash256.Size
-        + Eip8141Constants.LeanSphincsSignatureSize;
+    private const int InputLength = TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize
+        + Eip8141Constants.LeanSphincsMessageSize + Eip8141Constants.LeanSphincsSignatureSize;
 
     private const int VerifiedInputCapacity = 1 << 12;
 
@@ -51,10 +50,9 @@ public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier ver
         FrameTxProofVerifier.Run(this, inputData.Span, releaseSpec);
 
     /// <inheritdoc/>
-    [SkipLocalsInit]
     public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
     {
-        if (key.Length != Eip8141Constants.LeanSphincsPublicKeySize || msg.Length != Hash256.Size
+        if (key.Length != Eip8141Constants.LeanSphincsPublicKeySize || msg.Length != Eip8141Constants.LeanSphincsMessageSize
             || proof.Length != Eip8141Constants.LeanSphincsSignatureSize) return false;
 
         ValueHash256 claimKey = default;
@@ -65,10 +63,7 @@ public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier ver
             if (_verified!.Get(in claimKey)) return true;
         }
 
-        Span<byte> message = stackalloc byte[Eip8141Constants.LeanSphincsMessageSize];
-        msg.CopyTo(message);
-        message[Hash256.Size..].Clear();
-        if (!verifier.Verify(key, message, proof)) return false;
+        if (!verifier.Verify(key, msg, proof)) return false;
 
         if (!ZkEvmFlag.IsActive) _verified!.Set(in claimKey);
         return true;
