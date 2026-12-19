@@ -38,7 +38,6 @@ public static class FrameExceptionFragments
         FrameTxValidation.MissingSender,
         FrameTxValidation.InvalidMode,
         FrameTxValidation.AssertFrameNotTrailing,
-        FrameTxValidation.AssertFrameNotEnabled,
         FrameTxValidation.InvalidFlags,
         FrameTxValidation.ValueOutsideSenderMode,
         FrameTxValidation.ExecutionApprovalWrongTarget,

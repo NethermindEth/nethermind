@@ -18,6 +18,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
@@ -297,6 +298,7 @@ public partial class BlockDownloaderTests
         public BlockDownloader Downloader { get; }
         public PeerInfo Peer { get; } = new(Substitute.For<ISyncPeer>());
         public IBlockAccessListStore BalStore => _node.Resolve<IBlockAccessListStore>();
+        public IInvalidChainTracker InvalidChainTracker => _node.Resolve<IInvalidChainTracker>();
 
         public CatchUp(IContainer node, Block[] blocks, TxReceipt[] receipts, byte[] bal)
         {
