@@ -106,7 +106,8 @@ internal sealed class FrameTxPaymasterFilter(
     // PendingCodeDependencyCache's shared paymaster slots rely on this cap: exempting a canonical paymaster here
     // moves its pay-frame dependencies back to per-transaction slots (see SlotPaymaster).
     internal static bool IsNonCanonicalPaymaster(Address paymaster, IReadOnlyStateProvider stateProvider) =>
-        stateProvider.TryGetAccount(paymaster, out AccountStruct account) && account.HasCode;
+        stateProvider.TryGetAccount(paymaster, out AccountStruct account) && account.HasCode
+        && !Eip8141Constants.IsDelegatedToDefaultAccount(stateProvider.GetCodeSpan(paymaster));
 
     /// <remarks>Matched on the paymaster too: displacing a tx sponsored elsewhere frees that sponsor's
     /// slot while still taking one here.</remarks>

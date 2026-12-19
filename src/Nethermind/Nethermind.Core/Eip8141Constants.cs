@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core.Extensions;
+using Nethermind.Int256;
 
 namespace Nethermind.Core;
 
@@ -31,6 +32,28 @@ public static class Eip8141Constants
 
     /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by the raw 20-byte delegate, not ABI-encoded.</summary>
     public const int SetDelegateDataLength = 4 + 20;
+
+    /// <summary><c>SET_KEY_SELECTOR</c>: the first four bytes of <c>keccak256("setKey(address,bytes)")</c>, which the default code
+    /// of a <c>SENDER</c> frame to the sender itself answers with the set-key operation.</summary>
+    public const uint SetKeySelector = 0x327ef592;
+
+    /// <summary>The shortest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 32-byte key.</summary>
+    public const int SetKeyMinDataLength = 4 + 20 + MinAccountKeyLength;
+
+    /// <summary>The longest set-key <c>frame.data</c>: the selector, the 20-byte verifier and a 64-byte key.</summary>
+    public const int SetKeyMaxDataLength = 4 + 20 + MaxAccountKeyLength;
+
+    public const int MinAccountKeyLength = 32;
+    public const int MaxAccountKeyLength = 64;
+
+    /// <summary>The longest key whose <c>verifier || k || key</c> fits the two words at <see cref="KeySlot"/>; a longer one takes three.</summary>
+    public const int MaxTwoWordAccountKeyLength = 43;
+
+    /// <summary>The words a key of <see cref="MaxAccountKeyLength"/> bytes takes from <see cref="KeySlot"/> on.</summary>
+    public const int AccountKeyMaxWords = 3;
+
+    /// <summary><c>KEY_SLOT</c>: the ERC-7201 location of the namespace <c>eip8141.key</c>, where a keyed account stores its key.</summary>
+    public static readonly UInt256 KeySlot = new(Bytes.FromHexString("0x4cf110af0614b7abfdf5bfd60516d2af6541bc1d8bea938b4179b8d8c495c500"), isBigEndian: true);
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
     public const ulong MaxVerifyGas = 300_000;
@@ -75,6 +98,15 @@ public static class Eip8141Constants
         frame.IsProof && (frame.Target == Secp256k1VerifierAddress || frame.Target == LeanSphincsVerifierAddress);
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
+
+    /// <summary><c>DEFAULT_ACCOUNT</c>: an account delegated here runs the default code, which has no code of its own.</summary>
+    public static readonly Address DefaultAccountAddress = new("0x0000000000000000000000000000000000008141");
+
+    /// <summary>Whether <paramref name="code"/> is a delegation indicator of either form to <see cref="DefaultAccountAddress"/>,
+    /// so that a non-proof frame to the account runs the default code.</summary>
+    public static bool IsDelegatedToDefaultAccount(ReadOnlySpan<byte> code) =>
+        Eip7851Constants.IsAnyDelegatedCode(code)
+        && code[Eip7702Constants.DelegationHeaderLength..].SequenceEqual(DefaultAccountAddress.Bytes);
 
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");
