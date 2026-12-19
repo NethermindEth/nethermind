@@ -61,13 +61,6 @@ public class EraETestModule(bool useRealValidator = false) : Module
                 blockTreeBuilder
                     .WithTransactions(ctx.Resolve<IReceiptStorage>())
                     .OfChainLength(length);
-
-                // Post-merge blocks have TotalDifficulty=0, which never satisfies
-                // HeadImprovementRequirementsSatisfied (0 < MainnetTTD). Force-update head
-                // so the exporter can resolve blockTree.Head correctly.
-                Block? lastBlock = blockTreeBuilder.BlockTree.FindBlock(length - 1, BlockTreeLookupOptions.None);
-                if (lastBlock is not null)
-                    blockTreeBuilder.BlockTree.TryUpdateMainChain(lastBlock.Header, true, forceUpdateHeadBlock: true, preloadedBlocks: new[] { lastBlock });
             });
     }
 

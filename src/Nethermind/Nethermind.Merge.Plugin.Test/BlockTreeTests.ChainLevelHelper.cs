@@ -47,32 +47,6 @@ public partial class BlockTreeTests
             .AssertNotForceNewBeaconSync();
 
     [Test]
-    public void Correct_levels_after_chain_level_sync_with_nullable_td() =>
-        BlockTreeTestScenario.GoesLikeThis()
-            .WithBlockTrees(4, 10)
-            .InsertBeaconPivot(7)
-            .InsertBeaconHeaders(4, 6, BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null)
-            .InsertBeaconBlocks(8, 9, BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null)
-            .SuggestBlocksUsingChainLevels()
-            .AssertBestKnownNumber(9)
-            .AssertBestSuggestedHeader(9)
-            .AssertBestSuggestedBody(9, 10000000)
-            .AssertChainLevel(0, 9);
-
-    [Test]
-    public void Correct_levels_after_chain_level_sync_with_zero_td() =>
-        BlockTreeTestScenario.GoesLikeThis()
-            .WithBlockTrees(4, 10)
-            .InsertBeaconPivot(7)
-            .InsertBeaconHeaders(4, 6, BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Zero)
-            .InsertBeaconBlocks(8, 9, BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Zero)
-            .SuggestBlocksUsingChainLevels()
-            .AssertBestKnownNumber(9)
-            .AssertBestSuggestedHeader(9)
-            .AssertBestSuggestedBody(9, 10000000)
-            .AssertChainLevel(0, 9);
-
-    [Test]
     public void Correct_levels_with_chain_fork() =>
         BlockTreeTestScenario.GoesLikeThis()
             .WithBlockTrees(4, 10)

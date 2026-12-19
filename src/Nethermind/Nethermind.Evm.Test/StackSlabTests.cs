@@ -4233,6 +4233,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         Specs.MainnetSpecProvider.Instance,
         builder.SyncConfig,
         builder.StateBoundary,
+        builder.BlockInfoSkipList,
         LimboLogs.Instance,
         new BlockTreeMutationLock());
 

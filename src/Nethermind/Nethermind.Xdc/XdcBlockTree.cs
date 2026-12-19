@@ -6,6 +6,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -31,9 +32,10 @@ internal class XdcBlockTree(
     ISpecProvider specProvider,
     ISyncConfig syncConfig,
     IStateBoundary stateBoundary,
+    IBlockInfoSkipList blockInfoSkipList,
     ILogManager logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, blockInfoSkipList, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
 
@@ -72,15 +74,6 @@ internal class XdcBlockTree(
         }
     }
 
-    protected override bool HeadImprovementRequirementsSatisfied(BlockHeader header)
-    {
-        if (base.HeadImprovementRequirementsSatisfied(header))
-            return true;
-
-        return header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), headBlock, FindTotalDifficulty(headBlock));
-    }
-
     protected override bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
     {
         if (base.BestSuggestedImprovementRequirementsSatisfied(header))
@@ -88,19 +81,6 @@ internal class XdcBlockTree(
 
         return header is XdcBlockHeader newBlock && BestSuggestedBody?.Header is XdcBlockHeader bestBlock &&
             IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), bestBlock, FindTotalDifficulty(bestBlock));
-    }
-
-    public override bool IsBetterThanHead(BlockHeader? header)
-    {
-        // Base falls back to comparing hashes on an equal-TD tie, which is meaningless for XDPoS
-        // (every proposal at a height ties on TD) and would let an arbitrary hash ordering override
-        // the round-based tie-break below. Decide equal-TD ties between two XDC headers here first.
-        if (header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            FindTotalDifficulty(newBlock) is var newTotalDifficulty && FindTotalDifficulty(headBlock) is var headTotalDifficulty &&
-            newTotalDifficulty == headTotalDifficulty)
-            return IsSameTdButPreferred(newBlock, newTotalDifficulty, headBlock, headTotalDifficulty);
-
-        return base.IsBetterThanHead(header);
     }
 
     internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, UInt256? newTotalDifficulty, XdcBlockHeader oldHeader, UInt256? oldTotalDifficulty)

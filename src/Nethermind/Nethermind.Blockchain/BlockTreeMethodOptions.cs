@@ -9,6 +9,9 @@ namespace Nethermind.Blockchain;
 public enum BlockTreeLookupOptions
 {
     None = 0,
+    /// <summary>Skips loading the block's chain level, and so skips recreating the level when it is missing.</summary>
+    /// <remarks>Headers no longer carry total difficulty, so without this flag a lookup only reads the level,
+    /// creating it unless <see cref="DoNotCreateLevelIfMissing"/> is set.</remarks>
     TotalDifficultyNotNeeded = 1,
     RequireCanonical = 2,
     DoNotCreateLevelIfMissing = 4,
@@ -21,13 +24,12 @@ public enum BlockTreeLookupOptions
 public enum BlockTreeInsertHeaderOptions
 {
     None = 0,
-    TotalDifficultyNotNeeded = 1,
     BeaconHeaderMetadata = 2,
     BeaconBodyMetadata = 4,
     NotOnMainChain = 8,
     MoveToBeaconMainChain = 16,
 
-    BeaconBlockInsert = TotalDifficultyNotNeeded | BeaconHeaderMetadata | NotOnMainChain | BeaconBodyMetadata,
+    BeaconBlockInsert = BeaconHeaderMetadata | NotOnMainChain | BeaconBodyMetadata,
     BeaconHeaderInsert = BeaconHeaderMetadata | MoveToBeaconMainChain | NotOnMainChain
 }
 

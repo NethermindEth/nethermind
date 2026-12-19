@@ -4,6 +4,7 @@
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Facade.Eth;
 using Nethermind.Logging;

@@ -15,5 +15,6 @@ public class DatabaseMigrationsModule : Autofac.Module
         .Bind<IReceiptsMigration, ReceiptMigration>()
         .AddSingleton<IDatabaseMigration, ReceiptFixMigration>()
         .AddSingleton<IDatabaseMigration, TotalDifficultyFixMigration>()
-        .AddSingleton<IDatabaseMigration, ReceiptTxHashesMigration>();
+        .AddSingleton<IDatabaseMigration, ReceiptTxHashesMigration>()
+        .AddSingleton<IDatabaseMigration, BlockInfoSkipListMigration>();
 }

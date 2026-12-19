@@ -23,7 +23,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Evm.Tracing;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Metrics = Nethermind.Blockchain.Metrics;
@@ -861,17 +860,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             return null;
         }
 
-        bool shouldProcess =
-            suggestedBlock.IsGenesis
-            || _blockTree.IsBetterThanHead(suggestedBlock.Header)
-            || options.ContainsFlag(ProcessingOptions.ForceProcessing);
-
-        if (!shouldProcess)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipped processing of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)}, Head = {_blockTree.Head?.Header?.ToString(BlockHeader.Format.Short)}");
-            return null;
-        }
-
         _stats.CaptureStartStats();
 
         using ProcessingBranch processingBranch = PrepareBranchToProcess(suggestedBlock, options, token);
@@ -888,7 +876,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            Metrics.TotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header) ?? UInt256.Zero;
         }
         else
         {

@@ -204,7 +204,7 @@ public class StartupTreeFixerTests
         tree.SuggestBlock(block1);
         if (!onlyBeaconBody) tree.SuggestBlock(fork1);
         BlockTreeInsertHeaderOptions options = headerOnly
-            ? BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded | BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.NotOnMainChain
+            ? BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.NotOnMainChain
             : BlockTreeInsertHeaderOptions.BeaconBlockInsert;
         if (ordinaryFirst) tree.SuggestBlock(block2);
         tree.Insert(beaconBlock2, BlockTreeInsertBlockOptions.SaveHeader, options);
@@ -307,6 +307,30 @@ public class StartupTreeFixerTests
         await tree.Accept(fixer, CancellationToken.None);
 
         Assert.That(suggested, Is.EqualTo(new[] { first.Hash, sibling.Hash }));
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Restart_suggests_a_stored_sibling_only_when_heavier_than_those_before([Values] bool lighterStoredFirst)
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(2);
+        BlockTree tree = builder.TestObject;
+        Block head = tree.Head!;
+        Block heavier = Build.A.Block.WithParent(head).WithNumber(head.Number + 1).WithDifficulty(head.Difficulty + 2).TestObject;
+        Block lighter = Build.A.Block.WithParent(head).WithNumber(head.Number + 1).WithDifficulty(head.Difficulty + 1).WithExtraData([1]).TestObject;
+        Block[] stored = lighterStoredFirst ? [lighter, heavier] : [heavier, lighter];
+        foreach (Block sibling in stored) tree.SuggestBlock(sibling);
+
+        tree = Build.A.BlockTree().WithoutSettingHead.WithDatabaseFrom(builder).TestObject;
+        List<Hash256> suggested = [];
+        tree.NewBestSuggestedBlock += (_, e) => suggested.Add(e.Block.Hash!);
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+        using StartupBlockTreeFixer fixer = new(new SyncConfig(), tree, stateReader, NoErrorLimboLogs.Instance);
+        await tree.Accept(fixer, CancellationToken.None);
+
+        // Processing moves the head to every block it processes, so the heavier sibling has to be the last one suggested.
+        Hash256[] expected = lighterStoredFirst ? [lighter.Hash!, heavier.Hash!] : [heavier.Hash!];
+        Assert.That(suggested, Is.EqualTo(expected));
     }
 
     private static void SuggestNumberOfBlocks(IBlockTree blockTree, ulong blockAmount)

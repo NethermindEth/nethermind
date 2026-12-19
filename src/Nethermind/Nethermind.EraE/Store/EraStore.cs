@@ -13,7 +13,6 @@ using Nethermind.EraE.E2Store;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
-using Nethermind.Int256;
 
 namespace Nethermind.EraE.Store;
 
@@ -227,11 +226,11 @@ public sealed class EraStore : IEraStore
     }
 
     /// <inheritdoc/>
-    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
     {
         long epoch = GetEpochNumber(number);
         if (!_epochs.ContainsKey(epoch))
-            return (null, null, null, null);
+            return (null, null, null);
 
         using EraRenter _ = RentReader(epoch, out EraReader reader);
         if (ensureValidated) await EnsureEpochVerified(epoch, reader, cancellation);

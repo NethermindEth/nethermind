@@ -225,7 +225,7 @@ internal class XdcBlockTreeTests
 
     private sealed class XdcBlockTreeSubclass(IXdcConsensusContext consensus, BlockTreeBuilder builder, IHeaderStore headerStore) : XdcBlockTree(
         consensus, builder.BlockStore, headerStore, builder.BlockInfoDb, builder.MetadataDb, builder.BadBlockStore, builder.BlockAccessListStore,
-        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock());
+        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, builder.BlockInfoSkipList, LimboLogs.Instance, new BlockTreeMutationLock());
 
     private static (XdcBlockTree, IXdcConsensusContext) BuildBlockTree(XdcHeaderStore? headerStore = null, bool subclassTree = false)
     {
@@ -249,6 +249,7 @@ internal class XdcBlockTreeTests
             MainnetSpecProvider.Instance,
             builder.SyncConfig,
             builder.StateBoundary,
+            builder.BlockInfoSkipList,
             LimboLogs.Instance,
             new BlockTreeMutationLock());
 

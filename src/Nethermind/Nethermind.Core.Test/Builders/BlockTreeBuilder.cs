@@ -10,7 +10,9 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -77,6 +79,7 @@ namespace Nethermind.Core.Test.Builders
                         _specProvider,
                         SyncConfig,
                         StateBoundary,
+                        BlockInfoSkipList,
                         _logManager,
                         new BlockTreeMutationLock());
                 }
@@ -143,6 +146,11 @@ namespace Nethermind.Core.Test.Builders
         }
 
         public IDb BlockInfoDb { get; set; } = new TestMemDb();
+        public IDb BlockInfoSkipListDb { get; set; } = new TestMemDb();
+        public ITotalDifficultyStrategy? TotalDifficultyStrategy { get; set; }
+
+        public IBlockInfoSkipList BlockInfoSkipList => field ??= new BlockInfoSkipList(BlockInfoSkipListDb, HeaderStore,
+            ChainLevelInfoRepository, TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig), _specProvider);
 
         public IDb MetadataDb { get; set; } = new TestMemDb();
 
@@ -231,7 +239,7 @@ namespace Nethermind.Core.Test.Builders
                 {
                     if (!(current.IsGenesis && skipGenesis))
                     {
-                        BlockTree.SuggestHeader(current.Header);
+                        InsertHeaderOnMainChain(current);
                     }
 
                     Block parent = current;
@@ -256,6 +264,13 @@ namespace Nethermind.Core.Test.Builders
             return this;
         }
 
+        /// <summary>Stores <paramref name="block"/> without its body on the main chain, as header sync does.</summary>
+        private void InsertHeaderOnMainChain(Block block)
+        {
+            if (block.IsGenesis) BlockTree.SuggestBlock(block, BlockTreeSuggestOptions.ForceSetAsMain);
+            else BlockTree.Insert(block.Header);
+        }
+
         public BlockTreeBuilder OfChainLengthWithSharedSplits(out Block headBlock, int chainLength, int splitVariant = 0, int splitFrom = 0, bool withWithdrawals = false, params Address[] blockBeneficiaries)
         {
             bool fromGenesis = splitFrom == 0;
@@ -270,7 +285,7 @@ namespace Nethermind.Core.Test.Builders
                 {
                     if (_onlyHeaders)
                     {
-                        BlockTree.SuggestHeader(current.Header);
+                        InsertHeaderOnMainChain(current);
                     }
                     else
                     {
@@ -463,6 +478,7 @@ namespace Nethermind.Core.Test.Builders
             BlockStore = otherBuilder.BlockStore;
             HeaderStore = otherBuilder.HeaderStore;
             BlockInfoDb = otherBuilder.BlockInfoDb;
+            BlockInfoSkipListDb = otherBuilder.BlockInfoSkipListDb;
             MetadataDb = otherBuilder.MetadataDb;
             StateBoundary = otherBuilder.StateBoundary;
 

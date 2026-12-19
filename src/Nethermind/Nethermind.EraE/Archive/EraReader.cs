@@ -55,15 +55,15 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
 
     /// <summary>Reads a block, its body as stored in the archive, and the receipts.</summary>
     /// <remarks>Dispose the body when done.</remarks>
-    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts, UInt256? TotalDifficulty)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
+    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
     {
         if (number < e2.First)
             throw new ArgumentOutOfRangeException(nameof(number), $"Cannot be less than first block {e2.First}.");
         if (number > e2.LastBlock)
             throw new ArgumentOutOfRangeException(nameof(number), $"Cannot exceed last block {e2.LastBlock}.");
 
-        (Block block, ArrayPoolList<byte>? body, TxReceipt[] receipts, UInt256? totalDifficulty) = await ReadBlockAndReceipts(number, BodyForm.DecodedAndEncoded, cancellation);
-        return (block, body!, receipts, totalDifficulty);
+        (Block block, ArrayPoolList<byte>? body, TxReceipt[] receipts, _) = await ReadBlockAndReceipts(number, BodyForm.DecodedAndEncoded, cancellation);
+        return (block, body!, receipts);
     }
 
     public ValueHash256 ReadAccumulatorRoot()

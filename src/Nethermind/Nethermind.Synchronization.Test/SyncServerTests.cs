@@ -441,7 +441,7 @@ public class SyncServerTests
         remoteBlockTree.SuggestBlock(postMergeBlock);
         Context ctx = CreateMergeContext(9, (UInt256)ttd);
 
-        Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
+        Block block = postMergeBlock;
         ctx.SyncServer.AddNewBlock(block, FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd), ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
@@ -466,7 +466,7 @@ public class SyncServerTests
         Context ctx = CreateMergeContext(10, (UInt256)ttd);
         Assert.That(terminalBlockWithLowerDifficulty.Header.IsTerminalBlock(remoteBlockTree.GetTotalDifficulty(terminalBlockWithLowerDifficulty.Header), ctx.SpecProvider), Is.True);
 
-        Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
+        Block block = terminalBlockWithLowerDifficulty;
         ctx.SyncServer.AddNewBlock(block, FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd), ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
@@ -489,7 +489,7 @@ public class SyncServerTests
         Context ctx = CreateMergeContext(10, (UInt256)ttd);
         Assert.That(terminalBlockWithHigherTotalDifficulty.Header.IsTerminalBlock(remoteBlockTree.GetTotalDifficulty(terminalBlockWithHigherTotalDifficulty.Header), ctx.SpecProvider), Is.True);
 
-        Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
+        Block block = terminalBlockWithHigherTotalDifficulty;
         ctx.SyncServer.AddNewBlock(block, FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd), ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
@@ -518,7 +518,7 @@ public class SyncServerTests
         ctx.LocalBlockTree.SuggestBlock(newPostMergeBlock);
         ctx.LocalBlockTree.TryUpdateMainChain(newPostMergeBlock.Header, true, true, preloadedBlocks: new[] { newPostMergeBlock });
 
-        Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
+        Block block = poWBlockPostMerge;
 
         ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
@@ -1310,7 +1310,7 @@ public class SyncServerTests
         using IOwnedReadOnlyList<byte> rlp = FindHeadersRlp(builder, levels, batched: true, startHash, 5, 2, reverse);
         int walkLevelReads = levels.LevelReads;
 
-        ulong[] expectedNumbers = reverse ? [19, 16, 13, 10, 7] : [14, 17];
+        ulong[] expectedNumbers = reverse ? [19, 16, 13] : [14, 17];
         HeaderDecoder decoder = new();
         byte[] expected = [.. expectedNumbers.SelectMany(number => decoder.Encode(mainChain[number]))];
 

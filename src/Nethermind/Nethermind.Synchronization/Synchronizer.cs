@@ -398,10 +398,7 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
 
             // For headers. There are two header scope, Fast and Beacon
             .AddScoped<ISyncDownloader<HeadersSyncBatch>, HeadersSyncDownloader>()
-            .AddScoped<IPeerAllocationStrategyFactory<HeadersSyncBatch>, FastBlocksPeerAllocationStrategyFactory>()
-
-            // Default TotalDifficulty calculation strategy used when processing headers
-            .AddScoped<ITotalDifficultyStrategy, CumulativeTotalDifficultyStrategy>();
+            .AddScoped<IPeerAllocationStrategyFactory<HeadersSyncBatch>, FastBlocksPeerAllocationStrategyFactory>();
 
         builder.Register(static ctx => new SimpleDispatcher<HeadersSyncBatch>(
                 ctx.Resolve<ISimpleSyncFeed<HeadersSyncBatch>>(),

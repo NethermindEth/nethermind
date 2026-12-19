@@ -81,7 +81,7 @@ public class BeaconHeadersSyncTests
         private IBeaconPivot? _beaconPivot;
         public IBeaconPivot BeaconPivot
         {
-            get => _beaconPivot ??= new BeaconPivot(SyncConfig, MetadataDb, BlockTree, PoSSwitcher, LimboLogs.Instance);
+            get => _beaconPivot ??= new BeaconPivot(SyncConfig, MetadataDb, BlockTree, LimboLogs.Instance);
             set => _beaconPivot = value;
         }
 
@@ -107,7 +107,6 @@ public class BeaconHeadersSyncTests
 
         private BeaconHeadersSyncFeed? _feed;
         public BeaconHeadersSyncFeed Feed => _feed ??= new BeaconHeadersSyncFeed(
-            PoSSwitcher,
             BlockTree,
             PeerPool,
             SyncConfig,
@@ -444,15 +443,13 @@ public class BeaconHeadersSyncTests
 
         // move best pointers forward as proxy for chain merge
         Block highestBlock = syncedBlockTree.FindBlock(700, BlockTreeLookupOptions.None)!;
-        blockTree.Insert(highestBlock);
-        blockTree.Insert(highestBlock.Header, syncedBlockTree.GetTotalDifficulty(highestBlock.Header));
+        blockTree.Insert(highestBlock, BlockTreeInsertBlockOptions.SaveHeader);
 
         pivot.EnsurePivot(syncedBlockTree.FindHeader(900, BlockTreeLookupOptions.None));
         await BuildAndProcessHeaderSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 700UL, 701UL);
 
         highestBlock = syncedBlockTree.FindBlock(900, BlockTreeLookupOptions.None)!;
-        blockTree.Insert(highestBlock);
-        blockTree.Insert(highestBlock.Header, syncedBlockTree.GetTotalDifficulty(highestBlock.Header));
+        blockTree.Insert(highestBlock, BlockTreeInsertBlockOptions.SaveHeader);
         pivot.EnsurePivot(syncedBlockTree.FindHeader(999, BlockTreeLookupOptions.None));
         await BuildAndProcessHeaderSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 900UL, 901UL);
     }
@@ -534,7 +531,7 @@ public class BeaconHeadersSyncTests
     public void Feed_connect_invalid_chain()
     {
         Context ctx = new();
-        IInvalidChainTracker invalidChainTracker = new InvalidChainTracker.InvalidChainTracker(ctx.PoSSwitcher,
+        IInvalidChainTracker invalidChainTracker = new InvalidChainTracker.InvalidChainTracker(AlwaysPoS.Instance,
             ctx.BlockTree, ctx.BlockCacheService, LimboLogs.Instance);
         ctx.InvalidChainTracker = invalidChainTracker;
 
@@ -967,7 +964,7 @@ public class BeaconHeadersSyncTests
         beaconPivot.PivotNumber.Returns(pivot.Number);
         beaconPivot.PivotHash.Returns(pivot.Hash);
         beaconPivot.PivotDestinationNumber.Returns(100UL);
-        using BeaconHeadersSyncFeed feed = new(Substitute.For<IPoSSwitcher>(), builder.TestObject, Substitute.For<ISyncPeerPool>(),
+        using BeaconHeadersSyncFeed feed = new(builder.TestObject, Substitute.For<ISyncPeerPool>(),
             syncConfig, new NullSyncReport(), beaconPivot, Substitute.For<IInvalidChainTracker>(), LimboLogs.Instance,
             builder.ChainLevelInfoRepository, builder.HeaderStore);
         feed.InitializeFeed();
@@ -1019,7 +1016,7 @@ public class BeaconHeadersSyncTests
             PivotTotalDifficulty = ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot).ToString()!
         };
         ctx.BlockTree.SyncPivot = (syncPivot.Number, syncPivot.Hash!);
-        Assert.That(ctx.BlockTree.Insert(syncPivot, ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot)), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
         ctx.BeaconPivot = PreparePivot(beaconPivotNumber, ctx.SyncConfig, ctx.BlockTree,
             ctx.RemoteBlockTree.FindHeader(beaconPivotNumber, BlockTreeLookupOptions.None));
         return ctx;
@@ -1052,7 +1049,7 @@ public class BeaconHeadersSyncTests
         {
             Assert.That(result, Is.Null);
             // check headers are inserted into block tree during sync
-            Assert.That(blockTree.FindHeader(pivot.PivotNumber - 1, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.Not.Null);
+            Assert.That(blockTree.FindHeader(syncedBlockTree.FindHash(pivot.PivotNumber - 1)!, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.Not.Null);
             Assert.That(blockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(syncedBlockTree.FindHeader(endLowestBeaconHeader, BlockTreeLookupOptions.None)?.Hash));
             Assert.That(blockTree.BestKnownNumber, Is.EqualTo(bestPointer));
             Assert.That(blockTree.BestSuggestedHeader?.Hash, Is.EqualTo(startBestHeader?.Hash));
@@ -1103,7 +1100,7 @@ public class BeaconHeadersSyncTests
 
     private static IBeaconPivot PreparePivot(ulong blockNumber, ISyncConfig syncConfig, IBlockTree blockTree, BlockHeader? pivotHeader = null)
     {
-        IBeaconPivot pivot = new BeaconPivot(syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        IBeaconPivot pivot = new BeaconPivot(syncConfig, new MemDb(), blockTree, LimboLogs.Instance);
         pivot.EnsurePivot(pivotHeader ?? Build.A.BlockHeader.WithNumber(blockNumber).TestObject);
         return pivot;
     }

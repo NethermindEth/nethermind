@@ -56,6 +56,7 @@ public class MainProcessingContext : IMainProcessingContext, BlockProcessor.Bloc
                 .AddScoped<BlockchainProcessor>()
                 .Bind<IBlockchainProcessor, BlockchainProcessor>()
                 .Bind<IBlockProcessingQueue, BlockchainProcessor>()
+                .AddScoped<TotalDifficultyMetricUpdater>()
                 // And finally, to wrap things up.
                 .AddScoped<Components>()
                 ;
@@ -99,6 +100,7 @@ public class MainProcessingContext : IMainProcessingContext, BlockProcessor.Bloc
         IBlockchainProcessor BlockchainProcessor,
         IBlockProcessingQueue BlockProcessingQueue,
         IWorldState WorldState,
-        IGenesisLoader GenesisLoader
+        IGenesisLoader GenesisLoader,
+        TotalDifficultyMetricUpdater TotalDifficultyMetricUpdater
     );
 }

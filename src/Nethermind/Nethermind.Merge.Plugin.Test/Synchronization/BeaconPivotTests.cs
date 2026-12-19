@@ -40,7 +40,7 @@ public class BeaconPivotTests
     [Test]
     public void Beacon_pivot_defaults_to_block_tree_values_when_there_is_no_pivot()
     {
-        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), _blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), _blockTree, LimboLogs.Instance);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(pivot.PivotHash, Is.EqualTo(_blockTree.SyncPivot.BlockHash));
@@ -58,9 +58,9 @@ public class BeaconPivotTests
             .WithSyncConfig(_syncConfig)
             .WithOnlySomeBlocksProcessed(1000, processedBlocks)
             .TestObject;
-        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, LimboLogs.Instance);
 
-        BlockHeader pivotHeader = blockTree.FindHeader(10, BlockTreeLookupOptions.AllowInvalid)!;
+        BlockHeader pivotHeader = blockTree.FindHeader(blockTree.FindLevel(10)!.BlockInfos[0].BlockHash, BlockTreeLookupOptions.AllowInvalid, 10)!;
         pivot.EnsurePivot(pivotHeader);
         using (Assert.EnterMultipleScope())
         {
@@ -75,7 +75,7 @@ public class BeaconPivotTests
     public void Beacon_pivot_ignores_a_header_numbered_as_genesis()
     {
         IBlockTree blockTree = Build.A.BlockTree().OfChainLength(3).TestObject;
-        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, LimboLogs.Instance);
         BlockHeader header = Build.A.BlockHeader.WithNumber(0).WithParentHash(TestItem.KeccakA).TestObject;
 
         using (Assert.EnterMultipleScope())
@@ -89,7 +89,7 @@ public class BeaconPivotTests
     public void Forkchoice_can_restart_beacon_sync_from_a_lower_header()
     {
         using MemDb db = new();
-        BeaconPivot pivot = new(_syncConfig, db, _blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        BeaconPivot pivot = new(_syncConfig, db, _blockTree, LimboLogs.Instance);
         BeaconSync sync = new(pivot, _blockTree, _syncConfig, Substitute.For<IBlockCacheService>(), AlwaysPoS.Instance, LimboLogs.Instance);
         BlockHeader provisional = Build.A.BlockHeader.WithNumber(1002).WithHash(TestItem.KeccakA).TestObject;
         BlockHeader selected = Build.A.BlockHeader.WithNumber(1001).WithHash(TestItem.KeccakB).TestObject;
@@ -109,7 +109,7 @@ public class BeaconPivotTests
     public void Forkchoice_for_the_same_pivot_restarts_beacon_sync_only_when_forced([Values] bool forced)
     {
         using MemDb db = new();
-        BeaconPivot pivot = new(_syncConfig, db, _blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        BeaconPivot pivot = new(_syncConfig, db, _blockTree, LimboLogs.Instance);
         BeaconSync sync = new(pivot, _blockTree, _syncConfig, Substitute.For<IBlockCacheService>(), AlwaysPoS.Instance, LimboLogs.Instance);
         BlockHeader head = Build.A.BlockHeader.WithNumber(1300).WithHash(TestItem.KeccakA).TestObject;
         BlockHeader synced = Build.A.BlockHeader.WithNumber(1173).WithHash(TestItem.KeccakB).TestObject;

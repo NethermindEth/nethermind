@@ -174,7 +174,7 @@ public partial class ForwardHeaderProviderTests
 
         // Simulate fast header adding the pivot.
         Context ctx = node.Resolve<Context>();
-        Assert.That(ctx.BlockTree.Insert(syncPivot, syncPeer.BlockTree.GetTotalDifficulty(syncPivot)), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
         ctx.ConfigureBestPeer(syncPeer);
         syncPeer.HeadNumber = 700;
 

@@ -891,7 +891,7 @@ public partial class EngineModuleTests
         Block head = Build.A.Block.WithParent(parent).WithStateRoot(grandparent.StateRoot!).TestObject;
         // An interrupted header insert leaves the parent header without its level.
         chain.Container.Resolve<IHeaderStore>().Insert(parent.Header);
-        chain.BlockTree.Insert(head, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        chain.BlockTree.Insert(head, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.None);
 
         ForkchoiceStateV1 forkchoiceState = new(head.Hash!, grandparent.Hash!, grandparent.Hash!);
 #pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.

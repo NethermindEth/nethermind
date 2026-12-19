@@ -1301,8 +1301,7 @@ public class BlockchainProcessorTests
         BlockVerdict lateVerdict = await context.EnqueueForVerdict(_block2D4).WaitAsync(TimeSpan.FromSeconds(10));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head the first copy became");
-            Assert.That(secondVerdict.Removed.IsCompleted, Is.True, "a removal verdict arrives with its removal done");
+            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.Success), "the second copy has its own execution");
             Assert.That(strandedVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
             Assert.That(lateVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
         }

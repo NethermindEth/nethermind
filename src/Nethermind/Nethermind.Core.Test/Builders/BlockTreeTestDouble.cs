@@ -171,11 +171,11 @@ public class BlockTreeTestDouble : IBlockTree
         }
     }
 
-    public virtual AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
-        Inner?.Insert(header, totalDifficulty, headerOptions) ?? AddBlockResult.Added;
+    public virtual AddBlockResult Insert(BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+        Inner?.Insert(header, headerOptions) ?? AddBlockResult.Added;
 
-    public virtual void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
-        Inner?.BulkInsertHeader(headers, totalDifficulties, headerOptions);
+    public virtual void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+        Inner?.BulkInsertHeader(headers, headerOptions);
 
     public virtual AddBlockResult Insert(Block block, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None, WriteFlags bodiesWriteFlags = WriteFlags.None) =>
@@ -224,7 +224,6 @@ public class BlockTreeTestDouble : IBlockTree
         Inner?.ForkChoiceUpdated(finalizedBlockHash, safeBlockBlockHash);
     public virtual int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false) =>
         Inner?.DeleteChainSlice(startNumber, endNumber, force) ?? 0;
-    public virtual bool IsBetterThanHead(BlockHeader? header) => Inner?.IsBetterThanHead(header) ?? false;
     public virtual void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) =>
         Inner?.UpdateBeaconMainChain(blockInfos, clearBeaconMainChainStartPoint);
     public virtual void RecalculateTreeLevels() => Inner?.RecalculateTreeLevels();

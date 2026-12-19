@@ -19,11 +19,6 @@ namespace Nethermind.Blockchain.Visitors
         bool PreventsAcceptingNewBlocks { get; }
 
         /// <summary>
-        /// Allows setting missing total difficulty (null or zero) on non-beacon entries. Beacon entries are skipped even when their parent is stored.
-        /// </summary>
-        bool CalculateTotalDifficultyIfMissing => false;
-
-        /// <summary>
         /// First block tree level to visit
         /// </summary>
         ulong StartLevelInclusive { get; }

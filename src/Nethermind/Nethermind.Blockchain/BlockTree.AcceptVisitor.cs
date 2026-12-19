@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 
 namespace Nethermind.Blockchain
 {
@@ -27,6 +26,7 @@ namespace Nethermind.Blockchain
 
                 ulong levelNumber = visitor.StartLevelInclusive;
                 ulong blocksToVisit = visitor.EndLevelExclusive - visitor.StartLevelInclusive;
+                bool suggestedAny = false;
                 for (ulong i = 0; i < blocksToVisit; i++)
                 {
                     if (cancellationToken.IsCancellationRequested)
@@ -69,14 +69,14 @@ namespace Nethermind.Blockchain
                         }
                         else
                         {
-                            // A beacon body can arrive before its parent. There is no difficulty chain to walk yet.
-                            if (visitor.CalculateTotalDifficultyIfMissing && !blockInfo.IsBeaconInfo && blockInfo.TotalDifficulty.IsZero && !block.IsGenesis && !IsTotalDifficultyAlwaysZero())
+                            BlockVisitOutcome blockVisitOutcome = await visitor.VisitBlock(block, cancellationToken);
+                            if ((blockVisitOutcome & BlockVisitOutcome.Suggest) == BlockVisitOutcome.Suggest)
                             {
-                                UInt256 totalDifficulty = CalculateTotalDifficulty(block.Header);
-                                if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number} to {totalDifficulty}.");
-                                UpdateOrCreateLevel(block.Number, new BlockInfo(hash, totalDifficulty) { WasProcessed = blockInfo.WasProcessed }, keepExistingMetadata: true);
+                                SuggestStoredBlock(block, suggestedAny);
+                                suggestedAny = true;
                             }
-                            if (await VisitBlock(visitor, block, cancellationToken)) break;
+
+                            if ((blockVisitOutcome & BlockVisitOutcome.StopVisiting) == BlockVisitOutcome.StopVisiting) break;
                         }
                     }
 
@@ -126,23 +126,22 @@ namespace Nethermind.Blockchain
             return false;
         }
 
-        private async Task<bool> VisitBlock(IBlockTreeVisitor visitor, Block block, CancellationToken cancellationToken)
+        /// <summary>Sends a stored block a visitor suggests to processing, when fork choice prefers it.</summary>
+        /// <remarks>
+        /// The block skips the standard suggest path, as it is already stored. Processing moves the head to every block it
+        /// processes, so a lighter sibling replayed after a heavier one would otherwise replace it. The best suggested body
+        /// starts at the highest stored body, above the replayed blocks, so the first replayed block is compared with the head.
+        /// </remarks>
+        /// <param name="block">The stored block.</param>
+        /// <param name="suggestedBefore">Whether this visit already suggested a block.</param>
+        private void SuggestStoredBlock(Block block, bool suggestedBefore)
         {
-            BlockVisitOutcome blockVisitOutcome = await visitor.VisitBlock(block, cancellationToken);
-            if ((blockVisitOutcome & BlockVisitOutcome.Suggest) == BlockVisitOutcome.Suggest)
-            {
-                // remnant after previous approach - we want to skip standard suggest processing and just invoke processor
-                BestSuggestedHeader = block.Header;
-                BestSuggestedBody = block;
-                NewBestSuggestedBlock?.Invoke(this, new BlockEventArgs(block));
-            }
+            if (!suggestedBefore) BestSuggestedBody = Head;
+            if (!BestSuggestedImprovementRequirementsSatisfied(block.Header)) return;
 
-            if ((blockVisitOutcome & BlockVisitOutcome.StopVisiting) == BlockVisitOutcome.StopVisiting)
-            {
-                return true;
-            }
-
-            return false;
+            BestSuggestedHeader = block.Header;
+            BestSuggestedBody = block;
+            NewBestSuggestedBlock?.Invoke(this, new BlockEventArgs(block));
         }
     }
 }
