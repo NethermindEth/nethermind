@@ -591,6 +591,13 @@ namespace Nethermind.Core.Specs
         public bool IsEip7851Enabled { get; }
 
         /// <summary>
+        /// EIP-8565: the <c>VOUCH</c> instruction, which writes the vouch storage ecRecover then reads in place of the
+        /// EIP-8151 transient-storage vouch.
+        /// </summary>
+        /// <remarks>Requires EIP-8151, whose ecRecover rule it extends.</remarks>
+        public bool IsEip8565Enabled => false;
+
+        /// <summary>
         /// Precomputed gas cost and refund constants derived from this spec.
         /// Values are cached per spec instance (singletons per fork) to avoid
         /// repeated interface dispatch on the EVM opcode hot path.

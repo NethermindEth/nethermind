@@ -1868,7 +1868,7 @@ public partial class VirtualMachine<TGasPolicy>(
         spec.IsEip8151Enabled && precompile.Name == EcRecoverPrecompileName;
 
     /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation,
-    /// or the account vouches for this exact input in its transient storage.</summary>
+    /// or the account vouches for this exact input: in its transient storage, or in its vouch storage under EIP-8565.</summary>
     /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent answer. A
     /// recovered address pays the account access plus a warm code read, whatever its code, and the EIP-8279 address
     /// bytes, all before the account is read so running out of gas leaves it cold and out of the BAL. A failed recovery
@@ -1894,7 +1894,7 @@ public partial class VirtualMachine<TGasPolicy>(
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
         if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
-            && !IsEcRecoverVouched(recovered, input))
+            && !IsEcRecoverVouched(state, spec, recovered, input))
         {
             output = [];
         }
@@ -1902,22 +1902,30 @@ public partial class VirtualMachine<TGasPolicy>(
         return true;
     }
 
-    /// <remarks>The slot hashes the vouch prefix and the four 32-byte words recovery used: a short input is zero-padded and a
-    /// long one cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    /// <remarks>The key hashes the four 32-byte words recovery used: a short input is zero-padded and a long one cut to
+    /// 128 bytes, as <c>ECRecoverPrecompile</c> reads it. Under EIP-8565 it is looked up in the vouch storage, which
+    /// replaces the EIP-8151 transient-storage slot; that slot hashes the vouch prefix before the words.</remarks>
     [SkipLocalsInit]
-    private bool IsEcRecoverVouched(Address recovered, ReadOnlySpan<byte> input)
+    private bool IsEcRecoverVouched(VmState<TGasPolicy> state, IReleaseSpec spec, Address recovered, ReadOnlySpan<byte> input)
     {
+        int prefixLength = spec.IsEip8565Enabled ? 0 : Eip8151Constants.VouchPrefix.Length;
         Span<byte> preimage = stackalloc byte[Eip8151Constants.VouchPrefix.Length + Eip8151Constants.InputLength];
-        Eip8151Constants.VouchPrefix.CopyTo(preimage);
+        preimage = preimage[..(prefixLength + Eip8151Constants.InputLength)];
+        Eip8151Constants.VouchPrefix[..prefixLength].CopyTo(preimage);
         int copied = Math.Min(input.Length, Eip8151Constants.InputLength);
-        input[..copied].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
+        input[..copied].CopyTo(preimage[prefixLength..]);
         if (copied < Eip8151Constants.InputLength)
         {
-            preimage[(Eip8151Constants.VouchPrefix.Length + copied)..].Clear();
+            preimage[(prefixLength + copied)..].Clear();
         }
 
-        UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
-        _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
+        UInt256 key = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+        if (spec.IsEip8565Enabled)
+        {
+            return state.AccessTracker.IsVouched(recovered, in key);
+        }
+
+        _worldState.GetTransientState(new StorageCell(recovered, in key), out UInt256 value);
         return !value.IsZero;
     }
 
