@@ -752,9 +752,11 @@ public static partial class EvmInstructions
     /// </summary>
     /// <remarks>
     /// Halts exceptionally in a static context, on a zero delegate, or when the executing account's raw code is not a
-    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, unless the executing account is being created.
-    /// Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the
-    /// indicator differs from the pending one, or from the code if none is pending, and the account is not being
+    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, unless the executing account is being created by
+    /// <c>CREATE</c>, <c>CREATE2</c> or a contract-creation transaction; an EIP-8360 <c>TCREATE</c> account is not, since
+    /// its code never reaches the code database while a later indicator write would put it there. Charges
+    /// <c>SETSELFDELEGATE_ACCESS_GAS</c> on every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the indicator
+    /// differs from the pending one, or from the code if none is pending, and the account is not being
     /// created: its creation deposits the indicator and charges the deposit. A creation's indicator is visible as soon
     /// as its code is deposited. A later indicator stays pending, reverts with its frame and is written when the
     /// top-level frame ends successfully, so until then every observer sees the code the account held. It replaces one
@@ -776,7 +778,8 @@ public static partial class EvmInstructions
         // Raw code, not the delegate the frame runs: through the repository so a state override counts.
         Address authority = vmState.Env.ExecutingAccount;
         ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
-        bool isUnderConstruction = code.IsEmpty && vmState.AccessTracker.CreateList.Contains(authority);
+        bool isUnderConstruction = code.IsEmpty && vmState.AccessTracker.CreateList.Contains(authority)
+            && !(vm.Spec.IsEip8360Enabled && vmState.IsTransientCreateContext);
         if (!(isUnderConstruction || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
             goto BadInstruction;
 

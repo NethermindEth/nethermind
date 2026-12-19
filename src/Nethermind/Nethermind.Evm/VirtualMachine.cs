@@ -554,12 +554,14 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
-                    bool hasAdoptedCode = !callResult.ShouldRevert
-                        && _currentState.ExecutionType.IsAnyCreate()
+                    bool isCreateSuccess = !callResult.ShouldRevert && _currentState.ExecutionType.IsAnyCreate();
+                    bool hasAdoptedCode = isCreateSuccess
                         && CodeDepositHandler.HasAdoptedCode(BlockExecutionContext.Spec, _worldState, _currentState.Env.ExecutingAccount);
-                    if (SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert) WritePendingDelegations(_currentState);
+                    byte[]? creationIndicator = SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert
+                        ? WritePendingDelegations(_currentState, isCreateSuccess ? _currentState.Env.ExecutingAccount : null)
+                        : null;
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
-                    substate = PrepareTopLevelSubstate(in callResult, hasAdoptedCode);
+                    substate = PrepareTopLevelSubstate(in callResult, hasAdoptedCode, creationIndicator);
                     if (IsTracingActions && !(_currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert))
                     {
                         TraceTransactionActionEnd(_currentState, callResult);
@@ -1040,26 +1042,39 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>
-    private void WritePendingDelegations(VmState<TGasPolicy> topLevelState)
+    /// <remarks>
+    /// The account a top-level creation creates is skipped: its creation consumes its indicator and deposits it once the
+    /// deposit is paid for, so the indicator is returned instead of written.
+    /// </remarks>
+    /// <param name="topLevelState">The top-level frame that ended.</param>
+    /// <param name="created">The account the top-level frame created, if it is a successful creation.</param>
+    /// <returns>The indicator pending for <paramref name="created"/>, if any.</returns>
+    private byte[]? WritePendingDelegations(VmState<TGasPolicy> topLevelState, Address? created)
     {
         PendingDelegationJournal? recorded = topLevelState.AccessTracker.PendingDelegations;
-        if (recorded is null || recorded.Count == 0) return;
+        if (recorded is null || recorded.Count == 0) return null;
 
         IReleaseSpec spec = BlockExecutionContext.Spec;
+        byte[]? creationIndicator = null;
         foreach (int index in recorded.LatestIndices)
         {
             PendingDelegation pending = recorded[index];
-            if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+            if (pending.Address == created)
+            {
+                creationIndicator = pending.Code;
+            }
+            else if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
             {
                 _codeInfoRepository.InsertCode(_worldState, pending.Code, pending.Address, spec);
             }
         }
 
         recorded.Clear();
+        return creationIndicator;
     }
 
     [SkipLocalsInit]
-    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult, bool hasAdoptedCode)
+    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult, bool hasAdoptedCode, byte[]? creationIndicator)
     {
         if (callResult.ShouldRevert)
         {
@@ -1078,6 +1093,7 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             ShouldRestoreRipemdTouch = _shouldRestoreRipemdTouch,
             HasAdoptedCode = hasAdoptedCode,
+            CreationIndicator = creationIndicator,
         };
     }
 
