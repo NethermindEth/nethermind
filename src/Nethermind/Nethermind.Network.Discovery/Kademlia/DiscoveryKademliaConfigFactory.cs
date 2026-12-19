@@ -20,19 +20,32 @@ internal static class DiscoveryKademliaConfigFactory
             RefreshPingTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout),
             RefreshInterval = TimeSpan.FromMilliseconds(discoveryConfig.DiscoveryInterval),
             BootNodes = bootNodes,
+            IsSameEndpoint = SameDiscoveryEndpoint,
             MergeOnRefresh = static (incoming, existing) =>
             {
                 if (!ReferenceEquals(incoming, existing))
                 {
+                    // A newer signed record is authoritative for the advertised TCP port, even when it omits one.
+                    bool hasNewerEnr = incoming.Enr is { } incomingRecord &&
+                        (existing.Enr is not { } existingRecord || incomingRecord.EnrSequence > existingRecord.EnrSequence);
                     incoming.MergeEnrStateFrom(existing);
                     // The flag records a PING answered at this endpoint; a node that moved must be checked again.
-                    if (incoming.DiscoveryAddress.Equals(existing.DiscoveryAddress))
+                    if (SameDiscoveryEndpoint(incoming, existing))
                     {
                         incoming.ValidatedProtocol ??= existing.ValidatedProtocol;
+                        if (incoming.Port == 0 && existing.Port > 0 && !hasNewerEnr)
+                        {
+                            // Discovery-only updates (e.g. a pong) carry no TCP port; retain the incumbent's known RLPx address.
+                            incoming.Port = existing.Port;
+                        }
                     }
                 }
 
                 return incoming;
             }
         };
+
+    private static bool SameDiscoveryEndpoint(Node first, Node second)
+        => first.DiscoveryPort == second.DiscoveryPort
+            && first.Address.Address.Equals(second.Address.Address);
 }

@@ -624,7 +624,8 @@ namespace Nethermind.Stats.Model
         /// <returns><see langword="true"/> when a node could be created; otherwise <see langword="false"/>.</returns>
         public static bool TryFromDiscoveryEnr(NodeRecord enr, AddressFamily addressFamily, [NotNullWhen(true)] out Node? node)
         {
-            if (!enr.TryGetDiscoveryEndpoint(addressFamily, out IPEndPoint? discoveryEndpoint))
+            Span<AddressFamily> family = stackalloc AddressFamily[1] { addressFamily };
+            if (!DiscoveryEndpointSelection.TrySelect(enr, family, out IPEndPoint? discoveryEndpoint))
             {
                 node = null;
                 return false;
