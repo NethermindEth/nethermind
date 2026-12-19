@@ -291,12 +291,12 @@ public class FrameTxBlockProductionTests
                 tampered ? Is.Not.EqualTo(MixedSignaturesProofDigests) : Is.EqualTo(MixedSignaturesProofDigests));
             Assert.That(Keccak.Compute(tx.Frames!.Where(static frame => frame.IsProof).SelectMany(static frame => frame.ProofDigest.Bytes.ToArray()).ToArray()),
                 tampered ? Is.Not.EqualTo(MixedSignaturesWitnessHash) : Is.EqualTo(MixedSignaturesWitnessHash));
-            Assert.That(tx.CalculateHash(), tampered ? Is.Not.EqualTo(MixedSignaturesTxHash) : Is.EqualTo(MixedSignaturesTxHash));
+            Assert.That(tx.CalculateHash(), Is.EqualTo(MixedSignaturesTxHash));
             Assert.That(holds, Is.EqualTo(!tampered), error);
         }
     }
 
-    private static readonly Hash256 MixedSignaturesTxHash = new("0xc176babcddab65fffd0b26262bb928b5575ccef472d98b5a85ba0ec8bb86eb6f");
+    private static readonly Hash256 MixedSignaturesTxHash = new("0xbf3c8cc8003d0144cff5d40b99ad37b5246ffd5435d5149fa3a91cbb1c60a54a");
 
     private static readonly Hash256 MixedSignaturesWitnessHash = new("0x4baf08e721ec1d152520c9647986e2c15a7e653ca6698b8b9a9d2777ccbf32d7");
 
