@@ -14,14 +14,16 @@ using Nethermind.Trie;
 namespace Nethermind.State.Flat.Persistence;
 
 /// <summary>
-/// Deletes, off the block persistence path, the storage nodes that block persistence stored without knowing their slot counts,
-/// when their subtrees turn out to be buckets.
+/// Deletes, off the block persistence path and some persists later, the bucket nodes that block persistence stored, and the
+/// nodes it stored without knowing their slot counts when their subtrees turn out to be buckets.
 /// </summary>
 /// <remarks>
-/// An entry is a node a committed batch stored at a path. A low-priority thread rebuilds it from the flat slots under the path,
-/// with one range read, and deletes it only when those slots are a bucket that rebuilds to the node and, under the commit lock
-/// the block batches also take, the node is still the one stored at the path. Any change under the path rewrites or removes the
-/// node there, so a stale entry is left as it is. A full queue drops entries, which only leaves nodes stored.
+/// An entry is a node a committed batch stored at a path. A low-priority thread takes an entry once <see cref="DelayPersists"/>
+/// more batches have committed, so a node the next blocks read again is still stored for them. A node of unknown count is
+/// rebuilt from the flat slots under its path, with one range read, and kept unless those slots are a bucket that rebuilds to
+/// it. The node is deleted only when, under the commit lock the block batches also take, it is still the one stored at the
+/// path. Any change under the path rewrites or removes the node there, so a stale entry is left as it is. A full queue drops
+/// entries, which only leaves nodes stored.
 /// </remarks>
 internal sealed class StorageBucketCleanup(
     IColumnsDb<FlatDbColumns> db,
@@ -30,28 +32,43 @@ internal sealed class StorageBucketCleanup(
     int bucketSlots,
     ILogger logger) : IDisposable
 {
-    internal const int Capacity = 1 << 16;
+    internal const int Capacity = 1 << 20;
+    internal const int DelayPersists = 2;
     private const int ChunkSize = 64;
 
-    internal readonly record struct Entry(ValueHash256 Address, TreePath Path, byte[] Rlp);
+    /// <param name="IsBucket">The node's subtree is known to be a bucket, so no read is needed to delete it.</param>
+    internal readonly record struct Entry(ValueHash256 Address, TreePath Path, byte[] Rlp, bool IsBucket);
 
-    private readonly BlockingCollection<Entry> _queue = new(new ConcurrentQueue<Entry>(), Capacity);
+    private readonly ConcurrentQueue<(long Persist, Entry Entry)> _queue = new();
+    private readonly SemaphoreSlim _persisted = new(0);
     private readonly CancellationTokenSource _cancellation = new();
+    private int _count;
+    private long _persists;
     private Thread? _worker;
 
     /// <summary>When set before the first entry, no thread is started, and <see cref="Drain"/> processes the entries.</summary>
     internal bool Manual { get; set; }
 
-    internal void Enqueue(in Entry entry)
+    /// <summary>Queues the nodes a batch stored, once it has committed.</summary>
+    internal void Enqueue(List<Entry> entries)
     {
-        if (!_queue.TryAdd(entry))
+        long persist = Interlocked.Increment(ref _persists);
+        foreach (Entry entry in entries)
         {
-            Metrics.RecordFlatBucketCleanupDropped();
-            return;
+            if (Interlocked.Increment(ref _count) > Capacity)
+            {
+                Interlocked.Decrement(ref _count);
+                Metrics.RecordFlatBucketCleanupDropped();
+                continue;
+            }
+
+            _queue.Enqueue((persist, entry));
+            Metrics.RecordFlatBucketCleanupQueued();
         }
 
-        Metrics.RecordFlatBucketCleanupQueued();
-        if (!Manual && _worker is null) StartWorker();
+        if (Manual) return;
+        if (_worker is null) StartWorker();
+        _persisted.Release();
     }
 
     private void StartWorker()
@@ -69,10 +86,19 @@ internal sealed class StorageBucketCleanup(
         try
         {
             List<Entry> chunk = [];
-            foreach (Entry entry in _queue.GetConsumingEnumerable(_cancellation.Token))
+            while (true)
             {
-                chunk.Add(entry);
-                while (chunk.Count < ChunkSize && _queue.TryTake(out Entry next)) chunk.Add(next);
+                long due = Volatile.Read(ref _persists) - DelayPersists;
+                while (chunk.Count < ChunkSize && _queue.TryPeek(out (long Persist, Entry Entry) head) && head.Persist <= due && _queue.TryDequeue(out head))
+                    chunk.Add(head.Entry);
+
+                if (chunk.Count == 0)
+                {
+                    _persisted.Wait(_cancellation.Token);
+                    continue;
+                }
+
+                Interlocked.Add(ref _count, -chunk.Count);
                 Process(chunk);
                 chunk.Clear();
             }
@@ -86,26 +112,44 @@ internal sealed class StorageBucketCleanup(
         }
     }
 
-    /// <summary>Processes the queued entries on the calling thread.</summary>
+    /// <summary>Processes every queued entry on the calling thread, however recent.</summary>
     /// <returns>The nodes deleted.</returns>
     internal int Drain()
     {
         List<Entry> chunk = [];
-        while (_queue.TryTake(out Entry entry)) chunk.Add(entry);
+        while (_queue.TryDequeue(out (long Persist, Entry Entry) item)) chunk.Add(item.Entry);
+        Interlocked.Add(ref _count, -chunk.Count);
         return Process(chunk);
     }
 
     private int Process(List<Entry> chunk)
     {
         List<Entry> buckets = [];
-        using (IPersistence.IPersistenceReader reader = createReader())
+        IPersistence.IPersistenceReader? reader = null;
+        try
         {
-            long readerId = StorageTrieBuckets.NextReaderId();
+            long readerId = 0;
             foreach (Entry entry in chunk)
             {
+                if (entry.IsBucket)
+                {
+                    buckets.Add(entry);
+                    continue;
+                }
+
+                if (reader is null)
+                {
+                    reader = createReader();
+                    readerId = StorageTrieBuckets.NextReaderId();
+                }
+
                 if (StorageTrieBuckets.TryRebuild(reader, readerId, entry.Address, entry.Path, bucketSlots, ValueKeccak.Compute(entry.Rlp),
                         null, static (_, _) => { }, 0)) buckets.Add(entry);
             }
+        }
+        finally
+        {
+            reader?.Dispose();
         }
 
         int deleted = 0;
@@ -134,7 +178,7 @@ internal sealed class StorageBucketCleanup(
     {
         _cancellation.Cancel();
         _worker?.Join();
-        _queue.Dispose();
+        _persisted.Dispose();
         _cancellation.Dispose();
     }
 }

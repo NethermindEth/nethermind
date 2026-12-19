@@ -174,7 +174,7 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         if (!_aborted) Decide();
         inner.Dispose();
         if (_aborted || cleanup is null) return;
-        foreach (StorageBucketCleanup.Entry entry in _queued) cleanup.Enqueue(entry);
+        cleanup.Enqueue(_queued);
     }
 
     /// <summary>Writes the held nodes as they are and decides no more.</summary>
@@ -199,22 +199,22 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
             if (!children.AnyUnknown || slots > bucketSlots)
             {
                 counts.Record(ValueKeccak.Compute(rlp), slots);
-                if (slots >= 1 && slots <= bucketSlots) trie.DeleteStorageTrieNodeIfStored(address, path);
-                else inner.SetStorageTrieNode(address, path, rlp);
+                inner.SetStorageTrieNode(address, path, rlp);
+                if (slots >= 1 && slots <= bucketSlots) _queued.Add(new StorageBucketCleanup.Entry(address, path, rlp, IsBucket: true));
                 continue;
             }
 
             switch (DecideUnknown(address, path))
             {
                 case Unknown.LeaveOut:
-                    break;
-                case Unknown.Store:
-                    counts.Record(ValueKeccak.Compute(rlp), bucketSlots + 1);
                     inner.SetStorageTrieNode(address, path, rlp);
+                    _queued.Add(new StorageBucketCleanup.Entry(address, path, rlp, IsBucket: true));
                     break;
+                // A node stored before may be a bucket node still waiting for the delayed cleanup, so its count is not known.
+                case Unknown.Store:
                 default:
                     inner.SetStorageTrieNode(address, path, rlp);
-                    _queued.Add(new StorageBucketCleanup.Entry(address, path, rlp));
+                    _queued.Add(new StorageBucketCleanup.Entry(address, path, rlp, IsBucket: false));
                     break;
             }
         }
