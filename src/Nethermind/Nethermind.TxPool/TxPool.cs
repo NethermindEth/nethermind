@@ -1998,10 +1998,10 @@ namespace Nethermind.TxPool
                 {
                     if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
                     {
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     }
-                    else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is { } hash
-                        && tx.SenderAddress is { } sender)
+                    else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is not null
+                        && FrameTxHash.GetFullHash(tx) is { } hash && tx.SenderAddress is { } sender)
                     {
                         ulong predecessorNonce = tx.Nonce - 1;
                         _hashCache.SetNonceGap(sender, predecessorNonce, hash);
@@ -2014,14 +2014,13 @@ namespace Nethermind.TxPool
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
                         // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        _hashCache.DeleteFromCurrentBlock(FrameTxHash.GetFullHash(tx));
                     }
                     else if (tx.Type == TxType.FrameTx && tx.Hash is not null
                         && (accepted == AcceptTxResult.Invalid && state.FrameProofsRejected
                             || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
                             || accepted == AcceptTxResult.FrameSimulationDeferred && (!state.FrameValidationYielded || !state.FrameProofsVerified) && tx.Frames is [{ IsProof: true }, ..]))
                     {
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
                         frameSigHashReleased = true;
                     }
 
@@ -2066,21 +2065,13 @@ namespace Nethermind.TxPool
             if (tx.Type == TxType.FrameTx && tx.Hash is not null)
             {
                 ClockCache<ValueHash256, ValueHash256> frameHashByFullHash = LazyInitializer.EnsureInitialized(ref _frameHashByFullHash, () => new(_hashCacheSize));
-                if (frameSigHashReleased)
-                {
-                    frameHashByFullHash.Delete(announcedHash);
-                    _hashCache.SetForCurrentBlock(new Hash256(announcedHash));
-                }
-                else
-                {
-                    frameHashByFullHash.Set(announcedHash, tx.Hash.ValueHash256);
-                }
+                if (frameSigHashReleased) frameHashByFullHash.Delete(announcedHash);
+                else frameHashByFullHash.Set(announcedHash, tx.Hash.ValueHash256);
             }
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
             {
-                if (frameSigHashReleased) _hashCache.DeleteFromCurrentBlock(in announcedHash);
-                else _hashCache.DeleteFromCurrentBlock(tx.Hash!);
+                _hashCache.DeleteFromCurrentBlock(in announcedHash);
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(in announcedHash))
