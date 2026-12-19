@@ -2179,6 +2179,37 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void SubmitTx_FreeRemoteTxIntoFullPool_PassesTheFeeCheck()
+        {
+            _txPool = CreatePool(new TxPoolConfig() { Size = 30 });
+            Transaction[] transactions = GetTransactions(GetPeers(3), true, false);
+
+            foreach (Address address in transactions.Select(static t => t.SenderAddress).Distinct())
+            {
+                EnsureSenderBalance(address, UInt256.MaxValue);
+            }
+
+            foreach (Transaction transaction in transactions)
+            {
+                transaction.GasPrice = 10;
+                _txPool.SubmitTx(transaction, TxHandlingOptions.None);
+            }
+
+            Transaction tx = Build.A.Transaction
+                .WithGasPrice(UInt256.Zero)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
+                .TestObject;
+            tx.IsServiceTransaction = true;
+            EnsureSenderBalance(tx.SenderAddress, UInt256.MaxValue);
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(30));
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            // The fee check lets a free transaction through; the default ordering then ranks it last and evicts it.
+            Assert.That(result, Is.EqualTo(AcceptTxResult.FeeTooLowToCompete));
+        }
+
+        [Test]
         public void should_not_add_tx_if_already_pending_lower_nonces_are_exhausting_balance([Values(0, 1, 2, 10)] int numberOfTxsPossibleToExecuteBeforeGasExhaustion)
         {
             const int gasPrice = 10;
