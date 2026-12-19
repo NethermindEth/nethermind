@@ -112,9 +112,19 @@ public static class Metrics
     private static readonly StripedLong _halfPathFallbackWalks = new();
     internal static void IncrementHalfPathFallbackWalks() => _halfPathFallbackWalks.Increment();
 
+    private static long _activeSnapshotBundle;
+
     [GaugeMetric]
     [Description("Active snapshot bundles")]
-    public static long ActiveSnapshotBundle { get; set; }
+    public static long ActiveSnapshotBundle
+    {
+        get => Volatile.Read(ref _activeSnapshotBundle);
+        set => Interlocked.Exchange(ref _activeSnapshotBundle, value);
+    }
+
+    // Bundles are created and disposed on block processing, prewarmer and RPC threads at once; a plain ++/-- loses updates.
+    internal static void IncrementActiveSnapshotBundle() => Interlocked.Increment(ref _activeSnapshotBundle);
+    internal static void DecrementActiveSnapshotBundle() => Interlocked.Decrement(ref _activeSnapshotBundle);
 
     [GaugeMetric]
     [Description("Number of snapshots")]

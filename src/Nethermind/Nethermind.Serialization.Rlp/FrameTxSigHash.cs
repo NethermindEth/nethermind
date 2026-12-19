@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -42,6 +43,15 @@ public static class FrameTxSigHash
 
         using ArrayPoolSpan<byte> pooled = new(length);
         return EncodeAndHash(transaction, pooled);
+    }
+
+    /// <summary>The signature hash of <paramref name="transaction"/>, memoized on decoding or else computed.</summary>
+    public static ValueHash256 GetValue(Transaction transaction)
+    {
+        if (transaction.FrameSigHash is not { } sigHash) return ComputeValue(transaction);
+
+        Debug.Assert(sigHash.ValueHash256 == ComputeValue(transaction));
+        return sigHash.ValueHash256;
     }
 
     private static ValueHash256 EncodeAndHash(Transaction transaction, Span<byte> buffer)
