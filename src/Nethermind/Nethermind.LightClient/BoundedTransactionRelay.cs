@@ -9,6 +9,7 @@ using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.LightClient.Rpc;
 using Nethermind.Network.Contract.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.LightClient;
@@ -76,6 +77,18 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
     public bool ContainsTx(Hash256 hash, TxType txType) => TryGetPendingTransaction(hash, out MempoolTransaction? transaction) && transaction.Type == txType;
     public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
         TryGetTransaction(hash.ToCommitment(), out transaction);
+
+    public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+    {
+        foreach (object key in _transactions.Keys)
+        {
+            if (TryGetTransaction(key, out transaction) && transaction.Type == TxType.FrameTx
+                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash)
+                return true;
+        }
+        transaction = null;
+        return false;
+    }
 
     private bool TryGetTransaction(object hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
     {

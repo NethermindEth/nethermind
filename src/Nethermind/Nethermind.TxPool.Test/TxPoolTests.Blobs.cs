@@ -4218,6 +4218,7 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(first, Is.EqualTo(AcceptTxResult.Invalid));
                 Assert.That(second, Is.EqualTo(AcceptTxResult.AlreadyKnown));
+                Assert.That(_txPool.IsKnown(FrameTxHash.GetFullHash(tx.Transaction).ValueHash256), Is.True);
             }
         }
 

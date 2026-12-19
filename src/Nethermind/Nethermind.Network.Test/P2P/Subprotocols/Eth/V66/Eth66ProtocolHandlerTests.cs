@@ -327,6 +327,36 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         }
 
         [Test]
+        public void Partial_pooled_response_matches_a_frame_tx_by_its_full_hash()
+        {
+            Transaction frame = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(), FrameTxTestFrames.Execution());
+            frame.Hash = frame.CalculateHash();
+            ValueHash256 frameFullHash = FrameTxHash.GetFullHash(frame).ValueHash256;
+            Transaction missing = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            Transaction last = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyD).TestObject;
+            List<ValueHash256> notified = [];
+            _transactionPool.When(pool => pool.NotifyUndelivered(Arg.Any<ValueHash256>(), _handler, Arg.Any<long>()))
+                .Do(callInfo => notified.Add(callInfo.Arg<ValueHash256>()));
+            _transactionPool.When(pool => pool.NotifyUndelivered(
+                Arg.Any<ReadOnlyMemory<ValueHash256>>(),
+                Arg.Any<ReadOnlyMemory<long>>(),
+                _handler)).Do(callInfo => notified.AddRange(callInfo.Arg<ReadOnlyMemory<ValueHash256>>().ToArray()));
+            HandleIncomingStatusMessage();
+            HandleTrackedMessages(frameFullHash, missing.Hash!.ValueHash256, last.Hash!.ValueHash256);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(2) { frame, last });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frameFullHash, Is.Not.EqualTo(frame.Hash!.ValueHash256));
+                Assert.That(notified, Is.EqualTo(new[] { missing.Hash!.ValueHash256 }));
+            }
+        }
+
+        [Test]
         public async Task Pooled_response_defers_omission_analysis_and_reporting_to_the_scheduler()
         {
             RecordingBackgroundTaskScheduler scheduler = new() { Defer = true };

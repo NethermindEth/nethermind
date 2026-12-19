@@ -63,7 +63,7 @@ namespace Nethermind.TxPool
 
         private readonly HashCache _hashCache;
         private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _poolHashByFullHash = new();
-        private ClockCache<ValueHash256, ValueHash256>? _deferredHashByFullHash;
+        private ClockCache<ValueHash256, ValueHash256>? _frameHashByFullHash;
         private readonly int _hashCacheSize;
         private readonly TxBroadcaster _broadcaster;
 
@@ -1962,6 +1962,7 @@ namespace Nethermind.TxPool
             }
 
             AcceptTxResult accepted = AcceptTxResult.Invalid;
+            bool frameSigHashReleased = false;
 
             // The head spec is only readable under the lock below, so the state is declared here for the
             // paymaster release in the finally and built once the spec is in hand.
@@ -2017,9 +2018,12 @@ namespace Nethermind.TxPool
                     }
                     else if (tx.Type == TxType.FrameTx && tx.Hash is not null
                         && (accepted == AcceptTxResult.Invalid && state.FrameProofsRejected
-                            || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]))
+                            || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
+                            || accepted == AcceptTxResult.FrameSimulationDeferred && !state.FrameValidationYielded && tx.Frames is [{ IsProof: true }, ..]))
                     {
+                        // Another copy with other proof bytes shares the signature hash, so only these exact bytes stay known.
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        frameSigHashReleased = true;
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -2060,9 +2064,18 @@ namespace Nethermind.TxPool
             }
 
             ValueHash256 announcedHash = tx.Hash is null ? default : FrameTxHash.GetFullHash(tx).ValueHash256;
-            if (tx.Type == TxType.FrameTx && accepted == AcceptTxResult.FrameSimulationDeferred)
+            if (tx.Type == TxType.FrameTx && tx.Hash is not null)
             {
-                LazyInitializer.EnsureInitialized(ref _deferredHashByFullHash, () => new(_hashCacheSize)).Set(announcedHash, tx.Hash!.ValueHash256);
+                ClockCache<ValueHash256, ValueHash256> frameHashByFullHash = LazyInitializer.EnsureInitialized(ref _frameHashByFullHash, () => new(_hashCacheSize));
+                if (frameSigHashReleased)
+                {
+                    frameHashByFullHash.Delete(announcedHash);
+                    _hashCache.SetForCurrentBlock(new Hash256(announcedHash));
+                }
+                else
+                {
+                    frameHashByFullHash.Set(announcedHash, tx.Hash.ValueHash256);
+                }
             }
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
@@ -3328,9 +3341,10 @@ namespace Nethermind.TxPool
             + _broadcaster.GetRemovalGeneration(sender);
 
         /// <summary>The hash of the pooled transaction that a p2p announcement hash names: the hash itself unless it is the
-        /// full hash of a frame transaction the pool has seen (EIPs#12974).</summary>
+        /// full hash of a frame transaction the pool has seen and does not know by its exact bytes (EIPs#12974).</summary>
         private ValueHash256 ResolveFullHash(in ValueHash256 hash) =>
-            _poolHashByFullHash.TryGetValue(hash, out ValueHash256 poolHash) || _deferredHashByFullHash?.TryGet(hash, out poolHash) == true ? poolHash : hash;
+            _hashCache.Get(in hash) ? hash
+            : _poolHashByFullHash.TryGetValue(hash, out ValueHash256 poolHash) || _frameHashByFullHash?.TryGet(hash, out poolHash) == true ? poolHash : hash;
 
         public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {

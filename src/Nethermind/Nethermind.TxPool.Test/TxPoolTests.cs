@@ -5670,6 +5670,30 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        [Test]
+        public void SubmitTx_ValidCopyAfterAContractProofTwinIsDeferredByNodeBounds_IsAccepted()
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.PrivateKeyA.Address));
+            Transaction deferredTwin = SignedFrameTx([FrameTxTestFrames.Proof(TestItem.AddressB, [0x01], [0xab], [0x22, 0x22], gasLimit: 40_000), SelfVerifyPrefixFrame(executionGasLimit: 0)]);
+            Transaction valid = SignedFrameTx([FrameTxTestFrames.Proof(TestItem.AddressB, [0x01], [0xab], [0x11, 0x11], gasLimit: 40_000), SelfVerifyPrefixFrame(executionGasLimit: 0)]);
+            deferredTwin.Hash = deferredTwin.CalculateHash();
+            valid.Hash = valid.CalculateHash();
+            simulator.Simulate(deferredTwin, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>>())
+                .Returns(FrameTxSimulationResult.RejectIndeterminate("simulation budget spent"));
+
+            AcceptTxResult deferredResult = _txPool.SubmitTx(deferredTwin, TxHandlingOptions.None);
+            bool twinBytesKnown = _txPool.IsKnown(FrameTxHash.GetFullHash(deferredTwin).ValueHash256);
+            AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(deferredTwin.Hash, Is.EqualTo(valid.Hash));
+                Assert.That(deferredResult, Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
+                Assert.That(twinBytesKnown, Is.True);
+                Assert.That(validResult, Is.EqualTo(AcceptTxResult.Accepted));
+            }
+        }
+
         // A skipped leading expiry frame still has to run successfully ahead of the approving one, and its
         // predeploy target owes a cold account access plus the verifier's own draw before it can.
         [TestCase(Eip8141Constants.ExpiryFrameExecutionGas - 1, false, TestName = "SubmitTx_LeadingExpiryFrameBelowItsEntryCharge_IsSimulated")]
@@ -7031,7 +7055,8 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
 #pragma warning restore NUnit2045
-            Assert.That(_txPool.IsKnown(tx.Hash), Is.EqualTo(!(yielded && announced)));
+            Hash256 knownHash = yielded ? tx.Hash : FrameTxHash.GetFullHash(tx);
+            Assert.That(_txPool.IsKnown(knownHash), Is.EqualTo(!(yielded && announced)));
             if (yielded && !announced)
             {
                 // The push was not requested, so it owes nothing until a later announcement makes the one request.
@@ -7053,7 +7078,7 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(simulator.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IFrameTxPrefixSimulator.Simulate)),
                     Is.EqualTo(expectedSimulations));
-                Assert.That(_txPool.IsKnown(tx.Hash), Is.True);
+                Assert.That(_txPool.IsKnown(knownHash), Is.True);
                 Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(AnnounceResult.Delayed));
             }
         }
