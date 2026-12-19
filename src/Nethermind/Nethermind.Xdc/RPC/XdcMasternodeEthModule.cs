@@ -31,7 +31,8 @@ internal sealed class XdcMasternodeEthModule(
     IMasternodeVotingContract masternodeVotingContract,
     IMintedRecordContract mintedRecordContract,
     IRewardsStore rewardsStore,
-    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory) : IXdcMasternodeEthRpcModule
+    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory,
+    IMasternodeRpcEpochs rpcEpochs) : IXdcMasternodeEthRpcModule
 {
     /// <summary>Reported instead of a stake when the address is a masternode that is no longer a candidate.</summary>
     private static readonly BigInteger UnknownCapacity = BigInteger.MinusOne;
@@ -77,7 +78,7 @@ internal sealed class XdcMasternodeEthModule(
             return ResultWrapper<XdcCandidatesResult>.Fail(error);
         }
 
-        XdcCandidatesResult result = new() { Epoch = (long)resolved.EpochNumber };
+        XdcCandidatesResult result = new() { Epoch = (long)resolved.ReportedEpochNumber };
 
         if (!TryGetCandidateStakes(resolved.CandidateStateHeader, out CandidateStake[] candidates))
         {
@@ -159,7 +160,7 @@ internal sealed class XdcMasternodeEthModule(
             return ResultWrapper<XdcCandidateStatusResult>.Fail(error);
         }
 
-        XdcCandidateStatusResult result = new() { Epoch = (long)resolved.EpochNumber };
+        XdcCandidateStatusResult result = new() { Epoch = (long)resolved.ReportedEpochNumber };
 
         if (!TryGetCandidateStakes(resolved.CandidateStateHeader, out CandidateStake[] candidates))
         {
@@ -331,7 +332,7 @@ internal sealed class XdcMasternodeEthModule(
             return ResultWrapper<XdcTokenSupply>.Fail("Minted record is not initialized because the reward upgrade has not been applied");
         }
 
-        ulong epochNumber = head.EpochNumber;
+        ulong epochNumber = head.RoundEpochNumber;
         if (epoch?.EpochNumber is ulong requestedEpoch)
         {
             if (requestedEpoch < onsetEpoch)
@@ -339,7 +340,7 @@ internal sealed class XdcMasternodeEthModule(
                 return ResultWrapper<XdcTokenSupply>.Fail("Epoch number is before the reward upgrade");
             }
 
-            if (requestedEpoch > head.EpochNumber)
+            if (requestedEpoch > head.RoundEpochNumber)
             {
                 return ResultWrapper<XdcTokenSupply>.Fail("Epoch number is after the current epoch");
             }
@@ -486,6 +487,7 @@ internal sealed class XdcMasternodeEthModule(
         return tree.FindHeader(signedNumber) as XdcBlockHeader;
     }
 
+    /// <summary>Returns the masternodes whose sign transactions for <paramref name="signedHeader"/> are on chain, in masternode-list order.</summary>
     private Address[] CollectSigners(XdcBlockHeader signedHeader, Address[] masternodes, IXdcReleaseSpec spec)
     {
         Hash256? signedHash = signedHeader.Hash;
@@ -495,7 +497,7 @@ internal sealed class XdcMasternodeEthModule(
         }
 
         HashSet<Address> pending = [.. masternodes];
-        List<Address> signers = [with(masternodes.Length)];
+        HashSet<Address> signers = [];
         ulong headNumber = tree.Head?.Number ?? 0;
         ulong limit = Math.Min(signedHeader.Number + XdcConstants.LimitTimeFinality, headNumber);
 
@@ -524,19 +526,26 @@ internal sealed class XdcMasternodeEthModule(
             }
         }
 
-        return [.. signers];
+        return signers.Count == 0 ? [] : Array.FindAll(masternodes, signers.Contains);
     }
 
-    private readonly record struct ChainHead(XdcBlockHeader Header, IXdcReleaseSpec Spec, ulong EpochNumber);
+    /// <param name="EpochNumber">The head's checkpoint epoch, as <see cref="IMasternodeRpcEpochs"/> numbers it.</param>
+    /// <param name="RoundEpochNumber">
+    /// The head's epoch numbered by round, which is how the minted record keys its accounting on every network.
+    /// </param>
+    private readonly record struct ChainHead(XdcBlockHeader Header, IXdcReleaseSpec Spec, ulong EpochNumber, ulong RoundEpochNumber);
 
     /// <param name="CandidateStateHeader">
     /// Block whose state the candidate list is read from. For <c>latest</c> this is the head rather than the
     /// checkpoint, so candidates that proposed or resigned mid-epoch are visible, as in the reference client.
     /// </param>
+    /// <param name="EpochNumber">The epoch of <paramref name="Header"/>, as <see cref="IMasternodeRpcEpochs"/> numbers it.</param>
+    /// <param name="ReportedEpochNumber">The epoch number reported back to the caller.</param>
     private readonly record struct EpochCheckpoint(
         XdcBlockHeader Header,
         BlockHeader CandidateStateHeader,
         ulong EpochNumber,
+        ulong ReportedEpochNumber,
         IXdcReleaseSpec Spec);
 
     private bool TryGetHead(out ChainHead head, [NotNullWhen(false)] out string? error)
@@ -556,7 +565,11 @@ internal sealed class XdcMasternodeEthModule(
         }
 
         IXdcReleaseSpec spec = specProvider.GetXdcSpec(headHeader);
-        head = new ChainHead(headHeader, spec, spec.SwitchEpoch + headHeader.ExtraConsensusData.BlockRound / spec.EpochLength);
+        head = new ChainHead(
+            headHeader,
+            spec,
+            rpcEpochs.GetEpochNumber(headHeader, spec),
+            spec.SwitchEpoch + headHeader.ExtraConsensusData.BlockRound / spec.EpochLength);
         error = null;
         return true;
     }
@@ -577,7 +590,8 @@ internal sealed class XdcMasternodeEthModule(
             return false;
         }
 
-        ulong epochNumber = epoch?.EpochNumber ?? head.EpochNumber;
+        MasternodeRpcEpoch rpcEpoch = rpcEpochs.Resolve(epoch?.EpochNumber, head.Header, head.Spec);
+        ulong epochNumber = rpcEpoch.Checkpoint;
         if (epochNumber < head.Spec.SwitchEpoch)
         {
             error = "V1 epoch is not supported";
@@ -586,7 +600,7 @@ internal sealed class XdcMasternodeEthModule(
 
         if (!TryFindCheckpointHeader(epochNumber, out XdcBlockHeader? checkpoint))
         {
-            error = $"Cannot find epoch {epochNumber}";
+            error = $"Cannot find epoch {rpcEpoch.Reported}";
             return false;
         }
 
@@ -595,6 +609,7 @@ internal sealed class XdcMasternodeEthModule(
             checkpoint,
             epoch?.EpochNumber is null ? head.Header : checkpoint,
             epochNumber,
+            rpcEpoch.Reported,
             specProvider.GetXdcSpec(checkpoint));
         return true;
     }
