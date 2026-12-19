@@ -40,7 +40,6 @@ using Nethermind.State;
 using Nethermind.State.Repositories;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
-using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Reporting;
 using Nethermind.TxPool;
@@ -287,7 +286,7 @@ public class HistoryPrunerTests
             .AddSingleton(Substitute.For<ISyncPointers>())
             .AddSingleton(Substitute.For<ISyncPeerPool>())
             .AddSingleton<ISyncReport>(new NullSyncReport()));
-        BlockAccessListsSyncFeed feed = (BlockAccessListsSyncFeed)scope.Resolve<ISyncFeed<BlockAccessListsSyncBatch>>();
+        BlockAccessListsSyncFeed feed = (BlockAccessListsSyncFeed)scope.Resolve<IBarrierSyncFeed<BlockAccessListsSyncBatch>>();
         feed.InitializeFeed();
         using BlockAccessListsSyncBatch batch = new([new BlockInfo(header.Hash!, 0) { BlockNumber = 2 }])
         {

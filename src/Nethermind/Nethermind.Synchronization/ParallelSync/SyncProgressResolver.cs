@@ -15,9 +15,9 @@ namespace Nethermind.Synchronization.ParallelSync
         IBlockTree blockTree,
         IFullStateFinder fullStateFinder,
         ISyncConfig syncConfig,
-        ISyncFeed<BodiesSyncBatch?> bodiesSyncFeed,
-        ISyncFeed<ReceiptsSyncBatch?> receiptsSyncFeed,
-        ISyncFeed<BlockAccessListsSyncBatch?> blockAccessListsSyncFeed)
+        IBarrierSyncFeed<BodiesSyncBatch> bodiesSyncFeed,
+        IBarrierSyncFeed<ReceiptsSyncBatch> receiptsSyncFeed,
+        IBarrierSyncFeed<BlockAccessListsSyncBatch> blockAccessListsSyncFeed)
         : ISyncProgressResolver
     {
         private readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
