@@ -122,7 +122,6 @@ internal sealed class EvmObjectPool<T>
     /// <summary>An entry of the shared tier: one item, or a batch of them.</summary>
     private readonly struct SharedEntry(T item, T[]? batch)
     {
-        /// <summary>The item, unless this is a batch.</summary>
         public readonly T Item = item;
 
         /// <summary>The items of a batch, oldest first, in an array they fill; <c>null</c> for one item.</summary>
