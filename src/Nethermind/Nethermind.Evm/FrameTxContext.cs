@@ -70,9 +70,28 @@ public sealed class FrameTxContext(
     /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
     /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and <c>TXPARAM(0x08)</c>
     /// need it.</remarks>
-    public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.GetValue(transaction);
+    public ValueHash256 SigHash => _sigHash ??= transaction.FrameSigHash is { } memo
+        ? memo.ValueHash256
+        : new ValueHash256(SigHash40[..ValueHash256.MemorySize]);
 
     private ValueHash256? _sigHash = sigHash;
+
+    /// <summary>The 40-byte signature hash, which a proof frame with a 40-byte zero <c>msg</c> proves.</summary>
+    public ReadOnlySpan<byte> SigHash40 => _sigHash40 ??= ComputeSigHash40(transaction);
+
+    private byte[]? _sigHash40;
+
+    private static byte[] ComputeSigHash40(Transaction transaction)
+    {
+        byte[] wide = new byte[FrameTxSigHash.WideLength];
+        FrameTxSigHash.Compute(transaction, wide);
+        return wide;
+    }
+
+    /// <summary>Bytes 8 to 39 of the wide signature hash, which <c>TXPARAM(0x10)</c> returns.</summary>
+    public ValueHash256 SigHashLast32 => _sigHashLast32 ??= new ValueHash256(SigHash40[(FrameTxSigHash.WideLength - ValueHash256.MemorySize)..]);
+
+    private ValueHash256? _sigHashLast32;
 
     /// <summary>The <c>max_cost</c> an approving payer is charged up front: <c>required_max_fee</c> at the block's
     /// base fees plus the largest tip the <c>max_fee</c> budget allows.</summary>
@@ -129,27 +148,41 @@ public sealed class FrameTxContext(
 
     private HashSet<FrameClaim>? _claims;
 
-    /// <summary><c>HASCLAIM</c>: whether some proof frame proves the claim <c>(verifier, key, msg)</c>, compared as whole words
-    /// with its resolved target, left-padded, and the <c>key</c> and <c>msg</c> that <c>resolve_claim</c> returns for it.</summary>
-    /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup,
-    /// which the instruction's cost of 3 assumes. A zero <paramref name="msg"/> is the digest zero, not the signature hash.</remarks>
-    public bool HasClaim(in ValueHash256 verifier, in ValueHash256 key, in ValueHash256 msg) =>
-        (_claims ??= ResolveClaims()).Contains(new FrameClaim(verifier, key, msg));
+    /// <summary><c>HASCLAIM</c>: whether some proof frame's resolved target, left-padded, equals <paramref name="verifier"/>
+    /// and <c>resolve_claim</c> of its data equals <paramref name="claim"/> byte for byte, both length bytes included.</summary>
+    /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup.
+    /// A literal claim is a slice of the immutable frame data; only a claim over the signature hash gets its own buffer.
+    /// A zero <c>msg</c> in <paramref name="claim"/> is literal, not the signature hash.</remarks>
+    public bool HasClaim(in ValueHash256 verifier, ReadOnlySpan<byte> claim) =>
+        (_claims ??= ResolveClaims()).GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, claim));
 
-    /// <inheritdoc cref="HasClaim(in ValueHash256, in ValueHash256, in ValueHash256)"/>
-    public bool HasClaim(Address verifier, Address key, in ValueHash256 msg) =>
-        HasClaim(AddressWord(verifier), AddressWord(key), in msg);
+    /// <summary>Whether some proof frame at <paramref name="verifier"/> proves the 66-byte claim <c>0x2020 || leftpad32(key) || msg</c>.</summary>
+    [SkipLocalsInit]
+    public bool HasClaim(Address verifier, Address key, in ValueHash256 msg)
+    {
+        Span<byte> claim = stackalloc byte[TxFrame.MinClaimLength];
+        claim[0] = TxFrame.MinClaimFieldLength;
+        claim[1] = TxFrame.MinClaimFieldLength;
+        AddressWord(key).Bytes.CopyTo(claim[TxFrame.ClaimHeaderLength..]);
+        msg.Bytes.CopyTo(claim[(TxFrame.ClaimHeaderLength + ValueHash256.MemorySize)..]);
+        return HasClaim(AddressWord(verifier), claim);
+    }
 
     private HashSet<FrameClaim> ResolveClaims()
     {
-        HashSet<FrameClaim> claims = [];
+        HashSet<FrameClaim> claims = [with(FrameClaimComparer.Instance)];
         for (int i = 0; i < Frames.Length && Frames[i].IsProof; i++)
         {
             TxFrame frame = Frames[i];
-            claims.Add(new FrameClaim(
-                AddressWord(ResolvedTarget(i)),
-                new ValueHash256(frame.GetProofKey()),
-                frame.ProvesSigHash ? SigHash : new ValueHash256(frame.GetProofMsg())));
+            ReadOnlyMemory<byte> claim = frame.Data[..frame.ClaimLength];
+            if (frame.ProvesSigHash)
+            {
+                byte[] resolved = new byte[claim.Length];
+                frame.ResolveClaim(SigHash40, resolved);
+                claim = resolved;
+            }
+
+            claims.Add(new FrameClaim(AddressWord(ResolvedTarget(i)), claim));
         }
 
         return claims;
@@ -162,7 +195,36 @@ public sealed class FrameTxContext(
         return word;
     }
 
-    private readonly record struct FrameClaim(ValueHash256 Verifier, ValueHash256 Key, ValueHash256 Msg);
+    private readonly record struct FrameClaim(ValueHash256 Verifier, ReadOnlyMemory<byte> Claim);
+
+    private readonly ref struct FrameClaimProbe(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
+    {
+        public readonly ValueHash256 Verifier = verifier;
+        public readonly ReadOnlySpan<byte> Claim = claim;
+    }
+
+    private sealed class FrameClaimComparer : IEqualityComparer<FrameClaim>, IAlternateEqualityComparer<FrameClaimProbe, FrameClaim>
+    {
+        public static readonly FrameClaimComparer Instance = new();
+
+        public bool Equals(FrameClaim x, FrameClaim y) => x.Verifier == y.Verifier && x.Claim.Span.SequenceEqual(y.Claim.Span);
+
+        public int GetHashCode(FrameClaim obj) => GetHashCode(obj.Verifier, obj.Claim.Span);
+
+        public bool Equals(FrameClaimProbe alternate, FrameClaim other) => alternate.Verifier == other.Verifier && alternate.Claim.SequenceEqual(other.Claim.Span);
+
+        public int GetHashCode(FrameClaimProbe alternate) => GetHashCode(alternate.Verifier, alternate.Claim);
+
+        public FrameClaim Create(FrameClaimProbe alternate) => new(alternate.Verifier, alternate.Claim.ToArray());
+
+        private static int GetHashCode(in ValueHash256 verifier, ReadOnlySpan<byte> claim)
+        {
+            HashCode hash = new();
+            hash.Add(verifier);
+            hash.AddBytes(claim);
+            return hash.ToHashCode();
+        }
+    }
 
     private const int NoOwner = -1;
 

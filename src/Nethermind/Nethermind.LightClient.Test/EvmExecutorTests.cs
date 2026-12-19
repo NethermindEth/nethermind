@@ -72,8 +72,10 @@ public class EvmExecutorTests
         if (scenario == "proof")
         {
             // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
-            byte[] proof = new byte[TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength];
-            Contract.Bytes.CopyTo(proof.AsSpan(Hash256.Size - Address.Size));
+            byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];
+            proof[0] = TxFrame.MinClaimFieldLength;
+            proof[1] = TxFrame.MinClaimFieldLength;
+            Contract.Bytes.CopyTo(proof.AsSpan(TxFrame.ClaimHeaderLength + Hash256.Size - Address.Size));
             transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
                 Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
             transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
@@ -437,7 +439,7 @@ public class EvmExecutorTests
             executionGas,
             stateGas,
             value = "0x0",
-            data = "0x" + new string('0', 24) + new string('1', 40) + new string('0', 194)
+            data = "0x2020" + new string('0', 24) + new string('1', 40) + new string('0', 194)
         });
 
         // Warm access plus secp256k1 verification costs 3,100 execution gas.
@@ -466,7 +468,7 @@ public class EvmExecutorTests
             flags = "0x0",
             target = verifier.ToString(),
             value = "0x0",
-            data = "0x" + new string('1', 128)
+            data = "0x2020" + new string('1', 128)
         });
 
         object first = await rpc.InvokeAsync("eth_estimateGas", parameters, CancellationToken.None);
