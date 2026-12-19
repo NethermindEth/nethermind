@@ -77,7 +77,7 @@ internal sealed class DirectReceiptResult(Hash256 txHash, TxReceipt receipt, ulo
 internal sealed class DirectBlockReceiptsResult(Block block, TxReceipt[] receipts, IReleaseSpec spec, bool logIndexPerReceipt, ulong? blockTimestampMs)
     : DirectResultWrapper<IEnumerable<ReceiptForRpc>?>
 {
-    private readonly bool _positionalIndexes = HasPositionalIndexes(receipts);
+    private readonly bool _positionalIndexes = !logIndexPerReceipt && HasPositionalIndexes(receipts);
 
     protected override IEnumerable<ReceiptForRpc>? CreateData() =>
         ReceiptFinderExtensions.CreateReceiptsForRpc(block, receipts, spec, logIndexPerReceipt, blockTimestampMs);
@@ -96,7 +96,7 @@ internal sealed class DirectBlockReceiptsResult(Block block, TxReceipt[] receipt
             TxReceipt receipt = receipts[i];
             // A running sum equals the per-receipt scan only when every index is its position.
             int logIndexStart = logIndexPerReceipt ? 0 : _positionalIndexes ? runningLogIndex : receipts.GetBlockLogFirstIndex(receipt.Index);
-            runningLogIndex += receipt.Logs?.Length ?? 0;
+            if (_positionalIndexes) runningLogIndex += receipt.Logs?.Length ?? 0;
 
             Transaction transaction = transactions[i];
             TxGasInfo gasInfo = transaction.GetGasInfo(spec, header, ref feePerBlobGas);
