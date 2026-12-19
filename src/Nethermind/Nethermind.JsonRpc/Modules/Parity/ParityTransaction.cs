@@ -73,7 +73,8 @@ namespace Nethermind.JsonRpc.Modules.Parity
             PublicKey = publicKey;
             if (transaction.Signature is { } signature)
             {
-                ChainId = signature.ChainId;
+                // A typed transaction's v is 27 + yParity, so only a legacy one carries its chain id in v (EIP-155).
+                ChainId = transaction.Type == TxType.Legacy ? signature.ChainId : transaction.ChainId;
                 R = signature.R;
                 S = signature.S;
                 V = (UInt256)signature.V;
