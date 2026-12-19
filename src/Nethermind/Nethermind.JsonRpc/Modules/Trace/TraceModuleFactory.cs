@@ -82,6 +82,7 @@ public class TraceModuleFactory(
 
         ILifetimeScope tracerLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) => builder
             .AddModule(env)
+            .AddScoped<TraceRpcModule.BlockProcessingComponents>()
             .AddScoped<ITracer, IStateReader>((stateReader) => new Tracer(
                 stateReader,
                 rpcProcessingScope.Resolve<BlockchainProcessorFacade>(),
@@ -90,7 +91,7 @@ public class TraceModuleFactory(
                 executeSignedOptions: TraceProcessingOptions.ReadOnlySigned | ProcessingOptions.UseBlockAsBase)));
 
         // Split out only the env to prevent accidental leak
-        IOverridableEnv<ITracer> tracerEnv = tracerLifetimeScope.Resolve<IOverridableEnv<ITracer>>();
+        IOverridableEnv<TraceRpcModule.BlockProcessingComponents> tracerEnv = tracerLifetimeScope.Resolve<IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>();
 
         IParallelBlockTracer? parallelTracer = _parallelTracer.Get();
         ILifetimeScope rpcLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
