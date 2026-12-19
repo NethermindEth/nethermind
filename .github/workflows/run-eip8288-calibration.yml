@@ -1,0 +1,379 @@
+name: Run EIP-8288 Calibration
+
+# Runs Nethermind's EIP-8288 benchmarks from `ref`, documented in tools/Eip8288Bench/README.md there: the builder-aggregation
+# benchmark on the reproducible-benchmarks box, and the mempool benchmark on an ephemeral GCE VM created through
+# .github/actions/gcp-runner. A last job summarises every run as the median and its 95% bootstrap interval per metric.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Nethermind branch, tag, or full commit SHA contained in one, whose tools/eip8288-bench runs
+        type: string
+        default: feature/eip8288-claims-mempool
+      suite:
+        description: builder runs tools/eip8288-bench/builder.sh; mempool runs tools/eip8288-bench/run.sh
+        type: choice
+        options: [both, builder, mempool]
+        default: both
+      runs:
+        description: Independent repeats (1-20). Builder - separate builder.sh processes; mempool - runs per profile and arm
+        type: string
+        default: '5'
+      claims:
+        description: Builder - comma-separated claim counts to aggregate
+        type: string
+        default: 16,64,256,500
+      machine_type:
+        description: Mempool - GCE machine type (x86-64 only). Each node gets its EIP-7870 profile, scaled down to fit the host
+        type: string
+        default: c3-standard-88
+      provisioning:
+        description: Mempool - SPOT is cheaper but can be reclaimed mid-run; STANDARD bills on-demand
+        type: choice
+        options: [SPOT, STANDARD]
+        default: SPOT
+      nodes:
+        description: Mempool - nodes in the network (2-32)
+        type: string
+        default: '4'
+      rate:
+        description: Mempool - frame transactions offered per second
+        type: string
+        default: '5'
+      duration:
+        description: Mempool - seconds of offered load per run (10-3600)
+        type: string
+        default: '120'
+      profiles:
+        description: Mempool - comma-separated EIP-7870 node profiles (full-node, attester)
+        type: string
+        default: full-node,attester
+      arms:
+        description: Mempool - comma-separated Blocks.DependencyProofAggregation values compared (Mempool, BuilderOnly, None)
+        type: string
+        default: Mempool,None
+      bench_env:
+        description: Mempool - space-separated NAME=value settings for run.sh from an allowlist, e.g. DEGREE=3 DELAY_MS=60
+        type: string
+        default: ''
+      timeout_minutes:
+        description: Time budget in minutes for each suite (1-360)
+        type: string
+        default: '240'
+
+permissions:
+  contents: read
+
+# No concurrency group: every run creates a VM of its own, named from the run id and attempt, so dispatches never share
+# one, and a group would let a newer dispatch replace a pending one.
+
+jobs:
+  resolve:
+    name: Validate inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      builder: ${{ steps.resolve.outputs.builder }}
+      mempool: ${{ steps.resolve.outputs.mempool }}
+      claims: ${{ steps.resolve.outputs.claims }}
+      boot_disk_type: ${{ steps.resolve.outputs.boot_disk_type }}
+      job_timeout: ${{ steps.resolve.outputs.job_timeout }}
+      max_run_duration: ${{ steps.resolve.outputs.max_run_duration }}
+    steps:
+      - name: Resolve inputs
+        id: resolve
+        env:
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+          REF: ${{ inputs.ref }}
+          SUITE: ${{ inputs.suite }}
+          RUNS: ${{ inputs.runs }}
+          CLAIMS: ${{ inputs.claims }}
+          MACHINE_TYPE: ${{ inputs.machine_type }}
+          NODES: ${{ inputs.nodes }}
+          RATE: ${{ inputs.rate }}
+          DURATION: ${{ inputs.duration }}
+          PROFILES: ${{ inputs.profiles }}
+          ARMS: ${{ inputs.arms }}
+          BENCH_ENV: ${{ inputs.bench_env }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ $REF =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ && $REF != *..* ]] || fail "ref must be a branch, tag or commit"
+          if [[ ! $RUNS =~ ^[1-9][0-9]?$ ]] || (( RUNS > 20 )); then fail "runs must be 1-20"; fi
+          [[ $CLAIMS =~ ^[1-9][0-9]{0,4}(,[1-9][0-9]{0,4})*$ ]] || fail "claims must be comma-separated positive integers"
+          [[ $MACHINE_TYPE =~ ^[a-z][a-z0-9]*-[a-z0-9-]+$ ]] || fail "machine_type is not a GCE machine type"
+          # The runner image and actions/runner download are x86-64 only.
+          case $MACHINE_TYPE in c4a-*|t2a-*|n4a-*|a4x-*) fail "$MACHINE_TYPE is Arm; the GCP runner is x86-64 only" ;; esac
+          # -lssd types bundle local SSDs, which the runner's provisioning rejects when it requests none.
+          case $MACHINE_TYPE in *-lssd) fail "$MACHINE_TYPE bundles local SSDs; this workflow requests none" ;; esac
+          if [[ ! $NODES =~ ^[1-9][0-9]?$ ]] || (( NODES < 2 || NODES > 32 )); then fail "nodes must be 2-32"; fi
+          [[ $RATE =~ ^[0-9]{1,3}(\.[0-9]{1,3})?$ && ! $RATE =~ ^[0.]+$ ]] || fail "rate must be a positive number"
+          if [[ ! $DURATION =~ ^[1-9][0-9]{1,3}$ ]] || (( DURATION > 3600 )); then fail "duration must be 10-3600"; fi
+          [[ $PROFILES =~ ^(full-node|attester)(,(full-node|attester))*$ ]] || fail "profiles must be full-node and/or attester"
+          [[ $ARMS =~ ^(Mempool|BuilderOnly|None)(,(Mempool|BuilderOnly|None))*$ ]] || fail "arms must be Mempool, BuilderOnly and/or None"
+          # Only settings run.sh and mempool.sh read that no other input sets, with plain values, so bench_env cannot set PATH,
+          # LD_PRELOAD, BASH_ENV or any other variable that changes what runs.
+          allowed=' CPU_SCALE MEMORY_SCALE LOAD_CPUS DEGREE DELAY_MS JITTER_MS LOSS_PCT WARMUP_SECONDS GRACE_SECONDS DEPS
+            DUP_FRACTION SHARED_FRACTION SEED ACCOUNTS '
+          read -ra settings <<< "$BENCH_ENV"
+          for setting in ${settings[@]+"${settings[@]}"}; do
+            [[ $setting =~ ^([A-Z][A-Z0-9_]*)=[A-Za-z0-9_.,:/-]*$ ]] || fail "bench_env must be space-separated NAME=value words"
+            [[ ${allowed//[[:space:]]/ } == *" ${BASH_REMATCH[1]} "* ]] || fail "bench_env does not take ${BASH_REMATCH[1]}"
+          done
+          if [[ ! $TIMEOUT_MINUTES =~ ^[1-9][0-9]{0,2}$ ]] || (( TIMEOUT_MINUTES > 360 )); then fail "timeout_minutes must be 1-360"; fi
+
+          # Only an upstream branch or tag, or a commit one contains, runs: GitHub serves fork-only commits through the upstream
+          # repository too, and they must not run here unreviewed.
+          refs=$(git ls-remote "$REPOSITORY" "refs/heads/$REF" "refs/tags/$REF" "refs/tags/$REF^{}")
+          sha=$(awk -v ref="$REF" '$2 == "refs/tags/" ref "^{}" { print $1; exit }' <<< "$refs")
+          [[ -n $sha ]] || sha=$(awk -v ref="$REF" '$2 == "refs/heads/" ref || $2 == "refs/tags/" ref { print $1; exit }' <<< "$refs")
+          if [[ -z $sha ]]; then
+            [[ $REF =~ ^[0-9a-f]{40}$ ]] || fail "ref is not an upstream branch or tag, nor a full commit SHA"
+            git clone -q --bare --filter=tree:0 "$REPOSITORY" "$RUNNER_TEMP/repo.git"
+            git -C "$RUNNER_TEMP/repo.git" cat-file -e "$REF^{commit}" 2>/dev/null || fail "ref $REF is not a commit"
+            [[ -n $(git -C "$RUNNER_TEMP/repo.git" for-each-ref --count=1 --contains "$REF" refs/heads refs/tags) ]] ||
+              fail "ref $REF is in no upstream branch or tag"
+            sha=$REF
+          fi
+          echo "nethermind $REF at $sha"
+          case $MACHINE_TYPE in c4-*|c4d-*|n4-*|n4d-*) disk=hyperdisk-balanced ;; *) disk=pd-balanced ;; esac
+          {
+            echo "sha=$sha"
+            echo "builder=$([[ $SUITE != mempool ]] && echo true || echo false)"
+            echo "mempool=$([[ $SUITE != builder ]] && echo true || echo false)"
+            echo "claims=${CLAIMS//,/ }"
+            echo "boot_disk_type=$disk"
+            # Each suite's budget plus checkout, build and image pulls; the VM's lifetime adds boot time on top, as the
+            # backstop GCE enforces if teardown fails.
+            echo "job_timeout=$(( TIMEOUT_MINUTES + 30 ))"
+            echo "max_run_duration=$(( TIMEOUT_MINUTES + 60 ))m"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  builder:
+    name: Builder aggregation
+    needs: resolve
+    if: needs.resolve.outputs.builder == 'true'
+    # Fixed hardware, so results compare across dispatches.
+    runs-on: reproducible-benchmarks
+    # Benchmark code runs here; it needs no token scope.
+    permissions: {}
+    timeout-minutes: ${{ fromJSON(needs.resolve.outputs.job_timeout) }}
+    env:
+      RUN_DIR: eip8288-builder-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Run the builder benchmark
+        env:
+          RUNS: ${{ inputs.runs }}
+          CLAIMS: ${{ needs.resolve.outputs.claims }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/$RUN_DIR
+          rm -rf "$out"
+          mkdir -p "$out"
+          { echo "commit $(git rev-parse HEAD)"; echo "runner $RUNNER_NAME"; nproc; free -g; lscpu; } > "$out/host.txt"
+          # Each run is a process of its own, so the runs are independent samples.
+          for ((run = 1; run <= RUNS; run++)); do
+            tools/eip8288-bench/builder.sh --claims "$CLAIMS" --out "$out/run$run" 2>&1 | tee "$out/run$run.log"
+          done
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eip8288-builder-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.RUN_DIR }}
+          if-no-files-found: warn
+          retention-days: 30
+
+  create_a_runner:
+    name: Create the mempool runner
+    needs: resolve
+    if: needs.resolve.outputs.mempool == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runner_label: ${{ steps.label.outputs.value }}
+    steps:
+      - name: Derive runner label
+        id: label
+        run: echo "value=eip8288-calibration-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Authenticate App
+        id: gh-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Create a Runner
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: create
+          runner_label: ${{ steps.label.outputs.value }}
+          github_token: ${{ steps.gh-app.outputs.token }}
+          machine_type: ${{ inputs.machine_type }}
+          local_ssd_count: 0
+          boot_disk_size: 200
+          boot_disk_type: ${{ needs.resolve.outputs.boot_disk_type }}
+          provisioning_model: ${{ inputs.provisioning }}
+          max_run_duration: ${{ needs.resolve.outputs.max_run_duration }}
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+  mempool:
+    name: Mempool propagation
+    needs: [resolve, create_a_runner]
+    # Benchmark code runs here; it needs no token scope.
+    permissions: {}
+    runs-on: ${{ needs.create_a_runner.outputs.runner_label }}
+    timeout-minutes: ${{ fromJSON(needs.resolve.outputs.job_timeout) }}
+    env:
+      RUN_DIR: eip8288-mempool-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Run the mempool benchmark
+        env:
+          MEMPOOL_RUNS: ${{ inputs.runs }}
+          NODES: ${{ inputs.nodes }}
+          RATE: ${{ inputs.rate }}
+          SECONDS_TO_RUN: ${{ inputs.duration }}
+          PROFILES: ${{ inputs.profiles }}
+          ARMS: ${{ inputs.arms }}
+          BENCH_ENV: ${{ inputs.bench_env }}
+          BENCH_MACHINE_TYPE: ${{ inputs.machine_type }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/$RUN_DIR
+          rm -rf "$out"
+          mkdir -p "$out"
+          read -ra settings <<< "$BENCH_ENV"
+          timeout "${TIMEOUT_MINUTES}m" env ${settings[@]+"${settings[@]}"} tools/eip8288-bench/run.sh "$out" 2>&1 | tee "$out/run.log"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eip8288-mempool-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/${{ env.RUN_DIR }}
+            !${{ runner.temp }}/${{ env.RUN_DIR }}/bin
+            !${{ runner.temp }}/${{ env.RUN_DIR }}/signatures.bin
+          if-no-files-found: warn
+          retention-days: 30
+
+  destroy_runner:
+    name: Destroy the mempool runner
+    needs: [create_a_runner, mempool]
+    if: always() && needs.create_a_runner.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Authenticate App
+        id: gh-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Destroy Runner
+        id: destroy
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: destroy
+          runner_label: ${{ needs.create_a_runner.outputs.runner_label || format('eip8288-calibration-{0}-{1}', github.run_id, github.run_attempt) }}
+          github_token: ${{ steps.gh-app.outputs.token }}
+          expect_instance: ${{ needs.create_a_runner.result == 'success' }}
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+      - name: Report teardown
+        if: always()
+        env:
+          INSTANCE: ${{ steps.destroy.outputs.instance_name }}
+          TERMINATED_BY: ${{ steps.destroy.outputs.terminated_by }}
+          PREEMPTED: ${{ steps.destroy.outputs.preempted }}
+        run: echo "instance=${INSTANCE} terminated_by=${TERMINATED_BY} preempted=${PREEMPTED}"
+
+  summarize:
+    name: Summarise
+    needs: [resolve, builder, mempool]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the summariser
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          sparse-checkout: |
+            .github/actions
+            tools/eip8288-bench
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Download results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: eip8288-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+
+      - name: Publish summary
+        env:
+          RESULTS: ${{ runner.temp }}/results
+          REF: ${{ inputs.ref }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "# EIP-8288 benchmarks"
+            echo
+            echo "Nethermind \`$REF\` at \`$SHA\`; raw results and logs are in this run's artifacts."
+            echo
+            if [[ -d $RESULTS ]]; then
+              dotnet run --file tools/eip8288-bench/summarize.cs -- "$RESULTS"
+            else
+              echo "_No results to summarise; see the job logs._"
+            fi
+            shopt -s nullglob
+            for host in "$RESULTS"/*/host.txt; do echo; echo '```'; cat "$host"; echo '```'; done
+          } >> "$GITHUB_STEP_SUMMARY"
