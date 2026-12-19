@@ -2794,14 +2794,18 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
-        public void Smoke_test_large_writes_with_nowal()
+        public void Smoke_test_large_writes_with_nowal([Values] bool bulk)
         {
+            WriteFlags flags = bulk ? WriteFlags.DisableWAL | WriteFlags.Bulk : WriteFlags.DisableWAL;
             IWriteBatch writeBatch = _db.StartWriteBatch();
 
             for (int i = 0; i < 1000; i++)
             {
-                writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), WriteFlags.DisableWAL);
+                writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), flags);
             }
+
+            // A plain no-WAL batch is written every 256 writes; a bulk one only when disposed.
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), bulk ? Is.Null : Is.EqualTo(0.ToBigEndianByteArray()));
 
             writeBatch.Dispose();
 

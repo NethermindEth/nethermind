@@ -332,5 +332,8 @@ namespace Nethermind.Core
         DisableWAL = 2,
 
         LowPriorityAndNoWAL = LowPriority | DisableWAL,
+
+        // Hint that a DisableWAL batch may reach the database in large writes, as no latency-sensitive writer runs at the same time (snap sync).
+        Bulk = 4,
     }
 }
