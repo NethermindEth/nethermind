@@ -28,7 +28,10 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
 using Nethermind.Db;
+using Nethermind.Db.Rocks;
+using Nethermind.Db.Rocks.Config;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -45,6 +48,7 @@ using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Test.FastSync;
 using NSubstitute;
+using Testably.Abstractions;
 using Nethermind.Trie.Pruning;
 using Nethermind.Trie;
 using AccountRange = Nethermind.State.Snap.AccountRange;
@@ -1439,6 +1443,112 @@ public partial class SnapProviderTests
             {
                 storage.Commit();
                 if (accounts.TryGetValue(path, out Account? account)) accounts[path] = account.WithChangedStorageRoot(storage.RootHash);
+            }
+
+            foreach ((ValueHash256 path, Account account) in accounts) sourceTree.Set(path, account);
+            sourceTree.Commit();
+            return sourceTree.RootHash;
+        }
+
+        static ValueHash256 SlotKey(int slot) => Keccak.Compute(slot.ToBigEndianByteArray());
+    }
+
+    /// <summary>
+    /// Ingesting the trie nodes as SST files leaves the columns that write batches leave, over a pivot that moves, as reads
+    /// of the trie nodes see those still buffered. So does ingesting the leaves, unless boundary checks rebuild elided
+    /// leaves from them while they are buffered, which a checkpoint after every response rules out by draining them.
+    /// Without checkpoints those checks see no buffered leaf, so the ranges store only nodes that write batches store,
+    /// and leave the rest to healing.
+    /// </summary>
+    [Test]
+    public async Task Flat_snap_sync_ingesting_sst_files_leaves_the_columns_of_write_batches([Values] bool ingestLeaves, [Values] bool elideLeaves, [Values] bool snapResume)
+    {
+        const int movePivotAt = 10;
+
+        TestRawTrieStore sourceStore = new(new TestMemDb());
+        StateTree sourceTree = new(sourceStore, LimboLogs.Instance);
+        SnapStateServer server = new(sourceStore.AsReadOnly(), LimboLogs.Instance);
+        SortedDictionary<ValueHash256, Account> accounts = [];
+        Dictionary<ValueHash256, StorageTree> storages = [];
+        for (int i = 0; i < 60; i++)
+        {
+            ValueHash256 path = Keccak.Compute(i.ToBigEndianByteArray());
+            accounts[path] = Build.An.Account.WithBalance((UInt256)(i + 1)).TestObject;
+            if (i % 3 != 0) continue;
+
+            StorageTree storage = new(sourceStore.GetTrieStore(path.ToCommitment()), LimboLogs.Instance);
+            // One storage takes many ranges.
+            for (int slot = 0; slot < (i == 0 ? 200 : 4); slot++) storage.Set(SlotKey(slot), [(byte)(slot + 1)]);
+            storages[path] = storage;
+        }
+
+        Hash256 firstRoot = CommitSource(0);
+        ValueHash256 large = Keccak.Compute(0.ToBigEndianByteArray());
+        for (int slot = 0; slot < 200; slot += 7) storages[large].Set(SlotKey(slot), [0x42]);
+        storages[large].Set(SlotKey(1), [0], rlpEncode: false);
+        ValueHash256 last = accounts.Keys.Last();
+        accounts[last] = accounts[last].WithChangedBalance(1000);
+        Hash256 secondRoot = CommitSource(1);
+
+        TestSyncConfig syncConfig = new() { SnapResume = snapResume, SnapSyncAccountRangePartitionCount = 2 };
+        FlatTrieLayout trieLayout = new(elideLeaves, elideLeaves);
+
+        using TempPath directory = TempPath.GetTempDirectory();
+        DbConfig dbConfig = new();
+        using IColumnsDb<FlatDbColumns> ingestedDb = new RocksDbFactory(
+                new RocksDbConfigFactory(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
+                dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, directory.Path)
+            .CreateColumnsDb<FlatDbColumns>(new DbSettings("Flat", directory.Path));
+        // Small enough that buckets fill and are ingested while the ranges run.
+        SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, LimboLogs.Instance);
+        FlatSnapTrieFactory ingestedFactory = new(
+            new RocksDbPersistence(ingestedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout, snapSstIngestion: ingestion),
+            Substitute.For<IPersistenceManager>(), ingestedDb, new MemDb(), syncConfig, LimboLogs.Instance, trieLayout, ingestion);
+        IStateSyncPivot ingestedPivot = CreatePivot(1, firstRoot);
+        await RunSnapSync(ingestedFactory, syncConfig, ingestedPivot, server, beforeRequest: request =>
+        {
+            if (request == movePivotAt) MovePivot(ingestedPivot, 2, secondRoot);
+        });
+
+        using SnapshotableMemColumnsDb<FlatDbColumns> batchedDb = new();
+        IStateSyncPivot batchedPivot = CreatePivot(1, firstRoot);
+        await RunSnapSync(CreateFlatSnapTrieFactory(batchedDb, syncConfig, trieLayout), syncConfig, batchedPivot, server, beforeRequest: request =>
+        {
+            if (request == movePivotAt) MovePivot(batchedPivot, 2, secondRoot);
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ingestion.IngestedFiles, Is.GreaterThan(SnapSstIngestion.BucketCount), "SST files ingested");
+            if (ingestLeaves && elideLeaves && !snapResume)
+            {
+                Assert.That(ingestedPivot.UpdatedStorages, Is.SupersetOf(batchedPivot.UpdatedStorages), "accounts to heal");
+                AssertSubsetOfColumns(batchedDb, ingestedDb);
+            }
+            else
+            {
+                Assert.That(ingestedPivot.UpdatedStorages, Is.EquivalentTo(batchedPivot.UpdatedStorages), "accounts to heal");
+                AssertSameColumns(batchedDb, ingestedDb, "ingested against batched", withMetadata: false);
+            }
+        }
+
+        static void AssertSubsetOfColumns(IColumnsDb<FlatDbColumns> batched, IColumnsDb<FlatDbColumns> ingested)
+        {
+            Dictionary<FlatDbColumns, SortedDictionary<string, string>> expected = ReadColumns(batched, withMetadata: false);
+            foreach ((FlatDbColumns column, SortedDictionary<string, string> actual) in ReadColumns(ingested, withMetadata: false))
+            {
+                if (column is FlatDbColumns.Account or FlatDbColumns.Storage) Assert.That(actual, Is.EquivalentTo(expected[column]), $"{column} rows");
+                else Assert.That(actual, Is.SubsetOf(expected[column]), $"{column} rows only write batches also store");
+            }
+        }
+
+        Hash256 CommitSource(ulong blockNumber)
+        {
+            using IBlockCommitter _ = sourceStore.BeginBlockCommit(blockNumber);
+            foreach ((ValueHash256 path, StorageTree storage) in storages)
+            {
+                storage.Commit();
+                accounts[path] = accounts[path].WithChangedStorageRoot(storage.RootHash);
             }
 
             foreach ((ValueHash256 path, Account account) in accounts) sourceTree.Set(path, account);
