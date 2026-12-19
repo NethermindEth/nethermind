@@ -519,7 +519,7 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getSnapshotAtHash(hash)` | Candidate snapshot at a block hash |
 | `XDPoS_getSigners(block)` | Authorised signers at a block number |
 | `XDPoS_getSignersAtHash(hash)` | Authorised signers at a block hash |
-| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block |
+| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block; once the tiered reward fork is active, also the protector and observer tiers, each tier present only when it has nodes |
 | `XDPoS_getLatestPoolStatus()` | Current vote pool and timeout pool, keyed by pool key |
 | `XDPoS_getV2BlockByNumber(block)` | V2 block info: round, QC, committed status |
 | `XDPoS_getV2BlockByHash(hash)` | Same, by hash |
