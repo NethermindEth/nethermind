@@ -66,6 +66,7 @@ public sealed class FrameTxValidationTracer(
 
     /// <summary>Set between a CREATE2 and the creation frame it is expected to open.</summary>
     private bool _createPending;
+    private bool _senderCreationOpen;
 
     /// <summary>The <c>RECENT_ROOT_ADDRESS</c> storage keys the executing EIP-8272 <c>recent_root_verify</c> frame
     /// derives from its tuples, or <c>null</c> outside one.</summary>
@@ -125,6 +126,7 @@ public sealed class FrameTxValidationTracer(
     {
         SettleCreate();
         _inDeployFrame = isDeployFrame;
+        _senderCreationOpen = false;
         _recentRootKeys = null;
         if (FrameTxValidation.IsRecentRootVerifyFrame(frame))
         {
@@ -267,8 +269,7 @@ public sealed class FrameTxValidationTracer(
             //     Violate($"banned opcode {opcode} in validation prefix");
             //     break;
             case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
-                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
-                Violate($"banned opcode {opcode} in validation prefix");
+                if (!_inDeployFrame || !_senderCreationOpen || env.ExecutingAccount != sender) Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CREATE:
                 // Its address is f(factory, factory.nonce), which any third party can move by making the
@@ -354,6 +355,7 @@ public sealed class FrameTxValidationTracer(
         if (!callType.IsAnyCreate()) return;
 
         _createPending = false;
+        if (to == sender) _senderCreationOpen = true;
         // The carve-out covers code installed at tx.sender only; a contract deployed anywhere else is a
         // state write whose result the prefix would silently depend on.
         if (!Violated && to != sender) Violate("CREATE outside tx.sender");
@@ -361,7 +363,11 @@ public sealed class FrameTxValidationTracer(
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => SettleCreate();
 
-    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) => SettleCreate();
+    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
+    {
+        if (deploymentAddress == sender) _senderCreationOpen = false;
+        SettleCreate();
+    }
 
     public override void ReportActionError(EvmExceptionType evmExceptionType) => SettleCreate();
 
