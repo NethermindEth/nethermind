@@ -766,19 +766,19 @@ public partial class BlockDownloaderTests
     [Test]
     public async Task Body_with_an_authorization_list_over_the_local_limit_leaves_its_block_unmarked()
     {
-        ulong maxBlockGas = RlpLimit.MaxBlockGas;
-        RlpLimit.InitMaxBlockGas(0);
-        try
+        int tuples = checked((int)(RlpLimit.MaxBlockGas / GasCostOf.PerAuthBaseCost + 1)) + 1;
+        byte[] authorizations = Prefixed(0xc0, Enumerable.Repeat(Rlp.EmptyListByte, tuples).ToArray());
+        byte[] payload = [0x01, 0x80, 0x80, 0x80, 0x80, 0x80 + Address.Size, .. new byte[Address.Size], 0x80, 0x80, Rlp.EmptyListByte, .. authorizations, 0x80, 0x80, 0x80];
+        byte[] leaf = [(byte)TxType.SetCode, .. Prefixed(0xc0, payload)];
+        byte[] txs = Prefixed(0xc0, Prefixed(0x80, leaf));
+        byte[] content = [.. txs, Rlp.EmptyListByte];
+        await AssertBodyLeavesBlockUnmarked(Prefixed(0xc0, content), TxTrie.CalculateRoot([leaf]), null);
+
+        static byte[] Prefixed(byte offset, byte[] content)
         {
-            byte[] payload = [0x01, 0x80, 0x80, 0x80, 0x80, 0x80 + Address.Size, .. new byte[Address.Size], 0x80, 0x80, Rlp.EmptyListByte, 0xc2, Rlp.EmptyListByte, Rlp.EmptyListByte, 0x80, 0x80, 0x80];
-            byte[] leaf = [(byte)TxType.SetCode, (byte)(Rlp.EmptyListByte + payload.Length), .. payload];
-            byte[] txs = [(byte)(Rlp.EmptyListByte + leaf.Length + 1), (byte)(0x80 + leaf.Length), .. leaf];
-            byte[] content = [.. txs, Rlp.EmptyListByte];
-            await AssertBodyLeavesBlockUnmarked([(byte)(Rlp.EmptyListByte + content.Length), .. content], TxTrie.CalculateRoot([leaf]), null);
-        }
-        finally
-        {
-            RlpLimit.InitMaxBlockGas(maxBlockGas);
+            if (content.Length <= 55) return [(byte)(offset + content.Length), .. content];
+            byte[] length = BitConverter.GetBytes(content.Length).Reverse().SkipWhile(static b => b == 0).ToArray();
+            return [(byte)(offset + 55 + length.Length), .. length, .. content];
         }
     }
 
