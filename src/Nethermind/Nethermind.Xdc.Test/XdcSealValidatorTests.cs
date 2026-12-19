@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -253,9 +254,9 @@ internal class XdcSealValidatorTests
         Assert.That(validator.ValidateParams(parent, header), Is.EqualTo(expected));
     }
 
-    // XDPoSChain returns an error when the snapshot or epoch info is missing, so it must be a failed validation, not a throw.
+    // Snapshots exist only once their gap block is processed, so forward sync must defer such a header, not reject it.
     [Test]
-    public void ValidateParams_SnapshotOrEpochInfoMissing_ReturnsFalse([Values] bool isEpochSwitch)
+    public void ValidateParams_SnapshotOrEpochInfoMissing_ThrowsNotReady([Values] bool isEpochSwitch)
     {
         XdcBlockHeader parent = Build.A.XdcBlockHeader().TestObject;
         XdcBlockHeaderBuilder headerBuilder = Build.A.XdcBlockHeader()
@@ -278,11 +279,7 @@ internal class XdcSealValidatorTests
 
         XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(validator.ValidateParams(parent, header, out string? error), Is.False);
-            Assert.That(error, Is.Not.Null);
-        }
+        Assert.That(() => validator.ValidateParams(parent, header, out _), Throws.TypeOf<BlockTreeNotReadyException>());
     }
 
     private static QuorumCertificate CreateQc(BlockRoundInfo roundInfo, PrivateKey[] keys, ulong gapNumber)

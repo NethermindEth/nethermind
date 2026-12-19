@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -29,6 +30,11 @@ internal class XdcSealValidator(
 
     public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) => ValidateParams(parent, header, out _);
 
+    /// <exception cref="BlockTreeNotReadyException">
+    /// The snapshot or epoch switch info the header needs is not available yet. Snapshots are stored only once their gap
+    /// block is processed, so this happens while forward sync validates headers ahead of processing; it is retried rather
+    /// than treated as an invalid header.
+    /// </exception>
     public virtual bool ValidateParams(BlockHeader parent, BlockHeader header, [NotNullWhen(false)] out string? error)
     {
         if (header is not XdcBlockHeader xdcHeader)
@@ -58,12 +64,8 @@ internal class XdcSealValidator(
                 error = "Vote nonce in checkpoint block non-zero.";
                 return false;
             }
-            if (MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec) is not { } nextEpoch)
-            {
-                error = $"No snapshot found to calculate the masternodes of epoch switch block #{xdcHeader.Number}.";
-                return false;
-            }
-            (masternodes, Address[] penalties) = nextEpoch;
+            (masternodes, Address[] penalties) = MasternodesCalculator.CalculateNextEpochMasternodes(xdcHeader.Number, xdcHeader.ParentHash, xdcSpec)
+                ?? throw new BlockTreeNotReadyException($"No snapshot yet to calculate the masternodes of epoch switch block #{xdcHeader.Number}.");
 
             if (!ValidateEpochFields(xdcHeader, masternodes, penalties, out error))
                 return false;
@@ -74,10 +76,7 @@ internal class XdcSealValidator(
                 return false;
             masternodes = epochSwitchManager.GetEpochSwitchInfo(xdcHeader)?.Masternodes;
             if (masternodes is null || masternodes.Length == 0)
-            {
-                error = $"No epoch switch info with masternodes found for block #{xdcHeader.Number}.";
-                return false;
-            }
+                throw new BlockTreeNotReadyException($"No epoch switch info with masternodes yet for block #{xdcHeader.Number}.");
         }
 
         ulong currentLeaderIndex = xdcHeader.ExtraConsensusData.BlockRound % xdcSpec.EpochLength % (ulong)masternodes.Length;
