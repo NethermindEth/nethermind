@@ -157,6 +157,8 @@ public class HostMemoryFastPathTests
             // A store that starts inside the initialized memory extends it; one that starts past it leaves a gap to clear.
             yield return Case("MSTORE overlapping the end of the initialized memory", setup,
                 [PUSH32, .. WordA, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 16, MSTORE, PUSH1, 16, MLOAD, MSIZE, STOP]);
+            yield return Case("MSTORE overwriting an unaligned active word", setup,
+                [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
             yield return Case("MSTORE leaving a gap", setup, [PUSH32, .. WordA, PUSH1, 0x80, MSTORE, PUSH1, 0x40, MLOAD, PUSH1, 0x60, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 then MLOAD across it", setup, [PUSH1, 0xa5, PUSH1, 40, MSTORE8, PUSH1, 9, MLOAD, PUSH1, 40, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 inside active memory", setup, [.. twoWords, PUSH1, 0xab, PUSH1, 0, MSTORE8, PUSH1, 0xcd, PUSH1, 31, MSTORE8, PUSH1, 0xef, PUSH1, 63, MSTORE8, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
@@ -226,6 +228,10 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("MSTORE past the inline memory", Setup.Fresh, [PUSH1, 1, PUSH2, 0x03, 0xe1, MSTORE], 1);
         yield return Fallbacks("MSTORE growing memory a word at a time", Setup.DirtyInline, Repeated(40, MSIZE, MSIZE, MSTORE), 1);
         yield return Fallbacks("MSTORE short of expansion gas", Setup.Fresh, [PUSH1, 1, PUSH1, 0, MSTORE], 1, gas: 3 + 3 + 3 + 2);
+        yield return Fallbacks("MSTORE overwriting an unaligned active word", Setup.DirtyInline,
+            [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE], 0, gas: 33);
+        yield return Fallbacks("MSTORE overwriting an unaligned active word short of base gas", Setup.DirtyInline,
+            [.. twoWords, PUSH32, .. WordA, PUSH1, 1, MSTORE], 1, gas: 32);
         yield return Fallbacks("MSTORE with one operand", Setup.Fresh, [PUSH1, 0, MSTORE], 1);
         yield return Fallbacks("MSTORE8 inside active initialized memory", Setup.DirtyInline, [.. twoWords, PUSH1, 0xaa, PUSH1, 63, MSTORE8], 0);
         yield return Fallbacks("MSTORE8 past the active size", Setup.Fresh, [.. twoWords, PUSH1, 0xaa, PUSH1, 64, MSTORE8], 1);
