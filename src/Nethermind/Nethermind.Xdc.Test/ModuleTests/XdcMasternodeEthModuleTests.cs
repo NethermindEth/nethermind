@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Text.Json;
@@ -315,6 +316,53 @@ public class XdcMasternodeEthModuleTests
         {
             Assert.That(result.Data.Epoch, Is.EqualTo(expectedEpoch));
             Assert.That(result.Data.Candidates, Does.ContainKey(MasternodeOfCheckpoint(expectedCheckpoint).ToString()));
+        }
+    }
+
+    /// <remarks>
+    /// A subnet genesis carries neither consensus data nor validators, so it names no masternodes. The reference
+    /// then reports the epoch unclassified but still gives a candidate's proposed status and stake.
+    /// </remarks>
+    [TestCase(0ul, null, 0L, TestName = "Subnet latest epoch with the head still at a roundless genesis")]
+    [TestCase(1000ul, 1ul, 1L, TestName = "Subnet explicit epoch 1 reads a genesis without masternodes")]
+    public void eth_getCandidateStatus_on_a_subnet_reports_the_stake_at_a_genesis_without_masternodes(
+        ulong headNumber, ulong? requestedEpoch, long expectedEpoch)
+    {
+        XdcBlockHeader genesis = Build.A.XdcBlockHeader()
+            .WithNumber(0)
+            .WithHash(Keccak.Compute("block-0"))
+            .WithValidators(Array.Empty<Address>())
+            .TestObject;
+        _blockTree.FindHeader(genesis.Hash!, 0).Returns(genesis);
+        _epochSwitchManager.GetBlockByEpochNumber(0).Returns(new BlockRoundInfo(genesis.Hash!, 0, 0));
+        if (headNumber == 0)
+        {
+            _blockTree.Head.Returns(new Block(genesis));
+        }
+        else
+        {
+            SetHead(headNumber, round: headNumber + 3 * EpochLength);
+        }
+
+        _votingContract.GetCandidates(_transactionProcessor, Arg.Any<BlockHeader>()).Returns([TestItem.AddressA]);
+        _votingContract.GetCandidateStake(_transactionProcessor, Arg.Any<BlockHeader>(), TestItem.AddressA).Returns((UInt256)300);
+
+        XdcMasternodeEthModule module = CreateModule(new SubnetMasternodeRpcEpochs());
+        XdcEpochParameter? epoch = requestedEpoch is null ? null : ParseEpoch(requestedEpoch.Value.ToString());
+        ResultWrapper<XdcCandidateStatusResult> status = module.eth_getCandidateStatus(TestItem.AddressA, epoch);
+        ResultWrapper<XdcCandidatesResult> candidates = module.eth_getCandidates(epoch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(status.Data.Epoch, Is.EqualTo(expectedEpoch));
+            Assert.That(status.Data.Success, Is.False);
+            Assert.That(status.Data.Status, Is.EqualTo("PROPOSED"));
+            Assert.That(status.Data.Capacity, Is.EqualTo(new BigInteger(300)));
+            Assert.That(candidates.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(candidates.Data.Epoch, Is.EqualTo(expectedEpoch));
+            Assert.That(candidates.Data.Success, Is.False);
+            Assert.That(candidates.Data.Candidates, Is.Null);
         }
     }
 

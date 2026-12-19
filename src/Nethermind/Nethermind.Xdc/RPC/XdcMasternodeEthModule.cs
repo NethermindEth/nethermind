@@ -166,13 +166,10 @@ internal sealed class XdcMasternodeEthModule(
         {
             return ResultWrapper<XdcCandidateStatusResult>.Fail(NoStateAvailable(resolved.CandidateStateHeader), ErrorCodes.ResourceUnavailable);
         }
-        Address[] masternodes = GetCheckpointMasternodes(resolved.Header);
-        if (candidates.Length == 0 || masternodes.Length == 0)
+        if (candidates.Length == 0)
         {
             return ResultWrapper<XdcCandidateStatusResult>.Success(result);
         }
-
-        result.Success = true;
 
         bool isCandidate = false;
         foreach (CandidateStake candidate in candidates)
@@ -187,6 +184,15 @@ internal sealed class XdcMasternodeEthModule(
             result.Capacity = ToCapacity(candidate.Stake);
             break;
         }
+
+        // A checkpoint without masternodes, such as a subnet genesis, still reports the candidate's stake, as the reference does.
+        Address[] masternodes = GetCheckpointMasternodes(resolved.Header);
+        if (masternodes.Length == 0)
+        {
+            return ResultWrapper<XdcCandidateStatusResult>.Success(result);
+        }
+
+        result.Success = true;
 
         foreach (Address masternode in masternodes)
         {
@@ -558,18 +564,20 @@ internal sealed class XdcMasternodeEthModule(
             return false;
         }
 
-        if (headHeader.ExtraConsensusData is null)
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(headHeader);
+
+        // The switch block opens round 0 without consensus data, as a subnet genesis does.
+        if (headHeader.ExtraConsensusData is null && headHeader.Number != spec.SwitchBlock)
         {
             error = $"Block {headHeader.Number} does not contain consensus data (round information)";
             return false;
         }
 
-        IXdcReleaseSpec spec = specProvider.GetXdcSpec(headHeader);
         head = new ChainHead(
             headHeader,
             spec,
             rpcEpochs.GetEpochNumber(headHeader, spec),
-            spec.SwitchEpoch + headHeader.ExtraConsensusData.BlockRound / spec.EpochLength);
+            spec.SwitchEpoch + (headHeader.ExtraConsensusData?.BlockRound ?? 0) / spec.EpochLength);
         error = null;
         return true;
     }

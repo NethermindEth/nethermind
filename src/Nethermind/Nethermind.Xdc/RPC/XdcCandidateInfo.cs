@@ -38,7 +38,10 @@ public class XdcCandidateStatusResult
     /// <inheritdoc cref="XdcCandidatesResult.Epoch"/>
     public long Epoch { get; set; }
 
-    /// <summary>Whether the epoch could be classified; <see langword="false"/> leaves the status empty.</summary>
+    /// <summary>
+    /// Whether the epoch could be classified; <see langword="false"/> leaves the status empty, except for a candidate
+    /// at a checkpoint without masternodes, which is reported as proposed with its stake.
+    /// </summary>
     public bool Success { get; set; }
 
     /// <inheritdoc cref="XdcCandidateInfo.Status"/>
