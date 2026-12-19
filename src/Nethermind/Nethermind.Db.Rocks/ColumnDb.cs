@@ -313,7 +313,9 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
 
             string file = NextStagingPath("run");
             _runFiles.Add(file);
-            using (FileStream stream = new(file, FileMode.CreateNew, FileAccess.Write, FileShare.None, RunBufferSize))
+            // Names restart with every process, so a leftover the startup sweep could not delete may hold this one;
+            // no redo marker lists a run file, so overwriting it is safe.
+            using (FileStream stream = new(file, FileMode.Create, FileAccess.Write, FileShare.None, RunBufferSize))
             {
                 Span<byte> header = stackalloc byte[RunHeaderSize];
                 for (int i = 0; i < _count; i++)

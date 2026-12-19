@@ -604,6 +604,31 @@ public class SstIngestionTests
     }
 
     [Test]
+    public void Spilled_run_overwrites_a_leftover_file_holding_its_name()
+    {
+        ISstIngestible accountColumn = (ISstIngestible)_db.GetColumnDb(FlatDbColumns.Account);
+        string probe;
+        using (ISstIngestWriteBatch batch = accountColumn.StartSstIngestBatch())
+        {
+            batch.Set(new byte[32], [0x01]);
+            probe = Path.GetFileNameWithoutExtension(batch.SealToStagedFiles()[0]);
+            batch.DeleteStagedFiles();
+        }
+
+        // Staging names restart with every process, so a file an earlier process left behind can hold the next names.
+        int separator = probe.LastIndexOf('_');
+        long next = long.Parse(probe[(separator + 1)..]) + 1;
+        for (long seq = next; seq < next + 4; seq++)
+            File.WriteAllBytes(Path.Combine(accountColumn.IngestStagingDir, $"{probe[..separator]}_{seq}.run"), [1, 2, 3]);
+
+        using ISstIngestWriteBatch spilling = accountColumn.StartSstIngestBatch();
+        WriteMoreThanOneChunk(spilling);
+
+        Assert.That(spilling.SealToStagedFiles(), Has.Count.GreaterThan(1));
+        spilling.DeleteStagedFiles();
+    }
+
+    [Test]
     public void Ingest_zero_length_write_at_exact_slab_boundary_round_trips()
     {
         const int slabSize = 1 << 20;
