@@ -21,7 +21,20 @@ internal static class BufferWarmUp
     // Fits a full-depth path of branches with sixteen hashed children, about 46 KiB.
     private const int RecordsLength = 64 * 1024;
 
-    private static readonly ReadOnlySpanAction<byte, ArrayPoolList<byte>> CopyRlp = static (rlp, scratch) => scratch.AddRange(rlp);
+    private static readonly ReadOnlySpanAction<byte, LoadTarget> Decode = static (rlp, target) =>
+    {
+        NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
+        int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length));
+        if (length > RecordsLength - target.RecordsLength) return;
+
+        target.Records ??= SafeArrayPool<byte>.Shared.Rent(RecordsLength);
+        int offset = target.RecordsLength;
+        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, target.Hash, target.NodeKeyHash,
+            target.Records.AsSpan(offset, RecordsLength - offset));
+        target.Frame.Record = new NodeRecord(target.Records.AsMemory(0, RecordsLength), offset);
+        target.Frame.RecordOffset = offset;
+        target.RecordsLength += length;
+    };
 
     /// <summary>Reads a pre-block path, then publishes its newly fetched records in one write batch.</summary>
     /// <remarks>
@@ -54,7 +67,6 @@ internal static class BufferWarmUp
         TreePath keyPath = new(key, MaxKeyNibbles);
         Span<byte> nodeKey = stackalloc byte[MaxKeyNibbles];
         using ArrayPoolListRef<Frame> frames = new(MaxKeyNibbles + 1);
-        using ArrayPoolList<byte> scratch = new(1024);
         int recordsLength = 0;
 
         TreePath path = TreePath.Empty;
@@ -76,7 +88,7 @@ internal static class BufferWarmUp
                 break;
             }
 
-            if (!TryRead(buffer, warmed, reader, address, path, child, scratch, ref records, ref recordsLength, out Frame frame)) break;
+            if (!TryRead(buffer, warmed, reader, address, path, child, ref records, ref recordsLength, out Frame frame)) break;
 
             ReadOnlySpan<byte> rlp = frame.Record.Rlp;
             TreePath childPath = path;
@@ -104,7 +116,7 @@ internal static class BufferWarmUp
 
         // The parent of the matching leaf: the last frame for an embedded leaf, otherwise the one before it.
         int branchIndex = frames.Count > 0 && frames[^1].Record.Kind == NodeRecordKind.Leaf ? frames.Count - 2 : frames.Count - 1;
-        if (forDelete && reachedKey && branchIndex >= 0) PrefetchSibling(buffer, warmed, reader, address, ref frames.GetRef(branchIndex), scratch, ref records, ref recordsLength);
+        if (forDelete && reachedKey && branchIndex >= 0) PrefetchSibling(buffer, warmed, reader, address, ref frames.GetRef(branchIndex), ref records, ref recordsLength);
         if (recordsLength == 0) return;
 
         using (INodeRecordWriteBatch batch = warmed.StartWriteBatch(recordsLength))
@@ -141,7 +153,7 @@ internal static class BufferWarmUp
     /// <param name="recordsLength">The bytes of <paramref name="records"/> in use, advanced past a written record and its alignment padding.</param>
     /// <returns>False when the reader misses, or its record does not fit <paramref name="records"/>.</returns>
     private static bool TryRead(INodeRecordBuffer buffer, WarmedNodeBuffer warmed, ReadOnlySnapshotBundle reader, Hash256? address,
-        in TreePath path, in ChildRef child, ArrayPoolList<byte> scratch, ref byte[]? records, ref int recordsLength, out Frame frame)
+        in TreePath path, in ChildRef child, ref byte[]? records, ref int recordsLength, out Frame frame)
     {
         frame = new Frame { Path = path, RecordOffset = -1, ChildSlot = -1, SiblingSlot = -1, SiblingRecordOffset = -1 };
         ulong pointer = child.Pointer;
@@ -152,23 +164,15 @@ internal static class BufferWarmUp
             return true;
         }
 
-        scratch.Clear();
-        if (!reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
+        if (!reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None,
+                Decode, new LoadTarget(in child.Data, NodeRecordCodec.NodeKeyHash(address, path), ref frame, ref records, ref recordsLength))) return false;
 
-        NodeRecordCodec.Decode(scratch.AsSpan(), out NodeRecordKind kind, out ushort hashMask);
-        int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), scratch.Count));
-        if (length > RecordsLength - recordsLength) return false;
-        records ??= SafeArrayPool<byte>.Shared.Rent(RecordsLength);
-        NodeRecordCodec.WriteFromRlp(scratch.AsSpan(), kind, hashMask, child.Data, NodeRecordCodec.NodeKeyHash(address, path), records.AsSpan(recordsLength, RecordsLength - recordsLength));
-        frame.Record = new NodeRecord(records.AsMemory(0, RecordsLength), recordsLength);
-        frame.RecordOffset = recordsLength;
-        recordsLength += length;
-        return true;
+        return frame.RecordOffset >= 0;
     }
 
     /// <summary>Loads the only other child of <paramref name="branch"/>, which it collapses into when the matching leaf is deleted.</summary>
     private static void PrefetchSibling(INodeRecordBuffer buffer, WarmedNodeBuffer warmed, ReadOnlySnapshotBundle reader, Hash256? address,
-        ref Frame branch, ArrayPoolList<byte> scratch, ref byte[]? records, ref int recordsLength)
+        ref Frame branch, ref byte[]? records, ref int recordsLength)
     {
         if (branch.Record.Kind is not (NodeRecordKind.HashedBranch or NodeRecordKind.InlineBranch)) return;
 
@@ -185,7 +189,7 @@ internal static class BufferWarmUp
         }
 
         if (sibling.Kind != ChildRefKind.Hash
-            || !TryRead(buffer, warmed, reader, address, branch.Path.Append(siblingSlot), sibling, scratch, ref records, ref recordsLength, out Frame loaded)) return;
+            || !TryRead(buffer, warmed, reader, address, branch.Path.Append(siblingSlot), sibling, ref records, ref recordsLength, out Frame loaded)) return;
 
         branch.SiblingSlot = siblingSlot;
         branch.SiblingPointer = loaded.Pointer;
@@ -208,6 +212,24 @@ internal static class BufferWarmUp
         ReadOnlySpan<byte> prefix = reader.ReadBytes<OffFlag>();
         NodeRlp.ReadHexPrefix(prefix, 0, key);
         return NodeRlp.HexPrefixNibbleCount(prefix);
+    }
+
+    private readonly ref struct LoadTarget
+    {
+        public readonly ref readonly ValueHash256 Hash;
+        public readonly ulong NodeKeyHash;
+        public readonly ref Frame Frame;
+        public readonly ref byte[]? Records;
+        public readonly ref int RecordsLength;
+
+        public LoadTarget(in ValueHash256 hash, ulong nodeKeyHash, ref Frame frame, ref byte[]? records, ref int recordsLength)
+        {
+            Hash = ref hash;
+            NodeKeyHash = nodeKeyHash;
+            Frame = ref frame;
+            Records = ref records;
+            RecordsLength = ref recordsLength;
+        }
     }
 
     /// <summary>A node on the warmed path: a record read in place, or one written to the scratch records, to be published.</summary>
