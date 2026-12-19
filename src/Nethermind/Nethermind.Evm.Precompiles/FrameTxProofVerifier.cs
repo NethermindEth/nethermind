@@ -25,7 +25,6 @@ public static class FrameTxProofVerifier
     private static readonly KeyValuePair<AddressAsKey, IProtocolVerifier>[] _protocolVerifiers =
     [
         new(Secp256k1ProtocolVerifier.Address, Secp256k1ProtocolVerifier.Instance),
-        new(P256ProtocolVerifier.Address, P256ProtocolVerifier.Instance),
         new(LeanSphincsProtocolVerifier.Address, LeanSphincsProtocolVerifier.Instance),
     ];
 
@@ -66,7 +65,7 @@ public static class FrameTxProofVerifier
             bool provesSigHash = frame.ProvesSigHash;
             if (provesSigHash && !sigHashComputed)
             {
-                sigHash = FrameTxSigHash.ComputeValue(tx);
+                sigHash = FrameTxSigHash.GetValue(tx);
                 sigHashComputed = true;
             }
 

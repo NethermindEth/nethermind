@@ -70,7 +70,9 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
     {
         long offset = e2.AccumulatorRootOffset;
         if (offset < 0)
-            throw new EraException("This EraE file does not contain an AccumulatorRoot (post-merge epoch).");
+            throw new EraException(e2.HasTotalDifficulty
+                ? "This EraE file has TotalDifficulty entries but no AccumulatorRoot."
+                : "This EraE file does not contain an AccumulatorRoot (post-merge epoch).");
 
         e2.ReadEntryAndDecode(
             offset,

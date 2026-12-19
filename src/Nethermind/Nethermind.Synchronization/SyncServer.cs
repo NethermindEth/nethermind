@@ -270,9 +270,9 @@ namespace Nethermind.Synchronization
                     BroadcastBlock(block, totalDifficulty, false, nodeWhoSentTheBlock);
 
                     SyncMode syncMode = _syncModeSelector.Current;
-                    bool notInFastSyncNorStateSync = (syncMode & (SyncMode.FastSync | SyncMode.StateNodes)) == SyncMode.None;
-                    bool inFullSyncOrWaitingForBlocks = (syncMode & (SyncMode.Full | SyncMode.WaitingForBlock)) != SyncMode.None;
-                    if (notInFastSyncNorStateSync || inFullSyncOrWaitingForBlocks)
+                    bool notInStateSync = (syncMode & SyncMode.StateNodes) == SyncMode.None;
+                    bool inWaitingForBlocks = (syncMode & SyncMode.WaitingForBlock) != SyncMode.None;
+                    if (notInStateSync || inWaitingForBlocks)
                     {
                         LogBlockAuthorNicely(block, totalDifficulty, nodeWhoSentTheBlock);
                         SyncBlock(block, nodeWhoSentTheBlock);
