@@ -166,7 +166,7 @@ public class ForkTests
     }
 
     [Test]
-    public void Bogota_enables_inclusion_lists_without_frame_transactions()
+    public void Eip7805Prototype_enables_inclusion_lists_without_frame_transactions()
     {
         using (Assert.EnterMultipleScope())
         {
@@ -174,6 +174,22 @@ public class ForkTests
             Assert.That(Eip7805Prototype.Instance.IsEip7805Enabled, Is.True);
             Assert.That(Eip7805Prototype.Instance.IsEip8141Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Bogota_enables_the_hegota_devnet_1_eips()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip7851Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8151Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8565Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8298Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
         }
     }
 }
