@@ -98,9 +98,11 @@ public partial class FrameTxProcessorTests
     /// <summary>A verdict reached on a sig-hash claim's parts, as pool admission and import pass them, is the one
     /// <see cref="IPrecompile.Run"/> finds for the resolved input; a change to the key, the msg or a proof byte misses it.</summary>
     [TestCase(-1, true, 0, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_HitByTheResolvedInput")]
-    [TestCase(0, false, 0, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherKey")]
-    [TestCase(Hash256.Size, true, 1, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherMsg")]
-    [TestCase(TxFrame.ClaimLength + Eip8141Constants.LeanSphincsPublicKeySize, true, 1,
+    [TestCase(0, false, 0, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_RejectedForAnotherKeyLength")]
+    [TestCase(TxFrame.ClaimHeaderLength, true, 1, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherKey")]
+    [TestCase(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize, true, 1,
+        TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherMsg")]
+    [TestCase(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize + Hash256.Size, true, 1,
         TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherProofByte")]
     public void LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_IsHitOnlyByTheSameClaim(int changedByte, bool holds, int verifications)
     {
@@ -116,7 +118,7 @@ public partial class FrameTxProcessorTests
         }
 
         byte[] input = frame.Data.ToArray();
-        sigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
+        sigHash.Bytes.CopyTo(input.AsSpan(TxFrame.ClaimHeaderLength + Eip8141Constants.LeanSphincsPublicKeySize));
         if (changedByte >= 0) input[changedByte] ^= 1;
         int calls = backend.Calls;
 

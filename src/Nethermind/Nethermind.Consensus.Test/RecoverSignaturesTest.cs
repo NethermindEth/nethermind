@@ -155,8 +155,8 @@ public class RecoverSignaturesTest
         {
             TxFrame proof = tx.Frames![0];
             byte[] data = proof.Data.ToArray();
-            UInt256 s = new(data.AsSpan(TxFrame.ClaimLength + 33, 32), isBigEndian: true);
-            (SecP256k1Curve.N - s).ToBigEndian(data.AsSpan(TxFrame.ClaimLength + 33, 32));
+            UInt256 s = new(data.AsSpan(TxFrame.MinClaimLength + 33, 32), isBigEndian: true);
+            (SecP256k1Curve.N - s).ToBigEndian(data.AsSpan(TxFrame.MinClaimLength + 33, 32));
             tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
         }
 
@@ -185,7 +185,7 @@ public class RecoverSignaturesTest
     {
         TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 7);
         byte[] data = proof.Data.ToArray();
-        Span<byte> signature = data.AsSpan(TxFrame.ClaimLength);
+        Span<byte> signature = data.AsSpan(TxFrame.MinClaimLength);
         switch (mutation)
         {
             case "high-s":
@@ -312,14 +312,23 @@ public class RecoverSignaturesTest
     private const int DrainTimeoutMs = 10_000;
     private const int PollMs = 5;
 
-    [Test]
-    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Range(0, 1)] int budget, [Values] bool shared)
+    private sealed class SignalWork(TaskCompletionSource signal) : IThreadPoolWorkItem
     {
+        public void Execute() => signal.SetResult();
+    }
+
+    [Test]
+    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Values(0, 1, 3, 4)] int budget, [Values] bool shared)
+    {
+        using ManualResetEventSlim recovering = new();
+        using ManualResetEventSlim release = new(!background || !shared || budget < 3);
         ConcurrentBag<int> observedBudgets = [];
         IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
         ecdsa.RecoverAddress(Arg.Any<Signature>(), Arg.Any<ValueHash256>()).Returns(_ =>
         {
             observedBudgets.Add(ParallelUnbalancedWork.WorkerScheduler.Current?.Concurrency ?? 0);
+            recovering.Set();
+            release.Wait(DrainTimeoutMs * 2);
             return TestItem.AddressA;
         });
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
@@ -346,7 +355,20 @@ public class RecoverSignaturesTest
         if (background)
         {
             recovery.StartRecovery(TestItem.KeccakA, txs, spec);
-            Assert.That(() => recovery.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+            try
+            {
+                if (!release.IsSet)
+                {
+                    TaskCompletionSource competing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Assert.That(recovering.Wait(DrainTimeoutMs), Is.True);
+                    group!.Queue(new SignalWork(competing));
+                    Assert.That(competing.Task.Wait(DrainTimeoutMs), Is.True);
+                }
+            }
+            finally
+            {
+                ReleaseAndDrain(release, recovery, txs);
+            }
             if (group?.Concurrency == 1) recovery.RecoverData(txs, spec);
         }
         else recovery.RecoverData(txs, spec);
@@ -355,6 +377,7 @@ public class RecoverSignaturesTest
         {
             Assert.That(observedBudgets.Count, Is.InRange(16, 20));
             int expectedBudget = group?.Concurrency ?? (background ? Math.Max(1, Environment.ProcessorCount / 2) : budget == 0 ? Environment.ProcessorCount : budget);
+            if (background && group is { Concurrency: > 2 }) expectedBudget -= 2;
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));

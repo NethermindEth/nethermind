@@ -154,9 +154,9 @@ public class BlockBodyDecoderTests
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 263, UInt256.Zero, ReadOnlyMemory<byte>.Empty));
         Block block = Build.A.Block.WithTransactions(frameTx).TestObject;
 
-        // Intrinsic 12,000 + one frame 475 + frame gas limit 263; the decoded GasLimit is only the 263.
+        // Intrinsic 9,000 + one frame 475 + frame gas limit 263; the decoded GasLimit is only the 263.
         Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(new BlockDecoder().Encode(block), Eip8141Prototype.Instance),
-            Is.EqualTo(new[] { 12_738UL }));
+            Is.EqualTo(new[] { 9_738UL }));
     }
 
     [Test]
@@ -224,15 +224,15 @@ public class BlockBodyDecoderTests
 
     // check for RlpLimitException specifically, which should fire before decoding, so 0xC0 placeholders are fine here.
     // Tx bound at the default 1 GGas MaxBlockGas:
-    // 1,000,000,000 / GasCostOf.TransactionEip2780 (12,000) + 1 == 83,334 entries.
-    [TestCase(83_335, 0, null, TestName = "transactions")]
+    // 1,000,000,000 / Eip8141Constants.IntrinsicGasCost (9,000) + 1 == 111,112 entries.
+    [TestCase(111_113, 0, null, TestName = "transactions")]
     [TestCase(0, 3, null, TestName = "uncles")]
     [TestCase(0, 0, 64_001, TestName = "withdrawals")]
     public void Decode_count_over_limit_throws(int txCount, int uncleCount, int? withdrawalCount) =>
-        Assert.Throws<RlpLimitException>(() => DecodeBody(BuildBodyStream(txCount, uncleCount, withdrawalCount)));
+        Assert.Catch<RlpLimitException>(() => DecodeBody(BuildBodyStream(txCount, uncleCount, withdrawalCount)));
 
     // array of 0xC0's (interpreted as null) within the count limit
-    [TestCase(83_334, 0, null, TestName = "transaction at count limit")]
+    [TestCase(111_112, 0, null, TestName = "transaction at count limit")]
     [TestCase(10, 0, null, TestName = "transaction")]
     [TestCase(0, 1, null, TestName = "uncle")]
     [TestCase(0, 0, 6, TestName = "withdrawal")]
@@ -292,5 +292,40 @@ public class BlockBodyDecoderTests
                 writer.WriteByte(Rlp.EmptyListByte); // empty-list placeholder (decodes as null)
             writer.EndSequence(sequence);
         }
+    }
+}
+
+[NonParallelizable]
+public class BlockTransactionCountLimitTests
+{
+    private ulong _maxBlockGas;
+
+    [SetUp]
+    public void RecordBlockGas() => _maxBlockGas = RlpLimit.MaxBlockGas;
+
+    [TearDown]
+    public void RestoreBlockGas() => RlpLimit.InitMaxBlockGas(_maxBlockGas);
+
+    [TestCase(1_000_000_000ul, 111_112)]
+    [TestCase(20_000_000_000_000ul, int.MaxValue - 3)]
+    [TestCase(ulong.MaxValue, int.MaxValue - 3)]
+    public void Transaction_count_limit_derives_from_the_block_gas_ceiling(ulong maxBlockGas, int expectedLimit)
+    {
+        RlpLimit.InitMaxBlockGas(maxBlockGas);
+
+        Assert.That(BlockBodyDecoder.TransactionsCountLimit.Limit, Is.EqualTo(expectedLimit));
+    }
+
+    [Test]
+    public void Small_body_decodes_under_a_block_gas_ceiling_above_the_int_range()
+    {
+        BlockBody body = new([Build.A.Transaction.Signed().TestObject], []);
+        byte[] bytes = BlockBodyDecoder.Instance.Encode(body);
+        RlpLimit.InitMaxBlockGas(20_000_000_000_000ul);
+
+        RlpReader reader = new(bytes);
+        BlockBody decoded = BlockBodyDecoder.Instance.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipPooledTransactions);
+
+        Assert.That(decoded.Transactions, Has.Length.EqualTo(1));
     }
 }

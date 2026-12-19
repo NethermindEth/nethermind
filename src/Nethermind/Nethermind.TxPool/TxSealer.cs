@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Core;
 using Nethermind.Crypto;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.TxPool
 {
@@ -21,7 +22,8 @@ namespace Nethermind.TxPool
                 if (!_txSigner.TrySign(tx)) return false;
             }
 
-            tx.Hash = tx.CalculateHash();
+            if (tx.Type == TxType.FrameTx) FrameTxHash.SetHashes(tx);
+            else tx.Hash = tx.CalculateHash();
             return true;
         }
     }

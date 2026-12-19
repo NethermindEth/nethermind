@@ -128,7 +128,8 @@ public partial class EthRpcModuleTests
             _ => BlockOverride.BeaconRootNotSupported
         };
 
-        AssertCallBlockOverrideError(JToken.Parse(response)["error"], expectedMessage, response);
+        int expectedCode = field == "null" && stateOverrideKind != "conflictingStorage" ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
+        AssertCallBlockOverrideError(JToken.Parse(response)["error"], expectedMessage, response, expectedCode);
     }
 
     [Test]
@@ -649,7 +650,7 @@ public partial class EthRpcModuleTests
         transaction.Gas = 200_000;
         transaction.MaxFeePerGas = 1_000_000_000;
         if (invalid == "nonce") transaction.Nonce = 100;
-        if (invalid == "proofWithoutClaim") transaction.Frames![0].Data = new byte[TxFrame.ClaimLength - 1];
+        if (invalid == "proofWithoutClaim") transaction.Frames![0].Data = new byte[TxFrame.MinClaimLength - 1];
         if (invalid == "zeroProofKey") transaction.Frames![0].Data = FrameTxTestFrames.ProofData(Address.Zero.Bytes, default, []);
         if (invalid == "verify") transaction.Frames![0].Data = FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, default, []);
         object payload = new { blockStateCalls = new[] { new { calls = new[] { transaction } } }, validation };

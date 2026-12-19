@@ -486,7 +486,7 @@ public class HostTests
         byte[] invalid = invalidUtf8 ? [0xff] : Encoding.UTF8.GetBytes("\\ud800");
         byte[] payload = [.. Encoding.UTF8.GetBytes(parts[0]), .. invalid, .. Encoding.UTF8.GetBytes(parts[1])];
         using RpcBackend rpc = new(null!, () => throw new AssertionException("Parameters must be checked before fetching a head."), 1,
-            specProvider: MainnetSpecProvider.Instance);
+            specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         ILogger logger = Substitute.For<ILogger>();
 
         (int status, JsonElement response) = await InvokeHttpAsync(payload, rpc.InvokeAsync, logger);
