@@ -1173,7 +1173,11 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         /// we write the batch in smaller batches. This removes atomicity so it's only turned on when the NoWAL flag is on.
         /// It does not work as well as just turning on unordered_write, but Snapshot and Iterator can still work.
         /// </summary>
-        private const int MaxWritesOnNoWal = 256;
+        /// <remarks>
+        /// Large enough to keep a whole snap response in one write: at 256, each response made about 150 writes,
+        /// and the processing threads spent most of their time queued in the RocksDB write thread.
+        /// </remarks>
+        private const int MaxWritesOnNoWal = 65536;
         private int _writeCount;
 
         public RocksDbWriteBatch(DbOnTheRocks dbOnTheRocks)
