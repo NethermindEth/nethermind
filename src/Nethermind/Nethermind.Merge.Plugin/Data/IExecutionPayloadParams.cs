@@ -199,9 +199,9 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                 bool isOverItemLimit = false;
                 bool decoded = executionPayload is ExecutionPayloadV4 executionPayloadV4
                     ? isParentUnknown
-                        ? executionPayloadV4.TryDeferBlockAccessListDecode(out error)
-                        : executionPayloadV4.TryDecodeBlockAccessList(boundedGasLimit, out _, out error, out isOverItemLimit, startTransactionWork)
-                    : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, boundedGasLimit, out _, out error, out isOverItemLimit);
+                        ? executionPayloadV4.TryDeferBlockAccessListDecode(Eip7928Constants.MaxItems(executionPayload.GasLimit, spec), out error)
+                        : executionPayloadV4.TryDecodeBlockAccessList(Eip7928Constants.MaxItems(boundedGasLimit, spec), out _, out error, out isOverItemLimit, startTransactionWork)
+                    : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, Eip7928Constants.MaxItems(boundedGasLimit, spec), out _, out error, out isOverItemLimit);
                 if (!decoded)
                 {
                     if (isOverItemLimit)

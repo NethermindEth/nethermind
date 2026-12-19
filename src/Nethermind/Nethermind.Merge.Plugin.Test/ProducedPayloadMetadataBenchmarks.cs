@@ -88,7 +88,7 @@ public class ProducedPayloadMetadataBenchmarks
         void Decode(PayloadBlockAccessList? commitment)
         {
             ExecutionPayloadV4 request = new() { BlockAccessList = wire, PreparedAccessList = commitment };
-            if (!request.TryDecodeBlockAccessList(60_000_000, out ReadOnlyBlockAccessList? decoded, out string? error, out _) || decoded.WireHash != hash)
+            if (!request.TryDecodeBlockAccessList(Eip7928Constants.MaxItems(60_000_000, systemItemAllowance: false), out ReadOnlyBlockAccessList? decoded, out string? error, out _) || decoded.WireHash != hash)
                 throw new InvalidOperationException(error);
         }
     }

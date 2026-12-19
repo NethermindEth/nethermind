@@ -59,9 +59,10 @@ public sealed class BlockAccessListRecoveryStep(IBlockAccessListStore balStore, 
         // A stored list skipped the engine API's pre-execution item limit check. The validator would still reject
         // the block afterwards, but an over-limit list would first drive prewarming, the index build and parallel
         // execution, so leave it off and let the sequential path check the generated list after execution.
-        if (Eip7928Constants.ExceedsItemLimit(stored.ItemCount, block.Header.GasLimit))
+        ulong maxItems = Eip7928Constants.MaxItems(block.Header.GasLimit, systemItemAllowance: true);
+        if (Eip7928Constants.ExceedsMaxItems(stored.ItemCount, maxItems))
         {
-            if (_logger.IsDebug) _logger.Debug($"Ignoring stored block access list of {block.ToString(Block.Format.Short)}: {stored.ItemCount} items exceed the limit of {block.Header.GasLimit / Eip7928Constants.ItemCost}");
+            if (_logger.IsDebug) _logger.Debug($"Ignoring stored block access list of {block.ToString(Block.Format.Short)}: {stored.ItemCount} items exceed the limit of {maxItems}");
             return;
         }
 

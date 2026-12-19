@@ -593,7 +593,7 @@ public partial class EngineModuleTests
 
     private static async Task<PayloadStatusV1> HandleDeferredPayload(MergeTestBlockchain chain, ExecutionPayloadV4 payload)
     {
-        Assert.That(payload.TryDeferBlockAccessListDecode(out string? error), Is.True, error);
+        Assert.That(payload.TryDeferBlockAccessListDecode(Eip7928Constants.MaxItems(payload.GasLimit, systemItemAllowance: false), out string? error), Is.True, error);
         ResultWrapper<PayloadStatusV1> response = await chain.Container.Resolve<IAsyncHandler<ExecutionPayload, PayloadStatusV1>>().HandleAsync(payload);
         return response.Data;
     }
