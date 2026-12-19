@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -20,6 +21,7 @@ using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Converters;
+using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
@@ -33,6 +35,40 @@ namespace Nethermind.JsonRpc.Test.Data;
 public class DirectResultSerializationTests
 {
     private const ulong ChainId = BlockchainIds.Mainnet;
+
+    // These model members belong to paths the handwritten writers deliberately do not cover. Block seal fields are
+    // supplied by consensus plugins, blob sidecars are intentionally omitted by the direct transaction writer, and
+    // receipt gas breakdown/frame fields belong to debug or model-only frame fallback paths. Every other metadata
+    // property must be observed in at least one direct response, including properties that are null in some fixtures.
+    private static readonly IReadOnlyDictionary<Type, IReadOnlySet<string>> DirectWriterModelOnlyProperties = new Dictionary<Type, IReadOnlySet<string>>
+    {
+        [typeof(BlockForRpc)] = new HashSet<string>(StringComparer.Ordinal) { "author", "signature", "step" },
+        [typeof(BlobTransactionForRpc)] = new HashSet<string>(StringComparer.Ordinal) { "blobs", "commitments", "proofs" },
+        [typeof(ReceiptForRpc)] = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "blockGasUsed", "executionGasUsed", "storageGasUsed", "payer", "frameReceipts",
+        },
+    };
+
+    // The converter's item type is internal to Facade and intentionally has no test-assembly friend access. Keep the
+    // nested converter shape covered without widening production visibility.
+    private static readonly Type AccessListItemModelType = typeof(AccessListForRpc).GetNestedType("Item", BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("AccessListForRpc.Item metadata type was not found.");
+
+    private static readonly Type[] DirectWriterModelTypes =
+    [
+        typeof(BlockForRpc),
+        typeof(Withdrawal),
+        typeof(LegacyTransactionForRpc),
+        typeof(AccessListTransactionForRpc),
+        typeof(EIP1559TransactionForRpc),
+        typeof(BlobTransactionForRpc),
+        typeof(SetCodeTransactionForRpc),
+        AccessListItemModelType,
+        typeof(AuthorizationListForRpc.RpcAuthTuple),
+        typeof(ReceiptForRpc),
+        typeof(LogEntryForRpc),
+    ];
 
     private sealed class FixedTimestampMsProvider : IBlockTimestampMsProvider
     {
@@ -240,6 +276,60 @@ public class DirectResultSerializationTests
     }
 
     [Test]
+    public void Direct_paths_emit_every_serializable_model_property()
+    {
+        Assert.That(DirectJson.CanWrite(EthereumJsonSerializer.JsonOptions), Is.True);
+        JsonSerializerOptions metadataOptions = GeneratedJsonWriters.CreateMetadataOptions(EthereumJsonSerializer.JsonOptions);
+        Dictionary<Type, HashSet<string>> emitted = new();
+
+        foreach (Block block in Blocks())
+        {
+            BlockForRpcFactory factory = new(new FixedTimestampMsProvider());
+            foreach (bool fullTransactions in new[] { false, true })
+            {
+                using DirectBlockResult blockResult = DirectBlockResult.Create(block, fullTransactions, new TestSpecProvider(Amsterdam.Instance) { ChainId = ChainId }, factory);
+                AddDirectResultShape(emitted, typeof(BlockForRpc), blockResult, value => AddBlockNestedShapes(emitted, value));
+            }
+        }
+
+        Transaction[] allTypes = BlockForRpcWireFormatTests.AllTypes();
+        foreach (Transaction transaction in allTypes.DistinctBy(static t => t.Type))
+        {
+            Block block = Build.A.Block.WithNumber(7).WithTimestamp(1_700_000_000).WithBaseFeePerGas(11).WithTransactions(transaction).TestObject;
+            TransactionForRpcContext context = new(ChainId, block.Hash!, block.Number, 0, block.Timestamp, block.BaseFeePerGas, Osaka.Instance,
+                excessBlobGas: 0, blockTimestampMs: 1_700_000_000_500);
+            using DirectTransactionResult transactionResult = new(transaction, context);
+            AddDirectResultShape(emitted, TransactionModelType(transaction.Type), transactionResult, value => AddTransactionNestedShapes(emitted, value));
+        }
+
+        Transaction legacy = allTypes.First(static transaction => transaction.Type == TxType.Legacy);
+        Transaction blob = allTypes.First(static transaction => transaction.Type == TxType.Blob);
+        foreach (Transaction transaction in new[] { legacy, blob })
+        {
+            foreach (TxReceipt receipt in Receipts(transaction))
+            {
+                TxGasInfo gasInfo = transaction.Type == TxType.Blob ? new(9, 3, 131072) : new(7);
+                foreach (ulong? timestampMs in new ulong?[] { null, 1_700_000_000_250 })
+                {
+                    using DirectReceiptResult receiptResult = new(transaction.Hash!, receipt, 1_700_000_000, gasInfo, 1, timestampMs);
+                    AddDirectResultShape(emitted, typeof(ReceiptForRpc), receiptResult, value => AddReceiptNestedShapes(emitted, value));
+                }
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (Type modelType in DirectWriterModelTypes)
+            {
+                Assert.That(emitted.ContainsKey(modelType), Is.True, $"No direct sample covered {modelType.Name}.");
+                if (!emitted.TryGetValue(modelType, out HashSet<string>? actual)) continue;
+
+                Assert.That(actual, Is.EquivalentTo(SerializablePropertyNames(modelType, metadataOptions)), modelType.Name);
+            }
+        }
+    }
+
+    [Test]
     public void Materialized_block_model_is_written_after_being_mutated()
     {
         Block block = Build.A.Block.WithBeneficiary(TestItem.AddressA).WithNumber(1).TestObject;
@@ -403,6 +493,84 @@ public class DirectResultSerializationTests
         string expected = Write(ResultWrapper<T>.Success(direct.Data));
         Assert.That(actual, Is.EqualTo(expected), description);
     }
+
+    private static void AddDirectResultShape(
+        IDictionary<Type, HashSet<string>> emitted,
+        Type modelType,
+        JsonRpcResponse response,
+        Action<JsonElement>? addNestedShapes = null)
+    {
+        // Keep this write before any Data access: eligibility plus the fresh wrapper is the direct path under test.
+        using JsonDocument document = JsonDocument.Parse(Write(response));
+        JsonElement result = document.RootElement.GetProperty("result");
+        AddProperties(emitted, modelType, result);
+        addNestedShapes?.Invoke(result);
+    }
+
+    private static void AddBlockNestedShapes(IDictionary<Type, HashSet<string>> emitted, JsonElement block)
+        => AddObjectArrayShapes(emitted, block, "withdrawals", typeof(Withdrawal));
+
+    private static void AddTransactionNestedShapes(IDictionary<Type, HashSet<string>> emitted, JsonElement transaction)
+    {
+        AddObjectArrayShapes(emitted, transaction, "accessList", AccessListItemModelType);
+        AddObjectArrayShapes(emitted, transaction, "authorizationList", typeof(AuthorizationListForRpc.RpcAuthTuple));
+    }
+
+    private static void AddReceiptNestedShapes(IDictionary<Type, HashSet<string>> emitted, JsonElement receipt)
+        => AddObjectArrayShapes(emitted, receipt, "logs", typeof(LogEntryForRpc));
+
+    private static void AddObjectArrayShapes(IDictionary<Type, HashSet<string>> emitted, JsonElement parent, string propertyName, Type modelType)
+    {
+        if (!parent.TryGetProperty(propertyName, out JsonElement values) || values.ValueKind != JsonValueKind.Array) return;
+
+        foreach (JsonElement value in values.EnumerateArray())
+        {
+            if (value.ValueKind == JsonValueKind.Object) AddProperties(emitted, modelType, value);
+        }
+    }
+
+    private static void AddProperties(IDictionary<Type, HashSet<string>> emitted, Type modelType, JsonElement value)
+    {
+        Assert.That(value.ValueKind, Is.EqualTo(JsonValueKind.Object), modelType.Name);
+        if (!emitted.TryGetValue(modelType, out HashSet<string>? properties))
+        {
+            properties = new HashSet<string>(StringComparer.Ordinal);
+            emitted.Add(modelType, properties);
+        }
+
+        foreach (JsonProperty property in value.EnumerateObject()) properties.Add(property.Name);
+    }
+
+    private static HashSet<string> SerializablePropertyNames(Type modelType, JsonSerializerOptions metadataOptions)
+    {
+        JsonTypeInfo typeInfo = metadataOptions.GetTypeInfo(modelType);
+        Assert.That(typeInfo.Kind, Is.EqualTo(JsonTypeInfoKind.Object), modelType.Name);
+        DirectWriterModelOnlyProperties.TryGetValue(modelType, out IReadOnlySet<string>? modelOnly);
+
+        HashSet<string> names = new(StringComparer.Ordinal);
+        foreach (JsonPropertyInfo property in typeInfo.Properties)
+        {
+            if (property.Get is null || IsAlwaysIgnored(property) || modelOnly?.Contains(property.Name) == true) continue;
+            names.Add(property.Name);
+        }
+
+        return names;
+    }
+
+    private static bool IsAlwaysIgnored(JsonPropertyInfo property) =>
+        property.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: true)
+            .OfType<JsonIgnoreAttribute>()
+            .Any(static attribute => attribute.Condition == JsonIgnoreCondition.Always) == true;
+
+    private static Type TransactionModelType(TxType type) => type switch
+    {
+        TxType.Legacy => typeof(LegacyTransactionForRpc),
+        TxType.AccessList => typeof(AccessListTransactionForRpc),
+        TxType.EIP1559 => typeof(EIP1559TransactionForRpc),
+        TxType.Blob => typeof(BlobTransactionForRpc),
+        TxType.SetCode => typeof(SetCodeTransactionForRpc),
+        _ => throw new AssertionException($"No direct transaction model for {type}.")
+    };
 
     private static string Write(JsonRpcResponse response)
         => Write(response, EthereumJsonSerializer.JsonOptions);
