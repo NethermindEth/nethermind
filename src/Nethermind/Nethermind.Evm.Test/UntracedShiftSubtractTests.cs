@@ -129,6 +129,41 @@ public class UntracedShiftSubtractTests : VirtualMachineTestsBase
         Run(cases);
     }
 
+    [Test]
+    public void Untraced_push1_add_wraps_without_a_temporary_stack_word()
+    {
+        List<byte> code = [];
+        Push32(code, UInt256.MaxValue);
+        code.Add((byte)Instruction.PUSH1);
+        code.Add(1);
+        code.Add((byte)Instruction.ADD);
+        code.Add((byte)Instruction.PUSH1);
+        code.Add(0);
+        code.Add((byte)Instruction.MSTORE);
+        code.Add((byte)Instruction.PC);
+        code.Add((byte)Instruction.PUSH1);
+        code.Add(32);
+        code.Add((byte)Instruction.MSTORE);
+        code.Add((byte)Instruction.PUSH1);
+        code.Add(64);
+        code.Add((byte)Instruction.PUSH1);
+        code.Add(0);
+        code.Add((byte)Instruction.RETURN);
+
+        OutputTracer tracer = Execute(new OutputTracer(), code.ToArray());
+        Assert.That(tracer.ReturnValue, Is.Not.Null);
+        byte[] output = tracer.ReturnValue!;
+        UInt256 programCounter = new(output.AsSpan(32, 32), isBigEndian: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Failed, Is.False, tracer.Error);
+            Assert.That(output.AsSpan(0, 32).ToArray(), Is.EqualTo(UInt256.Zero.ToBigEndian()));
+            Assert.That(programCounter, Is.EqualTo((UInt256)39));
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(11));
+        }
+    }
+
     private void Run(List<(Instruction Op, UInt256 First, UInt256 Second, UInt256 Expected)> cases)
     {
         for (int start = 0; start < cases.Count; start += CasesPerTransaction)
