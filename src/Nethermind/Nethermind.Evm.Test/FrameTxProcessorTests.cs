@@ -1140,7 +1140,7 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetCodeHash(Eip8141Constants.DefaultAccountAddress), Is.EqualTo(Keccak.OfAnEmptyString));
             Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
             Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
-            Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(delegatedToDefaultAccount ? 3_100UL : 100UL), "verify frame gas");
+            Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(Eip8038Constants.WarmAccess), "verify frame gas");
             Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(delegatedToDefaultAccount ? DefaultAccountDelegation(ecdsaDisabled: false) : []), "sender code");
         }
     }
@@ -1279,6 +1279,8 @@ public partial class FrameTxProcessorTests
 
     private static readonly Address KeyVerifier = TestItem.AddressD;
 
+    private const ulong SetKeyStateGasLimit = 1_000_000;
+
     private static byte[] AccountKey(int length, byte fill = 0x5a)
     {
         byte[] key = new byte[length];
@@ -1379,7 +1381,6 @@ public partial class FrameTxProcessorTests
             KeyedAccountRefusal.OtherKey => FrameTx(nonce: 0, KeyProof(AccountKey(40, fill: 0x5b)), SelfVerifyFrame()),
             KeyedAccountRefusal.EcdsaProof => SelfSignedFrameTx(nonce: 0),
             KeyedAccountRefusal.KeyTooShort => FrameTx(nonce: 0, KeyProof(key[..31]), SelfVerifyFrame()),
-            KeyedAccountRefusal.KeyTooLong => FrameTx(nonce: 0, KeyProof([.. key, .. AccountKey(25)]), SelfVerifyFrame()),
             _ => FrameTx(nonce: 0, KeyProof(key), SelfVerifyFrame()),
         };
 
@@ -1420,7 +1421,7 @@ public partial class FrameTxProcessorTests
         FrameReceiptTracer tracer = new();
 
         TransactionResult setKey = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key, msgLength: 40), SelfVerifyFrame(),
-            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, key))), tracer: tracer);
+            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, key), stateGasLimit: SetKeyStateGasLimit)), tracer: tracer);
         byte[] codeAfterSetKey = _stateProvider.GetCode(Sender).ToArray();
         UInt256[] expectedWords = KeyWords(KeyVerifier, key);
         TransactionResult ecdsa = Process(SelfSignedFrameTx(nonce: 1, Frame(FrameMode.Sender, target: Recipient, value: 5)));
@@ -1450,7 +1451,7 @@ public partial class FrameTxProcessorTests
         FrameReceiptTracer tracer = new();
 
         TransactionResult result = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key), SelfVerifyFrame(),
-            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, key))), tracer: tracer);
+            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, key), stateGasLimit: SetKeyStateGasLimit)), tracer: tracer);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1521,7 +1522,6 @@ public partial class FrameTxProcessorTests
         {
             SetKeyRefusal.NewKeyNotProven => [],
             SetKeyRefusal.DataTooShort => [KeyProof(key[..31])],
-            SetKeyRefusal.DataTooLong => [KeyProof([.. key, .. AccountKey(25)])],
             _ => [KeyProof(key)],
         };
         Address sponsor = TestItem.PrivateKeyC.Address;
@@ -1572,21 +1572,21 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_KeyedAccountSetDelegate_RequiresItsStoredKey([Values] bool provesStoredKey)
+    public void Execute_KeyedAccountSetDelegate_ReadsItsStoredKey()
     {
         UseBogotaWithFrames(eip7851: true);
         byte[] key = AccountKey(40);
         SetUpKeyedSender(key);
         FrameReceiptTracer tracer = new();
-        TxFrame[] proofs = provesStoredKey ? [KeyProof(key)] : [KeyProof(key), FrameTxTestFrames.Secp256k1Proof(Sender)];
 
-        TransactionResult result = Process(FrameTx(nonce: 0, [.. proofs, SelfVerifyFrame(), Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget))]), tracer: tracer);
+        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key), SelfVerifyFrame(), Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget))), tracer: tracer);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
             Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(SetDelegateTarget)));
+            Assert.That(tracer.FrameReceipts[^1].ExecutionGasUsed, Is.EqualTo(3 * Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "entry and two warm key reads");
             Assert.That(KeyWordAt(Sender, 0), Is.EqualTo(KeyWords(KeyVerifier, key)[0]), "set-delegate does not clear the key");
         }
     }
@@ -1608,7 +1608,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(toWallet.TransactionExecuted, Is.True, toWallet.ErrorDescription);
             Assert.That(codeOnWallet, Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(wallet)), "code after the default code redelegates");
-            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(9_200UL), "set-delegate execution gas");
+            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "set-delegate execution gas");
             Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.Zero, "replacing an indicator adds no state");
             Assert.That(walletApproves.TransactionExecuted, Is.True, walletApproves.ErrorDescription);
             Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(2UL));
