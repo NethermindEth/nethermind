@@ -24,7 +24,7 @@ on:
         required: true
         default: Dockerfile
       version-file:
-        description: Project or props file declaring the image version (derived from Dockerfile when empty)
+        description: Project or props file declaring the image version (src/Nethermind/Directory.Build.props when empty)
         required: false
         default: ''
       build-config:
