@@ -42,4 +42,7 @@ public static class ForkAliases
     /// <summary>Returns the fork name <paramref name="forkName"/> is aliased to, or itself when unaliased.</summary>
     public static string Resolve(string forkName) =>
         _aliases.TryGetValue(forkName, out string? target) ? target : forkName;
+
+    /// <summary>Captures the current aliases for use by a deferred fixture conversion.</summary>
+    public static FrozenDictionary<string, string> Capture() => _aliases;
 }

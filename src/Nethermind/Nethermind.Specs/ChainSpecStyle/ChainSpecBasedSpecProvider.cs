@@ -226,6 +226,9 @@ namespace Nethermind.Specs.ChainSpecStyle
             ulong block = releaseStartBlock;
             ulong unsetPreMergeFork = chainSpec.UnsetPreMergeForksNeverActivate ? ulong.MaxValue : 0;
             ReleaseSpec releaseSpec = CreateEmptyReleaseSpec();
+            releaseSpec.Name = chainSpec.BogotaTimestamp is { } bogotaTimestamp && bogotaTimestamp <= releaseStartTimestamp
+                ? "Bogota"
+                : releaseSpec.Name;
             releaseSpec.MaximumUncleCount = IsPostMergeRelease(chainSpec, releaseStartBlock, releaseStartTimestamp) ? 0 : 2;
             releaseSpec.DifficultyBoundDivisor = 1;
             releaseSpec.IsTimeAdjustmentPostOlympic = true; // TODO: this is Duration, review

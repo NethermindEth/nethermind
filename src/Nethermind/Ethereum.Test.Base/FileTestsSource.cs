@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 
@@ -38,13 +39,16 @@ namespace Ethereum.Test.Base
         /// <summary>Converts a JSON fixture and applies the same exclusions as <see cref="LoadTests(TestType)"/>.</summary>
         /// <remarks>The file-name filters of <see cref="LoadTests(TestType)"/>, hidden files and the constructor's wildcard, do not apply.</remarks>
         public IEnumerable<EthereumTest> LoadTests(ReadOnlySpan<byte> json, TestType testType)
+            => LoadTests(json, testType, ForkAliases.Capture());
+
+        public IEnumerable<EthereumTest> LoadTests(ReadOnlySpan<byte> json, TestType testType, FrozenDictionary<string, string> forkAliases)
         {
             IEnumerable<EthereumTest> tests = testType switch
             {
-                TestType.State => JsonToEthereumTest.ConvertStateTest(json),
+                TestType.State => JsonToEthereumTest.ConvertStateTest(json, forkAliases),
                 TestType.Transaction => JsonToEthereumTest.ConvertTransactionTests(json),
-                TestType.EngineReorg => JsonToEthereumTest.ConvertToEngineReorgTests(json),
-                _ => JsonToEthereumTest.ConvertToBlockchainTests(json)
+                TestType.EngineReorg => JsonToEthereumTest.ConvertToEngineReorgTests(json, forkAliases),
+                _ => JsonToEthereumTest.ConvertToBlockchainTests(json, forkAliases)
             };
 
             return FixtureExclusions.Filter(tests, _fileName);

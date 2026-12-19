@@ -89,6 +89,8 @@ namespace Nethermind.Specs.ChainSpecStyle
         public ulong? OsakaTimestamp { get; set; }
         public ulong? AmsterdamTimestamp { get; set; }
 
+        public ulong? BogotaTimestamp { get; set; }
+
         /// <summary>
         /// Raw engine-specific genesis seal sections (<c>genesis.seal.*</c>) other than the standard
         /// <c>ethereum</c> one, keyed by engine name. Applied to <see cref="Genesis"/> by the owning

@@ -86,6 +86,18 @@ public class ChainSpecHardforkLabelTests
         }
     }
 
+    [Test]
+    public void Bogota_label_has_independent_timestamp_metadata()
+    {
+        IHardforkLabel label = HardforkLabels.All.Single(static candidate => candidate.LabelName == nameof(Bogota));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(label.EipPropertyNames, Does.Contain(nameof(ChainParameters.BogotaTransitionTimestamp)));
+            Assert.That(label.Eips, Is.Empty);
+        }
+    }
+
     /// <remarks>
     /// Pins every <see cref="IHardforkLabel.Eips"/> entry against the
     /// <see cref="NamedReleaseSpec"/> for its fork: each canonical EIP must be enabled (or, for
