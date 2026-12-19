@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -28,6 +27,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V67;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
@@ -46,7 +46,7 @@ public class TxBroadcasterTests
     private ILogManager _logManager;
     private ISpecProvider _specProvider;
     private IBlockTree _blockTree;
-    private IComparer<Transaction> _comparer;
+    private IComparer<MempoolTransaction> _comparer;
     private TxBroadcaster _broadcaster;
     private EthereumEcdsa _ethereumEcdsa;
     private TxPoolConfig _txPoolConfig;
@@ -61,11 +61,70 @@ public class TxBroadcasterTests
         _blockTree = Substitute.For<IBlockTree>();
         _comparer = new TransactionComparerProvider(_specProvider, _blockTree).GetDefaultComparer();
         _txPoolConfig = new TxPoolConfig();
-        _headInfo = new TestChainHeadInfoProvider();
+        IChainHeadSpecProvider headSpecProvider = Substitute.For<IChainHeadSpecProvider>();
+        headSpecProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+        _headInfo = new TestChainHeadInfoProvider { SpecProvider = headSpecProvider };
     }
 
     [TearDown]
     public void TearDown() => _broadcaster?.Dispose();
+
+    [Test]
+    public void Only_the_registered_connection_can_remove_a_gossip_peer()
+    {
+        CreateBroadcasterWithManualTimer(_headInfo);
+        RecordingTxPoolPeer registered = new(TestItem.PublicKeyA);
+        RecordingTxPoolPeer duplicate = new(TestItem.PublicKeyA);
+        _broadcaster.AddPeer(registered);
+
+        bool removedDuplicate = _broadcaster.RemovePeer(duplicate);
+        bool removedRegistered = _broadcaster.RemovePeer(registered);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removedDuplicate, Is.False);
+            Assert.That(removedRegistered, Is.True);
+        }
+    }
+
+    [Test]
+    public void Broadcast_failure_restarts_timer()
+    {
+        IChainHeadInfoProvider headInfo = Substitute.For<IChainHeadInfoProvider>();
+        headInfo.IsProcessingBlock.Returns(_ => throw new InvalidOperationException());
+        ITimer timer = CreateBroadcasterWithManualTimer(headInfo);
+
+        Assert.Throws<InvalidOperationException>(() => timer.Elapsed += Raise.Event());
+
+        timer.Received(1).Enabled = true;
+    }
+
+    [Test]
+    public void Broadcast_failure_drops_the_failed_batch()
+    {
+        ITxGossipPolicy policy = Substitute.For<ITxGossipPolicy>();
+        policy.CanGossipTransactions.Returns(_ => throw new InvalidOperationException(), _ => true);
+        policy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(true);
+        ITimer timer = CreateBroadcasterWithManualTimer(Substitute.For<IChainHeadInfoProvider>(), policy);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+        _broadcaster.AddPeer(peer);
+        _broadcaster.Broadcast(Build.A.Transaction.SignedAndResolved().TestObject, isPersistent: false);
+
+        Assert.Throws<InvalidOperationException>(() => timer.Elapsed += Raise.Event());
+        timer.Elapsed += Raise.Event();
+        timer.Elapsed += Raise.Event();
+
+        Assert.That(peer.Sent, Is.Empty);
+    }
+
+    private ITimer CreateBroadcasterWithManualTimer(IChainHeadInfoProvider headInfo, ITxGossipPolicy policy = null)
+    {
+        ITimer timer = Substitute.For<ITimer>();
+        ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
+        timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
+        _broadcaster = new TxBroadcaster(_comparer, timerFactory, _txPoolConfig, headInfo, _logManager, policy);
+        timer.ClearReceivedCalls();
+        return timer;
+    }
 
     [Test]
     public void should_not_broadcast_persisted_tx_to_peer_too_quickly()
@@ -90,12 +149,11 @@ public class TxBroadcasterTests
 
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(addedTxsCount));
 
-        ITxPoolPeer peer = Substitute.For<ITxPoolPeer>();
-        peer.Id.Returns(TestItem.PublicKeyA);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
 
         _broadcaster.AddPeer(peer);
 
-        peer.Received(0).SendNewTransactions(Arg.Any<IEnumerable<Transaction>>(), true);
+        Assert.That(peer.BatchCount(sendFullTx: true), Is.EqualTo(0));
 
         _broadcaster.BroadcastPersistentTxs();
         _broadcaster.BroadcastPersistentTxs();
@@ -103,12 +161,12 @@ public class TxBroadcasterTests
         _broadcaster.BroadcastPersistentTxs();
         _broadcaster.BroadcastPersistentTxs();
 
-        peer.Received(1).SendNewTransactions(Arg.Any<IEnumerable<Transaction>>(), true);
+        Assert.That(peer.BatchCount(sendFullTx: true), Is.EqualTo(1));
 
         // Advance time by 2 seconds (throttle is 1 second)
         timestamper.Add(TimeSpan.FromSeconds(2));
 
-        peer.Received(1).SendNewTransactions(Arg.Any<IEnumerable<Transaction>>(), true);
+        Assert.That(peer.BatchCount(sendFullTx: true), Is.EqualTo(1));
 
         _broadcaster.BroadcastPersistentTxs();
         _broadcaster.BroadcastPersistentTxs();
@@ -116,7 +174,7 @@ public class TxBroadcasterTests
         _broadcaster.BroadcastPersistentTxs();
         _broadcaster.BroadcastPersistentTxs();
 
-        peer.Received(2).SendNewTransactions(Arg.Any<IEnumerable<Transaction>>(), true);
+        Assert.That(peer.BatchCount(sendFullTx: true), Is.EqualTo(2));
     }
 
     [Test]
@@ -168,10 +226,13 @@ public class TxBroadcasterTests
 
         _broadcaster.Broadcast(tx, true);
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(1));
-        Assert.That(_broadcaster.GetSnapshot().FirstOrDefault(), Is.EqualTo(isBlob ? new LightTransaction(tx) : tx).UsingTransactionComparer());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_broadcaster.GetSnapshot().FirstOrDefault()?.Transaction, Is.EqualTo(isBlob ? new LightTransaction(tx) : tx).UsingTransactionComparer());
 
-        Assert.That(_broadcaster.TryGetPersistentTx(tx.Hash, out Transaction returnedTx), Is.EqualTo(!isBlob));
-        Assert.That(returnedTx, Is.EqualTo(isBlob ? null : tx).UsingTransactionComparer());
+            Assert.That(_broadcaster.TryGetPersistentTx(tx.Hash, out MempoolTransaction returnedTx), Is.EqualTo(!isBlob));
+            Assert.That(returnedTx?.Transaction, Is.EqualTo(isBlob ? null : tx).UsingTransactionComparer());
+        }
     }
 
     [Test]
@@ -179,27 +240,33 @@ public class TxBroadcasterTests
     {
         _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
 
-        Transaction tx = Build.A.Transaction
+        MempoolTransaction tx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields()
-            .SignedAndResolved().TestObject;
+            .SignedAndResolved().MempoolTestObject;
 
         Transaction lightTx = new LightTransaction(tx);
+        LightTransaction copiedLightTx = new(lightTx);
 
         int size = tx.GetLength();
-        Assert.That(size, Is.EqualTo(131320));
-        Assert.That(lightTx.GetLength(), Is.EqualTo(size));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(size, Is.EqualTo(131320));
+            Assert.That(lightTx.GetNetworkLength(), Is.EqualTo(size));
+            Assert.That(copiedLightTx.NetworkLength, Is.EqualTo(size), "a copy of a light record keeps its network length");
+            Assert.That(copiedLightTx.ProofVersion, Is.EqualTo(tx.NetworkWrapper!.Version));
+            Assert.That(copiedLightTx.GetElidedNetworkEncodingSize(), Is.EqualTo(((LightTransaction)lightTx).GetElidedNetworkEncodingSize()));
+        }
 
-        _broadcaster.Broadcast(tx, true);
+        _broadcaster.Broadcast(lightTx, true);
         Assert.That(_broadcaster.GetSnapshot().Length, Is.EqualTo(1));
-        Assert.That(_broadcaster.GetSnapshot().FirstOrDefault(), Is.EqualTo(lightTx).UsingTransactionComparer());
+        Assert.That(_broadcaster.GetSnapshot().FirstOrDefault()?.Transaction, Is.EqualTo(lightTx).UsingTransactionComparer());
 
-        ITxPoolPeer peer = Substitute.For<ITxPoolPeer>();
-        peer.Id.Returns(TestItem.PublicKeyA);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
 
         _broadcaster.AddPeer(peer);
         _broadcaster.BroadcastPersistentTxs();
 
-        peer.Received(1).SendNewTransactions(Arg.Is<IEnumerable<Transaction>>(t => t.FirstOrDefault().GetLength(true) == size), false);
+        Assert.That(peer.Batches.Count(batch => !batch.SendFullTx && batch.Txs[0].GetNetworkLength() == size), Is.EqualTo(1));
     }
 
     [Test]
@@ -207,15 +274,15 @@ public class TxBroadcasterTests
     {
         _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
         _headInfo.CurrentBaseFee = 0.GWei;
-        RecordingPeer firstPeer = new(TestItem.PublicKeyA);
-        RecordingPeer secondPeer = new(TestItem.PublicKeyB);
+        RecordingTxPoolPeer firstPeer = new(TestItem.PublicKeyA);
+        RecordingTxPoolPeer secondPeer = new(TestItem.PublicKeyB);
         _broadcaster.AddPeer(firstPeer);
         _broadcaster.AddPeer(secondPeer);
-        Transaction tx = Build.A.Transaction
+        MempoolTransaction tx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields()
             .SignedAndResolved()
-            .TestObject;
-        Transaction input = isPrecomputed ? new LightTransaction(tx) : tx;
+            .MempoolTestObject;
+        MempoolTransaction input = isPrecomputed ? new LightTransaction(tx) : tx;
 
         _broadcaster.Broadcast(input, isPersistent: true);
 
@@ -225,7 +292,12 @@ public class TxBroadcasterTests
         {
             Assert.That(firstAnnouncement, Is.TypeOf<LightTransaction>());
             Assert.That(secondAnnouncement, Is.SameAs(firstAnnouncement));
-            Assert.That(firstAnnouncement, isPrecomputed ? Is.SameAs(input) : Is.Not.SameAs(input));
+            Assert.That(firstAnnouncement, isPrecomputed ? Is.SameAs(input.Transaction) : Is.Not.SameAs(input.Transaction));
+
+            LightTransaction announced = (LightTransaction)firstAnnouncement;
+            Assert.That(announced.NetworkLength, Is.EqualTo(tx.GetLength()));
+            Assert.That(announced.BlobCellMask, Is.EqualTo(tx.NetworkWrapper!.GetAvailableCellMask()));
+            Assert.That(announced.ProofVersion, Is.EqualTo(tx.NetworkWrapper.Version));
         }
     }
 
@@ -236,7 +308,7 @@ public class TxBroadcasterTests
     public void should_announce_a_blob_carrying_frame_tx_as_a_light_transaction()
     {
         _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
-        RecordingPeer peer = new(TestItem.PublicKeyA);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
         _broadcaster.AddPeer(peer);
 
         Transaction tx = Build.A.Transaction
@@ -246,13 +318,15 @@ public class TxBroadcasterTests
             .TestObject;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
 
         // Guards the discrimination this test exists for: the two predicates must disagree on this fixture,
         // or it cannot tell them apart and the regression it covers would pass unnoticed.
-        Assert.That(tx.CarriesBlobs, Is.True);
-        Assert.That(tx.SupportsBlobs, Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.CarriesBlobs, Is.True);
+            Assert.That(tx.SupportsBlobs, Is.False);
+        }
 
         _broadcaster.Broadcast(tx, isPersistent: true);
 
@@ -312,8 +386,11 @@ public class TxBroadcasterTests
         CheckCorrectness(pickedHashes, expectedCountOfHashes);
 
         // check if full transactions and hashes returned by broadcaster are as expected
-        Assert.That(pickedFullTxs, Is.EquivalentTo(expectedFullTxs).UsingTransactionComparer());
-        Assert.That(expectedHashes, Is.EquivalentTo(pickedHashes.Select(static t => t.Hash).ToArray()));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pickedFullTxs, Is.EquivalentTo(expectedFullTxs).UsingTransactionComparer());
+            Assert.That(expectedHashes, Is.EquivalentTo(pickedHashes.Select(static t => t.Hash).ToArray()));
+        }
     }
 
     [Test]
@@ -478,10 +555,13 @@ public class TxBroadcasterTests
         IList<Transaction> pickedHashes = _broadcaster.GetPersistentTxsToSend().HashesToSend;
 
         // check if number of hashes to broadcast is correct
-        Assert.That(pickedHashes.Count, Is.EqualTo(expectedCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pickedHashes.Count, Is.EqualTo(expectedCount));
 
-        // check if number of hashes to broadcast (with MaxFeePerBlobGas >= current) is correct
-        Assert.That(expectedTxs.Count(static t => t.MaxFeePerBlobGas >= (UInt256)currentFeePerBlobGas), Is.EqualTo(expectedCount));
+            // check if number of hashes to broadcast (with MaxFeePerBlobGas >= current) is correct
+            Assert.That(expectedTxs.Count(static t => t.MaxFeePerBlobGas >= (UInt256)currentFeePerBlobGas), Is.EqualTo(expectedCount));
+        }
     }
 
     [Test]
@@ -529,7 +609,7 @@ public class TxBroadcasterTests
 
         _broadcaster.EnsureStopBroadcastUpToNonce(includeKeyed ? keyOne : accountDomain);
 
-        Assert.That(_broadcaster.GetSnapshot(),
+        Assert.That(_broadcaster.GetSnapshot().Select(static tx => tx.Transaction),
             Is.EquivalentTo(includeKeyed ? new[] { keyTwo, accountDomain } : new[] { keyOne, keyTwo }));
     }
 
@@ -549,7 +629,7 @@ public class TxBroadcasterTests
 
         _broadcaster.EnsureStopBroadcastUpToNonce(included);
 
-        Assert.That(_broadcaster.GetSnapshot(), Is.EquivalentTo(new[] { later }));
+        Assert.That(_broadcaster.GetSnapshot().Select(static tx => tx.Transaction), Is.EquivalentTo(new[] { later }));
     }
 
     /// <remarks>Inclusion consumes every key the transaction names, so a persistent entry that shares one is
@@ -567,7 +647,7 @@ public class TxBroadcasterTests
 
         _broadcaster.EnsureStopBroadcastUpToNonce(PersistentTx(TestItem.KeccakC, 5, [(UInt256)1, (UInt256)2]));
 
-        Assert.That(_broadcaster.GetSnapshot(), Is.EquivalentTo(new[] { disjoint }));
+        Assert.That(_broadcaster.GetSnapshot().Select(static tx => tx.Transaction), Is.EquivalentTo(new[] { disjoint }));
     }
 
     /// <summary>A locally submitted transaction of one sender, distinguished from its siblings by hash and by
@@ -835,10 +915,10 @@ public class TxBroadcasterTests
 
         SpecDrivenTxGossipPolicy gossipPolicy = new(mockChainHeadInfoProvider);
 
-        Transaction blobTransaction = Build.A.Transaction
+        MempoolTransaction blobTransaction = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(spec: spec)
             .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
-            .TestObject;
+            .MempoolTestObject;
 
         LightTransaction lightTransaction = new(blobTransaction);
 
@@ -864,11 +944,10 @@ public class TxBroadcasterTests
         {
             Type = TxType.FrameTx,
             BlobVersionedHashes = [new byte[32]],
-            MaxFeePerBlobGas = 1,
-            NetworkWrapper = new ShardBlobNetworkWrapper([], [], [], wrapperVersion),
         };
+        LightTransaction pooledFrameBlobTx = new(new MempoolTransaction(frameBlobTx, new ShardBlobNetworkWrapper([], [], [], wrapperVersion)));
 
-        Assert.That(gossipPolicy.ShouldGossipTransaction(frameBlobTx), Is.EqualTo(versionMatches));
+        Assert.That(gossipPolicy.ShouldGossipTransaction(pooledFrameBlobTx), Is.EqualTo(versionMatches));
     }
 
     [Test]
@@ -882,12 +961,84 @@ public class TxBroadcasterTests
         {
             Type = TxType.FrameTx,
             BlobVersionedHashes = [new byte[32]],
-            MaxFeePerBlobGas = 1,
         };
         Transaction bloblessFrameTx = new() { Type = TxType.FrameTx };
 
-        Assert.That(gossipPolicy.ShouldGossipTransaction(frameBlobTxNoWrapper), Is.False);
-        Assert.That(gossipPolicy.ShouldGossipTransaction(bloblessFrameTx), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gossipPolicy.ShouldGossipTransaction(frameBlobTxNoWrapper), Is.False);
+            Assert.That(gossipPolicy.ShouldGossipTransaction(bloblessFrameTx), Is.True);
+        }
+    }
+
+    [Test]
+    public void Timer_announces_each_gossipable_tx_once_to_every_peer()
+    {
+        Transaction[] transactions = new Transaction[6];
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            transactions[i] = Build.A.Transaction.WithNonce((ulong)i).TestObject;
+        }
+        ITxGossipPolicy gossipPolicy = Substitute.For<ITxGossipPolicy>();
+        gossipPolicy.CanGossipTransactions.Returns(true);
+        gossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(static call => call.Arg<Transaction>().Nonce % 2 == 0);
+        ITimer timer = CreateManuallyTimedBroadcaster(gossipPolicy);
+        RecordingTxPoolPeer[] peers = [new(TestItem.PublicKeyA), new(TestItem.PublicKeyB)];
+        foreach (RecordingTxPoolPeer peer in peers) _broadcaster.AddPeer(peer);
+
+        foreach (Transaction tx in transactions) _broadcaster.Broadcast(tx, isPersistent: false);
+        timer.Elapsed += Raise.Event<EventHandler>(timer, EventArgs.Empty);
+
+        Transaction[] gossipable = transactions.Where(static tx => tx.Nonce % 2 == 0).ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            gossipPolicy.Received(transactions.Length).ShouldGossipTransaction(Arg.Any<Transaction>());
+            foreach (RecordingTxPoolPeer peer in peers)
+            {
+                Assert.That(peer.Batches.Select(static batch => batch.SendFullTx), Is.All.False);
+                Assert.That(peer.Sent, Is.EquivalentTo(gossipable));
+            }
+        }
+    }
+
+    [Test]
+    public void Timer_skips_the_gossip_policy_when_nothing_can_be_sent([Values] bool canGossipTransactions)
+    {
+        ITxGossipPolicy gossipPolicy = Substitute.For<ITxGossipPolicy>();
+        gossipPolicy.CanGossipTransactions.Returns(canGossipTransactions);
+        gossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(true);
+        ITimer timer = CreateManuallyTimedBroadcaster(gossipPolicy);
+        if (!canGossipTransactions) _broadcaster.AddPeer(new RecordingTxPoolPeer(TestItem.PublicKeyA));
+        _broadcaster.Broadcast(Build.A.Transaction.TestObject, isPersistent: false);
+
+        timer.Elapsed += Raise.Event<EventHandler>(timer, EventArgs.Empty);
+
+        gossipPolicy.DidNotReceive().ShouldGossipTransaction(Arg.Any<Transaction>());
+    }
+
+    [Test]
+    public void Timer_keeps_running_when_the_gossip_policy_throws()
+    {
+        ITxGossipPolicy gossipPolicy = Substitute.For<ITxGossipPolicy>();
+        gossipPolicy.CanGossipTransactions.Returns(true);
+        gossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(static _ => throw new InvalidOperationException());
+        ITimer timer = CreateManuallyTimedBroadcaster(gossipPolicy);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+        _broadcaster.AddPeer(peer);
+        _broadcaster.Broadcast(Build.A.Transaction.TestObject, isPersistent: false);
+
+        Assert.That(() => timer.Elapsed += Raise.Event<EventHandler>(timer, EventArgs.Empty), Throws.Nothing);
+        timer.Received(1).Enabled = true;
+        Assert.That(peer.Sent, Is.Empty);
+    }
+
+    private ITimer CreateManuallyTimedBroadcaster(ITxGossipPolicy gossipPolicy)
+    {
+        ITimer timer = Substitute.For<ITimer>();
+        ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
+        timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
+        _broadcaster = new TxBroadcaster(_comparer, timerFactory, _txPoolConfig, _headInfo, _logManager, gossipPolicy);
+        return timer;
     }
 
     [Test]
@@ -903,7 +1054,7 @@ public class TxBroadcasterTests
 
         _broadcaster = new TxBroadcaster(_comparer, timerFactory, _txPoolConfig, _headInfo, _logManager);
 
-        RecordingPeer peer = new(TestItem.PublicKeyA);
+        RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
         _broadcaster.AddPeer(peer);
 
         const int txCount = 30_000;
@@ -926,34 +1077,23 @@ public class TxBroadcasterTests
             }
         });
 
-        Parallel.For(0, txCount, i => _broadcaster.Broadcast(transactions[i], isPersistent: false));
-
-        cts.Cancel();
+        try
+        {
+            Parallel.For(0, txCount, i => _broadcaster.Broadcast(transactions[i], isPersistent: false));
+        }
+        finally
+        {
+            // A failed broadcast must not leave the ticker spinning a core for the rest of the run.
+            cts.Cancel();
+        }
         await ticker;
         // Final flush of whatever was still accumulated after the adders finished.
         timer.Elapsed += Raise.Event<EventHandler>(timer, EventArgs.Empty);
 
-        Assert.That(peer.SawNull, Is.False, "A null transaction reached the peer - the accumulated tx list was corrupted by a data race.");
-        Assert.That(peer.Sent.Count, Is.EqualTo(txCount), "Every broadcast transaction should be sent exactly once.");
-        Assert.That(peer.Sent.Distinct().Count(), Is.EqualTo(txCount), "No transaction should be sent more than once.");
-    }
-
-    private sealed class RecordingPeer(PublicKey id) : ITxPoolPeer
-    {
-        private readonly ConcurrentBag<Transaction> _sent = [];
-        public PublicKey Id => id;
-        public ulong HeadNumber { get; set; }
-        public bool SawNull { get; private set; }
-        public IReadOnlyCollection<Transaction> Sent => _sent;
-
-        public void SendNewTransactions(IEnumerable<Transaction> txs, bool sendFullTx)
-        {
-            foreach (Transaction tx in txs)
-            {
-                if (tx is null) SawNull = true;
-                else _sent.Add(tx);
-            }
-        }
+        Transaction[] sent = peer.Sent.ToArray();
+        Assert.That(sent, Has.None.Null, "A null transaction reached the peer - the accumulated tx list was corrupted by a data race.");
+        Assert.That(sent.Length, Is.EqualTo(txCount), "Every broadcast transaction should be sent exactly once.");
+        Assert.That(sent.Distinct().Count(), Is.EqualTo(txCount), "No transaction should be sent more than once.");
     }
 
     private (IList<Transaction> expectedTxs, IList<Hash256> expectedHashes) GetTxsAndHashesExpectedToBroadcast(Transaction[] transactions, int expectedCountTotal)
@@ -1019,6 +1159,58 @@ public class TxBroadcasterTests
         }
     }
 
+    // EIP-8141: the per-gas view of a max_fee leaves out intrinsic gas, so it can clear the base fee while the budget
+    // falls short of required_max_fee, which block building would skip the transaction for in every block.
+    [Test]
+    public void should_pick_frame_tx_only_when_max_fee_covers_the_required_max_fee(
+        [Values(0UL, 1UL, 131_073UL)] ulong shortfall, [Values] bool carriesBlobs, [Values] bool floorDominates)
+    {
+        UInt256 baseFee = 1.GWei;
+        _headInfo.CurrentBaseFee = baseFee;
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction tx = FrameTxWithDeadline(deadline: ulong.MaxValue, carriesBlobs);
+        if (floorDominates)
+        {
+            tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+        }
+        _headInfo.CurrentFeePerBlobGas = 1;
+        FrameTxValidation.TryCalculateGasBudget(tx, Eip8141Prototype.Instance, out ulong intrinsicGas, out ulong floorGas, out ulong maxGas);
+        tx.MaxFee = (UInt256)maxGas * baseFee + (UInt256)tx.GetBlobGas() * _headInfo.CurrentFeePerBlobGas
+            - shortfall;
+        tx.Hash = tx.CalculateHash();
+        _broadcaster.Broadcast(tx, true);
+
+        (IList<Transaction> pickedFullTxs, IList<Transaction> pickedHashes) = _broadcaster.GetPersistentTxsToSend();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
+            Assert.That(floorGas > intrinsicGas + tx.GasLimit, Is.EqualTo(floorDominates));
+            Assert.That((pickedFullTxs ?? []).Concat(pickedHashes ?? []).Select(picked => picked.Hash),
+                shortfall == 0 ? Does.Contain(tx.Hash) : Does.Not.Contain(tx.Hash));
+        }
+    }
+
+    [Test]
+    public void should_reprice_blob_frame_announcement_after_spec_change()
+    {
+        Eip8141Prototype beforeFloor = new() { IsEip7623Enabled = false };
+        _headInfo.SpecProvider.GetCurrentHeadSpec().Returns(beforeFloor);
+        _headInfo.CurrentBaseFee = 1.GWei;
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction tx = FrameTxWithDeadline(ulong.MaxValue, carriesBlobs: true);
+        tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+        FrameTxValidation.TryCalculateGasBudget(tx, beforeFloor, out _, out _, out ulong maxGas);
+        tx.MaxFee = (UInt256)maxGas * _headInfo.CurrentBaseFee;
+        tx.Hash = tx.CalculateHash();
+        _broadcaster.Broadcast(tx, true);
+        Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Has.Count.EqualTo(1));
+
+        _headInfo.SpecProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+
+        Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Is.Null);
+    }
+
     private Transaction FrameTxWithDeadline(ulong deadline, bool carriesBlobs = false)
     {
         Transaction tx = new()
@@ -1028,11 +1220,10 @@ public class TxBroadcasterTests
             SenderAddress = TestItem.AddressA,
             // An expiry verifier frame may appear only as the first frame (EIP-8141 "Expiry Verifier Frame").
             Frames = [FrameTxTestFrames.ExpiryAt(deadline, gasLimit: 50_000), FrameTxTestFrames.SelfVerify(gasLimit: 50_000)],
-            FrameSignatures = [],
             BlobVersionedHashes = carriesBlobs ? [new byte[32]] : null,
-            MaxFeePerBlobGas = carriesBlobs ? 1 : null,
             GasLimit = 100_000,
             GasPrice = 1.GWei,
+            MaxFee = (UInt256)100_000 * 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
         };
         tx.Hash = tx.CalculateHash();

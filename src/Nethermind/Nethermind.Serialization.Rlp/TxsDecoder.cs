@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp;
 
@@ -18,7 +19,7 @@ public static partial class TxsDecoder
     /// fails the whole call.
     /// </param>
     /// <remarks>Copies calldata and delayed-hash bytes so decoded transactions do not borrow the input.
-    /// Long lists decode in parallel and fall back to the serial pass on any failure, so the
+    /// Long lists decode in parallel. A failure the parallel pass does not skip falls back to the serial pass, so the
     /// reported error is always the one a single-threaded decode would have produced.</remarks>
     public static TransactionDecodingResult DecodeTxs(byte[][] txData, bool skipErrors) => DecodeTxs(txData, skipErrors, borrowMemory: false);
 
@@ -37,42 +38,92 @@ public static partial class TxsDecoder
             : DecodeParallel(txData, rlpDecoder, skipErrors, borrowMemory);
     }
 
+    /// <summary>Checks that every entry decodes as a transaction.</summary>
+    /// <remarks>Decodes one entry at a time and keeps no decoded transaction, so a rejected payload does not
+    /// allocate an array sized by its entry count. Stops at the first entry that does not decode.</remarks>
+    internal static bool AreDecodable(byte[][] txData)
+    {
+        IRlpDecoder<Transaction>? rlpDecoder = Rlp.GetDecoder<Transaction>();
+        if (rlpDecoder is null) return false;
+
+        foreach (byte[] rlp in txData)
+        {
+            try
+            {
+                DecodeTransaction(rlpDecoder, rlp, borrowMemory: true);
+            }
+            catch (Exception e) when (e is RlpReaderException or ArgumentException)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static Transaction DecodeTransaction(IRlpDecoder<Transaction> rlpDecoder, byte[] rlp, bool borrowMemory)
     {
-        RlpReader ctx = borrowMemory ? new(rlp.AsMemory()) : new(rlp);
+        RlpReader ctx = new(rlp);
         RlpBehaviors behaviors = RlpBehaviors.SkipTypedWrapping | RlpBehaviors.SkipPooledTransactions;
-        return rlpDecoder.DecodeCompleteNotNull(ref ctx, behaviors);
+        if (!borrowMemory || rlpDecoder is not TxDecoder txDecoder)
+        {
+            return rlpDecoder.DecodeCompleteNotNull(ref ctx, behaviors);
+        }
+
+        Transaction? transaction = null;
+        txDecoder.Decode(ref ctx, ref transaction, behaviors, rlp);
+        ctx.CheckEnd();
+        return transaction ?? throw new RlpReaderException($"{nameof(Transaction)} decoding returned null");
     }
 
     private static TransactionDecodingResult DecodeSequential(byte[][] txData, IRlpDecoder<Transaction> rlpDecoder, bool skipErrors, bool borrowMemory)
     {
         Transaction[] transactions = new Transaction[txData.Length];
-        int added = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
             try
             {
-                transactions[added] = DecodeTransaction(rlpDecoder, txData[i], borrowMemory);
-                added++;
+                transactions[i] = DecodeTransaction(rlpDecoder, txData[i], borrowMemory);
             }
-            catch (RlpException e)
+            catch (RlpReaderException e)
             {
-                if (skipErrors) continue;
-                return new TransactionDecodingResult($"Transaction {i} is not valid: {e.Message}");
+                if (!skipErrors) return new TransactionDecodingResult($"Transaction {i} is not valid: {e.Message}");
             }
             catch (ArgumentException)
             {
-                if (skipErrors) continue;
-                return new TransactionDecodingResult($"Transaction {i} is not valid");
+                if (!skipErrors) return new TransactionDecodingResult($"Transaction {i} is not valid");
             }
         }
 
-        if (added != transactions.Length)
-        {
-            Array.Resize(ref transactions, added);
-        }
+        return Complete(transactions, txData, skipErrors, borrowMemory);
+    }
 
-        return new TransactionDecodingResult(transactions);
+    private static TransactionDecodingResult Complete(Transaction[] decoded, byte[][] wire, bool skipErrors, bool borrowMemory)
+    {
+        byte[][]? encodings = borrowMemory ? wire : null;
+        int firstMissing = skipErrors ? Array.IndexOf(decoded, null) : -1;
+        if (firstMissing >= 0)
+        {
+            int count = firstMissing;
+            for (int i = firstMissing + 1; i < decoded.Length; i++)
+                if (decoded[i] is not null) count++;
+
+            if (borrowMemory)
+            {
+                encodings = new byte[count][];
+                wire.AsSpan(0, firstMissing).CopyTo(encodings);
+            }
+            int next = firstMissing;
+            for (int i = firstMissing + 1; i < decoded.Length; i++)
+            {
+                if (decoded[i] is null) continue;
+                decoded[next] = decoded[i];
+                if (encodings is not null) encodings[next] = wire[i];
+                next++;
+            }
+            Array.Resize(ref decoded, count);
+        }
+        return new TransactionDecodingResult(decoded, encodings);
     }
 }
 
@@ -80,6 +131,10 @@ public static partial class TxsDecoder
 /// decoding failed, and <see cref="Transactions"/> is empty in that case.</summary>
 public readonly struct TransactionDecodingResult
 {
+    internal readonly byte[][]? Encodings;
+
+    internal TransactionDecodingResult(Transaction[] transactions, byte[][]? encodings) : this(transactions) => Encodings = encodings;
+
     public readonly string? Error;
     public readonly Transaction[] Transactions = [];
 

@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Core.BlockAccessLists;
@@ -65,6 +66,21 @@ public sealed class ReadOnlyBlockAccessList : IEquatable<ReadOnlyBlockAccessList
     public ReadOnlyAccountChanges? GetAccountChanges(Address address)
         => _accountChanges.TryGetValue(address, out ReadOnlyAccountChanges? value) ? value : null;
 
+    /// <summary>Addresses of the accounts whose state the block changed, in address order.</summary>
+    /// <returns>A pooled list the caller owns and must dispose.</returns>
+    public ArrayPoolList<AddressAsKey> GetStateChangedAddresses()
+    {
+        ArrayPoolList<AddressAsKey> result = [with(_orderedAccounts.Length)];
+        foreach (ReadOnlyAccountChanges accountChanges in _orderedAccounts)
+        {
+            if (accountChanges.HasStateChanges)
+            {
+                result.Add(new AddressAsKey(accountChanges.Address));
+            }
+        }
+        return result;
+    }
+
     public ReadOnlyBlockAccessList() : this([], 0) { }
 
     /// <summary>
@@ -77,21 +93,41 @@ public sealed class ReadOnlyBlockAccessList : IEquatable<ReadOnlyBlockAccessList
         : this(orderedAccounts, itemCount, wireHash: null) { }
 
     public ReadOnlyBlockAccessList(ReadOnlyAccountChanges[] orderedAccounts, int itemCount, Hash256? wireHash)
+        : this(orderedAccounts, itemCount, wireHash, decoded: false) { }
+
+    /// <summary>Largest EIP-7928 change index when the decoder verified ordering.</summary>
+    internal uint? MaxDecodedAccessIndex { get; }
+
+    internal ReadOnlyBlockAccessList(ReadOnlyAccountChanges[] orderedAccounts, int itemCount, Hash256? wireHash, bool decoded)
     {
         _orderedAccounts = orderedAccounts;
-        _accountChanges = new Dictionary<AddressAsKey, ReadOnlyAccountChanges>(orderedAccounts.Length);
+        _accountChanges = [with(orderedAccounts.Length)];
         int totalReads = 0;
         int totalChangeEvents = 0;
+        uint maxIndex = 0;
         foreach (ReadOnlyAccountChanges a in orderedAccounts)
         {
             _accountChanges.Add(a.Address, a);
             totalReads += a.StorageReads.Length;
-            foreach (ReadOnlySlotChanges slot in a.StorageChanges) totalChangeEvents += slot.Changes.Length;
+            if (decoded)
+            {
+                maxIndex = Math.Max(maxIndex, LastIndex(a.BalanceChanges));
+                maxIndex = Math.Max(maxIndex, LastIndex(a.NonceChanges));
+                maxIndex = Math.Max(maxIndex, LastIndex(a.CodeChanges));
+            }
+            foreach (ReadOnlySlotChanges slot in a.StorageChanges)
+            {
+                totalChangeEvents += slot.Changes.Length;
+                if (decoded) maxIndex = Math.Max(maxIndex, LastIndex(slot.Changes));
+            }
         }
         ItemCount = itemCount;
         TotalStorageReads = totalReads;
         TotalStorageChangeEvents = totalChangeEvents;
         WireHash = wireHash;
+        MaxDecodedAccessIndex = decoded ? maxIndex : null;
+
+        static uint LastIndex<T>(T[] changes) where T : IIndexedChange => changes.Length == 0 ? 0 : changes[^1].Index;
     }
 
     /// <summary>Returns the shared code index for this BAL, built once and frozen.</summary>
@@ -110,7 +146,9 @@ public sealed class ReadOnlyBlockAccessList : IEquatable<ReadOnlyBlockAccessList
         {
             foreach (CodeChange change in account.CodeChanges)
             {
-                result ??= new(GenericEqualityComparer.GetOptimized<ValueHash256>());
+                // EIP-8298: an adoption declares a hash, not bytecode.
+                if (change.IsAdopted) continue;
+                result ??= [with(GenericEqualityComparer.GetOptimized<ValueHash256>())];
                 if (!result.TryGetValue(change.CodeHash, out (uint Index, byte[] Code) existing) || change.Index < existing.Index)
                 {
                     result[change.CodeHash] = (change.Index, change.Code);

@@ -20,20 +20,30 @@ namespace Nethermind.State
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override void Set(in StorageCell cell, in UInt256 value)
         {
-            if (_intraBlockCache.Count == 0 && value.IsZero) return;
-            ref HeadChange head = ref CollectionsMarshal.GetValueRefOrAddDefault(_intraBlockCache, cell, out bool exists);
-            if (exists && value == head.Value) return;
-            if (!exists && value.IsZero)
+            if (TryCoalesceUpdate(in cell, in value)) return;
+            if (value.IsZero)
             {
-                _intraBlockCache.Remove(cell);
+                SetZero(in cell);
                 return;
             }
+
+            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
+            if (exists && value == CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value) return;
             PushUpdate(in cell, in value, ref head, exists);
         }
 
-        protected override void ClearSlot(in StorageCell cell, ref HeadChange head, bool exists)
+        /// <remarks>An absent cell already reads zero, so only a present non-zero cell is journaled.</remarks>
+        private void SetZero(in StorageCell cell)
         {
-            if (!head.Value.IsZero) base.ClearSlot(in cell, ref head, exists);
+            if (_intraBlockCache.Count == 0) return;
+            ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+            if (Unsafe.IsNullRef(ref head) || CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) return;
+            PushUpdate(in cell, in UInt256.Zero, ref head, exists: true);
+        }
+
+        protected override void ClearSlot(in StorageCell cell, ref nint head, bool exists)
+        {
+            if (!CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) base.ClearSlot(in cell, ref head, exists);
         }
 
         /// <summary>

@@ -202,7 +202,7 @@ internal static partial class Eip2537
             return Result.Success;
 
         p.Decode(raw[LenFpPad..LenFp], raw[(LenFp + LenFpPad)..]);
-        return p.OnCurve() ? Result.Success : Errors.G1PointSubgroup;
+        return p.OnCurve() ? Result.Success : Errors.NotOnCurve;
     }
 
     // as above, decoding into affine layout
@@ -217,7 +217,7 @@ internal static partial class Eip2537
             return Result.Success;
 
         p.Decode(raw[LenFpPad..LenFp], raw[(LenFp + LenFpPad)..]);
-        return p.OnCurve() ? Result.Success : Errors.G1PointSubgroup;
+        return p.OnCurve() ? Result.Success : Errors.NotOnCurve;
     }
 
     // decodes and checks point is on curve
@@ -233,7 +233,7 @@ internal static partial class Eip2537
 
         p.Decode(raw[LenFpPad..LenFp], raw[(LenFp + LenFpPad)..(2 * LenFp)],
             raw[(2 * LenFp + LenFpPad)..(3 * LenFp)], raw[(3 * LenFp + LenFpPad)..]);
-        return p.OnCurve() ? Result.Success : Errors.G2PointSubgroup;
+        return p.OnCurve() ? Result.Success : Errors.NotOnCurve;
     }
 
     // as above, decoding into affine layout
@@ -249,39 +249,7 @@ internal static partial class Eip2537
 
         p.Decode(raw[LenFpPad..LenFp], raw[(LenFp + LenFpPad)..(2 * LenFp)],
             raw[(2 * LenFp + LenFpPad)..(3 * LenFp)], raw[(3 * LenFp + LenFpPad)..]);
-        return p.OnCurve() ? Result.Success : Errors.G2PointSubgroup;
-    }
-
-    internal static byte[] EncodeRaw(this G1 p)
-    {
-        if (p.IsInf())
-            return G1Infinity;
-
-        // copy serialized point to buffer with padding bytes
-        byte[] raw = new byte[LenG1];
-        ReadOnlySpan<byte> trimmed = p.Serialize();
-
-        trimmed[..LenFpTrimmed].CopyTo(raw.AsSpan()[LenFpPad..LenFp]);
-        trimmed[LenFpTrimmed..].CopyTo(raw.AsSpan()[(LenFp + LenFpPad)..]);
-
-        return raw;
-    }
-
-    internal static byte[] EncodeRaw(this G2 p)
-    {
-        if (p.IsInf())
-            return G2Infinity;
-
-        // copy serialized point to buffer with padding bytes
-        byte[] raw = new byte[LenG2];
-        ReadOnlySpan<byte> trimmed = p.Serialize();
-
-        trimmed[..LenFpTrimmed].CopyTo(raw.AsSpan()[(LenFp + LenFpPad)..]);
-        trimmed[LenFpTrimmed..(2 * LenFpTrimmed)].CopyTo(raw.AsSpan()[LenFpPad..LenFp]);
-        trimmed[(2 * LenFpTrimmed)..(3 * LenFpTrimmed)].CopyTo(raw.AsSpan()[(3 * LenFp + LenFpPad)..]);
-        trimmed[(3 * LenFpTrimmed)..].CopyTo(raw.AsSpan()[(2 * LenFp + LenFpPad)..]);
-
-        return raw;
+        return p.OnCurve() ? Result.Success : Errors.NotOnCurve;
     }
 
     internal static Result ValidRawFp(ReadOnlySpan<byte> fp)
@@ -296,7 +264,7 @@ internal static partial class Eip2537
         // check that fp < base field order
         return fp[LenFpPad..].SequenceCompareTo(_baseFieldOrder.AsSpan()) < 0
             ? Result.Success
-            : Errors.G1PointSubgroup;
+            : Errors.InvalidFieldElementEncoding;
     }
 
     internal static Result TryDecodeG1ToBuffer(

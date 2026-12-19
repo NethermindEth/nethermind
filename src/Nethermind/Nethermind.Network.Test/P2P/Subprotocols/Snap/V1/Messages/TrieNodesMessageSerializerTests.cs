@@ -6,6 +6,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
+using Nethermind.Serialization.FluentRlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
@@ -22,7 +23,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
 
             TrieNodesMessageSerializer serializer = new();
 
-            SerializerTester.TestZero(serializer, message);
+            SerializerTester.Test(serializer, message);
         }
 
         [Test]
@@ -33,7 +34,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
             TrieNodesMessage message = new(new ByteArrayListAdapter(data));
             message.RequestId = 1;
             TrieNodesMessageSerializer serializer = new();
-            Assert.That(serializer.Serialize(message).ToHexString(), Is.EqualTo("ca01c884deadc0de82feed"));
+            Assert.That(serializer.SerializeToArray(message).ToHexString(), Is.EqualTo("ca01c884deadc0de82feed"));
         }
 
         private static IEnumerable<TestCaseData> NodesLimitCases() =>
@@ -47,5 +48,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
                 static message => message.Nodes.Count,
                 nodeCount,
                 shouldThrow);
+
+        [TestCase("c401c2c101", TestName = "Deserialize_rejects_a_list_as_trie_node")]
+        public void Deserialize_rejects_a_nested_list_entry(string hex)
+        {
+            TrieNodesMessageSerializer serializer = new();
+
+            Assert.That(() => serializer.Deserialize(Bytes.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
+        }
     }
 }

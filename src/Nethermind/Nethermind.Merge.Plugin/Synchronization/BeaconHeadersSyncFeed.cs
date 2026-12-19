@@ -1,15 +1,12 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
-using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -28,21 +25,25 @@ namespace Nethermind.Merge.Plugin.Synchronization;
 
 public sealed class BeaconHeadersSyncFeed(
     IPoSSwitcher poSSwitcher,
-    IBlockTree? blockTree,
-    ISyncPeerPool? syncPeerPool,
-    ISyncConfig? syncConfig,
-    ISyncReport? syncReport,
-    IPivot? pivot,
+    IBlockTree blockTree,
+    ISyncPeerPool syncPeerPool,
+    ISyncConfig syncConfig,
+    ISyncReport syncReport,
+    IPivot pivot,
     IInvalidChainTracker invalidChainTracker,
     ILogManager logManager,
-    IChainLevelInfoRepository? chainLevelInfoRepository,
-    IHeaderStore? headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, poSSwitcher, logManager, chainLevelInfoRepository, headerStore, alwaysStartHeaderSync: true)
+    IChainLevelInfoRepository chainLevelInfoRepository,
+    IHeaderStore headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, poSSwitcher, logManager, chainLevelInfoRepository, headerStore)
 {
-    private readonly IPoSSwitcher _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
+    private readonly IPoSSwitcher _poSSwitcher = poSSwitcher;
     private readonly IInvalidChainTracker _invalidChainTracker = invalidChainTracker;
-    private readonly IPivot _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
+    private readonly IPivot _pivot = pivot;
+    private readonly IBeaconPivot? _beaconPivot = pivot as IBeaconPivot;
+    private readonly Lock _pivotLock = (pivot as IBeaconPivot)?.HeaderSyncLock ?? new();
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconHeadersSyncFeed>();
     private bool _chainMerged;
+    private Hash256? _pivotStartHash;
+    private int _headerSyncStarts;
 
     protected override ulong HeadersDestinationNumber => _pivot.PivotDestinationNumber;
 
@@ -54,22 +55,20 @@ public sealed class BeaconHeadersSyncFeed(
         get => _blockTree.LowestInsertedBeaconHeader;
         set
         {
-            // LowestInsertedBeaconHeader is set in blocktree when BeaconHeaderInsert is set.
-            // TODO: Probably should move that logic here so that `LowestInsertedBeaconHeader` is set only once per batch.
+            // LowestInsertedBeaconHeader is set in blocktree when BeaconHeaderInsert is set, once per batch after the levels are stored.
         }
     }
 
     protected override ulong TotalBlocks => _pivotNumber - HeadersDestinationNumber + 1;
 
     protected override ProgressLogger HeadersSyncProgressLoggerReport => _syncReport.BeaconHeaders;
-    public override string FeedName => nameof(BeaconHeadersSyncFeed);
 
-    protected override SyncMode ActivationSyncModes { get; }
-        = SyncMode.BeaconHeaders;
-
-    public override bool IsMultiFeed => true;
-
-    public override AllocationContexts Contexts => AllocationContexts.Headers;
+    /// <summary>Whether the beacon pivot changed, or a new sync was forced for it, since <see cref="HeadersSyncFeed.InitializeFeed"/>.</summary>
+    /// <remarks>
+    /// A forced new sync for the same pivot moves the lowest inserted header back to the pivot, so the sync must start
+    /// again, else a batch parked below the old lowest header is never drained.
+    /// </remarks>
+    public bool PivotChanged => _pivotNumber != ExpectedPivotNumber || _pivotStartHash != ExpectedPivotHash || _headerSyncStarts != (_beaconPivot?.HeaderSyncStarts ?? 0);
 
     private ulong ExpectedPivotNumber =>
         _pivot.PivotParentHash is not null ? _pivot.PivotNumber - 1 : _pivot.PivotNumber;
@@ -79,10 +78,12 @@ public sealed class BeaconHeadersSyncFeed(
     protected override void ResetPivot()
     {
         _chainMerged = false;
+        _headerSyncStarts = _beaconPivot?.HeaderSyncStarts ?? 0;
 
         // First, we assume pivot
         _pivotNumber = ExpectedPivotNumber;
-        _expectedNextHeader = new NextHeader(ExpectedPivotHash, _poSSwitcher.FinalTotalDifficulty);
+        _pivotStartHash = ExpectedPivotHash;
+        _expectedNextHeader = new NextHeader(_pivotStartHash, _poSSwitcher.FinalTotalDifficulty);
 
         ulong startNumber = _pivotNumber;
 
@@ -102,21 +103,34 @@ public sealed class BeaconHeadersSyncFeed(
                           $"lowestInsertedBlockHeader: {lowestInserted?.ToString(BlockHeader.Format.FullHashAndNumber)}, pivotNumber: {_pivotNumber}, pivotDestination: {_pivot.PivotDestinationNumber}");
     }
 
-    protected override void FinishAndCleanUp()
+    /// <remarks>Prepares nothing once the pivot changed, as the sync is then restarted.</remarks>
+    protected override HeadersSyncBatch? PrepareRequest(int? requestSize, CancellationToken cancellationToken, out bool needsRequestSize)
     {
-        // make feed dormant as there may be more header syncs when there is a new beacon pivot
-        FallAsleep();
-        PostFinishCleanUp();
-    }
-    public override Task<HeadersSyncBatch?> PrepareRequest(CancellationToken cancellationToken = default)
-    {
-        if (_pivotNumber != ExpectedPivotNumber)
+        lock (_pivotLock)
         {
-            // Pivot changed during the sync. Need to reset the states
-            InitializeFeed();
+            needsRequestSize = false;
+            return PivotChanged ? null : base.PrepareRequest(requestSize, cancellationToken, out needsRequestSize);
         }
+    }
 
-        return base.PrepareRequest(cancellationToken);
+    /// <remarks>Ignores the response once the pivot changed, as the new pivot sets the lowest inserted header itself.</remarks>
+    public override SyncResponseHandlingResult HandleResponse(HeadersSyncBatch batch, PeerInfo? peer = null)
+    {
+        lock (_pivotLock)
+        {
+            if (!PivotChanged) return base.HandleResponse(batch, peer);
+
+            batch.Dispose();
+            return SyncResponseHandlingResult.Ignored;
+        }
+    }
+
+    public override void InitializeFeed()
+    {
+        lock (_pivotLock)
+        {
+            base.InitializeFeed();
+        }
     }
 
     protected override int InsertHeaders(HeadersSyncBatch batch)
@@ -138,9 +152,9 @@ public sealed class BeaconHeadersSyncFeed(
         for (int i = 0; i < batchResponse.Count; i++)
         {
             BlockHeader? header = batchResponse[i];
-            if (header is not null && HeaderValidator.ValidateHash(header))
+            if (header?.Hash is not null)
             {
-                _invalidChainTracker.SetChildParent(header.Hash!, header.ParentHash!);
+                _invalidChainTracker.SetChildParent(header.Hash, header.ParentHash!);
             }
         }
     }
@@ -161,8 +175,11 @@ public sealed class BeaconHeadersSyncFeed(
         {
             BlockHeader header = headersToAdd[i];
 
-            // Found existing block in the block tree
-            if (!_syncConfig.StrictMode && _blockTree.IsKnownBlock(header.Number, header.GetOrCalculateHash()))
+            // Found existing block in the block tree. The header must be readable too: after a crash a chain level
+            // can outlive a lost deferred header write, and joining there would leave forward sync without the header.
+            if (!_syncConfig.StrictMode
+                && _blockTree.IsKnownBlock(header.Number, header.GetOrCalculateHash())
+                && _blockTree.FindHeader(header.GetOrCalculateHash(), BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, header.Number) is not null)
             {
                 mergeWhenInserted = true;
                 if (_logger.IsTrace)
@@ -182,9 +199,11 @@ public sealed class BeaconHeadersSyncFeed(
 
         headersToAdd = headersToAdd.Slice(lowestIndex);
 
+        // Empty when the highest header of the batch is already known: nothing to insert, only the merge to record.
         if (_logger.IsTrace)
-            _logger.Trace(
-                $"Adding {headersToAdd.Count} new header in beacon headers sync starting from {headersToAdd[0].ToString(BlockHeader.Format.FullHashAndNumber)}");
+            _logger.Trace(headersToAdd.Count == 0
+                ? "No new header to add in beacon headers sync, the highest header of the batch is already known"
+                : $"Adding {headersToAdd.Count} new header in beacon headers sync starting from {headersToAdd[0].ToString(BlockHeader.Format.FullHashAndNumber)}");
 
         AddBlockResult insertOutcome = AddBlockResult.Added;
         try
@@ -201,7 +220,7 @@ public sealed class BeaconHeadersSyncFeed(
             }
         }
 
-        if (_logger.IsTrace)
+        if (_logger.IsTrace && headersToAdd.Count > 0)
             _logger.Trace(
                 $"New header starting from {headersToAdd[0].ToString(BlockHeader.Format.FullHashAndNumber)} in beacon headers sync. InsertOutcome: {insertOutcome}");
 

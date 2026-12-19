@@ -48,40 +48,10 @@ public class TotalDifficultyStrategyTests
         BlockHeader withNonZeroDiff = Build.A.BlockHeader.WithDifficulty(1126457).WithTotalDifficulty(0).TestObject;
         BlockHeader withZeroDiff = Build.A.BlockHeader.WithDifficulty(0).WithTotalDifficulty(100).TestObject;
 
-        Assert.That(strategy.ParentTotalDifficulty(withNonZeroDiff), Is.EqualTo(UInt256.Zero));
-        Assert.That(strategy.ParentTotalDifficulty(withZeroDiff), Is.EqualTo(UInt256.Zero));
-    }
-
-    [Test]
-    public void FixedTotalDifficultyStrategy_fixes_a_block_header_to_specific_total_difficulty()
-    {
-        ITotalDifficultyStrategy strategy = new FixedTotalDifficultyStrategy(
-            new CumulativeTotalDifficultyStrategy(),
-            fixesBlockNumber: 3,
-            toTotalDifficulty: 21
-        );
-
-        List<(BlockHeader Header, UInt256 ExpectedTotalDifficulty)> headers =
-        [
-            (Build.A.BlockHeader.WithNumber(5).WithDifficulty(0).WithTotalDifficulty(0).TestObject, 0),
-            (Build.A.BlockHeader.WithNumber(4).WithDifficulty(0).TestObject, 0),
-            (Build.A.BlockHeader.WithNumber(3).WithDifficulty(5).TestObject, 21),
-            (Build.A.BlockHeader.WithNumber(2).WithDifficulty(12).TestObject, 16),
-            (Build.A.BlockHeader.WithNumber(1).WithDifficulty(3).TestObject, 4),
-            (Build.A.BlockHeader.WithNumber(0).WithDifficulty(1).TestObject, 1),
-        ];
-
-        for (int i = 0; i < headers.Count - 1; i++)
+        using (Assert.EnterMultipleScope())
         {
-            BlockHeader header = headers[i].Header;
-            BlockHeader parent = headers[i + 1].Header;
-
-            parent.TotalDifficulty = strategy.ParentTotalDifficulty(header);
-        }
-
-        foreach ((BlockHeader? header, UInt256 expectedTotalDifficulty) in headers)
-        {
-            Assert.That(header.TotalDifficulty, Is.EqualTo(expectedTotalDifficulty));
+            Assert.That(strategy.ParentTotalDifficulty(withNonZeroDiff), Is.EqualTo(UInt256.Zero));
+            Assert.That(strategy.ParentTotalDifficulty(withZeroDiff), Is.EqualTo(UInt256.Zero));
         }
     }
 }

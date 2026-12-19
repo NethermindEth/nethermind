@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Threading.Tasks;
+using Nethermind.Api.Monitoring;
 using Nethermind.Logging;
 using Nethermind.Monitoring.Metrics;
-using Nethermind.Monitoring.Config;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -22,6 +21,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     private readonly ILogger _logger;
     private readonly Options _options;
 
+    private readonly bool _prometheusEnabled;
     private readonly string _exposeHost;
     private readonly int? _exposePort;
     private readonly string _nodeName;
@@ -33,6 +33,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
 
     private Task _monitoringTimerTask = Task.CompletedTask;
     private MetricPusher _metricPusher;
+    private NethermindKestrelMetricServer _metricServer;
     private HttpClient _pusherHttpClient;
     private int _isDisposed = 0;
 
@@ -51,6 +52,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
         string pushGatewayUrl = metricsConfig.PushGatewayUrl;
         int intervalSeconds = metricsConfig.IntervalSeconds;
 
+        _prometheusEnabled = metricsConfig.Enabled;
         _exposeHost = exposeHost;
         _exposePort = exposePort;
         _nodeName = string.IsNullOrWhiteSpace(nodeName)
@@ -69,9 +71,9 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
         _options = GetOptions(metricsConfig);
     }
 
-    public Task StartAsync()
+    public async Task StartAsync()
     {
-        if (_pushGatewayUrl is not null)
+        if (_prometheusEnabled && _pushGatewayUrl is not null)
         {
             MetricPusherOptions pusherOptions = new()
             {
@@ -84,7 +86,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
                 {
                     if (ex.InnerException is SocketException)
                     {
-                        if (_logger.IsError) _logger.Error($"Cannot reach Pushgateway at {_pushGatewayUrl}", ex);
+                        if (_logger.IsError) _logger.Error($"Cannot reach Pushgateway at {SensitiveLogMasking.SafeUrl(_pushGatewayUrl)}", SensitiveLogMasking.Enabled ? null : ex);
                         return;
                     }
                     _logger.TraceError(ex.Message, ex); // keeping it at Error severity to log exception details
@@ -114,9 +116,11 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
             _metricPusher.Start();
         }
 
-        if (_exposePort is not null)
+        if (_prometheusEnabled && _exposePort is not null)
         {
-            new NethermindKestrelMetricServer(_exposeHost, _exposePort.Value).Start();
+            _metricServer = new NethermindKestrelMetricServer(_exposeHost, _exposePort.Value);
+            _metricServer.Start();
+            await _metricServer.Listening;
         }
 
         _monitoringTimerTask = Task.Run(async () =>
@@ -132,11 +136,31 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
         });
 
         if (_logger.IsInfo) _logger.Info($"Started monitoring for the group: {_options.Group}, instance: {_options.Instance}");
-        return Task.CompletedTask;
     }
 
     internal static AuthenticationHeaderValue CreateBasicAuthHeader(string username, string password) =>
         new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
+
+    internal static string GetGroup(string pushGatewayUrl, string defaultGroup)
+    {
+        if (!Uri.TryCreate(pushGatewayUrl, UriKind.Absolute, out Uri uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return defaultGroup;
+        }
+
+        // Uri normalizes %2D to a hyphen. Only a literal hyphen separates the group from the key.
+        ReadOnlySpan<char> url = uri.OriginalString.AsSpan().Trim();
+        int end = url.IndexOfAny('?', '#');
+        if (end >= 0) url = url[..end];
+        int slash = url.LastIndexOf('/');
+        if (slash < uri.Scheme.Length + 3 || url.Contains('\\')) return defaultGroup;
+
+        ReadOnlySpan<char> segment = url[(slash + 1)..];
+        int separator = segment.IndexOf('-');
+        // MetricPusher appends this label directly to the request path. Keep reserved characters escaped.
+        return separator > 0 ? segment[..separator].ToString() : defaultGroup;
+    }
 
     public void AddMetricsUpdateAction(Action callback) => _metricsController.AddMetricsUpdateAction(callback);
 
@@ -144,9 +168,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
 
     private Options GetOptions(IMetricsConfig config)
     {
-        string endpoint = _pushGatewayUrl?.Split("/").Last();
-        string group = endpoint?.Contains('-', StringComparison.Ordinal) == true
-            ? endpoint.Split("-")[0] : config.MonitoringGroup;
+        string group = GetGroup(_pushGatewayUrl, config.MonitoringGroup);
         string instance = _nodeName.Replace("enode://", string.Empty).Split("@")[0];
 
         return new(config.MonitoringJob, group, instance);
@@ -165,6 +187,18 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
         await _timerCancellationSource.CancelAsync();
         await _monitoringTimerTask;
         _timerCancellationSource.Dispose();
+        if (_metricServer is not null)
+        {
+            try
+            {
+                await _metricServer.StopAsync();
+            }
+            // StopAsync rethrows a startup failure such as the port being taken
+            catch (Exception ex)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Metrics server on port {_exposePort} failed: {ex.Message}");
+            }
+        }
         if (_metricPusher is not null) await _metricPusher.StopAsync();
         _pusherHttpClient?.Dispose();
     }

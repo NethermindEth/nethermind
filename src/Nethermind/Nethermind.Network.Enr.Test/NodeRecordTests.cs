@@ -5,6 +5,8 @@ using System;
 using System.Net;
 using System.Net.Sockets;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
+using Nethermind.Serialization.FluentRlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Enr.Test;
@@ -172,4 +174,47 @@ public class NodeRecordTests
         EnrContentEntry a = IdEntry.Instance;
         _ = a.ToString();
     }
+
+    [Test]
+    public void FromEnrString_decodes_eip778_test_vector_and_round_trips()
+    {
+        const string eip778Enr = "enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOo" +
+                                 "nrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPK" +
+                                 "Y0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8";
+
+        NodeRecord parsed = NodeRecord.FromEnrString(eip778Enr);
+
+        using PrivateKey privateKey = new("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291");
+        NodeRecordSigner signer = new(new Ecdsa(), privateKey);
+        NodeRecord created = new();
+        created.SetEntry(new IpEntry(IPAddress.Loopback));
+        created.SetEntry(new UdpEntry(30303));
+        created.SetEntry(new SecP256k1Entry(privateKey.CompressedPublicKey));
+        created.EnrSequence = 1;
+        signer.Sign(created);
+        string createdEnr = created.ToString();
+        NodeRecord roundTripped = NodeRecord.FromEnrString(createdEnr);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parsed.EnrSequence, Is.EqualTo(1UL));
+            Assert.That(parsed.Ip, Is.EqualTo(IPAddress.Loopback));
+            Assert.That(parsed.DiscoveryPort, Is.EqualTo(30303));
+            Assert.That(parsed.ToString(), Is.EqualTo(eip778Enr));
+            Assert.That(createdEnr, Is.EqualTo(eip778Enr));
+            Assert.That(roundTripped.ToString(), Is.EqualTo(createdEnr));
+        }
+    }
+
+    [TestCase(null, typeof(ArgumentNullException))]
+    [TestCase("not-an-enr", typeof(ArgumentException))]
+    [TestCase("enr:", typeof(RlpReaderException))]
+    [TestCase("enr:A", typeof(FormatException))]
+    [TestCase("enr:not+valid/base64!", typeof(FormatException))]
+    public void FromEnrString_rejects_invalid_input(string? input, Type expectedException) =>
+        Assert.That(() => NodeRecord.FromEnrString(input!), Throws.TypeOf(expectedException));
+
+    [Test]
+    public void FromEnrString_rejects_oversized_payload() =>
+        Assert.That(() => NodeRecord.FromEnrString("enr:" + new string('A', 404)), Throws.TypeOf<RlpReaderException>());
 }

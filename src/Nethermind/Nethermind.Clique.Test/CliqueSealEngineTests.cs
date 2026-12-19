@@ -56,31 +56,31 @@ public class CliqueSealEngineTests
         Block genesisBlock = GetGenesis();
         MineBlock(_blockTree, genesisBlock);
 
-        Block block1 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block1Rlp)));
+        Block block1 = Rlp.Decode<Block>(Bytes.FromHexString(Block1Rlp));
         block1.Header.ParentHash = genesisBlock.Hash;
         BuildSealer(1, db).SealBlock(block1, CancellationToken.None).Wait();
         block1.Header.Hash = block1.CalculateHash();
         MineBlock(_blockTree, block1);
 
-        Block block2 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block2Rlp)));
+        Block block2 = Rlp.Decode<Block>(Bytes.FromHexString(Block2Rlp));
         block2.Header.ParentHash = block1.Hash;
         BuildSealer(2, db).SealBlock(block2, CancellationToken.None).Wait();
         block2.Header.Hash = block2.CalculateHash();
         MineBlock(_blockTree, block2);
 
-        Block block3 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block3Rlp)));
+        Block block3 = Rlp.Decode<Block>(Bytes.FromHexString(Block3Rlp));
         block3.Header.ParentHash = block2.Hash;
         BuildSealer(3, db).SealBlock(block3, CancellationToken.None).Wait();
         block3.Header.Hash = block3.CalculateHash();
         MineBlock(_blockTree, block3);
 
-        Block block4 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block4Rlp)));
+        Block block4 = Rlp.Decode<Block>(Bytes.FromHexString(Block4Rlp));
         block4.Header.ParentHash = block3.Hash;
         BuildSealer(4, db).SealBlock(block4, CancellationToken.None).Wait();
         block4.Header.Hash = block4.CalculateHash();
         MineBlock(_blockTree, block4);
 
-        Block block5 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block5Rlp)));
+        Block block5 = Rlp.Decode<Block>(Bytes.FromHexString(Block5Rlp));
         block5.Header.ParentHash = block4.Hash;
         BuildSealer(5, db).SealBlock(block5, CancellationToken.None).Wait();
         block5.Header.Hash = block5.CalculateHash();
@@ -102,7 +102,7 @@ public class CliqueSealEngineTests
         int currentSignerIndex = (currentBlock % _signers.Count);
         _currentSigner = _signers[currentSignerIndex];
         _snapshotManager = new SnapshotManager(config, db, _blockTree, ecdsa, LimboLogs.Instance);
-        _sealValidator = new CliqueSealValidator(config, _snapshotManager, LimboLogs.Instance);
+        _sealValidator = new CliqueSealValidator(config, _snapshotManager, Timestamper.Default, LimboLogs.Instance);
         _clique = new CliqueSealer(new Signer(BlockchainIds.Sepolia, _currentSigner, LimboLogs.Instance), config,
             _snapshotManager, LimboLogs.Instance);
         return _clique;
@@ -115,8 +115,34 @@ public class CliqueSealEngineTests
         Block signed = await _clique.SealBlock(block6, CancellationToken.None);
         bool validHeader = _sealValidator.ValidateParams(_blockTree.FindHeader(signed.ParentHash, BlockTreeLookupOptions.None), signed.Header);
         bool validSeal = _sealValidator.ValidateSeal(signed.Header, true);
-        Assert.That(validHeader, Is.True);
-        Assert.That(validSeal, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validHeader, Is.True);
+            Assert.That(validSeal, Is.True);
+        }
+    }
+
+    [TestCase(15UL, true)]
+    [TestCase(16UL, false)]
+    public async Task Validates_timestamp_ahead_of_the_clock_only_within_the_allowance(ulong secondsAhead, bool expected)
+    {
+        const ulong now = 1_800_000_000;
+        ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(now));
+        CliqueSealValidator validator = new(new CliqueConfig(), _snapshotManager, clock, LimboLogs.Instance);
+        Block block6 = CreateBlock(2, 6, _lastBlock);
+        block6.Header.Timestamp = now + secondsAhead;
+        block6.Header.Hash = block6.CalculateHash();
+        Block signed = await _clique.SealBlock(block6, CancellationToken.None);
+
+        BlockHeader parent = _blockTree.FindHeader(signed.ParentHash, BlockTreeLookupOptions.None);
+        bool valid = validator.ValidateParams(parent, signed.Header, false, out bool retryable);
+        clock.Add(TimeSpan.FromSeconds(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.EqualTo(expected));
+            Assert.That(retryable, Is.EqualTo(!expected));
+            Assert.That(validator.ValidateParams(parent, signed.Header), Is.True);
+        }
     }
 
     private Block GetGenesis()

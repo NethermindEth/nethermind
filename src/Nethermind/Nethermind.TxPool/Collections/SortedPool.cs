@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Threading;
@@ -21,6 +22,7 @@ namespace Nethermind.TxPool.Collections
     /// <typeparam name="TGroupKey">Type of groups in which the items are organized</typeparam>
     public abstract partial class SortedPool<TKey, TValue, TGroupKey>
         where TKey : notnull
+        where TValue : notnull
         where TGroupKey : notnull
     {
         internal delegate bool BucketVisitor<TState>(TValue value, ref TState state);
@@ -43,10 +45,12 @@ namespace Nethermind.TxPool.Collections
         private readonly IComparer<TValue> _sortedComparer;
 
         // worst element from every group, used to determine element that will be evicted when pool is full
-        protected readonly DictionarySortedSet<TValue, TKey> _worstSortedValues;
+        private protected readonly WorstValueHeap<TValue, TKey> _worstSortedValues;
         protected KeyValuePair<TValue, TKey>? _worstValue = null;
         private TValue[]? _snapshot;
-        private SnapshotDictionary<TGroupKey, TValue[]>? _productionSnapshot;
+        private volatile SnapshotDictionary<TGroupKey, TValue[]>? _productionSnapshot;
+        private SnapshotDictionary<TGroupKey, TValue[]>? _productionSnapshotBeforeBulkUpdate;
+        private int _productionReadSinceHead;
 
         /// <summary>
         /// Constructor
@@ -61,7 +65,7 @@ namespace Nethermind.TxPool.Collections
             _groupComparer = GetGroupComparer(comparer ?? throw new ArgumentNullException(nameof(comparer)));
             _cacheMap = []; // do not initialize it at the full capacity
             _buckets = [];
-            _worstSortedValues = new DictionarySortedSet<TValue, TKey>(_sortedComparer);
+            _worstSortedValues = new WorstValueHeap<TValue, TKey>(_sortedComparer);
             _logger = logManager?.GetClassLogger(typeof(SortedPool<,,>)) ?? throw new ArgumentNullException(nameof(logManager));
         }
 
@@ -138,7 +142,7 @@ namespace Nethermind.TxPool.Collections
         public Dictionary<TGroupKey, TValue[]> GetBucketSnapshot()
         {
             using McsLock.Disposable lockRelease = Lock.Acquire();
-            Dictionary<TGroupKey, TValue[]> snapshots = new(_buckets.Count);
+            Dictionary<TGroupKey, TValue[]> snapshots = [with(_buckets.Count)];
             foreach ((TGroupKey key, EnhancedSortedSet<TValue> bucket) in _buckets)
             {
                 snapshots[key] = CopyBucketToArray(bucket);
@@ -152,10 +156,10 @@ namespace Nethermind.TxPool.Collections
         /// references and must not reorder a bucket without invalidating its snapshot.
         /// Unfiltered calls also cache the dictionary; filtered calls reuse only the bucket arrays.
         /// </remarks>
-        internal IDictionary<TGroupKey, TValue[]> GetProductionSnapshot(Predicate<(TGroupKey key, TValue first)>? where = null)
+        internal SnapshotDictionary<TGroupKey, TValue[]> GetProductionSnapshot(Predicate<(TGroupKey key, TValue first)>? where = null)
         {
             using McsLock.Disposable lockRelease = Lock.Acquire();
-            if (where is null && _productionSnapshot is not null) return _productionSnapshot;
+            if (where is null && _productionSnapshot is { } cachedSnapshot) return cachedSnapshot;
             if (_buckets.Count == 0) return _productionSnapshot ??= new([], 0);
 
             KeyValuePair<TGroupKey, TValue[]>[] entries = new KeyValuePair<TGroupKey, TValue[]>[_buckets.Count];
@@ -163,16 +167,43 @@ namespace Nethermind.TxPool.Collections
             foreach ((TGroupKey key, EnhancedSortedSet<TValue> bucket) in _buckets)
             {
                 if (where is not null && (bucket.Count == 0 || !where((key, bucket.Min!)))) continue;
-                TValue[] values = bucket is SnapshotBucket cached
-                    ? cached.Snapshot ??= CopyBucketToArray(bucket)
-                    : CopyBucketToArray(bucket);
-                entries[count++] = new(key, values);
+                entries[count++] = new(key, GetReadOnlySnapshot(bucket));
             }
 
             SnapshotDictionary<TGroupKey, TValue[]> snapshot = new(entries, count);
             if (where is null) _productionSnapshot = snapshot;
             return snapshot;
         }
+
+        /// <summary>Gets the latest published membership for RPC readers that can overlap an in-flight pool mutation.</summary>
+        internal SnapshotDictionary<TGroupKey, TValue[]> GetSnapshotForInfo() => _productionSnapshot ?? GetProductionSnapshot();
+
+        /// <summary>Reuses cached membership even if a bulk update is removing some of its transactions.</summary>
+        internal IDictionary<TGroupKey, TValue[]> GetProductionSnapshotAllowingPreUpdateMembership(out bool preUpdate)
+        {
+            Volatile.Write(ref _productionReadSinceHead, 1);
+            SnapshotDictionary<TGroupKey, TValue[]>? retained = Volatile.Read(ref _productionSnapshotBeforeBulkUpdate);
+            preUpdate = retained is not null;
+            return _productionSnapshot ?? retained ?? GetProductionSnapshot();
+        }
+
+        /// <summary>Retains pre-head membership, refreshing an invalidated snapshot only for an active producer.</summary>
+        internal void BeginHeadUpdate()
+        {
+            bool requested = Interlocked.Exchange(ref _productionReadSinceHead, 0) != 0;
+            SnapshotDictionary<TGroupKey, TValue[]>? snapshot = _productionSnapshot;
+            if (requested && snapshot is null) snapshot = GetProductionSnapshot();
+            Volatile.Write(ref _productionSnapshotBeforeBulkUpdate, snapshot);
+        }
+
+        /// <summary>Keeps the cached production snapshot for <see cref="GetProductionSnapshotAllowingPreUpdateMembership"/>
+        /// until the next <see cref="EndBulkUpdate"/>.</summary>
+        /// <remarks>Keeps a snapshot an earlier call already holds, so a caller can open the window before the
+        /// membership changes that lead up to a bulk update. Calls must not run concurrently.</remarks>
+        internal void BeginBulkUpdate() =>
+            Volatile.Write(ref _productionSnapshotBeforeBulkUpdate, Volatile.Read(ref _productionSnapshotBeforeBulkUpdate) ?? _productionSnapshot);
+
+        internal void EndBulkUpdate() => Volatile.Write(ref _productionSnapshotBeforeBulkUpdate, null);
 
         /// <summary>
         /// Gets all items of requested group.
@@ -185,9 +216,102 @@ namespace Nethermind.TxPool.Collections
             return _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket) ? CopyBucketToArray(bucket) : [];
         }
 
+        /// <summary>Returns the shared, read-only membership of a single group.</summary>
+        internal TValue[] GetReadOnlyBucketSnapshot(TGroupKey group)
+        {
+            using McsLock.Disposable lockRelease = Lock.Acquire();
+            return _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket) ? GetReadOnlySnapshot(bucket) : [];
+        }
+
+        private static TValue[] GetReadOnlySnapshot(EnhancedSortedSet<TValue> bucket) =>
+            bucket is SnapshotBucket cached ? cached.Snapshot ??= CopyBucketToArray(bucket) : CopyBucketToArray(bucket);
+
+        /// <summary>A bucket that also keeps its items in traversal order, so walking it allocates nothing.</summary>
+        /// <remarks>
+        /// <see cref="SortedSet{T}"/> allocates a traversal stack per enumeration, and every insert walks its bucket.
+        /// The ordered copy is maintained by binary search only while it is strictly sorted under the comparer: the
+        /// pool comparer breaks equal nonces on fees that change in place, after which the tree keeps its insertion
+        /// order and the copy is rebuilt from the tree's own traversal instead.
+        /// </remarks>
         private sealed class SnapshotBucket(IComparer<TValue> comparer) : EnhancedSortedSet<TValue>(comparer)
         {
             public TValue[]? Snapshot;
+            private readonly List<TValue> _ordered = [];
+            private bool _isOrderedStale;
+
+            public ReadOnlySpan<TValue> Ordered
+            {
+                get
+                {
+                    if (_isOrderedStale) RebuildOrdered();
+                    return CollectionsMarshal.AsSpan(_ordered);
+                }
+            }
+
+            public bool AddInOrder(TValue value)
+            {
+                if (!Add(value)) return false;
+
+                Snapshot = null;
+                if (!_isOrderedStale && !TryInsertOrdered(value)) _isOrderedStale = true;
+                return true;
+            }
+
+            public bool RemoveInOrder(TValue value)
+            {
+                if (!Remove(value)) return false;
+
+                Snapshot = null;
+                if (!_isOrderedStale && !TryRemoveOrdered(value)) _isOrderedStale = true;
+                return true;
+            }
+
+            private bool TryInsertOrdered(TValue value)
+            {
+                ReadOnlySpan<TValue> items = CollectionsMarshal.AsSpan(_ordered);
+                for (int i = 1; i < items.Length; i++)
+                {
+                    if (Comparer.Compare(items[i - 1], items[i]) >= 0) return false;
+                }
+
+                int index = items.BinarySearch(value, Comparer);
+                if (index >= 0) return false;
+
+                _ordered.Insert(~index, value);
+                return true;
+            }
+
+            private bool TryRemoveOrdered(TValue value)
+            {
+                ReadOnlySpan<TValue> items = CollectionsMarshal.AsSpan(_ordered);
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (Comparer.Compare(items[i], value) != 0) continue;
+
+                    // An out-of-order tree can hold an item twice, and which copy it removed is not knowable here.
+                    for (int j = i + 1; j < items.Length; j++)
+                    {
+                        if (Comparer.Compare(items[j], value) == 0) return false;
+                    }
+
+                    _ordered.RemoveAt(i);
+                    return true;
+                }
+
+                return false;
+            }
+
+            private void RebuildOrdered()
+            {
+                _ordered.Clear();
+                _ordered.EnsureCapacity(Count);
+                foreach (TValue value in this)
+                {
+                    _ordered.Add(value);
+                }
+
+                _isOrderedStale = false;
+            }
         }
 
         private static TValue[] CopyBucketToArray(EnhancedSortedSet<TValue> bucket)
@@ -199,9 +323,9 @@ namespace Nethermind.TxPool.Collections
 
         private static void CopyBucketTo(EnhancedSortedSet<TValue> bucket, Span<TValue> destination)
         {
-            if (bucket is SnapshotBucket { Snapshot: not null } cached)
+            if (bucket is SnapshotBucket ordered)
             {
-                cached.Snapshot.AsSpan().CopyTo(destination);
+                ordered.Ordered.CopyTo(destination);
                 return;
             }
 
@@ -251,13 +375,104 @@ namespace Nethermind.TxPool.Collections
         {
             using McsLock.Disposable lockRelease = Lock.Acquire();
 
-            EnhancedSortedSet<TValue> sortedValues = new(_sortedComparer);
+            EnhancedSortedSet<TValue> sortedValues = [with(_sortedComparer)];
             foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
             {
                 sortedValues.Add(bucket.Value.Min!);
             }
 
             return sortedValues;
+        }
+
+        /// <summary>Writes the best eligible bucket first values to <paramref name="destination"/>.</summary>
+        /// <remarks>Must be called while holding the pool lock. The populated prefix of the destination is sorted in comparer order before returning.</remarks>
+        /// <returns>The number of populated entries in the destination.</returns>
+        private protected int GetFirstsNonLocked(Predicate<TValue> isEligible, scoped Span<TValue> destination)
+        {
+            ArgumentNullException.ThrowIfNull(isEligible);
+
+            int capacity = destination.Length;
+            if (capacity <= 0)
+            {
+                return 0;
+            }
+
+            // When every bucket fits, no head is replaced, so the heap is skipped and the sort below orders them.
+            bool allFit = capacity >= _buckets.Count;
+            int count = 0;
+            foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
+            {
+                if (bucket.Value.Count == 0)
+                {
+                    continue;
+                }
+
+                TValue first = bucket.Value.Min!;
+                if (!isEligible(first))
+                {
+                    continue;
+                }
+
+                if (allFit)
+                {
+                    destination[count++] = first;
+                }
+                else if (count < capacity)
+                {
+                    destination[count] = first;
+                    SiftUpMaxHeap(destination, count++);
+                }
+                else if (_sortedComparer.Compare(first, destination[0]) < 0)
+                {
+                    destination[0] = first;
+                    SiftDownMaxHeap(destination, count);
+                }
+            }
+
+            destination[..count].Sort(_sortedComparer);
+            return count;
+        }
+
+        private void SiftUpMaxHeap(Span<TValue> heap, int index)
+        {
+            TValue value = heap[index];
+            while (index > 0)
+            {
+                int parent = (index - 1) >> 1;
+                if (_sortedComparer.Compare(value, heap[parent]) <= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[parent];
+                index = parent;
+            }
+
+            heap[index] = value;
+        }
+
+        private void SiftDownMaxHeap(Span<TValue> heap, int count)
+        {
+            TValue value = heap[0];
+            int index = 0;
+            while (index < count / 2)
+            {
+                int child = (index << 1) + 1;
+                if (child + 1 < count && _sortedComparer.Compare(heap[child + 1], heap[child]) > 0)
+                {
+                    child++;
+                }
+
+                if (_sortedComparer.Compare(value, heap[child]) >= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[child];
+                index = child;
+            }
+
+            heap[index] = value;
         }
 
         /// <summary>
@@ -347,10 +562,9 @@ namespace Nethermind.TxPool.Collections
             if (_buckets.TryGetValue(groupMapping, out bucketSet))
             {
                 TValue? last = bucketSet.Max;
-                if (bucketSet.Remove(value))
+                if (bucketSet is SnapshotBucket ordered ? ordered.RemoveInOrder(value) : bucketSet.Remove(value))
                 {
                     _productionSnapshot = null;
-                    if (bucketSet is SnapshotBucket cached) cached.Snapshot = null;
                     if (bucketSet.Count == 0)
                     {
                         _buckets.Remove(groupMapping);
@@ -449,15 +663,22 @@ namespace Nethermind.TxPool.Collections
         /// <param name="removed">Element removed because of exceeding capacity</param>
         /// <returns>If element was inserted. False if element was already present in pool.</returns>
         public bool TryInsert(TKey key, TValue value, out TValue? removed)
+            => TryInsert(key, value, out removed, out _, capturePreviousTail: false);
+
+        // A producer uses the previous tail to tell a new sender nonce from a replacement or a gap fill.
+        // Read it under the insertion lock so two admissions from the same sender cannot both claim the tail.
+        internal bool TryInsert(TKey key, TValue value, out TValue? removed, out TValue? previousTail, bool capturePreviousTail = true)
         {
             using McsLock.Disposable lockRelease = Lock.Acquire();
 
+            previousTail = default;
             if (CanInsert(key, value))
             {
                 TGroupKey group = MapToGroup(value);
 
                 if (group is not null)
                 {
+                    if (capturePreviousTail && _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket)) previousTail = bucket.Max;
                     bool inserted = InsertCore(key, value, group);
 
                     if (_cacheMap.Count > _capacity)
@@ -486,30 +707,30 @@ namespace Nethermind.TxPool.Collections
 
         private bool RemoveLast(out TValue? removed)
         {
-        TryAgain:
-            KeyValuePair<TValue, TKey> worstValue = _worstValue.GetValueOrDefault();
-            TKey? key = worstValue.Value;
-            if (key is not null)
+            while (true)
             {
-                if (TryRemoveNonLocked(key, true, out removed, out _))
+                KeyValuePair<TValue, TKey> worstValue = _worstValue.GetValueOrDefault();
+                // Only the value can tell that no worst value is left: a struct key's default is not null.
+                if (worstValue.Key is not { } worst)
+                {
+                    removed = default;
+                    return false;
+                }
+
+                if (TryRemoveNonLocked(worstValue.Value, true, out removed, out _))
                 {
                     return true;
                 }
 
-                if (worstValue.Key is not null && _worstSortedValues.Remove(worstValue))
+                if (_worstSortedValues.Remove(worst))
                 {
-                    RemoveFromBucket(worstValue.Key, out _);
+                    RemoveFromBucket(worst, out _);
                 }
                 else
                 {
                     UpdateWorstValue();
                 }
-
-                goto TryAgain;
             }
-
-            removed = default;
-            return false;
         }
 
         /// <summary>
@@ -536,10 +757,9 @@ namespace Nethermind.TxPool.Collections
             }
 
             TValue? last = bucket.Max;
-            if (bucket.Add(value))
+            if (bucket is SnapshotBucket ordered ? ordered.AddInOrder(value) : bucket.Add(value))
             {
                 _productionSnapshot = null;
-                if (bucket is SnapshotBucket cached) cached.Snapshot = null;
                 _cacheMap[key] = value;
                 UpdateIsFull();
                 UpdateSortedValues(bucket, last);
@@ -647,9 +867,9 @@ namespace Nethermind.TxPool.Collections
                 return;
             }
 
-            if (bucket is SnapshotBucket { Snapshot: { } snapshot })
+            if (bucket is SnapshotBucket ordered)
             {
-                foreach (TValue value in snapshot)
+                foreach (TValue value in ordered.Ordered)
                 {
                     if (!visitor(value, ref state))
                     {
@@ -667,6 +887,11 @@ namespace Nethermind.TxPool.Collections
                 }
             }
         }
+
+        /// <summary>The items of <paramref name="bucket"/> in traversal order.</summary>
+        /// <remarks>Valid until the bucket's membership next changes; call under the pool lock.</remarks>
+        internal static ReadOnlySpan<TValue> InOrder(EnhancedSortedSet<TValue> bucket) =>
+            bucket is SnapshotBucket ordered ? ordered.Ordered : CopyBucketToArray(bucket);
 
         public bool BucketAny(TGroupKey groupKey, Func<TValue, bool> predicate)
         {

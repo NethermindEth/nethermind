@@ -4,9 +4,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
-using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ConcurrentCollections;
@@ -30,23 +27,41 @@ using Nethermind.Stats.SyncLimits;
 
 namespace Nethermind.Synchronization.FastBlocks
 {
-    public class HeadersSyncFeed : ActivatedSyncFeed<HeadersSyncBatch?>
+    /// <summary>
+    /// Downloads the headers from the sync pivot down to <see cref="HeadersDestinationNumber"/>, inserting them in
+    /// descending order.
+    /// </summary>
+    /// <remarks>
+    /// A response that does not connect to the lowest inserted header yet is kept as a dependency until it does.
+    /// <see cref="InitializeFeed"/> must be called before each <see cref="SimpleDispatcher{T}.Run"/> and
+    /// <see cref="ClearQueues"/> after it, never during one.
+    /// </remarks>
+    public class HeadersSyncFeed(
+        IBlockTree blockTree,
+        ISyncPeerPool syncPeerPool,
+        ISyncConfig syncConfig,
+        ISyncReport syncReport,
+        IPoSSwitcher poSSwitcher,
+        ILogManager logManager,
+        IChainLevelInfoRepository chainLevelInfoRepository,
+        IHeaderStore headerStore,
+        ITotalDifficultyStrategy? totalDifficultyStrategy = null) : ISimpleSyncFeed<HeadersSyncBatch>, IDisposable
     {
-
-        private readonly ILogger _logger;
-        private readonly ISyncPeerPool _syncPeerPool;
-        protected readonly ISyncReport _syncReport;
-        protected readonly IBlockTree _blockTree;
-        protected readonly ISyncConfig _syncConfig;
-        private readonly IPoSSwitcher _poSSwitcher;
-        private readonly ITotalDifficultyStrategy _totalDifficultyStrategy;
-        private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
-        private readonly IHeaderStore _headerStore;
+        private readonly ILogger _logger = logManager.GetClassLogger<HeadersSyncFeed>();
+        private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
+        protected readonly ISyncReport _syncReport = syncReport;
+        protected readonly IBlockTree _blockTree = blockTree;
+        protected readonly ISyncConfig _syncConfig = syncConfig;
+        private readonly IPoSSwitcher _poSSwitcher = poSSwitcher;
+        private readonly ITotalDifficultyStrategy _totalDifficultyStrategy = totalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy();
+        private readonly IChainLevelInfoRepository _chainLevelInfoRepository = chainLevelInfoRepository;
+        private readonly IHeaderStore _headerStore = headerStore;
         private FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Headers, 0, false);
 
         private readonly Lock _handlerLock = new();
 
-        private readonly ulong _fastHeadersMemoryBudget;
+        private readonly ulong _fastHeadersMemoryBudget = syncConfig.FastHeadersMemoryBudget;
+        private readonly int _emptyRequestDelayMs = syncConfig.SyncDispatcherEmptyRequestDelayMs;
         protected ulong _lowestRequestedHeaderNumber;
         protected ulong _pivotNumber;
 
@@ -57,7 +72,6 @@ namespace Nethermind.Synchronization.FastBlocks
         /// Requests awaiting to be sent - these are results of partial or invalid responses being queued again
         /// </summary>
         protected readonly ConcurrentQueue<HeadersSyncBatch> _pending = new();
-        private readonly ConcurrentQueue<HeadersSyncBatch> _retainedPending = new();
 
         /// <summary>
         /// Requests sent to peers for which responses have not been received yet
@@ -65,20 +79,15 @@ namespace Nethermind.Synchronization.FastBlocks
         protected readonly ConcurrentHashSet<HeadersSyncBatch> _sent = [];
 
         /// <summary>
-        /// Responses received from peers but waiting in a queue for some other requests to be handled first
+        /// Responses received from peers but waiting in a queue for some other requests to be handled first, keyed by
+        /// the number of their highest header. Also holds a response the block tree could not accept yet.
         /// </summary>
         private readonly NonBlocking.ConcurrentDictionary<ulong, HeadersSyncBatch> _dependencies = new();
         // Stop gap method to reduce allocations from non-struct enumerator
         // https://github.com/dotnet/runtime/pull/38296
 
-        /// <summary>
-        /// Its a lock to block every processing if needed in order to reset the whole state.
-        /// </summary>
-        private readonly ReaderWriterLockSlim _resetLock = new();
-
         private ulong _memoryEstimate;
         private long _headersEstimate;
-        private int _retainedResponseCount;
 
         protected virtual BlockHeader? LowestInsertedBlockHeader
         {
@@ -91,11 +100,9 @@ namespace Nethermind.Synchronization.FastBlocks
         protected virtual ulong HeadersDestinationNumber => 0;
         protected virtual bool AllHeadersDownloaded => (LowestInsertedBlockHeader?.Number ?? ulong.MaxValue) <= 1UL;
 
-        protected virtual ulong TotalBlocks => _blockTree.SyncPivot.BlockNumber;
+        public bool IsFinished => AllHeadersDownloaded;
 
-        public override bool IsFinished => AllHeadersDownloaded;
-        public override string FeedName => nameof(HeadersSyncFeed);
-        private bool AnyHeaderDownloaded => LowestInsertedBlockHeader is not null;
+        protected virtual ulong TotalBlocks => _blockTree.SyncPivot.BlockNumber;
 
         private long HeadersInQueue
         {
@@ -122,8 +129,6 @@ namespace Nethermind.Synchronization.FastBlocks
             {
                 count += enumerator.Current.Value.Response?.Count ?? 0;
             }
-            if (Volatile.Read(ref _retainedResponseCount) != 0)
-                foreach (HeadersSyncBatch batch in _retainedPending) count += batch.Response?.Count ?? 0;
 
             return count;
         }
@@ -153,55 +158,15 @@ namespace Nethermind.Synchronization.FastBlocks
             {
                 amount += (ulong)enumerator.Current.Value?.ResponseSizeEstimate;
             }
-            if (Volatile.Read(ref _retainedResponseCount) != 0)
-                foreach (HeadersSyncBatch batch in _retainedPending) amount += (ulong)batch.ResponseSizeEstimate;
 
             return amount;
         }
 
-        public HeadersSyncFeed(
-            IBlockTree? blockTree,
-            ISyncPeerPool? syncPeerPool,
-            ISyncConfig? syncConfig,
-            ISyncReport? syncReport,
-            IPoSSwitcher? poSSwitcher,
-            ILogManager? logManager,
-            IChainLevelInfoRepository? chainLevelInfoRepository,
-            IHeaderStore? headerStore,
-            ITotalDifficultyStrategy? totalDifficultyStrategy = null,
-            bool alwaysStartHeaderSync = false)
+        /// <summary>Starts the download over from the sync pivot, or from below the lowest inserted header.</summary>
+        public virtual void InitializeFeed()
         {
-            _syncPeerPool = syncPeerPool ?? throw new ArgumentNullException(nameof(syncPeerPool));
-            _syncReport = syncReport ?? throw new ArgumentNullException(nameof(syncReport));
-            _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
-            _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
-            _logger = logManager?.GetClassLogger<HeadersSyncFeed>() ?? throw new ArgumentNullException(nameof(logManager));
-            _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
-            _chainLevelInfoRepository = chainLevelInfoRepository ?? throw new ArgumentNullException(nameof(chainLevelInfoRepository));
-            _headerStore = headerStore ?? throw new ArgumentNullException(nameof(headerStore));
-            _totalDifficultyStrategy = totalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy();
-            _fastHeadersMemoryBudget = syncConfig.FastHeadersMemoryBudget;
+            ResetPivot();
 
-            if (!_syncConfig.FastSync && !alwaysStartHeaderSync)
-            {
-                throw new InvalidOperationException("Entered fast headers mode without fast sync enabled in configuration.");
-            }
-        }
-
-        public override void InitializeFeed()
-        {
-            _resetLock.EnterWriteLock();
-            try
-            {
-                PostFinishCleanUp();
-                ResetPivot();
-            }
-            finally
-            {
-                _resetLock.ExitWriteLock();
-            }
-
-            base.InitializeFeed();
             // null lowest header means nothing inserted yet — without this guard the bar would briefly read 100%.
             ulong currentValue = LowestInsertedBlockHeader is null ? 0UL : (_pivotNumber - LowestInsertedBlockHeader.Number + 1);
             HeadersSyncProgressLoggerReport.Reset(currentValue, TotalBlocks);
@@ -216,7 +181,16 @@ namespace Nethermind.Synchronization.FastBlocks
 
             // Resume logic
             BlockHeader? lowestInserted = _blockTree.LowestInsertedHeader;
-            if (lowestInserted is not null && lowestInserted.Number < _pivotNumber)
+            if (lowestInserted is not null && lowestInserted.Number == _pivotNumber && lowestInserted.Hash != nextHeaderHash)
+            {
+                // A lowest inserted header at the pivot height that is not the pivot does not belong to this sync,
+                // so start from the pivot again.
+                _blockTree.LowestInsertedHeader = null;
+                lowestInserted = null;
+            }
+
+            // `<=`: when only the pivot is inserted, resume from its parent rather than requesting the pivot again.
+            if (lowestInserted is not null && lowestInserted.Number <= _pivotNumber)
             {
                 if (lowestInserted.TotalDifficulty is null)
                 {
@@ -257,42 +231,15 @@ namespace Nethermind.Synchronization.FastBlocks
                 $"Unable to determine final total difficulty of pivot ({_pivotNumber}, {headerHash})");
         }
 
-        protected override SyncMode ActivationSyncModes { get; }
-            = SyncMode.FastHeaders & ~SyncMode.FastBlocks;
-
-        public override bool IsMultiFeed => true;
-        public override AllocationContexts Contexts => AllocationContexts.Headers;
-
         private bool ShouldBuildANewBatch()
         {
             // `<=` because `HeadersDestinationNumber` (beacon: `PivotDestinationNumber`) can advance
             // above `_lowestRequestedHeaderNumber` mid-sync; `==` would let `BuildNewBatch` produce a negative `RequestSize`.
             bool destinationHeaderRequested = _lowestRequestedHeaderNumber <= HeadersDestinationNumber;
 
-            bool isImmediateSync = !_syncConfig.DownloadHeadersInFastSync;
-
-            bool noBatchesLeft = AllHeadersDownloaded
-                                 || destinationHeaderRequested
-                                 || MemoryInQueue >= _fastHeadersMemoryBudget
-                                 || isImmediateSync && AnyHeaderDownloaded;
-
-            if (noBatchesLeft)
-            {
-                if ((AllHeadersDownloaded || (isImmediateSync && AnyHeaderDownloaded)) && CurrentState != SyncFeedState.Finished)
-                {
-                    FinishAndCleanUp();
-                }
-
-                return false;
-            }
-
-            return true;
-        }
-
-        protected virtual void FinishAndCleanUp()
-        {
-            Finish();
-            PostFinishCleanUp();
+            return !AllHeadersDownloaded
+                   && !destinationHeaderRequested
+                   && MemoryInQueue < _fastHeadersMemoryBudget;
         }
 
         protected void ClearDependencies()
@@ -305,29 +252,27 @@ namespace Nethermind.Synchronization.FastBlocks
             MarkDirty();
         }
 
-        protected virtual void PostFinishCleanUp()
+        public void ReportFinished()
         {
             HeadersSyncProgressLoggerReport.Update(TotalBlocks);
             HeadersSyncProgressLoggerReport.CurrentQueued = 0;
             HeadersSyncProgressLoggerReport.MarkEnd();
-            ClearDependencies(); // there may be some dependencies from wrong branches
-            ClearPending();
-            _sent.DisposeItems();
-            _sent.Clear(); // we my still be waiting for some bad branches
         }
 
-        private bool CanHandleDependentBatch()
+        /// <summary>Drops every batch left over from a run, such as dependencies from wrong branches.</summary>
+        public void ClearQueues()
         {
-            ulong? lowest = LowestInsertedBlockHeader?.Number;
-            return lowest.HasValue && lowest.Value > 0 && _dependencies.ContainsKey(lowest.Value - 1);
+            ClearDependencies();
+            ClearPending();
+            _sent.DisposeItems();
+            _sent.Clear();
         }
 
         private void HandleDependentBatches(CancellationToken cancellationToken)
         {
-            ulong? lowest = LowestInsertedBlockHeader?.Number;
             long processedBatchCount = 0;
             long maxBatchToProcess = (MemoryInQueue < _fastHeadersMemoryBudget / 2) ? 2 : 4; // Try to keep queue large
-            while (lowest.HasValue && lowest.Value > 0 && processedBatchCount < maxBatchToProcess && _dependencies.TryRemove(lowest.Value - 1, out HeadersSyncBatch dependentBatch))
+            while (processedBatchCount < maxBatchToProcess && NextHeaderNumber is { } nextHeaderNumber && _dependencies.TryRemove(nextHeaderNumber, out HeadersSyncBatch dependentBatch))
             {
                 using (dependentBatch)
                 {
@@ -356,7 +301,6 @@ namespace Nethermind.Synchronization.FastBlocks
                         return;
                     }
 
-                    lowest = LowestInsertedBlockHeader?.Number;
                     cancellationToken.ThrowIfCancellationRequested();
 
                     processedBatchCount++;
@@ -364,91 +308,75 @@ namespace Nethermind.Synchronization.FastBlocks
             }
         }
 
-        private bool HasDependencyToProcess
+        /// <summary>The number of the header to insert next, or <see langword="null"/> once genesis is inserted.</summary>
+        private ulong? NextHeaderNumber
         {
             get
             {
-                ulong? lowest = LowestInsertedBlockHeader?.Number;
-                return lowest is not null && lowest.Value > 0 && _dependencies.ContainsKey(lowest.Value - 1);
+                ulong numberAbove = LowestInsertedBlockHeader?.Number ?? _pivotNumber + 1;
+                return numberAbove == 0 ? null : numberAbove - 1;
             }
         }
 
-        public override Task<HeadersSyncBatch?> PrepareRequest(CancellationToken cancellationToken = default)
-        {
-            _resetLock.EnterReadLock();
-            try
-            {
-                if (!_blockTree.CanAcceptNewBlocks) return Task.FromResult<HeadersSyncBatch?>(null);
-                do
-                {
-                    HandleDependentBatches(cancellationToken);
-                } while (PendingIsEmpty && !ShouldBuildANewBatch() && HasDependencyToProcess);
+        private bool HasDependencyToProcess => NextHeaderNumber is { } nextHeaderNumber && _dependencies.ContainsKey(nextHeaderNumber);
 
-                HeadersSyncBatch? batch;
-                bool retryPending;
-                int retainedBatchesProcessed = 0;
-                int maxRetainedBatchesToProcess = MemoryInQueue < _fastHeadersMemoryBudget / 2 ? 2 : 4;
-                while (TryDequeuePending(out batch, out retryPending))
+        /// <returns>The next batch to download, or <see langword="null"/> once every header is inserted.</returns>
+        public async Task<HeadersSyncBatch?> PrepareRequest(CancellationToken cancellationToken = default)
+        {
+            while (true)
+            {
+                HeadersSyncBatch? batch = PrepareRequest(null, cancellationToken, out bool needsRequestSize);
+                if (needsRequestSize)
                 {
-                    if (_logger.IsTrace) _logger.Trace($"Dequeue batch {batch}");
-                    if (batch.Response is null)
-                    {
-                        break;
-                    }
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        EnqueuePending(batch);
-                        cancellationToken.ThrowIfCancellationRequested();
-                    }
-                    using (batch)
-                    {
-                        batch.MarkHandlingStart();
-                        try
-                        {
-                            lock (_handlerLock) InsertHeaders(batch);
-                        }
-                        catch (BlockTreeNotReadyException)
-                        {
-                            RetainResponse(batch);
-                            return Task.FromResult<HeadersSyncBatch?>(null);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            RequeueAsNewBatch(batch);
-                            throw;
-                        }
-                        catch (Exception e)
-                        {
-                            RequeueAsNewBatch(batch);
-                            if (_logger.IsError) _logger.Error($"Failed to insert retained batch {batch}", e);
-                            return Task.FromResult<HeadersSyncBatch?>(null);
-                        }
-                        finally
-                        {
-                            batch.MarkHandlingEnd();
-                        }
-                    }
-                    if (++retainedBatchesProcessed >= maxRetainedBatchesToProcess)
-                        return Task.FromResult<HeadersSyncBatch?>(null);
+                    int requestSize = await _syncPeerPool.EstimateRequestLimit(RequestType.Headers, _approximateAllocationStrategy,
+                        AllocationContexts.Headers, cancellationToken) ?? GethSyncLimits.MaxHeaderFetch;
+                    batch = PrepareRequest(requestSize, cancellationToken, out _);
                 }
+
+                if (batch is not null || AllHeadersDownloaded) return batch;
+
+                await Task.Delay(_emptyRequestDelayMs, cancellationToken);
+            }
+        }
+
+        /// <returns>The next batch to download, or <see langword="null"/> when there is none to download now.</returns>
+        protected virtual HeadersSyncBatch? PrepareRequest(int? requestSize, CancellationToken cancellationToken, out bool needsRequestSize)
+        {
+            needsRequestSize = false;
+            lock (_handlerLock)
+            {
+                if (!_blockTree.CanAcceptNewBlocks) return null;
+                if (requestSize is null)
+                {
+                    do
+                    {
+                        ulong? lowestBefore = LowestInsertedBlockHeader?.Number;
+                        HandleDependentBatches(cancellationToken);
+                        // A stalled dependency must not keep the handler lock busy.
+                        if (LowestInsertedBlockHeader?.Number == lowestBefore) break;
+                    } while (_pending.IsEmpty && !ShouldBuildANewBatch() && HasDependencyToProcess);
+                }
+
+                bool retryPending = _pending.TryDequeue(out HeadersSyncBatch? batch);
+                if (retryPending && _logger.IsTrace) _logger.Trace($"Dequeue batch {batch}");
                 if (batch is null && ShouldBuildANewBatch())
                 {
-                    // Set the request size depending on the approximate allocation strategy.
-                    // NOTE: Cannot await because of the lock.
-                    int requestSize =
-                        _syncPeerPool.EstimateRequestLimit(RequestType.Headers, _approximateAllocationStrategy, AllocationContexts.Headers, cancellationToken).Result
-                        ?? GethSyncLimits.MaxHeaderFetch;
+                    if (requestSize is null)
+                    {
+                        needsRequestSize = true;
+                        return null;
+                    }
 
-                    batch = ProcessPersistedHeadersOrBuildNewBatch(requestSize, cancellationToken, out retryPending);
+                    batch = ProcessPersistedHeadersOrBuildNewBatch(requestSize.Value, cancellationToken, out retryPending);
                     if (_logger.IsTrace) _logger.Trace($"New batch {batch}");
                 }
 
                 if (batch is not null)
                 {
-                    if (!_blockTree.CanAcceptNewBlocks || batch.Response is not null)
+                    if (!_blockTree.CanAcceptNewBlocks)
                     {
-                        EnqueuePending(batch);
-                        return Task.FromResult<HeadersSyncBatch?>(null);
+                        _pending.Enqueue(batch);
+                        return null;
                     }
                     if (retryPending)
                     {
@@ -461,19 +389,10 @@ namespace Nethermind.Synchronization.FastBlocks
                         batch.Prioritized = true;
                     }
 
-                    LogStateOnPrepare();
+                    if (_logger.IsDebug) _logger.Debug($"FastHeader LogStateOnPrepare: LOWEST_INSERTED {LowestInsertedBlockHeader?.Number}, LOWEST_REQUESTED {_lowestRequestedHeaderNumber}, DEPENDENCIES {_dependencies.Count}, SENT: {_sent.Count}, PENDING: {_pending.Count}");
                 }
 
-                return Task.FromResult(batch);
-            }
-            catch (Exception ex)
-            {
-                // Explicitly wrap exception in Task
-                return Task.FromException<HeadersSyncBatch?>(ex);
-            }
-            finally
-            {
-                _resetLock.ExitReadLock();
+                return batch;
             }
         }
 
@@ -489,11 +408,15 @@ namespace Nethermind.Synchronization.FastBlocks
                 if (batch is null)
                 {
                     // Return new pending batch first
-                    if (TryDequeuePending(out batch, out retryPending)) return batch;
+                    if (_pending.TryDequeue(out batch))
+                    {
+                        retryPending = true;
+                        return batch;
+                    }
 
                     // If it can process new batch, do it otherwise, this loop will keep filling up the memory
                     // and a lot of the CPU cycle is spent on calculating memory.
-                    if (CanHandleDependentBatch()) HandleDependentBatches(cancellationToken);
+                    if (HasDependencyToProcess) HandleDependentBatches(cancellationToken);
                 }
 
             } while (batch is null && ShouldBuildANewBatch() && !cancellationToken.IsCancellationRequested);
@@ -510,56 +433,8 @@ namespace Nethermind.Synchronization.FastBlocks
             return batch;
         }
 
-        private void LogStateOnPrepare()
+        public virtual SyncResponseHandlingResult HandleResponse(HeadersSyncBatch batch, PeerInfo? peer = null)
         {
-            if (_logger.IsDebug) _logger.Debug($"FastHeader LogStateOnPrepare: LOWEST_INSERTED {LowestInsertedBlockHeader?.Number}, LOWEST_REQUESTED {_lowestRequestedHeaderNumber}, DEPENDENCIES {_dependencies.Count}, SENT: {_sent.Count}, PENDING: {PendingCount}");
-            if (_logger.IsTrace)
-            {
-                lock (_handlerLock)
-                {
-                    Dictionary<ulong, string> all = [];
-                    StringBuilder builder = new();
-                    builder.AppendLine($"SENT {_sent.Count} PENDING {PendingCount} DEPENDENCIES {_dependencies.Count}");
-                    foreach (KeyValuePair<ulong, HeadersSyncBatch> headerDependency in _dependencies)
-                    {
-                        all.TryAdd(headerDependency.Value.EndNumber, $"  DEPENDENCY {headerDependency.Value}");
-                    }
-
-                    foreach (HeadersSyncBatch pendingBatch in _pending)
-                    {
-                        all.TryAdd(pendingBatch.EndNumber, $"  PENDING    {pendingBatch}");
-                    }
-
-                    foreach (HeadersSyncBatch pendingBatch in _retainedPending)
-                    {
-                        all.TryAdd(pendingBatch.EndNumber, $"  PENDING    {pendingBatch}");
-                    }
-
-                    foreach (HeadersSyncBatch sentBatch in _sent)
-                    {
-                        all.TryAdd(sentBatch.EndNumber, $"  SENT       {sentBatch}");
-                    }
-
-                    foreach (KeyValuePair<ulong, string> keyValuePair in all
-                        .OrderByDescending(static kvp => kvp.Key))
-                    {
-                        builder.AppendLine(keyValuePair.Value);
-                    }
-
-                    _logger.Trace($"{builder}");
-                }
-            }
-        }
-
-        public override SyncResponseHandlingResult HandleResponse(HeadersSyncBatch? batch, PeerInfo peer = null)
-        {
-            if (batch is null)
-            {
-                if (_logger.IsDebug) _logger.Debug("Received a NULL batch as a response");
-                return SyncResponseHandlingResult.InternalError;
-            }
-
-            _resetLock.EnterReadLock();
             try
             {
                 if (!_sent.TryRemove(batch))
@@ -608,7 +483,6 @@ namespace Nethermind.Synchronization.FastBlocks
             }
             finally
             {
-                _resetLock.ExitReadLock();
                 batch.Dispose();
             }
         }
@@ -672,6 +546,10 @@ namespace Nethermind.Synchronization.FastBlocks
             RequestSize = batch.RequestSize
         }, skipPersisted);
 
+        /// <summary>
+        /// Keeps the response of <paramref name="batch"/>, whose highest header is the one to insert next, as a
+        /// dependency to insert once the block tree accepts headers again.
+        /// </summary>
         private void RetainResponse(HeadersSyncBatch batch)
         {
             HeadersSyncBatch retained = new()
@@ -681,60 +559,28 @@ namespace Nethermind.Synchronization.FastBlocks
                 Response = batch.Response
             };
             batch.Response = null;
-            EnqueuePending(retained);
-        }
-
-        private void EnqueuePending(HeadersSyncBatch batch)
-        {
-            lock (_handlerLock)
+            if (NextHeaderNumber is { } nextHeaderNumber && _dependencies.TryAdd(nextHeaderNumber, retained))
             {
-                if (CurrentState == SyncFeedState.Finished)
-                {
-                    batch.Dispose();
-                    return;
-                }
-
-                bool hasResponse = batch.Response is not null;
-                // Publish the count before the response so queue accounting cannot skip a retained buffer.
-                if (hasResponse) Interlocked.Increment(ref _retainedResponseCount);
-                (hasResponse ? _retainedPending : _pending).Enqueue(batch);
-                if (hasResponse) MarkDirty();
-            }
-        }
-
-        /// <param name="retryPending">Whether the dequeued batch is a queued range awaiting re-download, so dispatching it counts as a retry.</param>
-        private bool TryDequeuePending([NotNullWhen(true)] out HeadersSyncBatch? batch, out bool retryPending)
-        {
-            retryPending = false;
-            if (_retainedPending.TryDequeue(out batch))
-            {
-                Interlocked.Decrement(ref _retainedResponseCount);
                 MarkDirty();
-                return true;
+                return;
             }
-            if (!_pending.TryDequeue(out batch)) return false;
-            retryPending = true;
-            return true;
+
+            // Another response is already waiting there, so download the range again rather than lose it.
+            RequeueAsNewBatch(retained);
+            retained.Dispose();
         }
 
         private void ClearPending()
         {
-            lock (_handlerLock)
-            {
-                while (TryDequeuePending(out HeadersSyncBatch? batch, out _)) batch.Dispose();
-            }
+            while (_pending.TryDequeue(out HeadersSyncBatch? batch)) batch.Dispose();
         }
-
-        private bool PendingIsEmpty => _pending.IsEmpty && _retainedPending.IsEmpty;
-
-        private int PendingCount => _pending.Count + _retainedPending.Count;
 
         private void EnqueueBatch(HeadersSyncBatch batch, bool skipPersisted = false)
         {
             HeadersSyncBatch? left = skipPersisted ? batch : ProcessPersistedPortion(batch);
             if (left is not null)
             {
-                EnqueuePending(left);
+                _pending.Enqueue(left);
             }
         }
 
@@ -846,7 +692,13 @@ namespace Nethermind.Synchronization.FastBlocks
                 bool isFirst = i == response.Length - 1 - skippedAtTheEnd;
                 if (isFirst)
                 {
-                    if (!ValidateFirstHeader(header, i)) break;
+                    if (!ValidateFirstHeader(header, i, out bool isStored)) break;
+                    if (isStored)
+                    {
+                        // The next header is then validated as the first one.
+                        skippedAtTheEnd++;
+                        continue;
+                    }
                 }
                 else
                 {
@@ -955,8 +807,9 @@ namespace Nethermind.Synchronization.FastBlocks
             return added;
 
             // Well, its the last in the batch, but first processed.
-            bool ValidateFirstHeader(BlockHeader header, int headerIndex)
+            bool ValidateFirstHeader(BlockHeader header, int headerIndex, out bool isStored)
             {
+                isStored = false;
                 BlockHeader lowestInserted = LowestInsertedBlockHeader;
                 // response does not carry expected data
                 if (header.Number == lowestInserted?.Number && header.Hash != lowestInserted?.Hash)
@@ -970,7 +823,8 @@ namespace Nethermind.Synchronization.FastBlocks
                             "first hash inconsistent with request");
                     }
 
-                    return true;
+                    // Nothing from this response is inserted; the range is requested again.
+                    return false;
                 }
 
                 // response needs to be cached until predecessors arrive
@@ -996,18 +850,15 @@ namespace Nethermind.Synchronization.FastBlocks
                         return false;
                     }
 
-                    if (header.Number == LowestInsertedBlockHeader?.Number)
+                    // The lowest inserted header itself, as a different hash is rejected above. It is already stored, so count
+                    // it and validate the rest of the response from its parent. This must stay after the expected hash check:
+                    // a header that is expected next is inserted as usual.
+                    if (header.Number == lowestInserted?.Number)
                     {
-                        if (_logger.IsDebug) _logger.Debug($"{batch} - ended up IGNORED - different branch");
-                        if (batch.ResponseSourcePeer is not null)
-                        {
-                            _syncPeerPool.ReportBreachOfProtocol(
-                                batch.ResponseSourcePeer,
-                                DisconnectReason.HeaderBatchOnDifferentBranch,
-                                "headers - different branch");
-                        }
-
-                        return false;
+                        if (_logger.IsDebug) _logger.Debug($"{batch} - ends at the lowest inserted header {header.Number}, already stored");
+                        addedEarliest = addedLast = header.Number;
+                        isStored = true;
+                        return true;
                     }
 
                     if (_dependencies.ContainsKey(header.Number))
@@ -1065,24 +916,6 @@ namespace Nethermind.Synchronization.FastBlocks
 
         protected virtual UInt256? DetermineParentTotalDifficulty(BlockHeader header) => _totalDifficultyStrategy.ParentTotalDifficulty(header);
 
-        private bool _disposed = false;
-
-        public override void Dispose()
-        {
-            if (!_disposed)
-            {
-                // Finish re-enters here through ActivatedSyncFeed's state-changed handler, so claim
-                // disposal first; otherwise the batches below would be disposed twice.
-                _disposed = true;
-                Finish();
-                _sent.DisposeItems();
-                ClearPending();
-                foreach (KeyValuePair<ulong, HeadersSyncBatch> kvp in _dependencies)
-                {
-                    kvp.Value.Dispose();
-                }
-                base.Dispose();
-            }
-        }
+        public void Dispose() => ClearQueues();
     }
 }

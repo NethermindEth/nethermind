@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Threading;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
@@ -11,6 +13,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization;
 
@@ -23,22 +26,26 @@ namespace Nethermind.Merge.Plugin.Synchronization
         private readonly IBlockTree _blockTree;
         private readonly ILogger _logger;
         private readonly IPoSSwitcher _poSSwitcher;
+        private readonly Lock _headerSyncLock = new();
         private BlockHeader? _currentBeaconPivot;
+        private int _headerSyncStarts;
+
+        Lock? IBeaconPivot.HeaderSyncLock => _headerSyncLock;
+        int IBeaconPivot.HeaderSyncStarts => _headerSyncStarts;
 
         private BlockHeader? CurrentBeaconPivot
         {
-            get => _currentBeaconPivot;
+            get => Volatile.Read(ref _currentBeaconPivot);
             set
             {
-                _currentBeaconPivot = value;
                 if (value is not null)
                 {
-                    _metadataDb.Set(MetadataDbKeys.BeaconSyncPivotHash,
-                        Rlp.Encode(value.GetOrCalculateHash()).Bytes);
-                    _metadataDb.Set(MetadataDbKeys.BeaconSyncPivotNumber,
-                        Rlp.Encode(value.Number).Bytes);
+                    Span<byte> buffer = stackalloc byte[Rlp.LengthOfKeccakRlp];
+                    _metadataDb.PutSpan(MetadataDbKeys.BeaconSyncPivotHash, Rlp.Encode(value.GetOrCalculateHash(), buffer));
+                    _metadataDb.PutSpan(MetadataDbKeys.BeaconSyncPivotNumber, Rlp.Encode(value.Number, buffer));
                 }
                 else _metadataDb.Delete(MetadataDbKeys.BeaconSyncPivotHash);
+                Volatile.Write(ref _currentBeaconPivot, value);
             }
         }
 
@@ -67,7 +74,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
 
         // We actually start beacon header sync from the pivot parent hash because hive test.... And because
         // we can I guess?
-        public Hash256? PivotParentHash => CurrentBeaconPivot?.ParentHash ?? _blockTree.SyncPivot.BlockHash;
+        public Hash256? PivotParentHash => CurrentBeaconPivot?.ParentHash;
 
         // The stopping point (inclusive) for the reverse beacon header sync.
         public ulong PivotDestinationNumber
@@ -94,41 +101,61 @@ namespace Nethermind.Merge.Plugin.Synchronization
 
         public void EnsurePivot(BlockHeader? blockHeader, bool updateOnlyIfNull = false)
         {
-            bool beaconPivotExists = BeaconPivotExists();
-            if (blockHeader is not null)
+            if (blockHeader is null || (updateOnlyIfNull && BeaconPivotExists())) return;
+
+            if (blockHeader.IsGenesis)
             {
-                if (beaconPivotExists && updateOnlyIfNull)
-                {
-                    return;
-                }
-
-                if (updateOnlyIfNull)
-                {
-                    if (_logger.IsInfo) _logger.Info($"BeaconPivot was null. Setting beacon pivot to {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
-                }
-
-                if (beaconPivotExists && (PivotNumber > blockHeader.Number || blockHeader.Hash == PivotHash))
-                {
-                    return;
-                }
-
-                blockHeader.TotalDifficulty ??= _poSSwitcher.FinalTotalDifficulty;
-
-                // BeaconHeaderSync actually starts from the parent of the pivot. So we need to manually insert
-                // the pivot itself here.
-                _blockTree.Insert(blockHeader,
-                    BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-                CurrentBeaconPivot = blockHeader;
-                _blockTree.LowestInsertedBeaconHeader = blockHeader;
-                ShouldForceStartNewSync = false;
-                if (_logger.IsInfo) _logger.Info($"New beacon pivot: {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
+                if (_logger.IsWarn) _logger.Warn($"Ignoring beacon pivot {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)} numbered as genesis.");
+                return;
             }
+
+            lock (_headerSyncLock)
+            {
+                SetPivot(blockHeader, updateOnlyIfNull);
+            }
+        }
+
+        private void SetPivot(BlockHeader blockHeader, bool updateOnlyIfNull)
+        {
+            bool beaconPivotExists = BeaconPivotExists();
+            if (beaconPivotExists && updateOnlyIfNull)
+            {
+                return;
+            }
+
+            if (updateOnlyIfNull)
+            {
+                if (_logger.IsInfo) _logger.Info($"BeaconPivot was null. Setting beacon pivot to {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
+            }
+
+            // A forced new sync for the same head must still restart the header download; else a gap below the pivot is never filled.
+            if (beaconPivotExists && blockHeader.Hash == PivotHash && !ShouldForceStartNewSync)
+            {
+                return;
+            }
+
+            blockHeader.TotalDifficulty ??= _poSSwitcher.FinalTotalDifficulty;
+
+            // BeaconHeaderSync starts from the parent of the pivot, so insert the pivot here.
+            _blockTree.Insert(blockHeader,
+                BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            if (_blockTree.LowestInsertedBeaconHeader?.Hash != blockHeader.Hash)
+            {
+                _blockTree.LowestInsertedBeaconHeader = blockHeader;
+            }
+            ShouldForceStartNewSync = false;
+            _headerSyncStarts++;
+            CurrentBeaconPivot = blockHeader;
+            if (_logger.IsInfo) _logger.Info($"New beacon pivot: {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
         }
 
         public void RemoveBeaconPivot()
         {
-            if (_logger.IsInfo) _logger.Info($"Removing beacon pivot, previous pivot: {_currentBeaconPivot}");
-            CurrentBeaconPivot = null;
+            lock (_headerSyncLock)
+            {
+                if (_logger.IsInfo) _logger.Info($"Removing beacon pivot, previous pivot: {_currentBeaconPivot}");
+                CurrentBeaconPivot = null;
+            }
         }
 
         public bool BeaconPivotExists() => CurrentBeaconPivot is not null;
@@ -138,7 +165,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
             if (_metadataDb.KeyExists(MetadataDbKeys.BeaconSyncPivotHash))
             {
                 byte[]? pivotHashRlp = _metadataDb.Get(MetadataDbKeys.BeaconSyncPivotHash);
-                Hash256? pivotHash = pivotHashRlp is null ? null : new RlpReader(pivotHashRlp).DecodeKeccak();
+                RlpReader reader = new(pivotHashRlp);
+                Hash256? pivotHash = pivotHashRlp is null ? null : reader.DecodeKeccak();
                 if (pivotHash is not null)
                 {
                     _currentBeaconPivot =
@@ -155,6 +183,11 @@ namespace Nethermind.Merge.Plugin.Synchronization
 
     public interface IBeaconPivot : IPivot
     {
+        internal Lock? HeaderSyncLock => null;
+
+        /// <summary>Counts the header syncs started under <see cref="HeaderSyncLock"/>, a forced restart for the same pivot included.</summary>
+        internal int HeaderSyncStarts => 0;
+
         void EnsurePivot(BlockHeader? blockHeader, bool updateOnlyIfNull = false);
 
         void RemoveBeaconPivot();

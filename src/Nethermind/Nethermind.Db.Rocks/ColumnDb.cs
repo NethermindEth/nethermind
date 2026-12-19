@@ -10,146 +10,31 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core;
-using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
-using Nethermind.Core.Extensions;
+using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
 using Nethermind.RocksDbBindings.Native;
-using IWriteBatch = Nethermind.Core.IWriteBatch;
 
 namespace Nethermind.Db.Rocks;
 
-public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKeyValueStoreWithSnapshot, IRangeRemovableKeyValueStore, ISstIngestible
+/// <summary>One column family of a <see cref="ColumnsDb{T}"/>.</summary>
+public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig config, ILogManager logManager)
+    : DbOnTheRocks(instance, instance.Db.GetColumnFamily(name), name, config, logManager), ISstIngestible
 {
     private static long _sstIngestSeq;
 
-    private readonly RocksDb _rocksDb;
-    internal readonly DbOnTheRocks _mainDb;
-    internal readonly IColumnFamilyHandle _columnFamily;
+    private readonly RocksDbInstance _instance = instance;
 
-    private readonly DisposableLazy<DbOnTheRocks.IteratorManager>? _iteratorManager;
-    private readonly DisposableLazy<DbOnTheRocks.IteratorManager> _seekIteratorManager;
-    private readonly RocksDbReader _reader;
-
-    public ColumnDb(RocksDb rocksDb, DbOnTheRocks mainDb, string name)
-    {
-        _rocksDb = rocksDb;
-        _mainDb = mainDb;
-        if (name == "Default") name = "default";
-        _columnFamily = _rocksDb.GetColumnFamily(name);
-        Name = name;
-
-        _iteratorManager = _mainDb.CreateLazyReadAheadIteratorManager(_columnFamily);
-        _seekIteratorManager = _mainDb.CreateLazySeekIteratorManager(_columnFamily);
-        _reader = new RocksDbReader(mainDb, mainDb.CreateReadOptions, _iteratorManager, _columnFamily);
-    }
-
-    public void Dispose()
-    {
-        _reader.Dispose();
-        _iteratorManager?.Dispose();
-        _seekIteratorManager.Dispose();
-    }
-
-    public string Name { get; }
-
-    byte[]? IReadOnlyKeyValueStore.Get(ReadOnlySpan<byte> key, ReadFlags flags) => _reader.Get(key, flags);
-
-    Span<byte> IReadOnlyKeyValueStore.GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags) => _reader.GetSpan(key, flags);
-
-    MemoryManager<byte>? IReadOnlyKeyValueStore.GetOwnedMemory(ReadOnlySpan<byte> key, ReadFlags flags)
-    {
-        Span<byte> span = ((IReadOnlyKeyValueStore)this).GetSpan(key, flags);
-        return span.IsNullOrEmpty() ? null : new DbSpanMemoryManager(this, span);
-    }
-
-
-    int IReadOnlyKeyValueStore.Get(scoped ReadOnlySpan<byte> key, Span<byte> output, ReadFlags flags) => _reader.Get(key, output, flags);
-
-    bool IReadOnlyKeyValueStore.KeyExists(ReadOnlySpan<byte> key) => _reader.KeyExists(key);
-
-    void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> key) => _reader.DangerousReleaseMemory(key);
-
-    public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) =>
-        _mainDb.SetWithColumnFamily(key, _columnFamily, value, flags);
-
-    public void PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags writeFlags = WriteFlags.None) =>
-        _mainDb.SetWithColumnFamily(key, _columnFamily, value, writeFlags);
-
-    public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags writeFlags = WriteFlags.None) =>
-        _mainDb.MergeWithColumnFamily(key, _columnFamily, value, writeFlags);
-
-    public KeyValuePair<byte[], byte[]?>[] this[byte[][] keys]
-    {
-        get
-        {
-            _mainDb.ThrowIfDisposing();
-            _mainDb.UpdateReadMetrics(keys.Length);
-
-            IColumnFamilyHandle[] columnFamilies = new IColumnFamilyHandle[keys.Length];
-            Array.Fill(columnFamilies, _columnFamily);
-            try
-            {
-                return _rocksDb.MultiGet(keys, columnFamilies);
-            }
-            catch (RocksDbException e)
-            {
-                _mainDb.HandleFatalDbError(e);
-                throw;
-            }
-        }
-    }
-
-    public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false)
-    {
-        _mainDb.ThrowIfDisposing();
-        return _mainDb.GetAllCore(ordered, _columnFamily);
-    }
-
-    public IEnumerable<byte[]> GetAllKeys(bool ordered = false)
-    {
-        _mainDb.ThrowIfDisposing();
-        return _mainDb.GetAllKeysCore(ordered, _columnFamily);
-    }
-
-    public IEnumerable<byte[]> GetAllValues(bool ordered = false)
-    {
-        _mainDb.ThrowIfDisposing();
-        return _mainDb.GetAllValuesCore(ordered, _columnFamily);
-    }
-
-    public IWriteBatch StartWriteBatch() => new ColumnsDbWriteBatch(this, (DbOnTheRocks.RocksDbWriteBatch)_mainDb.StartWriteBatch());
-
-    private class ColumnsDbWriteBatch(ColumnDb columnDb, DbOnTheRocks.RocksDbWriteBatch underlyingWriteBatch)
-        : IWriteBatch
-    {
-        public void Dispose() => underlyingWriteBatch.Dispose();
-
-        public void Clear() => underlyingWriteBatch.Clear();
-
-        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
-        {
-            if (value is null)
-            {
-                underlyingWriteBatch.Delete(key, columnDb._columnFamily);
-            }
-            else
-            {
-                underlyingWriteBatch.Set(key, value, columnDb._columnFamily, flags);
-            }
-        }
-
-        public void PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
-            underlyingWriteBatch.Set(key, value, columnDb._columnFamily, flags);
-
-        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
-            underlyingWriteBatch.Merge(key, value, columnDb._columnFamily, flags);
-    }
+    /// <summary>
+    /// Clearing a single column family is not supported; it shares the underlying database with the other columns.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always thrown; clearing a single column family is not supported.</exception>
+    public override void Clear() => throw new NotSupportedException();
 
     public ISstIngestWriteBatch StartSstIngestBatch() => new SstIngestWriteBatch(this);
 
-    public string IngestStagingDir => Path.Combine(_mainDb.FullPath, "sst_ingest");
+    public string IngestStagingDir => Path.Combine(_instance.FullPath, "sst_ingest");
 
     private const int MaxL0FilesBeforeThrottle = 20;
     private const int L0DrainMaxPolls = 1500;
@@ -165,7 +50,7 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
         if (files.Count == 0) return;
         try
         {
-            _rocksDb.IngestExternalFiles([.. files], IngestOptions, _columnFamily);
+            _db.IngestExternalFiles([.. files], IngestOptions, _columnFamily);
         }
         catch (RocksDbException x)
         {
@@ -182,7 +67,7 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
                 }
             }
 
-            _mainDb.HandleFatalDbError(x, scheduleRepairMarker: !stagedFileCorruption);
+            HandleFatalDbError(x, scheduleRepairMarker: !stagedFileCorruption);
             throw;
         }
     }
@@ -192,13 +77,13 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
         for (int i = 0; i < L0DrainMaxPolls; i++)
         {
             if (cancellationToken.IsCancellationRequested) return;
-            string? v = _rocksDb.GetProperty("rocksdb.num-files-at-level0", _columnFamily);
+            string? v = _db.GetProperty("rocksdb.num-files-at-level0", _columnFamily!);
             if (!int.TryParse(v, out int l0Files) || l0Files < MaxL0FilesBeforeThrottle) return;
             Thread.Sleep(L0DrainPollMs);
         }
 
-        ILogger logger = _mainDb.Logger;
-        if (logger.IsWarn) logger.Warn($"L0 of {_mainDb.Name} column {Name} did not drain below {MaxL0FilesBeforeThrottle} files within {L0DrainMaxPolls * L0DrainPollMs / 1000}s; continuing SST ingestion without compaction headroom");
+        ILogger logger = _logger;
+        if (logger.IsWarn) logger.Warn($"L0 of {_instance.Name} column {Name} did not drain below {MaxL0FilesBeforeThrottle} files within {L0DrainMaxPolls * L0DrainPollMs / 1000}s; continuing SST ingestion without compaction headroom");
     }
 
     private sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBatch
@@ -219,8 +104,8 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
 
         private readonly ColumnDb _columnDb = columnDb;
         private readonly ArrayPoolList<byte[]> _slabs = new(_slabListPool, 16);
-        private readonly ArrayPoolList<string> _stagedFiles = new(4);
-        private readonly ArrayPoolList<string> _runFiles = new(4);
+        private readonly ArrayPoolList<string> _stagedFiles = [with(4)];
+        private readonly ArrayPoolList<string> _runFiles = [with(4)];
         private Entry[] _index = _entryPool.Rent(1 << 16);
         private int _count;
         private int _slabIndex = -1;
@@ -396,12 +281,12 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
         }
 
         private ColumnFamilyOptions WriterOptions() =>
-            _columnDb._mainDb.GetColumnFamilyOptions(_columnDb.Name)
-                ?? throw new InvalidOperationException($"No column family options registered for column {_columnDb.Name} of {_columnDb._mainDb.Name}");
+            _columnDb._instance.GetColumnFamilyOptions(_columnDb.Name)
+                ?? throw new InvalidOperationException($"No column family options registered for column {_columnDb.Name} of {_columnDb._instance.Name}");
 
         private void HandleWriterError(Exception writerError, string? file)
         {
-            if (writerError is RocksDbException dbEx) _columnDb._mainDb.HandleFatalDbError(dbEx, scheduleRepairMarker: false);
+            if (writerError is RocksDbException dbEx) _columnDb.HandleFatalDbError(dbEx, scheduleRepairMarker: false);
             if (file is null) return;
             try
             {
@@ -409,7 +294,7 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
             }
             catch (Exception cleanupError)
             {
-                if (_columnDb._mainDb.Logger.IsDebug) _columnDb._mainDb.Logger.Debug($"Failed to delete partial SST file '{file}' after a writer error; it will be swept on next startup. {cleanupError}");
+                if (_columnDb._logger.IsDebug) _columnDb._logger.Debug($"Failed to delete partial SST file '{file}' after a writer error; it will be swept on next startup. {cleanupError}");
             }
         }
 
@@ -554,7 +439,7 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
                 }
                 catch (Exception e)
                 {
-                    if (_columnDb._mainDb.Logger.IsDebug) _columnDb._mainDb.Logger.Debug($"Failed to delete SST ingest run file '{file}'; it will be swept on next startup. {e}");
+                    if (_columnDb._logger.IsDebug) _columnDb._logger.Debug($"Failed to delete SST ingest run file '{file}'; it will be swept on next startup. {e}");
                 }
             }
             _runFiles.Clear();
@@ -679,7 +564,7 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
                 }
                 catch (Exception e)
                 {
-                    if (_columnDb._mainDb.Logger.IsDebug) _columnDb._mainDb.Logger.Debug($"Failed to delete staged SST file '{file}' during cleanup; it will be swept on next startup. {e}");
+                    if (_columnDb._logger.IsDebug) _columnDb._logger.Debug($"Failed to delete staged SST file '{file}' during cleanup; it will be swept on next startup. {e}");
                 }
             }
             _stagedFiles.Clear();
@@ -701,104 +586,4 @@ public class ColumnDb : IDb, ISortedKeyValueStore, IMergeableKeyValueStore, IKey
         }
     }
 
-    public void Remove(ReadOnlySpan<byte> key) => Set(key, null);
-
-    public void RemoveRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) =>
-        _mainDb.RemoveRange(firstKeyInclusive, lastKeyExclusive, _columnFamily);
-
-    public void ReclaimRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) =>
-        _mainDb.ReclaimRange(firstKeyInclusive, lastKeyExclusive, _columnFamily);
-
-    public void Flush(bool onlyWal) => _mainDb.FlushWithColumnFamily(_columnFamily);
-
-    public void Compact() => _mainDb.CompactOpenRange(_columnFamily, forceBottommost: false);
-
-    /// <inheritdoc/>
-    public bool CompactIfDeadWeightExceeds(double deadRatio)
-    {
-        if (!DbOnTheRocks.ExceedsDeadWeight(
-                _rocksDb.GetProperty("rocksdb.aggregated-table-properties", _columnFamily),
-                _rocksDb.GetProperty("rocksdb.total-sst-files-size", _columnFamily),
-                deadRatio))
-        {
-            return false;
-        }
-
-        _mainDb.LogColumnDeadWeightCompaction(Name);
-        _mainDb.CompactOpenRange(_columnFamily, forceBottommost: true);
-        return true;
-    }
-
-    /// <inheritdoc/>
-    public void InterruptCompactions() => _mainDb.InterruptCompactions();
-
-    /// <summary>
-    /// Clearing a single column family is not supported; it shares the underlying database with the other columns.
-    /// </summary>
-    /// <exception cref="NotSupportedException">Always thrown; clearing a single column family is not supported.</exception>
-    public void Clear() => throw new NotSupportedException();
-
-    public IDbMeta.DbMetric GatherMetric() => _mainDb.GatherMetric();
-
-    public void SetWriteBuffer(long sizeBytes)
-    {
-        KeyValuePair<string, string>[] options =
-        [
-            new("write_buffer_size", sizeBytes.ToString()),
-            new("max_bytes_for_level_base", (sizeBytes * 4).ToString()),
-        ];
-        _rocksDb.SetOptions(_columnFamily, options);
-    }
-
-    public byte[]? FirstKey
-    {
-        get
-        {
-            using Iterator iterator = _mainDb.CreateIterator(_mainDb.CreateReadOptions(), ch: _columnFamily);
-            iterator.SeekToFirst();
-            return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
-        }
-    }
-
-    public byte[]? LastKey
-    {
-        get
-        {
-            using Iterator iterator = _mainDb.CreateIterator(_mainDb.CreateReadOptions(), ch: _columnFamily);
-            iterator.SeekToLast();
-            return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
-        }
-    }
-
-    public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None) =>
-        _mainDb.GetViewBetween(firstKey, lastKey, _columnFamily, flags);
-
-    public bool TryGetCeiling(
-        scoped ReadOnlySpan<byte> lowerBoundIncl, scoped ReadOnlySpan<byte> upperBoundExcl,
-        Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength
-    )
-    {
-        _mainDb.ThrowIfDisposing();
-
-        return DbOnTheRocks.TryGetCeilingWithIterator(
-            lowerBoundIncl, upperBoundExcl, _seekIteratorManager.Value,
-            keyBuffer, out keyLength, valueBuffer, out valueLength
-        );
-    }
-
-    public IKeyValueStoreSnapshot CreateSnapshot()
-    {
-        Snapshot snapshot = _rocksDb.CreateSnapshot();
-
-        return new DbOnTheRocks.RocksDbSnapshot(
-            _mainDb,
-            () =>
-            {
-                ReadOptions readOptions = _mainDb.CreateReadOptions();
-                readOptions.SetSnapshot(snapshot);
-                return readOptions;
-            },
-            _columnFamily,
-            snapshot);
-    }
 }

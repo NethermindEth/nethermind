@@ -38,7 +38,7 @@ internal class XdcBlockProducerTest
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
         IEpochSwitchManager epochManager = Substitute.For<IEpochSwitchManager>();
         IWorldState stateProvider = Substitute.For<IWorldState>();
-        stateProvider.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+        stateProvider.HasStateForTargetBlock(Arg.Any<BlockHeader>()).Returns(true);
 
         PrivateKey[] masterNodes = XdcTestHelper.GeneratePrivateKeys(108);
         epochManager
@@ -74,7 +74,7 @@ internal class XdcBlockProducerTest
             Substitute.For<ILogManager>(),
             Substitute.For<IDifficultyCalculator>(),
             Substitute.For<IBlocksConfig>());
-        XdcHeaderValidator headerValidator = new(Substitute.For<IBlockTree>(), quorumCertificateManager, new XdcSealValidator(Substitute.For<IMasternodesCalculator>(), epochManager, specProvider), specProvider, NullLogManager.Instance);
+        XdcHeaderValidator headerValidator = new(Substitute.For<IBlockTree>(), quorumCertificateManager, new XdcSealValidator(Substitute.For<IMasternodesCalculator>(), epochManager, specProvider), specProvider, Timestamper.Default, NullLogManager.Instance);
 
         Block? block = await producer.BuildBlock(parent);
 

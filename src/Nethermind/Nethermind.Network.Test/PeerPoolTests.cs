@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -12,6 +15,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Config;
 using Nethermind.Crypto;
@@ -19,6 +23,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Enr;
 using Nethermind.Network.P2P;
+using Nethermind.Network.StaticNodes;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Stats;
@@ -223,6 +228,44 @@ public class PeerPoolTests
         }
     }
 
+    [Test]
+    public async Task Static_and_trusted_nodes_reach_the_pool_once_with_their_flags()
+    {
+        using TempPath staticFile = TempPath.GetTempFile();
+        using TempPath trustedFile = TempPath.GetTempFile();
+        await File.WriteAllTextAsync(staticFile.Path, $"[\"{EnodeAt(0)}\"]");
+        await File.WriteAllTextAsync(trustedFile.Path, $"[\"{EnodeAt(1)}\"]");
+        StaticNodesManager staticNodes = new(staticFile.Path, LimboLogs.Instance);
+        TrustedNodesManager trustedNodes = new(trustedFile.Path, LimboLogs.Instance);
+        await staticNodes.InitAsync();
+        await trustedNodes.InitAsync();
+        using CompositeNodeSource nodeSource = new(staticNodes, trustedNodes);
+        PeerPool pool = CreatePeerPool(nodeSource, trustedNodes, maxActivePeers: 10, maxCandidatePeerCount: 10);
+        ConcurrentQueue<PublicKey> peersAdded = new();
+        pool.PeerAdded += (_, e) => peersAdded.Enqueue(e.Peer.Node.Id);
+
+        pool.Start();
+        try
+        {
+            await staticNodes.AddAsync(new NetworkNode(EnodeAt(2)), updateFile: false);
+            await trustedNodes.AddAsync(EnodeAt(3), updateFile: false);
+
+            Assert.That(() => pool.PeerCount, Is.EqualTo(4).After(5000, 10));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(peersAdded, Is.EquivalentTo(new[] { TestItem.PublicKeys[0], TestItem.PublicKeys[1], TestItem.PublicKeys[2], TestItem.PublicKeys[3] }), "each file node and each runtime add joins the pool once");
+                Assert.That(pool.StaticPeers.Select(static p => p.Node.Id), Is.EquivalentTo(new[] { TestItem.PublicKeys[0], TestItem.PublicKeys[2] }));
+                Assert.That(pool.Peers.Where(static kvp => kvp.Value.Node.IsTrusted).Select(static kvp => kvp.Value.Node.Id), Is.EquivalentTo(new[] { TestItem.PublicKeys[1], TestItem.PublicKeys[3] }));
+            }
+        }
+        finally
+        {
+            await pool.StopAsync();
+        }
+
+        static Enode EnodeAt(int i) => new(TestItem.PublicKeys[i], IPAddress.Loopback, 30303 + i);
+    }
+
     [TestCase(true, true)]   // active session → peer kept
     [TestCase(false, false)] // no session → peer evicted
     public void PeerPool_DiscoveryEviction(bool hasSession, bool expectPresent)
@@ -238,6 +281,94 @@ public class PeerPoolTests
         nodeSource.RemoveNode(node);
 
         Assert.That(pool.TryGet(node.Id, out _), Is.EqualTo(expectPresent));
+    }
+
+    [Test]
+    public void TryRemove_disconnects_sessions_outside_the_peer_session_lock([Values] bool incoming, [Values] bool attachedDuringDisconnect)
+    {
+        PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
+        Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
+        ISession session = Substitute.For<ISession>();
+        ISession attachedSession = Substitute.For<ISession>();
+        bool lockHeldOnDisconnect = false;
+        ISession? sessionOnDisconnect = null;
+        session.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
+            .Do(_ =>
+            {
+                lockHeldOnDisconnect |= Monitor.IsEntered(peer.SessionLock);
+                sessionOnDisconnect = incoming ? peer.InSession : peer.OutSession;
+                if (attachedDuringDisconnect) SetSession(attachedSession);
+            });
+        attachedSession.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
+            .Do(_ => lockHeldOnDisconnect |= Monitor.IsEntered(peer.SessionLock));
+        SetSession(session);
+
+        pool.TryRemove(TestItem.PublicKeyA, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lockHeldOnDisconnect, Is.False);
+            Assert.That(sessionOnDisconnect, Is.SameAs(session), "the disconnect handlers still find the removed session on the peer");
+            Assert.That(peer.InSession, Is.Null);
+            Assert.That(peer.OutSession, Is.Null);
+            attachedSession.Received(attachedDuringDisconnect ? 1 : 0).MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, Arg.Any<string>());
+        }
+
+        void SetSession(ISession s)
+        {
+            if (incoming) peer.InSession = s;
+            else peer.OutSession = s;
+        }
+    }
+
+    [Test]
+    public async Task TryRemove_disconnects_a_session_whose_first_attachment_holds_the_peer_session_lock([Values] bool incoming)
+    {
+        PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
+        Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
+        ISession session = Substitute.For<ISession>();
+        Task<bool> removal;
+
+        lock (peer.SessionLock)
+        {
+            removal = Task.Run(() => pool.TryRemove(TestItem.PublicKeyA, out _));
+            // A removal that does not wait for the lock completes here and misses the session attached below.
+            removal.Wait(TimeSpan.FromMilliseconds(200));
+            if (incoming) peer.InSession = session;
+            else peer.OutSession = session;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await removal, Is.True);
+            session.Received(1).MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, Arg.Any<string>());
+            Assert.That(peer.InSession, Is.Null);
+            Assert.That(peer.OutSession, Is.Null);
+        }
+    }
+
+    [Test]
+    public void TryRemove_disconnects_the_found_out_session_and_its_replacement()
+    {
+        PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
+        Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
+        ISession inSession = Substitute.For<ISession>();
+        ISession outSession = Substitute.For<ISession>();
+        ISession attachedSession = Substitute.For<ISession>();
+        inSession.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
+            .Do(_ => peer.OutSession = attachedSession);
+        peer.InSession = inSession;
+        peer.OutSession = outSession;
+
+        pool.TryRemove(TestItem.PublicKeyA, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            outSession.Received(1).MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, Arg.Any<string>());
+            attachedSession.Received(1).MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, Arg.Any<string>());
+            Assert.That(peer.InSession, Is.Null);
+            Assert.That(peer.OutSession, Is.Null);
+        }
     }
 
     [Test]
@@ -305,9 +436,12 @@ public class PeerPoolTests
         Node plainNode = new(TestItem.PublicKeyA, "1.2.3.4", 1234);
         Peer resolved = pool.GetOrAdd(plainNode);
 
-        Assert.That(resolved, Is.SameAs(pooled));
-        Assert.That(pooled.Node.IsStatic, Is.True,
-            "promotion is monotonic: a later plain arrival of the same node id must never demote the pooled peer");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(resolved, Is.SameAs(pooled));
+            Assert.That(pooled.Node.IsStatic, Is.True,
+                "promotion is monotonic: a later plain arrival of the same node id must never demote the pooled peer");
+        }
     }
 
     [Test]
@@ -319,7 +453,9 @@ public class PeerPoolTests
         Node persistedNode = new(TestItem.PublicKeyA, IPAddress.Loopback.ToString(), 30303);
         Peer pooled = pool.GetOrAdd(persistedNode);
         NodeRecord dualStackRecord = CreateSignedEnr(enrSequence: 0, includeIpv6: true);
+#pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(Node.TryFromEnr(dualStackRecord, out Node? discoveredNode), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(discoveredNode!.SetVerifiedEnr(dualStackRecord), Is.True);
 
         Peer resolved = pool.GetOrAdd(discoveredNode);
@@ -399,9 +535,15 @@ public class PeerPoolTests
         }
     }
 
+    /// <remarks>
+    /// Reports the cheapest of several identical measurement windows: a per-call cost survives the minimum,
+    /// while a one-off chunk the runtime charges to this thread lands in one window only.
+    /// </remarks>
     [Test]
     public void GetOrAdd_ExistingNetworkNodeDoesNotAllocate([Values] bool enr)
     {
+        const int Iterations = 1000;
+        const int Windows = 5;
         PeerPool pool = CreatePeerPool(
             new TestNodeSource(),
             new TrustedNodesManager("trusted-nodes.json", LimboLogs.Instance),
@@ -411,11 +553,15 @@ public class PeerPoolTests
             ? new NetworkNode(CreateSignedEnr(4, includeIpv6: true).ToString())
             : new NetworkNode(TestItem.PublicKeyA, "8.8.8.8", 30303);
         Peer existing = pool.GetOrAdd(networkNode);
-        for (int i = 0; i < 1000; i++) pool.GetOrAdd(networkNode);
+        for (int i = 0; i < Iterations; i++) pool.GetOrAdd(networkNode);
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++) pool.GetOrAdd(networkNode);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = long.MaxValue;
+        for (int window = 0; window < Windows; window++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < Iterations; i++) pool.GetOrAdd(networkNode);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
 
         using (Assert.EnterMultipleScope())
         {
@@ -480,9 +626,12 @@ public class PeerPoolTests
         trustedNodesManager.IsTrusted(Arg.Any<Enode>()).Returns(true);
         Peer resolved = pool.GetOrAdd(new NetworkNode(enode));
 
-        Assert.That(resolved, Is.SameAs(pooled));
-        Assert.That(pooled.Node.IsTrusted, Is.True,
-            "a peer trusted after it was pooled must gain the flag, or admin_addTrustedPeer never takes effect for an already known peer");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(resolved, Is.SameAs(pooled));
+            Assert.That(pooled.Node.IsTrusted, Is.True,
+                "a peer trusted after it was pooled must gain the flag, or admin_addTrustedPeer never takes effect for an already known peer");
+        }
     }
 
     [Test]
@@ -572,7 +721,7 @@ public class PeerPoolTests
         }
     }
 
-    private static PeerPool CreatePeerPool(TestNodeSource nodeSource, ITrustedNodesManager trustedNodesManager, int maxActivePeers, int maxCandidatePeerCount) => new(
+    private static PeerPool CreatePeerPool(INodeSource nodeSource, ITrustedNodesManager trustedNodesManager, int maxActivePeers, int maxCandidatePeerCount) => new(
             nodeSource,
             Substitute.For<INodeStatsManager>(),
             new NetworkStorage(new TestMemDb(), LimboLogs.Instance),

@@ -99,6 +99,10 @@ namespace Nethermind.Synchronization
         public static long StateBranchProgress;
 
         [GaugeMetric]
+        [Description("Part of the account key space covered by SNAP Sync ranges, in basis points (10000 = all ranges done).")]
+        public static long SnapRangesProgress;
+
+        [GaugeMetric]
         [Description("Total wall-clock time the node has spent syncing, in seconds. Retained after sync completes; resumes accumulating if the node falls behind and re-syncs.")]
         public static long SyncTimeSeconds;
 
@@ -126,6 +130,17 @@ namespace Nethermind.Synchronization
         [Description("Sync dispatcher time in handle. High value indicate slow processing.")]
         [DetailedMetric]
         public static IMetricObserver SyncDispatcherHandleTimeMicros = NoopMetricObserver.Instance;
+
+        [ExponentialPowerHistogramMetric(LabelNames = ["sync_type"], Start = 10, Factor = 10, Count = 5)]
+        [Description("Sync dispatcher time a downloaded response waits for a processing slot. High value indicates processing is the bottleneck.")]
+        [DetailedMetric]
+        public static IMetricObserver SyncDispatcherProcessingWaitTimeMicros = NoopMetricObserver.Instance;
+
+        [GaugeMetric]
+        [Description("Sync dispatcher requests being downloaded. Staying at the number of peers indicates the peers are the bottleneck.")]
+        [DetailedMetric]
+        [KeyIsLabel("sync_type")]
+        public static ConcurrentDictionary<string, long> SyncDispatcherDownloadingRequests { get; } = new();
     }
 
     public struct SnapRangeResult(bool isStorage, AddRangeResult result) : IMetricLabels

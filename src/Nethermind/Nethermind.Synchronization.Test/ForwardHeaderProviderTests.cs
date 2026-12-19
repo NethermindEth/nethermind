@@ -17,8 +17,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Int256;
-using Nethermind.Network;
+using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -26,6 +27,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
 using BlockTree = Nethermind.Blockchain.BlockTree;
@@ -70,8 +72,56 @@ public partial class ForwardHeaderProviderTests
         int maxNHeader = Math.Min(maxHeader, peerInfo!.MaxHeadersPerRequest());
 
         using IOwnedReadOnlyList<BlockHeader?>? headers = await forwardHeader.GetBlockHeaders((ulong)skipLastN, (ulong)maxNHeader, CancellationToken.None);
-        Assert.That(headers?[0]?.Number, Is.EqualTo(expectedStartNumber));
-        Assert.That(headers?[^1]?.Number, Is.EqualTo(expectedEndNumber));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(headers?[0]?.Number, Is.EqualTo(expectedStartNumber));
+            Assert.That(headers?[^1]?.Number, Is.EqualTo(expectedEndNumber));
+        }
+    }
+
+    [TestCase(null, 512, 1024UL, 192)]
+    [TestCase(384, 512, 1024UL, 384)]
+    [TestCase(512, 512, 1024UL, 512)]
+    [TestCase(512, 384, 1024UL, 384)]
+    [TestCase(512, 512, 200UL, 201)]
+    [TestCase(-1, 512, 1024UL, null)]
+    [TestCase(0, 512, 1024UL, null)]
+    [TestCase(1, 512, 1024UL, null)]
+    public async Task Header_request_limit_uses_provider_hook_and_bounds_request(int? providerLimit, int maxHeaders, ulong headNumber, int? expectedRequest)
+    {
+        await using IContainer node = CreateNode(builder =>
+        {
+            if (providerLimit is int limit)
+            {
+                builder.RegisterType<ConfigurableForwardHeaderProvider>()
+                    .As<IForwardHeaderProvider>()
+                    .WithParameter(new TypedParameter(typeof(int), limit))
+                    .InstancePerLifetimeScope();
+            }
+        });
+        Context ctx = node.Resolve<Context>();
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.ClientType.Returns(NodeClientType.Geth);
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.HeadNumber.Returns(headNumber);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect));
+
+        PeerInfo peerInfo = new(syncPeer);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        using IOwnedReadOnlyList<BlockHeader?>? headers = await ctx.ForwardHeaderProvider.GetBlockHeaders(0, (ulong)maxHeaders, CancellationToken.None);
+
+        if (expectedRequest is int request)
+        {
+            Assert.That(headers, Is.Not.Null);
+            await syncPeer.Received(1).GetBlockHeaders(0, request, 0, Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            Assert.That(headers, Is.Null);
+            await syncPeer.DidNotReceive().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+        }
     }
 
     [Test]
@@ -100,8 +150,11 @@ public partial class ForwardHeaderProviderTests
         }
 
         using IOwnedReadOnlyList<BlockHeader?>? headers = await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None);
-        Assert.That(headers?[0]?.Number, Is.EqualTo(1019));
-        Assert.That(headers?[^1]?.Number, Is.EqualTo(1146));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(headers?[0]?.Number, Is.EqualTo(1019));
+            Assert.That(headers?[^1]?.Number, Is.EqualTo(1146));
+        }
     }
 
     [Test]
@@ -134,8 +187,11 @@ public partial class ForwardHeaderProviderTests
     [Test]
     public async Task Ancestor_failure_blocks()
     {
-        await using IContainer node = CreateNode(builder =>
-            builder.AddSingleton<IBlockTree>(CachedBlockTreeBuilder.OfLength(2048 + 1)));
+        ISealValidator seals = Substitute.For<ISealValidator>();
+        seals.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
+        await using IContainer node = CreateNode(builder => builder
+            .AddSingleton<ISealValidator>(seals)
+            .AddSingleton<IBlockTree>(CachedBlockTreeBuilder.OfLength(2048 + 1)));
         Context ctx = node.Resolve<Context>();
         IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
 
@@ -145,6 +201,7 @@ public partial class ForwardHeaderProviderTests
         ctx.ConfigureBestPeer(peerInfo);
         Assert.That((await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None)), Is.Null);
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+        seals.DidNotReceive().ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -165,8 +222,11 @@ public partial class ForwardHeaderProviderTests
         ctx.ConfigureBestPeer(peerInfo);
 
         using IOwnedReadOnlyList<BlockHeader?>? headers = await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None);
-        Assert.That(headers?[0]?.Number, Is.EqualTo(0));
-        Assert.That(headers?[^1]?.Number, Is.EqualTo(headNumber));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(headers?[0]?.Number, Is.EqualTo(0));
+            Assert.That(headers?[^1]?.Number, Is.EqualTo(headNumber));
+        }
     }
 
     [Test]
@@ -188,6 +248,38 @@ public partial class ForwardHeaderProviderTests
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
     }
 
+    // ForgedLastNumber breaks consecutive numbering; ShiftedWindow stays consecutive and hash-linked but is
+    // rooted outside the requested window. Each is caught by a different half of the batch-consistency check.
+    [TestCase(Response.ForgedLastNumber)]
+    [TestCase(Response.ShiftedWindow)]
+    public async Task Throws_on_out_of_window_header_numbers_before_validating_seals(Response badNumbers)
+    {
+        ISealValidator sealValidator = Substitute.For<ISealValidator>();
+        sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<ISealValidator>(sealValidator));
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect | badNumbers));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.HeadNumber.Returns(1024UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
+        Assert.That((await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None)), Is.Null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+            // No seal may be looked at: the peer-chosen number selects the Ethash epoch, and validating it
+            // builds that epoch's cache synchronously before the response could be rejected.
+            sealValidator.DidNotReceiveWithAnyArgs().ValidateSeal(null!, default);
+        }
+    }
+
     [Test]
     public async Task Throws_on_invalid_seal()
     {
@@ -195,6 +287,7 @@ public partial class ForwardHeaderProviderTests
         Context ctx = node.Resolve<Context>();
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.IsInitialized.Returns(true);
         syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
         syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect));
@@ -215,6 +308,7 @@ public partial class ForwardHeaderProviderTests
         Context ctx = node.Resolve<Context>();
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.IsInitialized.Returns(true);
         syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
         syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect));
@@ -229,6 +323,7 @@ public partial class ForwardHeaderProviderTests
 
         await syncPeer.Received(1).GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
 
+        ctx.PeerPool.GetPeer(peerInfo.SyncPeer.Node).Returns((PeerInfo?)null);
         ISyncPeer newSyncPeer = Substitute.For<ISyncPeer>();
         newSyncPeer.HeadHash.Returns(TestItem.KeccakB);
         newSyncPeer.HeadNumber.Returns(1000UL);
@@ -249,6 +344,7 @@ public partial class ForwardHeaderProviderTests
         Context ctx = node.Resolve<Context>();
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.IsInitialized.Returns(true);
         syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
         syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect));
@@ -306,6 +402,372 @@ public partial class ForwardHeaderProviderTests
         }
     }
 
+    [Test]
+    public async Task Retains_cached_tail_until_a_block_header_is_consumed()
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        ISyncReport syncReport = node.Resolve<ISyncReport>();
+        PeerInfo peerInfo = BuildInitializedPeer(TestItem.PublicKeyA, UInt256.MaxValue);
+        ISyncPeer syncPeer = peerInfo.SyncPeer;
+        syncPeer.HeadHash.Returns(TestItem.KeccakA);
+        syncPeer.HeadNumber.Returns(40UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        int headerRequests = 0;
+        TaskCompletionSource<IOwnedReadOnlyList<BlockHeader>?> blockedHeaderResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<ulong> blockedHeaderStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                headerRequests++;
+                ulong start = callInfo.ArgAt<ulong>(0);
+                if (headerRequests > 1)
+                {
+                    blockedHeaderStart.TrySetResult(start);
+                    return blockedHeaderResponse.Task;
+                }
+
+                int count = Math.Min(callInfo.ArgAt<int>(1), (int)(41 - start));
+                return ctx.ResponseBuilder.BuildHeaderResponse(start, count, Response.AllCorrect);
+            });
+
+        IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
+        using (IOwnedReadOnlyList<BlockHeader?>? initialHeaders = await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None))
+        {
+            Assert.That(initialHeaders, Has.Count.EqualTo(41));
+            syncPeer.HeadHash.Returns(initialHeaders![^1]!.Hash);
+            UInt256 genesisDifficulty = ctx.BlockTree.Genesis!.TotalDifficulty.GetValueOrDefault();
+            for (int i = 1; i < 40; i++)
+            {
+                BlockHeader header = initialHeaders![i]!;
+                header.TotalDifficulty = genesisDifficulty + (ulong)i;
+                Assert.That(ctx.BlockTree.SuggestBlock(new Block(header), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+                forwardHeader.OnSuggestBlock(BlockTreeSuggestOptions.ShouldProcess, new Block(header), AddBlockResult.Added);
+            }
+        }
+
+        syncPeer.HeadNumber.Returns(42UL);
+        syncPeer.HeadHash.Returns(TestItem.KeccakB);
+
+        Task<IOwnedReadOnlyList<BlockHeader?>?> tailRequest = forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None);
+        IOwnedReadOnlyList<BlockHeader?>? tail = null;
+        try
+        {
+            tail = await tailRequest.WaitAsync(TimeSpan.FromSeconds(2));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tail, Has.Count.EqualTo(2));
+                Assert.That(headerRequests, Is.EqualTo(1), "the cached tail must be served before starting another header request");
+                Assert.That(syncReport.FullSyncBlocksDownloaded.TargetValue, Is.EqualTo(42UL),
+                    "cached header responses must track the owner's current advertised head");
+            }
+        }
+        finally
+        {
+            if (headerRequests > 1)
+            {
+                ulong start = await blockedHeaderStart.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                blockedHeaderResponse.TrySetResult(await ctx.ResponseBuilder.BuildHeaderResponse(start, 1, Response.AllCorrect));
+            }
+
+            if (tail is null)
+            {
+                IOwnedReadOnlyList<BlockHeader?>? cleanup = await tailRequest.WaitAsync(TimeSpan.FromSeconds(2));
+                cleanup?.Dispose();
+            }
+            else
+            {
+                tail.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public async Task Cached_pin_falls_back_when_owner_is_not_eligible([Values(
+        PinSafety.OwnerRemoved,
+        PinSafety.OwnerSleeping,
+        PinSafety.OwnerUninitialized,
+        PinSafety.OwnerNoLongerImproves)] PinSafety safety)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        using CachedPinSetup setup = await CreateCachedPinSetup(ctx);
+        ISyncPeer syncPeer = setup.PeerInfo.SyncPeer;
+
+        PeerInfo replacementPeer = BuildInitializedPeer(TestItem.PublicKeyB, UInt256.MaxValue);
+        ISyncPeer replacementSyncPeer = replacementPeer.SyncPeer;
+        replacementSyncPeer.HeadHash.Returns(TestItem.KeccakB);
+        replacementSyncPeer.HeadNumber.Returns(1000UL);
+        ctx.PeerPool.GetPeer(replacementSyncPeer.Node).Returns(replacementPeer);
+
+        int replacementRequests = 0;
+        replacementSyncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                replacementRequests++;
+                return ctx.ResponseBuilder.BuildHeaderResponse(callInfo.ArgAt<ulong>(0), 4, Response.AllCorrect);
+            });
+
+        int allocations = 0;
+        ctx.PeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                Interlocked.Increment(ref allocations);
+                SyncPeerAllocation allocation = new(AllocationContexts.ForwardHeader, null);
+                allocation.AllocatePeer(replacementPeer);
+                return Task.FromResult(allocation);
+            });
+
+        switch (safety)
+        {
+            case PinSafety.OwnerRemoved:
+                ctx.PeerPool.GetPeer(setup.PeerInfo.SyncPeer.Node).Returns((PeerInfo?)null);
+                break;
+            case PinSafety.OwnerSleeping:
+                setup.PeerInfo.PutToSleep(AllocationContexts.ForwardHeader, DateTime.UtcNow);
+                break;
+            case PinSafety.OwnerUninitialized:
+                syncPeer.IsInitialized.Returns(false);
+                break;
+            case PinSafety.OwnerNoLongerImproves:
+                syncPeer.TotalDifficulty.Returns(UInt256.Zero);
+                break;
+        }
+
+        using IOwnedReadOnlyList<BlockHeader?>? response = await setup.ForwardHeader.GetBlockHeaders(0, 4, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Is.Not.Null);
+            Assert.That(response, Has.Count.EqualTo(4));
+            Assert.That(setup.HeaderRequests + replacementRequests, Is.EqualTo(2), "an ineligible owner must force a fresh header response");
+            Assert.That(allocations, Is.EqualTo(1), "the ineligible owner must trigger one replacement allocation");
+        }
+    }
+
+    [Test]
+    public async Task Cached_pin_is_kept_when_owner_sleeps_only_for_other_contexts([Values(
+        AllocationContexts.Bodies,
+        AllocationContexts.Blocks,
+        AllocationContexts.Headers,
+        AllocationContexts.All)] AllocationContexts sleepContexts)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        using CachedPinSetup setup = await CreateCachedPinSetup(ctx);
+        setup.PeerInfo.PutToSleep(sleepContexts, DateTime.UtcNow);
+
+        for (int i = 0; i < 3; i++)
+        {
+            using IOwnedReadOnlyList<BlockHeader?>? response = await setup.ForwardHeader.GetBlockHeaders(0, 4, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(response, Has.Count.EqualTo(3));
+                Assert.That(setup.HeaderRequests, Is.EqualTo(1), "a sleep outside the forward header context must not drop the cached window");
+            }
+        }
+    }
+
+    [Test]
+    public async Task Cached_pin_respects_bounds_and_cancellation([Values(1, 2)] int maxHeaders)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        using CachedPinSetup setup = await CreateCachedPinSetup(ctx);
+
+        using (IOwnedReadOnlyList<BlockHeader?>? bounded = await setup.ForwardHeader.GetBlockHeaders(0, (ulong)maxHeaders, CancellationToken.None))
+        {
+            if (maxHeaders == 1)
+            {
+                Assert.That(bounded, Is.Null);
+            }
+            else
+            {
+                Assert.That(bounded, Is.Not.Null);
+                Assert.That(bounded, Has.Count.EqualTo(2));
+            }
+        }
+
+        using CancellationTokenSource cancelled = new();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await setup.ForwardHeader.GetBlockHeaders(0, 4, cancelled.Token));
+        Assert.That(setup.HeaderRequests, Is.EqualTo(1), "bounds and cancellation must not issue a network header request");
+    }
+
+    [Test]
+    public async Task Cached_pin_respects_skip_last_n_and_falls_back_for_different_suggested_height()
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        using CachedPinSetup setup = await CreateCachedPinSetup(ctx);
+
+        using (IOwnedReadOnlyList<BlockHeader?>? bounded = await setup.ForwardHeader.GetBlockHeaders(998, 4, CancellationToken.None))
+        {
+            Assert.That(bounded, Is.Not.Null);
+            Assert.That(bounded, Has.Count.EqualTo(2));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(bounded![0]!.Number, Is.EqualTo(setup.Initial[1]!.Number));
+                Assert.That(bounded[^1]!.Number, Is.EqualTo(setup.Initial[1]!.Number + 1));
+            }
+        }
+
+        UInt256 conflictDifficultyWide = setup.Initial[1]!.TotalDifficulty.GetValueOrDefault() + UInt256.One;
+        Assert.That(conflictDifficultyWide, Is.LessThan(UInt256.MaxValue));
+        BlockHeader differentHeight = Build.A.BlockHeader
+            .WithParent(setup.Initial[1]!)
+            .WithHash(TestItem.KeccakB)
+            .TestObject;
+        differentHeight.TotalDifficulty = conflictDifficultyWide;
+        Assert.That(ctx.BlockTree.SuggestBlock(new Block(differentHeight), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(differentHeight.Number));
+            Assert.That(ctx.BlockTree.BestSuggestedHeader.Hash, Is.EqualTo(differentHeight.Hash));
+        }
+
+        using IOwnedReadOnlyList<BlockHeader?>? fallback = await setup.ForwardHeader.GetBlockHeaders(0, 4, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fallback, Is.Not.Null);
+            Assert.That(fallback, Has.Count.EqualTo(3));
+            Assert.That(setup.HeaderRequests, Is.EqualTo(1), "a different suggested height must use the original cache flow");
+        }
+    }
+
+    [Test]
+    public async Task Cached_pin_exhaustion_clears_window_before_fresh_allocation()
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        using CachedPinSetup setup = await CreateCachedPinSetup(ctx);
+
+        using IOwnedReadOnlyList<BlockHeader?>? cached = await setup.ForwardHeader.GetBlockHeaders(0, 2, CancellationToken.None);
+        Assert.That(cached, Is.Not.Null);
+#pragma warning disable NUnit2045 // Each parent block must be accepted before suggesting its child.
+        Assert.That(cached, Has.Count.EqualTo(2));
+#pragma warning restore NUnit2045
+        Assert.That(ctx.BlockTree.SuggestBlock(new Block(setup.Initial[2]!), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+        Assert.That(ctx.BlockTree.SuggestBlock(new Block(setup.Initial[3]!), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+        setup.ForwardHeader.OnSuggestBlock(BlockTreeSuggestOptions.ShouldProcess, new Block(setup.Initial[2]!), AddBlockResult.Added);
+        setup.ForwardHeader.OnSuggestBlock(BlockTreeSuggestOptions.ShouldProcess, new Block(setup.Initial[3]!), AddBlockResult.Added);
+
+        using IOwnedReadOnlyList<BlockHeader?>? fresh = await setup.ForwardHeader.GetBlockHeaders(0, 2, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fresh, Is.Not.Null);
+            Assert.That(fresh, Has.Count.EqualTo(2));
+            Assert.That(setup.HeaderRequests, Is.EqualTo(2), "an exhausted cached window must allocate a fresh header response");
+        }
+    }
+
+    [Test]
+    public async Task Cached_pin_invalidates_conflicting_anchor_or_advertised_head([Values(PinConflict.Anchor, PinConflict.AdvertisedHead)] PinConflict conflict)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        using CachedPinSetup setup = await CreateCachedPinSetup(ctx);
+        ISyncPeer syncPeer = setup.PeerInfo.SyncPeer;
+
+        bool expectNoResponse = conflict == PinConflict.AdvertisedHead;
+        if (conflict == PinConflict.Anchor)
+        {
+            UInt256 conflictDifficultyWide = setup.Initial[1]!.TotalDifficulty.GetValueOrDefault() + UInt256.One;
+            Assert.That(conflictDifficultyWide, Is.LessThan(UInt256.MaxValue));
+            BlockHeader conflicting = Build.A.BlockHeader
+                .WithParent(ctx.BlockTree.Genesis!)
+                .WithNumber(setup.Initial[1]!.Number)
+                .WithHash(TestItem.KeccakB)
+                .TestObject;
+            conflicting.TotalDifficulty = conflictDifficultyWide;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ctx.BlockTree.SuggestBlock(new Block(conflicting), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+                Assert.That(ctx.BlockTree.BestSuggestedHeader!.Hash, Is.EqualTo(conflicting.Hash));
+            }
+        }
+        else
+        {
+            syncPeer.HeadNumber.Returns(setup.Initial[1]!.Number);
+            syncPeer.HeadHash.Returns(TestItem.KeccakB);
+        }
+
+        using IOwnedReadOnlyList<BlockHeader?>? response = await setup.ForwardHeader.GetBlockHeaders(0, 4, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response is null, Is.EqualTo(expectNoResponse));
+            Assert.That(setup.HeaderRequests, Is.EqualTo(expectNoResponse ? 1 : 2));
+        }
+    }
+
+    public enum PinSafety
+    {
+        OwnerRemoved,
+        OwnerSleeping,
+        OwnerUninitialized,
+        OwnerNoLongerImproves,
+    }
+
+    public enum PinConflict
+    {
+        Anchor,
+        AdvertisedHead,
+    }
+
+    private static async Task<CachedPinSetup> CreateCachedPinSetup(Context ctx)
+    {
+        PeerInfo peerInfo = BuildInitializedPeer(TestItem.PublicKeyA, UInt256.MaxValue);
+        ISyncPeer syncPeer = peerInfo.SyncPeer;
+        syncPeer.HeadHash.Returns(TestItem.KeccakA);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        int headerRequests = 0;
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                headerRequests++;
+                return ctx.ResponseBuilder.BuildHeaderResponse(
+                    callInfo.ArgAt<ulong>(0),
+                    callInfo.ArgAt<int>(1),
+                    Response.AllCorrect);
+            });
+
+        IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
+        IOwnedReadOnlyList<BlockHeader?> initial = await forwardHeader.GetBlockHeaders(0, 4, CancellationToken.None)
+            ?? throw new AssertionException("The initial header response was not prepared.");
+        try
+        {
+            BlockHeader parent = initial[1]!;
+            SuggestParent(ctx, parent);
+            forwardHeader.OnSuggestBlock(BlockTreeSuggestOptions.ShouldProcess, new Block(parent), AddBlockResult.Added);
+            return new CachedPinSetup(peerInfo, forwardHeader, initial, () => headerRequests);
+        }
+        catch
+        {
+            initial.Dispose();
+            throw;
+        }
+    }
+
+    private sealed record CachedPinSetup(
+        PeerInfo PeerInfo,
+        IForwardHeaderProvider ForwardHeader,
+        IOwnedReadOnlyList<BlockHeader?> Initial,
+        Func<int> HeaderRequestCount) : IDisposable
+    {
+        public int HeaderRequests => HeaderRequestCount();
+
+        public void Dispose() => Initial.Dispose();
+    }
+
+    private static void SuggestParent(Context ctx, BlockHeader parent)
+    {
+        parent.TotalDifficulty = ctx.BlockTree.Genesis!.TotalDifficulty.GetValueOrDefault() + UInt256.One;
+        Assert.That(ctx.BlockTree.SuggestBlock(new Block(parent), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+    }
+
     private static PeerInfo BuildInitializedPeer(PublicKey publicKey, UInt256 totalDifficulty)
     {
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
@@ -316,25 +778,48 @@ public partial class ForwardHeaderProviderTests
         return new PeerInfo(syncPeer);
     }
 
-    private class SlowSealValidator : ISealValidator
+    // Cancels the request from inside the first validation, so the cancellation lands while seals are being validated:
+    // a CancelAfter timer could not fire on a pool whose threads all sleep in this validator.
+    private class SlowSealValidator(CancellationTokenSource cancellation) : ISealValidator
     {
+        private int _sealsValidated;
+
+        public int SealsValidated => Volatile.Read(ref _sealsValidated);
+
         public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
         {
-            Thread.Sleep(1000);
+            cancellation.Cancel();
+            Thread.Sleep(200);
             return true;
         }
 
         public bool ValidateSeal(BlockHeader header, bool force)
         {
-            Thread.Sleep(1000);
+            Interlocked.Increment(ref _sealsValidated);
+            cancellation.Cancel();
+            Thread.Sleep(200);
             return true;
         }
+    }
+
+    private sealed class ConfigurableForwardHeaderProvider(
+        int maxHeadersPerRequest,
+        ISealValidator sealValidator,
+        IBlockTree blockTree,
+        ISyncPeerPool syncPeerPool,
+        ISyncReport syncReport,
+        ILogManager logManager
+    ) : PowForwardHeaderProvider(sealValidator, blockTree, syncPeerPool, syncReport, logManager)
+    {
+        protected override int GetMaxHeadersPerRequest(PeerInfo peer) => maxHeadersPerRequest;
     }
 
     [Test, MaxTime(7000)]
     public async Task Can_cancel_seal_validation()
     {
-        await using IContainer node = CreateNode(builder => builder.AddSingleton<ISealValidator>(new SlowSealValidator()));
+        using CancellationTokenSource cancellation = new();
+        SlowSealValidator sealValidator = new(cancellation);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<ISealValidator>(sealValidator));
         Context ctx = node.Resolve<Context>();
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
@@ -348,18 +833,17 @@ public partial class ForwardHeaderProviderTests
         syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
         syncPeer.HeadNumber.Returns(1000UL);
 
-        CancellationTokenSource cancellation = new();
-        cancellation.CancelAfter(100);
-
         ctx.ConfigureBestPeer(peerInfo);
 
         IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
         Func<Task> headerTask = () => forwardHeader.GetBlockHeaders(0, 128, cancellation.Token);
         Assert.That(async () => await headerTask(), Throws.InstanceOf<OperationCanceledException>());
+        // The validation itself must stop early: only the seals already in flight when the token was cancelled run.
+        Assert.That(sealValidator.SealsValidated, Is.InRange(1, 127));
     }
 
     [Test]
-    public async Task Validate_always_the_last_seal_and_random_seal_in_the_package()
+    public async Task Validates_every_seal_of_a_peer_response()
     {
         ISealValidator sealValidator = Substitute.For<ISealValidator>();
         sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
@@ -367,7 +851,6 @@ public partial class ForwardHeaderProviderTests
         Context ctx = node.Resolve<Context>();
 
         using IOwnedReadOnlyList<BlockHeader>? blockHeaders = await ctx.ResponseBuilder.BuildHeaderResponse(0, 512, Response.AllCorrect);
-        BlockHeader[] blockHeadersCopy = blockHeaders?.ToArray() ?? [];
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
         syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -380,9 +863,31 @@ public partial class ForwardHeaderProviderTests
         IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
         using IOwnedReadOnlyList<BlockHeader?>? _ = await forwardHeader.GetBlockHeaders(0, 128, default);
 
-        sealValidator.Received(2).ValidateSeal(Arg.Any<BlockHeader>(), true);
-        sealValidator.Received(510).ValidateSeal(Arg.Any<BlockHeader>(), false);
-        sealValidator.Received().ValidateSeal(blockHeadersCopy![^1], true);
+        sealValidator.Received(512).ValidateSeal(Arg.Any<BlockHeader>(), true);
+        sealValidator.DidNotReceive().ValidateSeal(Arg.Any<BlockHeader>(), false);
+    }
+
+    [Test]
+    public async Task Rejects_batch_when_an_earlier_seal_is_invalid()
+    {
+        ISealValidator sealValidator = Substitute.For<ISealValidator>();
+        sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>())
+            .Returns(ci => !ci.ArgAt<bool>(1) || ci.ArgAt<BlockHeader>(0).Number != 1);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<ISealValidator>(sealValidator));
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(2UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        IForwardHeaderProvider forwardHeader = ctx.ForwardHeaderProvider;
+        Assert.That((await forwardHeader.GetBlockHeaders(0, 128, CancellationToken.None)), Is.Null);
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
     }
 
     private class ThrowingPeer(ulong number, UInt256? totalDiff, Hash256? headHash = null) : ISyncPeer
@@ -392,6 +897,7 @@ public partial class ForwardHeaderProviderTests
         public Node Node { get; } = null!;
         public string ProtocolCode { get; } = null!;
         public byte ProtocolVersion { get; } = default;
+        public bool CanGetNodeData => true;
         public Hash256 HeadHash { get; set; } = headHash ?? Keccak.Zero;
         public ulong HeadNumber { get; set; } = number;
         public UInt256? TotalDifficulty { get; set; } = totalDiff ?? UInt256.MaxValue;
@@ -418,7 +924,7 @@ public partial class ForwardHeaderProviderTests
 
         public PublicKey Id => Node.Id;
 
-        public void SendNewTransactions(IEnumerable<Transaction> txs, bool sendFullTx) =>
+        public void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) =>
             throw new NotImplementedException();
 
         public Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token) =>
@@ -490,15 +996,83 @@ public partial class ForwardHeaderProviderTests
         Assert.That(async () => await act(), Throws.InstanceOf<OperationCanceledException>());
     }
 
+    public enum BatchExit
+    {
+        Returned,
+        ShortReply,
+        AncestorSearchExhausted,
+        InconsistentBatch,
+        InvalidSeal,
+        CancelledAfterReply,
+    }
+
+    [Test]
+    public async Task Disposes_every_header_batch_it_does_not_return([Values] BatchExit exit)
+    {
+        await using IContainer node = CreateNode(builder =>
+        {
+            // The peer's chain differs from the local one, so the ancestor search steps back until it gives up.
+            if (exit == BatchExit.AncestorSearchExhausted) builder.AddSingleton<IBlockTree>(CachedBlockTreeBuilder.OfLength(2048 + 1));
+            if (exit == BatchExit.InvalidSeal) builder.AddSingleton<ISealValidator>(Always.Invalid);
+        });
+        Context ctx = node.Resolve<Context>();
+        SyncPeerMock? otherChain = exit == BatchExit.AncestorSearchExhausted ? new(2072 + 1, true, Response.AllCorrect) : null;
+        Response response = exit == BatchExit.InconsistentBatch ? Response.AllCorrect ^ Response.Consistent : Response.AllCorrect;
+        using CancellationTokenSource cancellation = new();
+        List<IOwnedReadOnlyList<BlockHeader>> batches = [];
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.HeadNumber.Returns(otherChain?.HeadNumber ?? 1000UL);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(async ci =>
+            {
+                IOwnedReadOnlyList<BlockHeader>? batch = otherChain is null
+                    ? await ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), exit == BatchExit.ShortReply ? 1 : ci.ArgAt<int>(1), response)
+                    : await otherChain.GetBlockHeaders(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), 0, CancellationToken.None);
+                batches.Add(batch!);
+                if (exit == BatchExit.CancelledAfterReply) cancellation.Cancel();
+                return batch;
+            });
+        ctx.ConfigureBestPeer(syncPeer);
+
+        Task<IOwnedReadOnlyList<BlockHeader?>?> request = ctx.ForwardHeaderProvider.GetBlockHeaders(0, 128, cancellation.Token);
+        if (exit == BatchExit.CancelledAfterReply) Assert.That(async () => await request, Throws.InstanceOf<OperationCanceledException>());
+        using IOwnedReadOnlyList<BlockHeader?>? result = exit == BatchExit.CancelledAfterReply ? null : await request;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result is not null, Is.EqualTo(exit == BatchExit.Returned));
+            Assert.That(batches, Is.Not.Empty);
+            Assert.That(batches.Select(IsDisposed).ToArray(), Is.EqualTo(batches.Select(batch => !ReferenceEquals(batch, result)).ToArray()),
+                "every batch but the one handed to the caller must go back to the pool");
+        }
+
+        static bool IsDisposed(IOwnedReadOnlyList<BlockHeader> batch)
+        {
+            try
+            {
+                _ = batch.AsSpan();
+                return false;
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+    }
+
     [Flags]
-    private enum Response
+    public enum Response
     {
         Consistent = 1,
         AllCorrect = 7,
         JustFirst = 8,
         AllKnown = 16,
         TimeoutOnFullBatch = 32,
+        ForgedLastNumber = 64,
         WithTransactions = 128,
+        ShiftedWindow = 256,
     }
 
     private IContainer CreateNode(Action<ContainerBuilder>? configurer = null, IConfigProvider? configProvider = null)
@@ -543,7 +1117,9 @@ public partial class ForwardHeaderProviderTests
         public void ConfigureBestPeer(ISyncPeer syncPeer) =>
             ConfigureBestPeer(new PeerInfo(syncPeer));
 
-        public void ConfigureBestPeer(PeerInfo peerInfo) =>
+        public void ConfigureBestPeer(PeerInfo peerInfo)
+        {
+            PeerPool.GetPeer(peerInfo.SyncPeer.Node).Returns(peerInfo);
             PeerPool
                 .Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(ci =>
@@ -552,6 +1128,7 @@ public partial class ForwardHeaderProviderTests
                     peerAllocation.AllocatePeer(peerInfo);
                     return Task.FromResult(peerAllocation);
                 });
+        }
     }
 
     private class SyncPeerMock : ISyncPeer
@@ -609,6 +1186,7 @@ public partial class ForwardHeaderProviderTests
         public Node Node { get; } = null!;
         public string ClientId { get; } = null!;
         public byte ProtocolVersion { get; } = default;
+        public bool CanGetNodeData => true;
         public string ProtocolCode { get; } = null!;
         public Hash256 HeadHash { get; set; } = null!;
         public PublicKey Id => Node.Id;
@@ -627,7 +1205,8 @@ public partial class ForwardHeaderProviderTests
             }
 
             using BlockBodiesMessage message = new(headers);
-            byte[] messageSerialized = _bodiesSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_bodiesSerializer.GetLength(message)];
+            _bodiesSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_bodiesSerializer.Deserialize(messageSerialized).Bodies!);
         }
 
@@ -648,7 +1227,8 @@ public partial class ForwardHeaderProviderTests
             }
 
             using BlockHeadersMessage message = new(headers.ToPooledList());
-            byte[] messageSerialized = _headersSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_headersSerializer.GetLength(message)];
+            _headersSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_headersSerializer.Deserialize(messageSerialized).BlockHeaders);
         }
 
@@ -664,7 +1244,8 @@ public partial class ForwardHeaderProviderTests
             }
 
             using ReceiptsMessage message = new(receipts.ToPooledList());
-            byte[] messageSerialized = _receiptsSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_receiptsSerializer.GetLength(message)];
+            _receiptsSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_receiptsSerializer.Deserialize(messageSerialized).TxReceipts);
         }
 
@@ -680,7 +1261,7 @@ public partial class ForwardHeaderProviderTests
         public void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
             throw new NotImplementedException();
 
-        public void SendNewTransactions(IEnumerable<Transaction> txs, bool sendFullTx) =>
+        public void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) =>
             throw new NotImplementedException();
 
         public Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) =>
@@ -704,6 +1285,8 @@ public partial class ForwardHeaderProviderTests
             bool justFirst = flags.HasFlag(Response.JustFirst);
             bool allKnown = flags.HasFlag(Response.AllKnown);
             bool timeoutOnFullBatch = flags.HasFlag(Response.TimeoutOnFullBatch);
+            bool forgedLastNumber = flags.HasFlag(Response.ForgedLastNumber);
+            bool shiftedWindow = flags.HasFlag(Response.ShiftedWindow);
             bool withTransaction = flags.HasFlag(Response.WithTransactions);
 
             if (timeoutOnFullBatch && number == SyncBatchSizeMax)
@@ -746,8 +1329,36 @@ public partial class ForwardHeaderProviderTests
                 _headers[header.Hash!] = header;
             }
 
+            if (shiftedWindow && number > 1)
+            {
+                // Consecutive and hash-linked, but rooted outside the requested window: only the
+                // requested-start anchor can reject this.
+                for (int i = 0; i < headers.Length; i++)
+                {
+                    BlockHeader shifted = headers[i].Clone();
+                    shifted.Number += 1_000_000;
+                    if (i > 0)
+                    {
+                        shifted.ParentHash = headers[i - 1].Hash;
+                    }
+
+                    shifted.Hash = shifted.CalculateHash();
+                    headers[i] = shifted;
+                }
+            }
+
+            if (forgedLastNumber && number > 1)
+            {
+                // The parent hash still links, so only the block-number check can catch this. Epoch
+                // 10_000 is what a real Ethash node would build a >1 GiB cache for.
+                BlockHeader forged = headers[^1].Clone();
+                forged.Number += 300_000_000;
+                headers[^1] = forged;
+            }
+
             using BlockHeadersMessage message = new(headers.ToPooledList());
-            byte[] messageSerialized = _headersSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_headersSerializer.GetLength(message)];
+            _headersSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_headersSerializer.Deserialize(messageSerialized).BlockHeaders);
         }
 
@@ -820,7 +1431,8 @@ public partial class ForwardHeaderProviderTests
             }
 
             using BlockBodiesMessage message = new(blockBodies);
-            byte[] messageSerialized = _bodiesSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_bodiesSerializer.GetLength(message)];
+            _bodiesSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_bodiesSerializer.Deserialize(messageSerialized).Bodies!);
         }
     }

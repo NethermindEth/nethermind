@@ -21,7 +21,7 @@ public class BaseSyncPeerMock : ISyncPeer, ISnapSyncPeer
     public virtual PublicKey Id { get; } = null!;
     public ulong HeadNumber { get; set; }
     public virtual string ClientId { get; set; } = null!;
-    public virtual void SendNewTransactions(IEnumerable<Transaction> txs, bool sendFullTx) =>
+    public virtual void SendNewTransactions(System.ReadOnlySpan<Transaction> txs, bool sendFullTx) =>
         throw new System.NotImplementedException();
 
     public void RegisterSatelliteProtocol<T>(string protocol, T protocolHandler) where T : class =>
@@ -37,6 +37,7 @@ public class BaseSyncPeerMock : ISyncPeer, ISnapSyncPeer
     public bool IsInitialized { get; set; }
     public bool IsPriority { get; set; }
     public virtual byte ProtocolVersion { get; }
+    public virtual bool CanGetNodeData => ProtocolVersion < EthVersions.Eth67;
     public virtual byte SnapProtocolVersion => SnapVersions.Snap1;
     public string ProtocolCode { get; } = null!;
     public virtual void Disconnect(DisconnectReason reason, string details)
@@ -64,10 +65,10 @@ public class BaseSyncPeerMock : ISyncPeer, ISnapSyncPeer
     public virtual Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) =>
         throw new System.NotImplementedException();
 
-    public Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token) =>
+    public virtual Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token) =>
         throw new System.NotImplementedException();
 
-    public Task<SlotsAndProofs> GetStorageRange(StorageRange range, CancellationToken token) =>
+    public virtual Task<SlotsAndProofs> GetStorageRange(StorageRange range, CancellationToken token) =>
         throw new System.NotImplementedException();
 
     public virtual Task<IByteArrayList> GetByteCodes(IReadOnlyList<ValueHash256> codeHashes, CancellationToken token) =>

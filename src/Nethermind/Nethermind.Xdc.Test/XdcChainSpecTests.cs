@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
@@ -21,7 +22,7 @@ public class XdcChainSpecTests
     {
         XdcChainSpecEngineParameters engineParameters = EngineParameters(LoadChainSpec(chainSpecFile));
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(engineParameters.MasternodeVotingContract, Is.EqualTo(new Address("0x0000000000000000000000000000000000000088")));
             Assert.That(engineParameters.BlockSignerContract, Is.EqualTo(new Address("0x0000000000000000000000000000000000000089")));
@@ -30,7 +31,7 @@ public class XdcChainSpecTests
             Assert.That(engineParameters.TradingStateAddressBinary, Is.EqualTo(new Address("0x0000000000000000000000000000000000000092")));
             Assert.That(engineParameters.XDCXLendingAddressBinary, Is.EqualTo(new Address("0x0000000000000000000000000000000000000093")));
             Assert.That(engineParameters.XDCXLendingFinalizedTradeAddressBinary, Is.EqualTo(new Address("0x0000000000000000000000000000000000000094")));
-        });
+        }
     }
 
     [Test]
@@ -44,7 +45,7 @@ public class XdcChainSpecTests
         ulong minerDisable = engineParameters.TIPXDCXMinerDisable!.Value;
         ulong receiverDisable = engineParameters.TIPXDCXReceiverDisable!.Value;
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(specProvider.GetXdcSpec(activation - 1).IsTIPXDCXMiner, Is.False);
             Assert.That(specProvider.GetXdcSpec(activation).IsTIPXDCXMiner, Is.True);
@@ -55,7 +56,7 @@ public class XdcChainSpecTests
             Assert.That(specProvider.GetXdcSpec(activation).IsTIPXDCXReceiver, Is.True);
             Assert.That(specProvider.GetXdcSpec(receiverDisable - 1).IsTIPXDCXReceiver, Is.True);
             Assert.That(specProvider.GetXdcSpec(receiverDisable).IsTIPXDCXReceiver, Is.False);
-        });
+        }
     }
 
     // Apothem sets the post-TIPUpgradePenalty parole window in its v2 config and mainnet does not, where
@@ -72,6 +73,84 @@ public class XdcChainSpecTests
         IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, latestRound);
 
         Assert.That(spec.LimitPenaltyEpoch, Is.EqualTo(expectedLimitPenaltyEpoch));
+    }
+
+    // The reference client's TestnetV2Configs: from round 27,400,500 Apothem admits up to 108 masternodes, which its
+    // 102-validator epoch switch needs.
+    [TestCase(27_400_499UL, 25, 3, 2)]
+    [TestCase(27_400_500UL, 108, 432, 99999)]
+    public void Apothem_node_caps_follow_the_v2_config(ulong round, int masternodes, int protectors, int observers)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc-testnet.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(masternodes));
+            Assert.That(spec.MaxProtectorNodes, Is.EqualTo(protectors));
+            Assert.That(spec.MaxObserverNodes, Is.EqualTo(observers));
+        }
+    }
+
+    // The reference client's MainnetV2Configs: from round 17,579,700 mainnet waits 60 seconds before timing out a round.
+    [TestCase(17_579_699UL, 10)]
+    [TestCase(17_579_700UL, 60)]
+    [TestCase(30_000_000UL, 60)]
+    public void Mainnet_timeout_period_follows_the_v2_config(ulong round, int timeoutPeriod)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.TimeoutPeriod, Is.EqualTo(timeoutPeriod));
+            Assert.That(spec.CertificateThreshold, Is.EqualTo(0.667));
+            Assert.That(spec.TimeoutSyncThreshold, Is.EqualTo(3));
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(108));
+            Assert.That(spec.MinePeriod, Is.EqualTo(2UL));
+        }
+    }
+
+    // The reference client's TestnetChainConfig.PragueBlock. Its PrecompiledContractsPrague adds EIP-2537 at 0x0b-0x11
+    // and the point evaluation stub at 0x0a, which no earlier set has, EIP-4844 or not.
+    [TestCase("xdc-testnet.json", 71_551_800UL, false)]
+    [TestCase("xdc-testnet.json", 84_332_999UL, false)]
+    [TestCase("xdc-testnet.json", 84_333_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Prague_activates_at_the_reference_block(string chainSpecFile, ulong block, bool prague)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+        IReleaseSpec spec = specProvider.GetXdcSpec(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.IsEip2028Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip2537Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip2935Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip7623Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip7702Enabled, Is.EqualTo(prague));
+            for (byte precompile = 0x0a; precompile <= 0x11; precompile++)
+            {
+                Assert.That(spec.IsPrecompile(new Address($"0x{precompile:x40}")), Is.EqualTo(prague), $"precompile 0x{precompile:x2}");
+            }
+        }
+    }
+
+    // The reference client's TestnetChainConfig.TIPProportionalRewardBlock; mainnet has not scheduled it.
+    [TestCase("xdc-testnet.json", 84_732_999UL, false)]
+    [TestCase("xdc-testnet.json", 84_733_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Proportional_reward_activates_at_the_reference_block(string chainSpecFile, ulong block, bool proportional)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        Assert.That(specProvider.GetXdcSpec(block).IsTipProportionalRewardEnabled, Is.EqualTo(proportional));
     }
 
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>

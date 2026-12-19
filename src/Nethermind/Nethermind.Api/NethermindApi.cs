@@ -11,7 +11,6 @@ using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Processing;
-using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -49,8 +48,6 @@ namespace Nethermind.Api
         private Dependencies _dependencies = dependencies;
 
         public IBlobTxStorage BlobTxStorage => Context.Resolve<IBlobTxStorage>();
-        public IBlockProducer? BlockProducer { get; set; }
-        public IBlockProducerRunner BlockProducerRunner { get; set; } = new NoBlockProducerRunner();
         public IBlockTree BlockTree => Context.Resolve<IBlockTree>();
         public IConfigProvider ConfigProvider => _dependencies.ConfigProvider;
         public IDbProvider DbProvider => Context.Resolve<IDbProvider>();
@@ -58,9 +55,6 @@ namespace Nethermind.Api
         public IEthereumEcdsa EthereumEcdsa => Context.Resolve<IEthereumEcdsa>();
         public IFileSystem FileSystem => Context.Resolve<IFileSystem>();
         public IEngineRequestsTracker EngineRequestsTracker => Context.Resolve<IEngineRequestsTracker>();
-
-        public IManualBlockProductionTrigger ManualBlockProductionTrigger { get; set; } =
-            new BuildBlocksWhenRequested();
 
         public IIPResolver IpResolver => Context.Resolve<IIPResolver>();
         public EthereumJsonSerializer EthereumJsonSerializer => _dependencies.JsonSerializer;
@@ -77,14 +71,14 @@ namespace Nethermind.Api
         public ITimestamper Timestamper => Context.Resolve<ITimestamper>();
         public ITimerFactory TimerFactory => Context.Resolve<ITimerFactory>();
         public IMainProcessingContext MainProcessingContext => Context.Resolve<IMainProcessingContext>();
-        public ITxSender? TxSender { get; set; }
+        public ITxSender? TxSender => Context.Resolve<ITxSender>();
         public INonceManager? NonceManager => Context.Resolve<INonceManager>();
-        public ITxPool? TxPool { get; set; }
+        public ITxPool? TxPool => Context.Resolve<ITxPool>();
         public TxValidator? TxValidator => Context.Resolve<TxValidator>();
 
         public IBackgroundTaskScheduler BackgroundTaskScheduler => Context.Resolve<IBackgroundTaskScheduler>();
         public IWallet Wallet => Context.Resolve<IWallet>();
-        public ITransactionComparerProvider? TransactionComparerProvider { get; set; }
+        public ITransactionComparerProvider? TransactionComparerProvider => Context.Resolve<ITransactionComparerProvider>();
 
         public ChainSpec ChainSpec => _dependencies.ChainSpec;
         public IDisposableStack DisposeStack => Context.Resolve<IDisposableStack>();

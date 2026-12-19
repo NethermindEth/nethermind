@@ -17,33 +17,71 @@ namespace Nethermind.TxPool.Test;
 [Parallelizable(ParallelScope.All)]
 internal class FrameTxVerifyGasFilterTest
 {
-    private const ulong ConfiguredMaxVerifyGas = 100_000;
+    private const ulong ConfiguredMaxVerifyGas = 400_000;
 
     // An unrecognized layout is charged its whole frame list: whether an approving DEFAULT frame approves at
     // all depends on sender-controlled code, so the frames behind it may still run before any gas is paid.
     private static IEnumerable<TestCaseData> PrefixCases()
     {
-        yield return new TestCaseData(new[] { SelfVerify(1_000), Execution(3_000_000) }, AcceptTxResult.Accepted)
+        yield return new TestCaseData(new[] { SelfVerify(1_000), Execution(3_000_000) }, AcceptTxResult.Accepted, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("execution behind a recognized prefix is outside the ceiling");
-        yield return new TestCaseData(new[] { ApprovingDefault(1_000), Execution(3_000_000) }, AcceptTxResult.FrameTxVerifyGasTooHigh)
+        yield return new TestCaseData(new[] { ApprovingDefault(1_000), Execution(3_000_000) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("an unrecognized layout is charged its whole frame list");
-        yield return new TestCaseData(new[] { ApprovingDefault(1_000), Execution(20_000) }, AcceptTxResult.Accepted)
+        yield return new TestCaseData(new[] { ApprovingDefault(1_000), Execution(20_000) }, AcceptTxResult.Accepted, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("an unrecognized layout under the ceiling is still accepted");
+        yield return new TestCaseData(new[] { SelfVerify(1_000_000) }, AcceptTxResult.Accepted, (ulong?)0)
+            .SetName("zero still disables the static prefix ceiling");
         // The bound is inclusive, as the fixed and state-gas ceilings below are.
-        yield return new TestCaseData(new[] { ApprovingDefault(ConfiguredMaxVerifyGas) }, AcceptTxResult.Accepted)
+        yield return new TestCaseData(new[] { ApprovingDefault(ConfiguredMaxVerifyGas) }, AcceptTxResult.Accepted, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("a prefix exactly at the configured ceiling is accepted");
-        yield return new TestCaseData(new[] { ApprovingDefault(ConfiguredMaxVerifyGas + 1) }, AcceptTxResult.FrameTxVerifyGasTooHigh)
+        yield return new TestCaseData(new[] { ApprovingDefault(ConfiguredMaxVerifyGas + 1) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("a prefix one gas over the configured ceiling is rejected");
+        yield return new TestCaseData(new[] { SelfVerify(235_800) }, AcceptTxResult.Accepted, null)
+            .SetName("the node default admits the soispoke profile budget");
+        yield return new TestCaseData(new[] { SelfVerify(300_000) }, AcceptTxResult.Accepted, null)
+            .SetName("the node default admits work at the shared floor");
+        yield return new TestCaseData(new[] { SelfVerify(300_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
+            .SetName("the node default rejects work above the shared floor");
+        yield return new TestCaseData(new[] { SelfVerify(500_000) }, AcceptTxResult.Accepted, (ulong?)500_000)
+            .SetName("raised headroom accepts its configured limit");
+        yield return new TestCaseData(new[] { SelfVerify(500_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)500_000)
+            .SetName("raised headroom rejects one gas above its configured limit");
     }
 
     [TestCaseSource(nameof(PrefixCases))]
-    public void Accept_ChargesEveryFrameThatMayRunBeforePayment(TxFrame[] frames, AcceptTxResult expected)
+    public void Accept_ChargesEveryFrameThatMayRunBeforePayment(TxFrame[] frames, AcceptTxResult expected, ulong? maxVerifyGas)
     {
         Transaction tx = FrameTx(frames);
-        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = ConfiguredMaxVerifyGas }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
+        TxPoolConfig config = new();
+        if (maxVerifyGas.HasValue) config.FrameTxMaxVerifyGas = maxVerifyGas.Value;
+        FrameTxVerifyGasFilter filter = new(config, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
         Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Accept_CountsProofFramesInTheConfiguredBudget(
+        [Values(300_000UL, 500_000UL)] ulong budget, [Values(Secp256k1ProofGas, 50_000UL)] ulong proofGas, [Values(0UL, 1UL)] ulong excessGas)
+    {
+        Transaction tx = FrameTx(Secp256k1Proof(TestItem.AddressA, proofGas), SelfVerify(budget - proofGas + excessGas));
+        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = budget }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+
+        Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None),
+            Is.EqualTo(excessGas == 0 ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxVerifyGasTooHigh));
+    }
+
+    [Test]
+    public void Accept_PositiveBudgetCannotFallBelowTheSharedFloor(
+        [Values(1UL, 100_000UL, 299_999UL, 300_000UL)] ulong configured, [Values(0UL, 1UL)] ulong excessGas)
+    {
+        Transaction tx = FrameTx(SelfVerify(300_000 + excessGas));
+        FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = configured }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+
+        Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None),
+            Is.EqualTo(excessGas == 0 ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxVerifyGasTooHigh));
     }
 
     private static TxFrame SelfVerifyWithState(ulong executionGasLimit, ulong stateGasLimit) =>
@@ -72,44 +110,39 @@ internal class FrameTxVerifyGasFilterTest
         Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(expected));
     }
 
-    private static TxFrameSignature[] Signatures(int count, byte scheme)
+    private static TxFrame[] Proofs(int count, ulong gasLimit, params TxFrame[] trailing)
     {
-        TxFrameSignature[] signatures = new TxFrameSignature[count];
+        TxFrame[] frames = new TxFrame[count + trailing.Length];
         for (int i = 0; i < count; i++)
         {
-            signatures[i] = scheme switch
-            {
-                TxFrameSignature.SchemeSecp256k1 => Secp256k1Signature(TestItem.AddressA),
-                TxFrameSignature.SchemeP256 => new TxFrameSignature(TxFrameSignature.SchemeP256, TestItem.AddressA, default, new byte[TxFrameSignature.P256SignatureLength]),
-                _ => new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, default),
-            };
+            frames[i] = Secp256k1Proof(TestItem.AddressA, gasLimit);
         }
 
-        return signatures;
+        trailing.CopyTo(frames, count);
+        return frames;
     }
 
-    private static readonly int Secp256k1AtCeiling = (int)(Eip8141Constants.MaxVerifyGas / Eip8141Constants.Secp256k1VerificationGasCost);
-    private static readonly int P256AtCeiling = (int)(Eip8141Constants.MaxVerifyGas / Eip8141Constants.P256VerificationGasCost);
-    private const int DecoderSignatureCap = 1024;
+    private const int Secp256k1AtCeiling = (int)(TxPoolConfig.DefaultFrameTxMaxVerifyGas / Secp256k1ProofGas);
+    private const ulong Fallback = TxPoolConfig.DefaultFrameTxMaxVerifyGas;
 
     private static IEnumerable<TestCaseData> LiftedCeilingCases()
     {
-        yield return new TestCaseData(Secp256k1AtCeiling, TxFrameSignature.SchemeSecp256k1, AcceptTxResult.Accepted)
-            .SetName("secp256k1 verification at the fixed MAX_VERIFY_GAS is accepted with the ceiling lifted");
-        yield return new TestCaseData(Secp256k1AtCeiling + 1, TxFrameSignature.SchemeSecp256k1, AcceptTxResult.FrameTxVerifyGasTooHigh)
-            .SetName("secp256k1 verification over the fixed MAX_VERIFY_GAS is rejected with the ceiling lifted");
-        yield return new TestCaseData(P256AtCeiling, TxFrameSignature.SchemeP256, AcceptTxResult.Accepted)
-            .SetName("P256 verification at the fixed MAX_VERIFY_GAS is accepted with the ceiling lifted");
-        yield return new TestCaseData(P256AtCeiling + 1, TxFrameSignature.SchemeP256, AcceptTxResult.FrameTxVerifyGasTooHigh)
-            .SetName("P256 verification over the fixed MAX_VERIFY_GAS is rejected with the ceiling lifted");
-        yield return new TestCaseData(DecoderSignatureCap, TxFrameSignature.SchemeArbitrary, AcceptTxResult.Accepted)
-            .SetName("a decoder-cap run of arbitrary entries stays under the fixed MAX_VERIFY_GAS with the ceiling lifted");
+        yield return new TestCaseData(Proofs(Secp256k1AtCeiling, Secp256k1ProofGas, Execution()), AcceptTxResult.Accepted)
+            .SetName("secp256k1 proof frames within the default fallback are accepted with the ceiling lifted");
+        yield return new TestCaseData(Proofs(Secp256k1AtCeiling + 1, Secp256k1ProofGas, Execution()), AcceptTxResult.FrameTxVerifyGasTooHigh)
+            .SetName("secp256k1 proof frames over the default fallback are rejected with the ceiling lifted");
+        yield return new TestCaseData(Proofs(1, Fallback, Execution()), AcceptTxResult.Accepted)
+            .SetName("a proof frame limit exactly at the default fallback is accepted with the ceiling lifted");
+        yield return new TestCaseData(Proofs(1, Fallback + 1, Execution()), AcceptTxResult.FrameTxVerifyGasTooHigh)
+            .SetName("a proof frame limit one gas over the default fallback is rejected with the ceiling lifted");
+        yield return new TestCaseData(Proofs(2, Fallback / 2, SelfVerify(Fallback), Execution(3_000_000)), AcceptTxResult.Accepted)
+            .SetName("only the proof frames are bounded with the ceiling lifted");
     }
 
     [TestCaseSource(nameof(LiftedCeilingCases))]
-    public void Accept_BoundsSignatureVerificationGasAtTheFixedCeiling_WhenVerifyGasIsLifted(int signatureCount, byte scheme, AcceptTxResult expected)
+    public void Accept_BoundsProofFrameGasAtTheDefaultFallback_WhenVerifyGasIsLifted(TxFrame[] frames, AcceptTxResult expected)
     {
-        Transaction tx = FrameTx(TestItem.AddressA, Signatures(signatureCount, scheme), Execution());
+        Transaction tx = FrameTx(TestItem.AddressA, frames);
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxVerifyStateGas = 0 }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 

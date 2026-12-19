@@ -20,7 +20,7 @@ namespace Nethermind.Xdc.Test;
 [TestFixture, Parallelizable(ParallelScope.All)]
 public class XdcChainSpecRewardTests
 {
-    /// <summary>The only Apothem v2 config that sets rewards.</summary>
+    /// <summary>The first Apothem v2 config that sets rewards.</summary>
     private const ulong ApothemRewardSwitchRound = 27_360_000;
 
     private const string RewardPlaceholder = "$REWARD$";
@@ -69,11 +69,11 @@ public class XdcChainSpecRewardTests
         XdcChainSpecEngineParameters parameters = LoadEngineParameters(literal);
 
         UInt256 wei = UInt256.Parse(expectedWei);
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(parameters.MasternodeReward, Is.EqualTo(wei));
             Assert.That(parameters.V2Configs[0].MasternodeReward, Is.EqualTo(wei));
-        });
+        }
     }
 
     [TestCase("-1", TestName = "Negative")]
@@ -105,17 +105,18 @@ public class XdcChainSpecRewardTests
     /// Pins the shipped Apothem chainspec to the wei amounts it resolved to before the rewards were
     /// restated in XDC.
     /// </summary>
-    [Test]
-    public void Shipped_testnet_rewards_are_unchanged()
+    [TestCase(ApothemRewardSwitchRound, "63420000000000001704", "50270000000000003128", "25129999999999999006")]
+    [TestCase(27_400_500UL, "63419600000000002636", "50735700000000001352", "25367799999999999016")]
+    public void Shipped_testnet_rewards_are_unchanged(ulong switchRound, string masternodeReward, string protectorReward, string observerReward)
     {
-        V2ConfigParams config = LoadShippedTestnetRewardConfig();
+        V2ConfigParams config = LoadShippedTestnetRewardConfig(switchRound);
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(config.MasternodeReward, Is.EqualTo(UInt256.Parse("63420000000000001704")));
-            Assert.That(config.ProtectorReward, Is.EqualTo(UInt256.Parse("50270000000000003128")));
-            Assert.That(config.ObserverReward, Is.EqualTo(UInt256.Parse("25129999999999999006")));
-        });
+            Assert.That(config.MasternodeReward, Is.EqualTo(UInt256.Parse(masternodeReward)));
+            Assert.That(config.ProtectorReward, Is.EqualTo(UInt256.Parse(protectorReward)));
+            Assert.That(config.ObserverReward, Is.EqualTo(UInt256.Parse(observerReward)));
+        }
     }
 
     /// <summary>
@@ -128,21 +129,21 @@ public class XdcChainSpecRewardTests
     {
         NetworkInformation response = new()
         {
-            ConsensusConfigs = new XDPoSConfig { V2Configs = [LoadShippedTestnetRewardConfig()] }
+            ConsensusConfigs = new XDPoSConfig { V2Configs = [LoadShippedTestnetRewardConfig(ApothemRewardSwitchRound)] }
         };
 
         string json = new EthereumJsonSerializer().Serialize(response);
 
         // The three rewards as the QUANTITY the endpoint has always emitted.
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(json, Does.Contain("0x3702119fc874606a8"));
             Assert.That(json, Does.Contain("0x2b9a2eaa87ae30c38"));
             Assert.That(json, Does.Contain("0x15cbfb1db0590fc1e"));
-        });
+        }
     }
 
-    private static V2ConfigParams LoadShippedTestnetRewardConfig()
+    private static V2ConfigParams LoadShippedTestnetRewardConfig(ulong switchRound)
     {
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance)
             .LoadEmbeddedOrFromFile("chainspec/xdc-testnet.json");
@@ -152,10 +153,10 @@ public class XdcChainSpecRewardTests
 
         foreach (V2ConfigParams config in parameters.V2Configs)
         {
-            if (config.SwitchRound == ApothemRewardSwitchRound) return config;
+            if (config.SwitchRound == switchRound) return config;
         }
 
-        throw new AssertionException($"No v2 config at switch round {ApothemRewardSwitchRound}");
+        throw new AssertionException($"No v2 config at switch round {switchRound}");
     }
 
     private static XdcChainSpecEngineParameters LoadEngineParameters(string reward, string coreParams = "", string epoch = "900")

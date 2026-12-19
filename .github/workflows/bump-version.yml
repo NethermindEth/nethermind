@@ -19,11 +19,13 @@ jobs:
         with:
           ref: master
 
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
       - name: Bump up the version
         id: version
         run: |
-          chmod +x ./scripts/bump-version.sh
-          ./scripts/bump-version.sh "${{ github.ref }}" "src/Nethermind/Directory.Build.props" > version_output.txt
+          dotnet run --file scripts/bump-version.cs -- "${{ github.ref }}" "src/Nethermind/Directory.Build.props" > version_output.txt
 
           # Read the output and set step outputs
           while IFS= read -r line; do
@@ -44,6 +46,7 @@ jobs:
         if: steps.version.outputs.needs_update == 'true'
         env:
           GH_TOKEN: ${{ steps.gh-app.outputs.token }}
+          CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
         run: |
           timestamp=$(date +%s)
           head_branch="chore/bump-version-${{ steps.version.outputs.new_version }}-$timestamp"
@@ -55,6 +58,6 @@ jobs:
           git push origin $head_branch
           gh pr create -B master -H $head_branch \
             -t "Bump up the version to ${{ steps.version.outputs.new_version }}" \
-            -b "Automated version bump-up from ${{ steps.version.outputs.current_version }} to ${{ steps.version.outputs.new_version }}" \
+            -b "Automated version bump-up from $CURRENT_VERSION to ${{ steps.version.outputs.new_version }}" \
             -l "version bump" \
             -r "kamilchodola,stdevMac,LukaszRozmej"

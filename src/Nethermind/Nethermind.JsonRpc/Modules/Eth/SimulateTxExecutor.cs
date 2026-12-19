@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Blockchain.Find;
@@ -10,62 +11,100 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Facade.Simulate;
+using Nethermind.Int256;
 
 namespace Nethermind.JsonRpc.Modules.Eth;
 
 public class SimulateTxExecutor<TTrace>(
-    IBlockchainBridge blockchainBridge,
-    IBlockFinder blockFinder,
+    ISimulateBridge simulateBridge,
+    IBlockFinder? blockFinder,
     IJsonRpcConfig rpcConfig,
     ISpecProvider specProvider,
     ISimulateBlockTracerFactory<TTrace> simulateBlockTracerFactory,
-    ulong? secondsPerSlot = null)
-    : ExecutorBase<IReadOnlyList<SimulateBlockResult<TTrace>>, SimulatePayload<TransactionForRpc>,
-    SimulatePayload<TransactionWithSourceDetails>>(blockchainBridge, blockFinder, rpcConfig)
+    ulong? secondsPerSlot = null,
+    bool readLoneBlobFeeCapAsAbsent = true,
+    bool callSemantics = false)
 {
+    private readonly ISimulateBridge _simulateBridge = simulateBridge;
+    private readonly IJsonRpcConfig _rpcConfig = rpcConfig;
     private readonly long _blocksLimit = rpcConfig.MaxSimulateBlocksCap ?? 256;
+    private readonly long _callsLimit = rpcConfig.MaxSimulateCallsCap ?? 10000;
+    private readonly long _callsPerBlockLimit = rpcConfig.MaxSimulateCallsPerBlockCap ?? 5000;
     private readonly ulong _secondsPerSlot = secondsPerSlot ?? new BlocksConfig().SecondsPerSlot;
 
-    protected override Result<SimulatePayload<TransactionWithSourceDetails>> Prepare(SimulatePayload<TransactionForRpc> call, BlockHeader header)
+    private Result<SimulatePayload<TransactionWithSourceDetails>> Prepare(SimulatePayload<TransactionForRpc> call, BlockHeader header, out int errorCode)
     {
+        errorCode = ErrorCodes.InvalidInput;
         List<BlockStateCall<TransactionWithSourceDetails>>? blockStateCalls = null;
 
         if (call.BlockStateCalls is not null)
         {
-            blockStateCalls = new List<BlockStateCall<TransactionWithSourceDetails>>(call.BlockStateCalls.Count);
+            blockStateCalls = [with(call.BlockStateCalls.Count)];
 
             foreach (BlockStateCall<TransactionForRpc> blockStateCall in call.BlockStateCalls)
             {
+                // As in Geth, a block's state overrides are validated before its calls.
+                if (StateOverrideValidation.GetStorageConflictError(blockStateCall.StateOverrides) is { } storageError)
+                {
+                    errorCode = callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
+                    return storageError;
+                }
+
                 TransactionWithSourceDetails[]? calls = null;
 
                 if (blockStateCall.Calls is not null)
                 {
                     calls = new TransactionWithSourceDetails[blockStateCall.Calls.Length];
+                    // The calls convert against the fork of the block they are simulated in, which the
+                    // normalized block overrides number and time.
+                    BlockOverride overrides = blockStateCall.BlockOverrides!;
+                    IReleaseSpec spec = specProvider.GetSpec(overrides.Number!.Value, overrides.Time);
 
                     for (int i = 0; i < blockStateCall.Calls.Length; i++)
                     {
-                        TransactionForRpc callTransactionModel = blockStateCall.Calls[i];
+                        TransactionForRpc callTransactionModel = readLoneBlobFeeCapAsAbsent
+                            ? BlobTransactionForRpc.WithLoneBlobFeeCapOmitted(blockStateCall.Calls[i])
+                            : blockStateCall.Calls[i];
                         LegacyTransactionForRpc? asLegacy = callTransactionModel as LegacyTransactionForRpc;
                         bool hadGasLimitInRequest = asLegacy?.Gas is not null;
                         bool hadNonceInRequest = asLegacy?.Nonce is not null;
 
-                        IReleaseSpec spec = specProvider.GetSpec(header);
-                        Result<Transaction> txResult = callTransactionModel.ToTransaction(validateUserInput: call.Validation, gasCap: _rpcConfig.GasCap, spec: spec);
+                        // After London geth's preCheck compares the fees before the fork of a blob or set-code call, so a
+                        // call with an explicit fee cap below its priority fee converts without the fork check and fails
+                        // on the fee order when it runs.
+                        RequestedFees? tipAboveFeeCap = spec.IsEip1559Enabled
+                            && callTransactionModel is EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee }
+                            && feeCap < priorityFee
+                                ? new RequestedFees(feeCap, priorityFee)
+                                : null;
+                        Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap,
+                            validateUserInput: call.Validation, validateFeeCapOrder: false, checksFork: tipAboveFeeCap is null);
                         if (!txResult.Success(out Transaction? tx, out string? error))
                         {
                             return error;
                         }
 
-                        tx.ChainId = _blockchainBridge.GetChainId();
+                        // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
+                        tx.ChainId = tx.Type == TxType.Legacy ? null : _simulateBridge.GetChainId();
+                        // As in geth's call defaults, an omitted blob fee cap is zero.
+                        if (tx.SupportsBlobs) tx.MaxFeePerBlobGas ??= UInt256.Zero;
+                        // As in geth's call defaults, a fee cap omitted with no gasPrice to stand in for it is zero.
+                        if (callTransactionModel is EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } && tx.IsTipAboveFeeCap(spec))
+                        {
+                            tipAboveFeeCap = new RequestedFees(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas);
+                        }
 
                         calls[i] = new TransactionWithSourceDetails
                         {
                             HadGasLimitInRequest = hadGasLimitInRequest,
+                            // The block checks the gas as requested, before the conversion clamped it to the RPC gas cap.
+                            GasLimitToFitBlock = !callSemantics && hadGasLimitInRequest ? asLegacy!.Gas : null,
                             HadNonceInRequest = hadNonceInRequest,
+                            FrameRequest = callTransactionModel as FrameTransactionForRpc,
+                            TipAboveFeeCap = tipAboveFeeCap,
                             Transaction = tx
                         };
                     }
@@ -89,11 +128,28 @@ public class SimulateTxExecutor<TTrace>(
         };
     }
 
-    public override ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
+    private static bool HasNullWithdrawal(Withdrawal?[] withdrawals)
+    {
+        foreach (Withdrawal? withdrawal in withdrawals)
+        {
+            if (withdrawal?.Address is null) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The code of a priority fee above the fee cap: invalid params, as in geth's simulate, or invalid input for calls,
+    /// as eth_call fails them.
+    /// </summary>
+    private int FeeOrderErrorCode => callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
+
+    public ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         SimulatePayload<TransactionForRpc> call,
         BlockParameter? blockParameter,
         Dictionary<Address, AccountOverride>? stateOverride = null,
-        SearchResult<BlockHeader>? searchResult = null)
+        SearchResult<BlockHeader>? searchResult = null,
+        CancellationToken cancellationToken = default)
     {
         if (call.BlockStateCalls is null || call.BlockStateCalls.Count == 0)
             return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(SimulateErrorMessages.EmptyBlockStateCalls, ErrorCodes.InvalidParams);
@@ -102,14 +158,36 @@ public class SimulateTxExecutor<TTrace>(
             return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
                 $"This node is configured to support only {_rpcConfig.MaxSimulateBlocksCap} blocks", ErrorCodes.ClientLimitExceededError);
 
-        searchResult ??= _blockFinder.SearchForHeader(blockParameter);
+        foreach (BlockStateCall<TransactionForRpc>? block in call.BlockStateCalls)
+        {
+            if (block is null || block.Calls is { } calls && Array.IndexOf(calls, null) >= 0)
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+                    block is null ? SimulateErrorMessages.NullBlock : SimulateErrorMessages.NullCall, ErrorCodes.InvalidParams);
+
+            if (block.BlockOverrides?.Withdrawals is { } withdrawals && HasNullWithdrawal(withdrawals))
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(SimulateErrorMessages.NullWithdrawal, ErrorCodes.InvalidParams);
+
+            if (block.BlockOverrides?.GasLimit > long.MaxValue)
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+                    $"GasLimit value is too large, max value {long.MaxValue}", ErrorCodes.ClientLimitExceededError);
+        }
+
+        string? callsLimitError = GetCallsLimitError(call.BlockStateCalls);
+        if (callsLimitError is not null)
+            return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(callsLimitError, ErrorCodes.ClientLimitExceededError);
+
+        if (searchResult is null)
+        {
+            ArgumentNullException.ThrowIfNull(blockFinder);
+            searchResult = blockFinder.SearchForHeader(blockParameter);
+        }
 
         if (searchResult.Value.IsError || searchResult.Value.Object is null)
             return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(searchResult.Value);
 
         BlockHeader header = searchResult.Value.Object;
 
-        if (!_blockchainBridge.HasStateForBlock(header!))
+        if (!_simulateBridge.HasStateForBlock(header!))
             return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail($"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}",
                 ErrorCodes.ResourceNotFound);
 
@@ -141,6 +219,9 @@ public class SimulateTxExecutor<TTrace>(
 
                 for (ulong fillBlockNumber = lastBlockNumber + 1; fillBlockNumber < givenNumber; fillBlockNumber++)
                 {
+                    if (lastBlockTime > ulong.MaxValue - _secondsPerSlot)
+                        return DefaultTimeOverflow(lastBlockTime);
+
                     ulong fillBlockTime = lastBlockTime + _secondsPerSlot;
                     completeBlockStateCalls.Add(new BlockStateCall<TransactionForRpc>
                     {
@@ -163,6 +244,9 @@ public class SimulateTxExecutor<TTrace>(
                 }
                 else
                 {
+                    if (lastBlockTime > ulong.MaxValue - _secondsPerSlot)
+                        return DefaultTimeOverflow(lastBlockTime);
+
                     lastBlockTime += _secondsPerSlot;
                     blockToSimulate.BlockOverrides.Time = lastBlockTime;
                 }
@@ -171,9 +255,9 @@ public class SimulateTxExecutor<TTrace>(
                 if (blockToSimulate.StateOverrides is not null)
                 {
                     IReleaseSpec spec = specProvider.GetSpec(givenNumber, blockToSimulate.BlockOverrides.Time);
-                    foreach ((Address address, AccountOverride accountOverride) in blockToSimulate.StateOverrides)
+                    foreach ((Address address, AccountOverride? accountOverride) in blockToSimulate.StateOverrides)
                     {
-                        if (accountOverride.MovePrecompileToAddress is null) continue;
+                        if (accountOverride?.MovePrecompileToAddress is null) continue;
 
                         if (spec.IsPrecompile(address) && accountOverride.MovePrecompileToAddress == address)
                             return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
@@ -187,21 +271,24 @@ public class SimulateTxExecutor<TTrace>(
             call.BlockStateCalls = [.. completeBlockStateCalls];
         }
 
-        using CancellationTokenSource timeout = _rpcConfig.BuildTimeoutCancellationToken();
-
-        Result<SimulatePayload<TransactionWithSourceDetails>> prepareResult = Prepare(call, header);
+        Result<SimulatePayload<TransactionWithSourceDetails>> prepareResult = Prepare(call, header, out int errorCode);
         return !prepareResult.Success(out SimulatePayload<TransactionWithSourceDetails>? data, out string? error)
-            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, ErrorCodes.InvalidInput)
-            : Execute(header.Clone(), data, stateOverride, timeout.Token);
+            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, errorCode)
+            : Execute(header.Clone(), data, stateOverride, cancellationToken);
     }
 
-    protected override ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
+    private static ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> DefaultTimeOverflow(ulong lastBlockTime) =>
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+            $"Default block timestamp after {lastBlockTime} overflows uint64",
+            ErrorCodes.BlockTimestampNotIncreased);
+
+    private ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         BlockHeader header,
         SimulatePayload<TransactionWithSourceDetails> tx,
         Dictionary<Address, AccountOverride>? stateOverride,
         CancellationToken token)
     {
-        SimulateOutput<TTrace> results = _blockchainBridge.Simulate(header, tx, simulateBlockTracerFactory, _rpcConfig.GasCap.EffectiveGasCap(), token);
+        SimulateOutput<TTrace> results = _simulateBridge.Simulate(header, tx, simulateBlockTracerFactory, _rpcConfig.GasCap.EffectiveGasCap(), token);
 
         foreach (SimulateBlockResult<TTrace> item in results.Items)
         {
@@ -240,42 +327,28 @@ public class SimulateTxExecutor<TTrace>(
         return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(results.Error);
     }
 
-    private static int MapSimulateErrorCode(TransactionResult txResult)
+    private int MapSimulateErrorCode(TransactionResult txResult)
     {
+        if (txResult.Error == TransactionResult.ErrorType.TipAboveFeeCap)
+        {
+            return FeeOrderErrorCode;
+        }
+
         if (txResult.Error != TransactionResult.ErrorType.None)
         {
-            return txResult.Error switch
-            {
-                TransactionResult.ErrorType.BlockGasLimitExceeded => ErrorCodes.BlockGasLimitReached,
-                TransactionResult.ErrorType.GasLimitBelowIntrinsicGas => ErrorCodes.IntrinsicGas,
-                TransactionResult.ErrorType.GasLimitExceedsMaxTotalCap => ErrorCodes.InvalidInput,
-                TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance
-                    or TransactionResult.ErrorType.InsufficientSenderBalance => ErrorCodes.InsufficientFunds,
-                TransactionResult.ErrorType.MalformedTransaction => ErrorCodes.InternalError,
-                TransactionResult.ErrorType.MaxFeePerGasBelowBaseFee
-                    or TransactionResult.ErrorType.MinerPremiumNegative => ErrorCodes.FeeCapBelowBaseFee,
-                TransactionResult.ErrorType.NonceOverflow => ErrorCodes.InternalError,
-                TransactionResult.ErrorType.SenderHasDeployedCode => ErrorCodes.SenderIsNotEoa,
-                TransactionResult.ErrorType.SenderNotSpecified => ErrorCodes.InternalError,
-                TransactionResult.ErrorType.TransactionSizeOverMaxInitCodeSize => ErrorCodes.MaxInitCodeSizeExceeded,
-                TransactionResult.ErrorType.TransactionNonceTooHigh => ErrorCodes.NonceTooHigh,
-                TransactionResult.ErrorType.TransactionNonceTooLow => ErrorCodes.NonceTooLow,
-                _ => ErrorCodes.InternalError
-            };
+            return TransactionErrorCodes.Get(txResult.Error) ?? ErrorCodes.InternalError;
         }
 
         return MapEvmExceptionType(txResult.EvmExceptionType);
     }
 
     /// <summary>
-    /// Returns the spec-mandated error message for well-known eth_simulateV1 error types,
-    /// or <see langword="null"/> when no override is required.
+    /// Returns a fixed error message for some eth_simulateV1 error types,
+    /// or <see langword="null"/> to keep the transaction's own error.
     /// </summary>
     private static string? MapSimulateErrorMessage(TransactionResult txResult) =>
         txResult.Error switch
         {
-            TransactionResult.ErrorType.GasLimitBelowIntrinsicGas
-                => SimulateErrorMessages.IntrinsicGas,
             TransactionResult.ErrorType.MaxFeePerGasBelowBaseFee
                 or TransactionResult.ErrorType.MinerPremiumNegative
                 => SimulateErrorMessages.FeeCapBelowBaseFee,
@@ -290,6 +363,21 @@ public class SimulateTxExecutor<TTrace>(
         EvmExceptionType.Revert => ErrorCodes.ExecutionReverted,
         _ => ErrorCodes.VMError
     };
+
+    private string? GetCallsLimitError(List<BlockStateCall<TransactionForRpc>> blockStateCalls)
+    {
+        long count = 0;
+        foreach (BlockStateCall<TransactionForRpc> blockStateCall in blockStateCalls)
+        {
+            int blockCount = blockStateCall.Calls?.Length ?? 0;
+            if (blockCount > _callsPerBlockLimit)
+                return $"too many calls in block: {blockCount} > {_callsPerBlockLimit}";
+
+            count += blockCount;
+        }
+
+        return count > _callsLimit ? $"too many calls: {count} > {_callsLimit}" : null;
+    }
 }
 
 /// <summary>
@@ -298,16 +386,10 @@ public class SimulateTxExecutor<TTrace>(
 internal static class SimulateErrorMessages
 {
     /// <summary>
-    /// Returned when the transaction gas limit is below the intrinsic gas cost
-    /// (error code <see cref="ErrorCodes.IntrinsicGas"/>).
-    /// </summary>
-    public const string IntrinsicGas = "Not enough gas provided to pay for intrinsic gas for a transaction";
-
-    /// <summary>
     /// Returned when <c>maxFeePerGas</c> is below the block <c>baseFeePerGas</c>
     /// (error code <see cref="ErrorCodes.FeeCapBelowBaseFee"/>).
     /// </summary>
-    public const string FeeCapBelowBaseFee = "max fee per gas less than block base fee";
+    public const string FeeCapBelowBaseFee = RpcTransactionErrors.FeeCapBelowBaseFee;
 
     /// <summary>
     /// Returned when the sender does not have enough balance to cover gas + value
@@ -327,4 +409,22 @@ internal static class SimulateErrorMessages
     /// (error code <see cref="ErrorCodes.InvalidParams"/>).
     /// </summary>
     public const string EmptyBlockStateCalls = "empty input";
+
+    /// <summary>
+    /// Returned when an entry of <c>blockStateCalls</c> is <c>null</c>
+    /// (error code <see cref="ErrorCodes.InvalidParams"/>).
+    /// </summary>
+    public const string NullBlock = "Simulated blocks must not be null.";
+
+    /// <summary>
+    /// Returned when an entry of a block's <c>calls</c> is <c>null</c>
+    /// (error code <see cref="ErrorCodes.InvalidParams"/>).
+    /// </summary>
+    public const string NullCall = "Simulated calls must not be null.";
+
+    /// <summary>
+    /// Returned when an entry of a block's <c>withdrawals</c> override, or its address, is <c>null</c>
+    /// (error code <see cref="ErrorCodes.InvalidParams"/>).
+    /// </summary>
+    public const string NullWithdrawal = "Simulated withdrawals and their addresses must not be null.";
 }

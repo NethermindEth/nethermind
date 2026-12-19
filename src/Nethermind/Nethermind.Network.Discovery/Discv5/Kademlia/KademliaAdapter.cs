@@ -28,7 +28,7 @@ namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 public sealed class KademliaAdapter(
     Lazy<IKademlia<PublicKey, Node>> kademlia, // Cyclic dependency: Kademlia uses this adapter as its message sender.
     IRoutingTable<Node, ValueHash256> routingTable, // Direct hash lookup also works before a packet's public key is authenticated.
-    NettyDiscoveryV5Handler discoveryHandler,
+    DiscoveryV5Transport transport,
     PacketCodec packetCodec,
     INodeRecordProvider nodeRecordProvider,
     IDiscoveryConfig discoveryConfig,
@@ -56,7 +56,6 @@ public sealed class KademliaAdapter(
     private readonly TimeSpan _findNodeTimeout = TimeSpan.FromMilliseconds(discoveryConfig.SendNodeTimeout);
     private readonly IKademliaDistance<ValueHash256> _distance = distance;
     private readonly ValueHash256 _currentNodeHash = kademliaConfig.CurrentNodeId.Id.Hash.ValueHash256;
-    private readonly int _bucketSize = kademliaConfig.KSize;
     private readonly DisposingLruCache<SessionKey, Session> _sessions = new(MaxSessions, "discv5 sessions");
     private readonly LruCache<ChallengeKey, SentChallenge> _sentChallenges = new(MaxSentChallenges, "discv5 sent challenges");
     private readonly Queue<SentChallengeExpiry> _sentChallengeExpiries = new();
@@ -110,15 +109,15 @@ public sealed class KademliaAdapter(
         using PingMsg ping = new(CreateRequestId(), (await nodeRecordProvider.GetCurrentAsync(token)).EnrSequence);
         PongResponseHandler responseHandler = new(receiver);
 
-        if (Logger.IsTrace) Logger.Trace($"Sending discv5 PING {ping.RequestId} to {receiver:s}.");
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 PING {ping.RequestId} to {receiver.ToString("s"):hide}.");
         if (!await SendRequest(receiver, ping, responseHandler, _pingTimeout, token))
         {
             token.ThrowIfCancellationRequested();
-            if (Logger.IsTrace) Logger.Trace($"Discv5 PING {ping.RequestId} to {receiver:s} timed out.");
+            if (Logger.IsTrace) Logger.Trace($"Discv5 PING {ping.RequestId} to {receiver.ToString("s"):hide} timed out.");
             return false;
         }
 
-        if (Logger.IsTrace) Logger.Trace($"Discv5 PING {ping.RequestId} to {receiver:s} succeeded.");
+        if (Logger.IsTrace) Logger.Trace($"Discv5 PING {ping.RequestId} to {receiver.ToString("s"):hide} succeeded.");
         AddOrRefreshLiveNode(receiver);
         await RefreshRemoteRecordIfNewer(receiver, responseHandler.EnrSequence, token);
         return true;
@@ -131,11 +130,11 @@ public sealed class KademliaAdapter(
         using FindNodeMsg findNode = new(CreateRequestId(), distances);
         using NodesResponseHandler responseHandler = new(receiver, distances, _distance, LocalIp);
 
-        if (Logger.IsTrace) Logger.Trace($"Sending discv5 FINDNODE {findNode.RequestId} to {receiver:s}, distances: {FormatDistances(distances)}.");
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 FINDNODE {findNode.RequestId} to {receiver.ToString("s"):hide}, distances: {FormatDistances(distances)}.");
         if (!await SendRequest(receiver, findNode, responseHandler, _findNodeTimeout, token))
         {
             token.ThrowIfCancellationRequested();
-            if (Logger.IsTrace) Logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver:s} timed out.");
+            if (Logger.IsTrace) Logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver.ToString("s"):hide} timed out.");
             return null;
         }
 
@@ -145,7 +144,7 @@ public sealed class KademliaAdapter(
             AddOrRefreshRemoteNode(nodes[i]);
         }
 
-        if (Logger.IsTrace) Logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver:s} returned {nodes.Length} nodes.");
+        if (Logger.IsTrace) Logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver.ToString("s"):hide} returned {nodes.Length} nodes.");
         return nodes;
     }
 
@@ -164,7 +163,7 @@ public sealed class KademliaAdapter(
     {
         try
         {
-            await foreach (PooledUdpReceiveResult result in discoveryHandler.ReadMessagesAsync(token))
+            await foreach (PooledUdpReceiveResult result in transport.ReadMessagesAsync(token))
             {
                 try
                 {
@@ -176,7 +175,7 @@ public sealed class KademliaAdapter(
                 }
                 catch (Exception e)
                 {
-                    if (Logger.IsTrace) Logger.Trace($"Error handling discv5 packet from {result.RemoteEndPoint}: {e}");
+                    if (Logger.IsTrace) Logger.Trace($"Error handling discv5 packet from {result.RemoteEndPoint:hide}: {e:hide}");
                 }
                 finally
                 {
@@ -247,7 +246,7 @@ public sealed class KademliaAdapter(
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void TraceRequestTimeout(Node receiver, Discv5Message request, TimeSpan timeout)
-        => Logger.Trace($"Discv5 request {request.MessageType} {request.RequestId} to {receiver:s} timed out after {timeout}.");
+        => Logger.Trace($"Discv5 request {request.MessageType} {request.RequestId} to {receiver.ToString("s"):hide} timed out after {timeout}.");
 
     private async Task<PendingNonceKey?> SendMessage(Node receiver, Discv5Message message, CancellationToken token)
     {
@@ -309,8 +308,8 @@ public sealed class KademliaAdapter(
         _pendingByNonce.Set(pendingNonceKey, new PendingRequest(receiver, message));
         try
         {
-            if (Logger.IsTrace) Logger.Trace($"Sending discv5 ordinary {message.MessageType} {message.RequestId} to {receiver:s} {(hasSession ? "with existing session" : "without session")}, bytes: {packet.Length}.");
-            await discoveryHandler.SendAsync(packet, receiver.DiscoveryAddress, token);
+            if (Logger.IsTrace) Logger.Trace($"Sending discv5 ordinary {message.MessageType} {message.RequestId} to {receiver.ToString("s"):hide} {(hasSession ? "with existing session" : "without session")}, bytes: {packet.Length}.");
+            await transport.SendAsync(packet, receiver.DiscoveryAddress, token);
             RecordSent(message);
             return pendingNonceKey;
         }
@@ -328,8 +327,8 @@ public sealed class KademliaAdapter(
             return;
         }
 
-        if (Logger.IsTrace) Logger.Trace($"Sending discv5 response {message.MessageType} {message.RequestId} to {receiver:s}, bytes: {packet.Length}.");
-        await discoveryHandler.SendAsync(packet, receiver.DiscoveryAddress, token);
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 response {message.MessageType} {message.RequestId} to {receiver.ToString("s"):hide}, bytes: {packet.Length}.");
+        await transport.SendAsync(packet, receiver.DiscoveryAddress, token);
         RecordSent(message);
     }
 
@@ -360,13 +359,13 @@ public sealed class KademliaAdapter(
     {
         if (!packetCodec.TryDecode(udpPacket.Buffer, out Packet packet))
         {
-            if (Logger.IsTrace) Logger.Trace($"Dropping undecodable discv5 packet from {udpPacket.RemoteEndPoint}, bytes: {udpPacket.Buffer.Length}.");
+            if (Logger.IsTrace) Logger.Trace($"Dropping undecodable discv5 packet from {udpPacket.RemoteEndPoint:hide}, bytes: {udpPacket.Buffer.Length}.");
             return;
         }
 
         using (packet)
         {
-            if (Logger.IsTrace) Logger.Trace($"Received discv5 {packet.Flag} packet from {udpPacket.RemoteEndPoint}, bytes: {udpPacket.Buffer.Length}.");
+            if (Logger.IsTrace) Logger.Trace($"Received discv5 {packet.Flag} packet from {udpPacket.RemoteEndPoint:hide}, bytes: {udpPacket.Buffer.Length}.");
             try
             {
                 switch (packet.Flag)
@@ -387,7 +386,7 @@ public sealed class KademliaAdapter(
             }
             catch (Exception e)
             {
-                if (Logger.IsDebug) Logger.Debug($"Error handling discv5 packet from {udpPacket.RemoteEndPoint}: {e}");
+                if (Logger.IsDebug) Logger.Debug($"Error handling discv5 packet from {udpPacket.RemoteEndPoint:hide}: {e:hide}");
             }
         }
     }
@@ -397,7 +396,7 @@ public sealed class KademliaAdapter(
         PendingNonceKey pendingNonceKey = new(endpoint, NonceKey.From(packet.Nonce.Span));
         if (!_pendingByNonce.TryRemove(pendingNonceKey, out PendingRequest? pendingRequest))
         {
-            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 WHOAREYOU from {endpoint}; no pending request for nonce.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 WHOAREYOU from {endpoint:hide}; no pending request for nonce.");
             return;
         }
 
@@ -412,8 +411,8 @@ public sealed class KademliaAdapter(
         }
 
         SetSession(new SessionKey(pendingRequest.Receiver.Id.Hash.ValueHash256, endpoint), session);
-        if (Logger.IsTrace) Logger.Trace($"Sending discv5 HANDSHAKE for {pendingRequest.Message.MessageType} {pendingRequest.Message.RequestId} to {endpoint}, bytes: {handshakePacket.Length}, requested ENR seq: {requestedEnrSequence}.");
-        await discoveryHandler.SendAsync(handshakePacket, endpoint, token);
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 HANDSHAKE for {pendingRequest.Message.MessageType} {pendingRequest.Message.RequestId} to {endpoint:hide}, bytes: {handshakePacket.Length}, requested ENR seq: {requestedEnrSequence}.");
+        await transport.SendAsync(handshakePacket, endpoint, token);
         RecordSent("Handshake");
     }
 
@@ -421,21 +420,21 @@ public sealed class KademliaAdapter(
     {
         if (!PacketCodec.TryGetSourceNodeId(in packet, out ValueHash256 nodeId))
         {
-            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 ordinary packet from {endpoint}; source node id missing.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 ordinary packet from {endpoint:hide}; source node id missing.");
             return;
         }
 
         SessionKey sessionKey = new(nodeId, endpoint);
         if (!TryDecryptOrdinaryMessage(in packet, sessionKey, out Session? session, out Discv5Message? message))
         {
-            if (Logger.IsTrace) Logger.Trace($"Discv5 ordinary packet from {endpoint} could not be decrypted with an existing session; sending WHOAREYOU.");
+            if (Logger.IsTrace) Logger.Trace($"Discv5 ordinary packet from {endpoint:hide} could not be decrypted with an existing session; sending WHOAREYOU.");
             await SendWhoAreYou(endpoint, packet, nodeId, token);
             return;
         }
 
         try
         {
-            if (Logger.IsTrace) Logger.Trace($"Received discv5 message {message.MessageType} {message.RequestId} from {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Received discv5 message {message.MessageType} {message.RequestId} from {endpoint:hide}.");
             await HandleMessage(session.RemotePublicKey, endpoint, message, token);
         }
         finally
@@ -464,20 +463,20 @@ public sealed class KademliaAdapter(
     {
         if (!PacketCodec.TryGetSourceNodeId(in packet, out ValueHash256 nodeId))
         {
-            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint}; source node id missing.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint:hide}; source node id missing.");
             return;
         }
 
         ChallengeKey challengeKey = new(nodeId, endpoint);
         if (!_sentChallenges.TryRemove(challengeKey, out SentChallenge sentChallenge))
         {
-            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint}; matching challenge missing.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint:hide}; matching challenge missing.");
             return;
         }
 
         if (IsExpired(sentChallenge, Environment.TickCount64))
         {
-            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint}; matching challenge expired.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint:hide}; matching challenge expired.");
             return;
         }
 
@@ -485,7 +484,7 @@ public sealed class KademliaAdapter(
         NodeRecord? knownRecord = knownNode?.Enr is { Signature: not null } signedRecord ? signedRecord : null;
         if (!PacketCodec.TryDecode(sentChallenge.Packet, nodeId.Bytes, out Packet challengePacket))
         {
-            if (Logger.IsTrace) Logger.Trace($"Unable to decode matching discv5 WHOAREYOU challenge for {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Unable to decode matching discv5 WHOAREYOU challenge for {endpoint:hide}.");
             return;
         }
 
@@ -497,7 +496,7 @@ public sealed class KademliaAdapter(
         {
             if (!packetCodec.TryDecryptHandshake(in packet, challenge, knownRecord, out session, out message, out nodeRecord))
             {
-                if (Logger.IsTrace) Logger.Trace($"Unable to decrypt discv5 handshake packet from {endpoint}.");
+                if (Logger.IsTrace) Logger.Trace($"Unable to decrypt discv5 handshake packet from {endpoint:hide}.");
                 return;
             }
         }
@@ -511,23 +510,23 @@ public sealed class KademliaAdapter(
         long now = Environment.TickCount64;
         if (_sentChallenges.TryGet(challengeKey, out SentChallenge existingChallenge) && !IsExpired(existingChallenge, now))
         {
-            if (Logger.IsTrace) Logger.Trace($"Resending discv5 WHOAREYOU challenge to {endpoint}.");
-            await discoveryHandler.SendAsync(existingChallenge.Packet, endpoint, token);
+            if (Logger.IsTrace) Logger.Trace($"Resending discv5 WHOAREYOU challenge to {endpoint:hide}.");
+            await transport.SendAsync(existingChallenge.Packet, endpoint, token);
             RecordSent("WhoAreYou");
             return;
         }
 
         if (!TryAcceptChallenge(endpoint))
         {
-            if (Logger.IsTrace) Logger.Trace($"Rate limiting discv5 WHOAREYOU challenge to {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Rate limiting discv5 WHOAREYOU challenge to {endpoint:hide}.");
             return;
         }
 
         ulong enrSequence = GetChallengeEnrSequence(nodeId, endpoint);
         byte[] packet = packetCodec.EncodeWhoAreYou(nodeId.Bytes, requestPacket.Nonce.Span, enrSequence);
         SetSentChallenge(challengeKey, packet);
-        if (Logger.IsTrace) Logger.Trace($"Sending discv5 WHOAREYOU challenge to {endpoint}, known ENR seq: {enrSequence}, bytes: {packet.Length}.");
-        await discoveryHandler.SendAsync(packet, endpoint, token);
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 WHOAREYOU challenge to {endpoint:hide}, known ENR seq: {enrSequence}, bytes: {packet.Length}.");
+        await transport.SendAsync(packet, endpoint, token);
         RecordSent("WhoAreYou");
     }
 
@@ -565,12 +564,13 @@ public sealed class KademliaAdapter(
             {
                 if (!HasExpectedNodeId(nodeRecord, nodeId))
                 {
-                    if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake ENR from {endpoint}; ENR node id does not match packet source.");
+                    if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake ENR from {endpoint:hide}; ENR node id does not match packet source.");
                     return;
                 }
 
                 // PacketCodec verified the ENR signature and handshake identity. Preserve its
-                // sequence even when this listener cannot use the record's endpoint.
+                // sequence even when this listener cannot use the record's endpoint or the record
+                // does not advertise the packet source.
                 observedEnrSequence = nodeRecord.EnrSequence;
                 if (TryGetAcceptableNode(
                     nodeRecord,
@@ -585,7 +585,7 @@ public sealed class KademliaAdapter(
 
             SetSession(new SessionKey(nodeId, endpoint), session);
             sessionStored = true;
-            if (Logger.IsTrace) Logger.Trace($"Received discv5 handshake message {message.MessageType} {message.RequestId} from {endpoint}, ENR included: {nodeRecord is not null}.");
+            if (Logger.IsTrace) Logger.Trace($"Received discv5 handshake message {message.MessageType} {message.RequestId} from {endpoint:hide}, ENR included: {nodeRecord is not null}.");
             await HandleMessage(session.RemotePublicKey, endpoint, message, token, messageRecord, observedEnrSequence);
         }
         finally
@@ -630,12 +630,12 @@ public sealed class KademliaAdapter(
 
         if (HandleResponse(remoteNodeId, message))
         {
-            if (Logger.IsTrace) Logger.Trace($"Handled discv5 response {message.MessageType} {message.RequestId} from {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Handled discv5 response {message.MessageType} {message.RequestId} from {endpoint:hide}.");
             AddOrRefreshRemoteNode(remoteNode);
             return;
         }
 
-        if (Logger.IsTrace) Logger.Trace($"Handling discv5 request {message.MessageType} {message.RequestId} from {endpoint}.");
+        if (Logger.IsTrace) Logger.Trace($"Handling discv5 request {message.MessageType} {message.RequestId} from {endpoint:hide}.");
         switch (message)
         {
             case PingMsg ping:
@@ -704,27 +704,26 @@ public sealed class KademliaAdapter(
     private void AddOrRefreshLiveNode(Node node)
     {
         IKademlia<PublicKey, Node> table = kademlia.Value;
-        if (node.ValidatedProtocol == true)
+        AddOrRefreshRemoteNode(node);
+        if (node.ValidatedProtocol != true)
         {
-            int distance = _distance.CalculateLogDistance(_currentNodeHash, node.Id.Hash.ValueHash256);
-            // Removing a stale bucket entry may promote an unvalidated replacement, so keep evicting until the
-            // endpoint-validated node can be admitted or no stale, non-static entries remain at this distance.
-            while (true)
-            {
-                Node[] nodes = table.GetAllAtDistance(distance);
-                if (nodes.Length < _bucketSize || ContainsNode(nodes, node))
-                {
-                    break;
-                }
-
-                if (!TryRemoveStaleNonStaticNode(table, nodes))
-                {
-                    break;
-                }
-            }
+            return;
         }
 
-        AddOrRefreshRemoteNode(node);
+        // A node that is not admitted belongs to a full bucket, and the K nearest neighbours of its id are exactly
+        // that bucket. Evict only from it: each removal promotes a replacement, which may be another unvalidated node.
+        // The node is not in the replacement cache when that cache was full, so add it again after each removal, and
+        // repeat until the endpoint-validated node is admitted.
+        while (true)
+        {
+            Node[] bucket = table.GetKNeighbour(node.Id);
+            if (ContainsNode(bucket, node) || !TryRemoveStaleNonStaticNode(table, bucket))
+            {
+                break;
+            }
+
+            AddOrRefreshRemoteNode(node);
+        }
     }
 
     private static bool TryRemoveStaleNonStaticNode(IKademlia<PublicKey, Node> table, Node[] nodes)
@@ -950,13 +949,33 @@ public sealed class KademliaAdapter(
         [NotNullWhen(true)] out Node? node)
         => TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, preferredEndpoint: null, out node);
 
+    /// <summary>
+    /// Creates a node from a record received from <paramref name="sourceEndpoint"/>, only when the record advertises that endpoint.
+    /// </summary>
+    /// <remarks>
+    /// A signed record proves the node identity, not the endpoint. A record from a handshake or an ENR refresh must
+    /// advertise the endpoint that sent it, so that the peer cannot bind its identity to another address. The node is
+    /// created only in the source's address family, so it has the source's normalized IP address bytes and UDP port; the
+    /// IPv6 scope ID is not compared. When the source address itself is not acceptable, such as a special-use address,
+    /// the record's endpoint in the other address family was never verified and is not used.
+    /// </remarks>
     internal static bool TryGetAcceptableNode(
         NodeRecord record,
         bool allowNonRoutable,
         IPAddress localIp,
-        IPEndPoint preferredEndpoint,
+        IPEndPoint sourceEndpoint,
         [NotNullWhen(true)] out Node? node)
-        => TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, preferredEndpoint, out node);
+    {
+        if (!HasDiscoveryEndpoint(record, sourceEndpoint) ||
+            !TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, sourceEndpoint, out node) ||
+            DiscoveryAddressSupport.GetFamily(node.DiscoveryAddress.Address) != DiscoveryAddressSupport.GetFamily(sourceEndpoint.Address))
+        {
+            node = null;
+            return false;
+        }
+
+        return true;
+    }
 
     private static bool TryGetAcceptableNodeCore(
         NodeRecord record,
@@ -1020,7 +1039,7 @@ public sealed class KademliaAdapter(
         AddressFamily family = DiscoveryAddressSupport.GetFamily(endpointAddress);
         IPAddress normalizedAddress = endpointAddress.NormalizeMappedIPv4();
         return record.TryGetDiscoveryEndpoint(family, out IPEndPoint? discoveryEndpoint) &&
-               discoveryEndpoint.Address.Equals(normalizedAddress) &&
+               HasSameAddressBytes(discoveryEndpoint.Address, normalizedAddress) &&
                discoveryEndpoint.Port == endpoint.Port;
     }
 
@@ -1091,7 +1110,7 @@ public sealed class KademliaAdapter(
         }
         catch (Exception e)
         {
-            if (Logger.IsTrace) Logger.Trace($"Discv5 endpoint check failed for {remoteNode}: {e}");
+            if (Logger.IsTrace) Logger.Trace($"Discv5 endpoint check failed for {remoteNode:hide}: {e:hide}");
         }
     }
 

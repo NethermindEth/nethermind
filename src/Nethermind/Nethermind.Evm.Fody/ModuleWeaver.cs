@@ -23,7 +23,8 @@ public sealed class ModuleWeaver : BaseModuleWeaver
     {
         TypeDefinition vm = ModuleDefinition.GetType("Nethermind.Evm.VirtualMachine`1")
             ?? throw new WeavingException("VirtualMachine type was not found.");
-        MethodDefinition handler = GetMethod(vm, "ExecuteOpcode");
+        GuestDispatchRewriter.Rewrite(GetDispatchType(vm));
+        MethodDefinition handler = GetMethod(GetDispatchType(vm), "ExecuteOpcode");
         bool hasTailCall = false;
         foreach (Instruction instruction in handler.Body.Instructions)
             if (instruction.OpCode == OpCodes.Tail) { hasTailCall = true; break; }
@@ -61,7 +62,8 @@ public sealed class ModuleWeaver : BaseModuleWeaver
                 throw new WeavingException($"No named handler for opcode {opcode.Name}.");
         if (!names.SetEquals(new[] { "BadInstruction" }))
             throw new WeavingException("Named handlers do not match the instruction enum.");
-        VerifyTableHandlers(vm);
+        bool hasRawOpcodeHandler = FindMethod(vm, "RawOpcodeHandler") is not null;
+        VerifyTableHandlers(vm, requireFastPathFallback: hasRawOpcodeHandler);
         RemoveUnusedFactories(vm, methods);
         WriteInfo($"Named {_handlers.Count} opcode handlers without adding runtime calls.");
     }
@@ -84,40 +86,103 @@ public sealed class ModuleWeaver : BaseModuleWeaver
         foreach (MethodDefinition factory in factories) vm.Methods.Remove(factory);
     }
 
-    private void VerifyTableHandlers(TypeDefinition vm)
+    private void VerifyTableHandlers(TypeDefinition vm, bool requireFastPathFallback)
+    {
+        HashSet<MethodDefinition> expected = [.. _handlers.Values];
+        HashSet<MethodDefinition> actual = [];
+        VerifyReachableHandlers(vm, GetMethod(vm, "GenerateOpcodeHandlers"), expected, actual, skipMethodName: "GetFastPathFallback", allowBuildHandlers: true);
+        if (!actual.SetEquals(expected))
+            throw new WeavingException("Named opcode handlers are not all reachable from the opcode table factories.");
+
+        MethodDefinition? fastPathFallback = requireFastPathFallback
+            ? GetMethod(vm, "GetFastPathFallback")
+            : FindMethod(vm, "GetFastPathFallback");
+        if (fastPathFallback is not null)
+            VerifyReachableHandlers(vm, fastPathFallback, expected, actual: null, skipMethodName: null, allowBuildHandlers: false);
+    }
+
+    private static void VerifyReachableHandlers(
+        TypeDefinition vm,
+        MethodDefinition entry,
+        HashSet<MethodDefinition> expected,
+        HashSet<MethodDefinition>? actual,
+        string? skipMethodName,
+        bool allowBuildHandlers)
     {
         Stack<MethodDefinition> pending = [];
         HashSet<MethodDefinition> visited = [];
-        HashSet<MethodDefinition> expected = [.. _handlers.Values];
-        HashSet<MethodDefinition> actual = [];
-        pending.Push(GetMethod(vm, "GenerateOpcodeHandlers"));
+        pending.Push(entry);
         while (pending.Count != 0)
         {
             MethodDefinition method = pending.Pop();
             if (!visited.Add(method) || !method.HasBody) continue;
             foreach (Instruction instruction in method.Body.Instructions)
             {
-                if (instruction.Operand is not MethodReference reference
-                    || reference.DeclaringType.GetElementType().FullName != vm.FullName
-                    || reference.DeclaringType.Resolve() != vm) continue;
-                MethodDefinition target = Resolve(reference);
+                if (instruction.Operand is not MethodReference reference) continue;
+                bool isVmMember = IsTypeOrNestedName(reference.DeclaringType.GetElementType().FullName, vm.FullName)
+                    && IsTypeOrNested(reference.DeclaringType.Resolve(), vm);
+
                 if (instruction.OpCode == OpCodes.Ldftn)
                 {
-                    if (expected.Contains(target)) actual.Add(target);
-                    else if (target.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode")
-                        throw new WeavingException($"Opcode table still references unnamed handler {target.Name}.");
+                    if (!isVmMember)
+                    {
+                        if (!allowBuildHandlers)
+                            throw new WeavingException($"Fast-path fallback references {reference.FullName}, which is not a named opcode handler.");
+                        continue;
+                    }
+
+                    MethodDefinition target = Resolve(reference);
+                    // RawCalliHelper calls table entries as exact code, so a shared-generic (fat) pointer would break NativeAOT.
+                    if (expected.Contains(target))
+                        actual?.Add(target);
+                    else if (!allowBuildHandlers || !IsBuildHandler(target))
+                        throw new WeavingException($"Opcode table references {target.FullName}, which is not a named opcode handler.");
                 }
-                else
+                else if (isVmMember)
                 {
-                    pending.Push(target);
+                    MethodDefinition target = Resolve(reference);
+                    if (skipMethodName is null || target.Name != skipMethodName)
+                        pending.Push(target);
                 }
             }
         }
-        if (!actual.SetEquals(expected))
-            throw new WeavingException("Named opcode handlers are not all reachable from the opcode table factories.");
     }
 
-    private static MethodDefinition GetMethod(TypeDefinition type, string name)
+    /// <summary>Whether <paramref name="method"/> is a handler a build installs over a named one.</summary>
+    /// <remarks>
+    /// A <c>RawCalliHelper</c> method other than the templates the named handlers are cloned from, whose generic
+    /// parameters, its own and its declaring types', are all value types: every instantiation of it is exact code, so a
+    /// thin pointer.
+    /// </remarks>
+    private static bool IsBuildHandler(MethodDefinition method)
+    {
+        if (method.DeclaringType.Name != "RawCalliHelper" || method.Name is "ExecuteOpcode" or "ExecuteJumpIfOpcode")
+            return false;
+        foreach (GenericParameter parameter in method.GenericParameters)
+            if (!parameter.HasNotNullableValueTypeConstraint) return false;
+        foreach (GenericParameter parameter in method.DeclaringType.GenericParameters)
+            if (!parameter.HasNotNullableValueTypeConstraint) return false;
+        return true;
+    }
+
+    /// <summary>The type holding the dispatch handlers: the nested <c>RawCalliHelper</c> when there is one.</summary>
+    private static TypeDefinition GetDispatchType(TypeDefinition vm)
+    {
+        foreach (TypeDefinition nested in vm.NestedTypes)
+            if (nested.Name == "RawCalliHelper") return nested;
+        return vm;
+    }
+
+    private static bool IsTypeOrNested(TypeDefinition? type, TypeDefinition owner) =>
+        type is not null && (type == owner || type.DeclaringType == owner);
+
+    private static bool IsTypeOrNestedName(string name, string owner) =>
+        name == owner || (name.StartsWith(owner, StringComparison.Ordinal) && name.Length > owner.Length && name[owner.Length] == '/');
+
+    private static MethodDefinition GetMethod(TypeDefinition type, string name) =>
+        FindMethod(type, name) ?? throw new WeavingException($"Method {name} was not found in {type.FullName}.");
+
+    private static MethodDefinition? FindMethod(TypeDefinition type, string name)
     {
         MethodDefinition? result = null;
         foreach (MethodDefinition method in type.Methods)
@@ -126,14 +191,14 @@ public sealed class ModuleWeaver : BaseModuleWeaver
             if (result is not null) throw new WeavingException($"Multiple methods named {name} in {type.FullName}.");
             result = method;
         }
-        return result ?? throw new WeavingException($"Method {name} was not found in {type.FullName}.");
+        return result;
     }
 
     private static MethodDefinition Resolve(MethodReference reference) =>
         reference.Resolve() ?? throw new WeavingException($"Could not resolve {reference.FullName}.");
 
     private static bool IsFactory(string name) => name is
-        "OpcodeHandler" or "TerminatingOpcodeHandler" or "JumpIfOpcodeHandler" or "GetCallHandler" or "GetCreateHandler";
+        "OpcodeHandler" or "RawOpcodeHandler" or "TerminatingOpcodeHandler" or "JumpIfOpcodeHandler" or "GetCallHandler" or "GetCreateHandler";
 
     private MethodDefinition CloneFactory(MethodDefinition source, string opcode)
     {
@@ -144,7 +209,7 @@ public sealed class ModuleWeaver : BaseModuleWeaver
         bool redirected = false;
         foreach (Instruction instruction in factory.Body.Instructions)
         {
-            if (instruction.Operand is not GenericInstanceMethod target || target.DeclaringType.Resolve() != source.DeclaringType)
+            if (instruction.Operand is not GenericInstanceMethod target || !IsTypeOrNested(target.DeclaringType.Resolve(), source.DeclaringType))
                 continue;
             if (IsFactory(target.Name))
             {
@@ -157,7 +222,8 @@ public sealed class ModuleWeaver : BaseModuleWeaver
                 {
                     // Retain the generic parameters: only the metadata name and table target change.
                     handler = new MethodCloner(Resolve(target), WriteWarning).Clone("Op" + opcode);
-                    source.DeclaringType.Methods.Add(handler);
+                    // Beside the template, so the clone keeps the template's declaring type.
+                    Resolve(target).DeclaringType.Methods.Add(handler);
                     _handlers.Add(opcode, handler);
                 }
                 instruction.Operand = Retarget(target, handler);
@@ -170,6 +236,9 @@ public sealed class ModuleWeaver : BaseModuleWeaver
 
     private static string GetOperationName(TypeReference type)
     {
+        // A CALL or creation handler compiled with the opcode hooks runs, and is named after, the operation it wraps.
+        if (type is GenericInstanceType { Name: "CallWithOpcodeHooks`1" or "CreateWithOpcodeHooks`1" } hooked)
+            type = hooked.GenericArguments[0];
         string name = type.Name.Split('`')[0];
         if (type is GenericParameter || !name.StartsWith("Op", StringComparison.Ordinal))
             throw new WeavingException($"Expected a concrete opcode operation, found {type.FullName}.");
@@ -197,6 +266,7 @@ public sealed class ModuleWeaver : BaseModuleWeaver
             "ProgramCounter" => "Pc",
             "Keccak" => "Keccak256",
             "SStoreMetered" or "SStoreUnmetered" => "SStore",
+            "BlockHashFromState" => "BlockHash",
             _ => name
         };
     }

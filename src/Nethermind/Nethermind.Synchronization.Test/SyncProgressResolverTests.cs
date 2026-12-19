@@ -127,9 +127,24 @@ namespace Nethermind.Synchronization.Test
         public void Is_fast_block_finished_returns_true_when_no_fast_sync_is_used()
         {
             SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { FastSync = false, PivotNumber = 1 });
-            Assert.That(syncProgressResolver.IsFastBlocksHeadersFinished(), Is.True);
-            Assert.That(syncProgressResolver.IsFastBlocksBodiesFinished(), Is.True);
-            Assert.That(syncProgressResolver.IsFastBlocksReceiptsFinished(), Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(syncProgressResolver.IsFastBlocksHeadersFinished(), Is.True);
+                Assert.That(syncProgressResolver.IsFastBlocksBodiesFinished(), Is.True);
+                Assert.That(syncProgressResolver.IsFastBlocksReceiptsFinished(), Is.True);
+            }
+        }
+
+        [TestCase(null, false)]
+        [TestCase(2UL, false)]
+        [TestCase(1UL, true)]
+        public void Is_fast_block_headers_finished_once_the_lowest_inserted_header_reaches_block_one(ulong? lowestInsertedNumber, bool expected)
+        {
+            _blockTree.SyncPivot.Returns((1000UL, Hash256.Zero));
+            _blockTree.LowestInsertedHeader.Returns(lowestInsertedNumber is null ? null : Build.A.BlockHeader.WithNumber(lowestInsertedNumber.Value).TestObject);
+
+            SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { FastSync = true, PivotNumber = 1000 });
+            Assert.That(syncProgressResolver.IsFastBlocksHeadersFinished(), Is.EqualTo(expected));
         }
 
         [Test]
@@ -175,7 +190,6 @@ namespace Nethermind.Synchronization.Test
                 _blockTree,
                 new FullStateFinder(_blockTree, _stateReader),
                 syncConfig,
-                Substitute.For<ISyncFeed<HeadersSyncBatch?>>(),
                 Substitute.For<ISyncFeed<BodiesSyncBatch?>>(),
                 receiptFeed,
                 Substitute.For<ISyncFeed<BlockAccessListsSyncBatch?>>()

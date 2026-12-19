@@ -13,6 +13,25 @@ Everything ships as two Autofac-based consensus plugins, selected by `sealEngine
 `XdcSubnetModule` derives from `XdcModule` and only overrides what differs, so the two share nearly the whole
 stack (see [Subnets](#subnets)).
 
+> [!IMPORTANT]
+> **XDPoS 2.0 (V2/HotStuff) only.** V1 consensus is not supported and pre-V2 state is not available. `switchBlock`
+> (80,370,000 on mainnet, 56,828,700 on Apothem) is the last V1 block; V2 starts at `switchBlock + 1`.
+>
+> - V1 blocks cannot be executed, so the bundled mainnet and Apothem profiles skip V1 execution by fast-syncing from
+>   a pivot above `switchBlock` (`xdc_archive.json` pins `PivotNumber` 80,370,001). A subnet with `switchBlock = 0`
+>   has no V1 blocks to skip. See [Synchronisation](#synchronisation).
+> - Below `switchBlock` a synced node holds headers from genesis, bodies, receipts and logs only from
+>   `AncientBodiesBarrier`/`AncientReceiptsBarrier` (80,368,000 on mainnet, 56,828,700 on Apothem), and state only
+>   from the sync pivot.
+> - V1-era consensus RPCs fail explicitly. `XDPoS_calculateBlockInfoByV1EpochNum` always fails with
+>   `V1 epoch is not supported`, and so do `XDPoS_getBlockInfoByEpochNum`, `eth_getCandidates` and
+>   `eth_getCandidateStatus` for an epoch below `switchEpoch`. `XDPoS_getSnapshot*`, `XDPoS_getSigners*`,
+>   `eth_getBlockSignersBy*` and `eth_getBlockFinalityBy*` fail with `Unsupported block version : V1` below
+>   `switchBlock`, except at genesis, where `eth_getBlockSignersBy*` returns `[]` and `eth_getBlockFinalityBy*`
+>   returns `0`. See [JSON-RPC](#json-rpc).
+>
+> Route V1-era consensus and history queries to an XDPoSChain node.
+
 ## Table of contents
 
 1. [Module layout](#module-layout)
@@ -321,8 +340,8 @@ a node catching up does not flood the pool replaying old ones.
 | `IsSelfMined` | Local flag used as the last fork-choice tie-break |
 
 `ExtraData` for a V2 block is a consensus-version byte followed by RLP-encoded
-[`ExtraFieldsV2`](Types/ExtraFieldsV2.cs) — `{ BlockRound, QuorumCert }`. Headers below `SwitchBlock` keep the
-V1 clique-style layout: 32-byte vanity, packed signer list, 65-byte seal.
+[`ExtraFieldsV2`](Types/ExtraFieldsV2.cs) — `{ BlockRound, QuorumCert }`. Headers up to and including `SwitchBlock`
+keep the V1 clique-style layout: 32-byte vanity, packed signer list, 65-byte seal.
 
 Other header invariants: uncles must be empty ([`MustBeEmptyUnclesValidator`](MustBeEmptyUnclesValidator.cs)),
 difficulty is always 1, `MixHash` is zero, and on epoch-switch blocks the vote nonce must be zero.
@@ -368,7 +387,7 @@ exactly `eth/100`, `eth/164` and `eth/165` — one per registered handler. A pee
 
 [`XdcDiscoveryApp`](Discovery/XdcDiscoveryApp.cs) overrides the default Discv4 app: XDC does not implement the
 ENR request/response messages, so [`XdcKademliaAdapter`](Discovery/XdcKademliaAdapter.cs) disables remote ENR
-refresh and [`XdcNettyDiscoveryHandler`](Discovery/XdcNettyDiscoveryHandler.cs) plus
+refresh and [`XdcDiscoveryHandler`](Discovery/XdcDiscoveryHandler.cs) plus
 [`XdcPingMsgSerializer`](Discovery/XdcPingMsgSerializer.cs) adjust wire compatibility.
 
 ---
@@ -382,11 +401,27 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   reachable epoch switch and the pivot.
 - [`XdcStateSyncPivot`](XdcStateSyncPivot.cs) walks those gap blocks as intermediate sync targets, storing each
   snapshot as its state becomes available, before finalising on the real pivot.
-- [`XdcStateSyncDownloader`](P2P/XdcStateSyncDownloader.cs) and
-  [`XdcStateSyncAllocationStrategyFactory`](XdcStateSyncAllocationStrategyFactory.cs) adapt peer allocation to
-  that multi-target flow.
 - [`XdcBeaconSyncStrategy`](XdcBeaconSyncStrategy.cs) neutralises the merge/beacon code paths and reports the
-  configured pivot as the sync target.
+  configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
+  sync has stored the bodies below the pivot that the first epoch rewards read.
+
+### Snap sync and flat storage
+
+On a fresh database (`xdc-testnet` for Apothem):
+
+```sh
+nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
+```
+
+Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
+covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
+(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
+too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+
+Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+XDC profiles keep it disabled.
 
 ---
 
@@ -428,7 +463,11 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 ### Gas limit and base fee
 
 - [`XdcGasLimitCalculator`](XdcGasLimitCalculator.cs) uses a fixed target (`TargetBlockGasLimit`, default
-  420,000,000) until `DynamicGasLimitBlock`, after which the standard target-adjusted calculator applies.
+  420,000,000) until `DynamicGasLimitBlock`. After genesis, each step towards the target must satisfy the parent gas limit bound.
+  Before the fork, coordinate the same target across producers. A producer that uses a different fixed ceiling
+  can build an invalid successor after the gas limit moves towards another target.
+  From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
+  producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
 - [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
   enabled, mirroring the reference client.
 
@@ -489,8 +528,14 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getRewardByAccount(account, begin, end)` | Rewards paid to an account across a block range |
 | `XDPoS_getEpochNumbersBetween(begin, end)` | Epoch numbers spanned by a block range |
 | `XDPoS_getBlockInfoByV2EpochNum(epoch)` | Epoch-switch block for a V2 epoch |
-| `XDPoS_calculateBlockInfoByV1EpochNum(epoch)` | Epoch-switch block for a V1 epoch |
-| `XDPoS_getBlockInfoByEpochNum(epoch)` | Epoch-switch block, V1 or V2 |
+| `XDPoS_calculateBlockInfoByV1EpochNum(epoch)` | Always fails: V1 epochs are not supported |
+| `XDPoS_getBlockInfoByEpochNum(epoch)` | Epoch-switch block (V2 epochs only) |
+
+On XDC chains a block number argument given as a plain string also accepts the `committed` tag, an alias for
+`finalized`: the latest block committed by the three-chain rule. Of the methods above, `XDPoS_getMasternodesByNumber`,
+`XDPoS_getV2BlockByNumber` and `XDPoS_getMissedRoundsInEpochByBlockNum` resolve it, as in the reference client. The tag
+is not accepted by the log filter bounds of `eth_getLogs` and `eth_newFilter`, by `trace_filter`, or inside the
+`{"blockNumber": ...}` object form.
 
 ### `eth` extensions — [`IXdcExtendedEthRpcModule`](RPC/IXdcExtendedEthRpcModule.cs)
 
@@ -519,7 +564,7 @@ on the block number *and* the consensus round.
 | --- | --- | --- |
 | `epoch` | blocks | Epoch length; also the modulus for leader rotation. `900` on mainnet and Apothem |
 | `gap` | blocks | Distance before an epoch start at which the candidate snapshot is taken. `450` |
-| `switchBlock` | block | First V2 block; below it, V1 (clique-style) rules apply |
+| `switchBlock` | block | Last V1 block; up to it, V1 (clique-style) rules apply, and V2 starts at `switchBlock + 1` |
 | `switchEpoch` | epoch | Epoch number corresponding to `switchBlock`, used to number V2 epochs |
 | `reward` | XDC | Per-epoch reward pool used before `TIPUpgradeReward` |
 | `foundationWalletAddr` | address | Receives 10% of every signer reward |
@@ -543,7 +588,7 @@ on the block number *and* the consensus round.
 | `BlackListHFNumber` | Blacklist enforcement |
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
-| `DynamicGasLimitBlock` | Target-adjusted gas limit instead of the fixed target |
+| `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
 
 ### `v2Configs` — round-scoped parameters
 
@@ -773,11 +818,12 @@ dotnet run --project src/Nethermind/Nethermind.Runner -c release -- --config ./x
 - A relative `ChainSpecPath` resolves against the executable's directory, so either drop the chainspec into
   the build output's `chainspec/` folder or give an absolute path. Embedded chainspecs are probed before the
   filesystem — even for an absolute path — so give the file a name that doesn't collide with a shipped one
-  (`xdc.json`, `xdc-testnet.json`, …), or the embedded copy is loaded instead. `--config` needs a path
-  (`./file.json`); a bare name is looked up among the built-in configs.
+  (`xdc.json`, `xdc-testnet.json`, …), or the embedded copy is loaded instead. `--config` takes a path
+  to a file (`./file.json`); a value that is not an existing file is looked up among the built-in configs.
 - `Mining.Enabled` gates both block production and the signer — without it the node follows the chain but
-  never proposes or votes. The signing key is `KeyStore.BlockAuthorAccount` from the keystore, falling back to
-  the node key, which `KeyStore.TestNodeKey` overrides with a plaintext key (dev only; it doubles as the
+  never proposes or votes. The signing key is `KeyStore.BlockAuthorAccount` from the keystore; startup fails
+  if that key cannot be loaded. When the account is unset, the node key is used, which
+  `KeyStore.TestNodeKey` overrides with a plaintext key (dev only; it doubles as the
   node's enode key). Its address has to be in the committee for the node's blocks and votes to count.
 - Per node: `Network.Bootnodes` (running a dedicated bootnode and leaving the chainspec's `nodes` array empty
   keeps the chain description free of deployment detail — `Network.StaticPeers` works instead when there is no

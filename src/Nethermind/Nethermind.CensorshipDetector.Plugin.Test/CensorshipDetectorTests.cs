@@ -6,6 +6,7 @@ using Nethermind.Blockchain.Spec;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -30,7 +31,7 @@ public class CensorshipDetectorTests
     private IBranchProcessor _branchProcessor;
     private ISpecProvider _specProvider;
     private IEthereumEcdsa _ethereumEcdsa;
-    private IComparer<Transaction> _comparer;
+    private IComparer<MempoolTransaction> _comparer;
     private ITransactionComparerProvider _transactionComparerProvider;
     private IMainProcessingContext _mainProcessingContext;
     private TxPool.TxPool _txPool;
@@ -256,12 +257,13 @@ public class CensorshipDetectorTests
             new ChainHeadInfoProvider(
                 new ChainHeadSpecProvider(_specProvider, _blockTree),
                 _blockTree,
-                _stateProvider),
+                _stateProvider, new()),
             new TxPoolConfig(),
                 new TxValidator(_specProvider.ChainId),
                 new SpecChangeTxValidator(_specProvider.ChainId),
                 _logManager,
-                _comparer);
+                _comparer,
+                TestFrameTxWidthLedger.For(new TxPoolConfig()));
     }
 
     private async Task BlockProcessingWorkflowAsync(Block block)

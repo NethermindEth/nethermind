@@ -4,7 +4,6 @@
 using Nethermind.Abi;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Contracts;
-using Nethermind.Blockchain.Contracts.Json;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -19,66 +18,41 @@ using System.Runtime.InteropServices;
 
 namespace Nethermind.Xdc.Contracts;
 
+/// <param name="candidatesSlot">
+/// The storage slot of the contract's <c>candidates</c> array, which differs between the mainnet and subnet
+/// validator contracts.
+/// </param>
 internal class MasternodeVotingContract(
-    IAbiEncoder abiEncoder,
     Address contractAddress,
-    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory) : Contract(abiEncoder, contractAddress ?? throw new ArgumentNullException(nameof(contractAddress)), CreateAbiDefinition()), IMasternodeVotingContract
+    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory,
+    ulong candidatesSlot) : Contract(contractAddress ?? throw new ArgumentNullException(nameof(contractAddress))), IMasternodeVotingContract
 {
+    internal const ulong MainnetCandidatesSlot = (byte)CandidateContractSlots.Candidates;
+
+    /// <remarks>
+    /// The subnet validator contract has no <c>KYCString</c> mapping, so its later fields sit one slot lower, as
+    /// XDC-Subnet's <c>slotValidatorMapping</c> records.
+    /// </remarks>
+    internal const ulong SubnetCandidatesSlot = MainnetCandidatesSlot - 1;
+
+    internal static readonly ContractFunction<Address, UInt256> GetCandidateCapFunction = new AbiSignature("getCandidateCap").With(AbiType.Address).Returns(AbiType.UInt256);
+    internal static readonly ContractFunction<Address, Address> GetCandidateOwnerFunction = new AbiSignature("getCandidateOwner").With(AbiType.Address).Returns(AbiType.Address);
+    internal static readonly ContractFunction<ValueTuple, Address[]> GetCandidatesFunction = new AbiSignature("getCandidates").With().Returns(AbiType.Array(AbiType.Address));
+
     private readonly IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory = readOnlyTxProcessingEnvFactory;
 
-    private static AbiDefinition CreateAbiDefinition()
-    {
-        AbiDefinitionParser abiDefinitionParser = new();
-        return abiDefinitionParser.Parse(typeof(MasternodeVotingContract));
-    }
+    public UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate) =>
+        Call(blockHeader, GetCandidateCapFunction, candidate);
 
-    public UInt256 GetCandidateStake(BlockHeader blockHeader, Address candidate)
-    {
-        CallInfo callInfo = new(blockHeader, "getCandidateCap", Address.SystemUser, candidate);
-        using IReadOnlyTxProcessorSource source = readOnlyTxProcessingEnvFactory.Create();
-        IConstantContract constant = GetConstant(source);
-        object[] result = constant.Call(callInfo);
-        if (result.Length != 1)
-            throw new InvalidOperationException("Expected 'getCandidateCap' to return exactly one result.");
+    public UInt256 GetCandidateStake(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, Address candidate) =>
+        Call(transactionProcessor, blockHeader, GetCandidateCapFunction, candidate);
 
-        return (UInt256)result[0]!;
-    }
-
-    public UInt256 GetCandidateStake(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, Address candidate)
-    {
-        byte[] result = base.CallCore(transactionProcessor, blockHeader, "getCandidateCap", GenerateTransaction<Transaction>(ContractAddress, "getCandidateCap", Address.SystemUser, candidate), true);
-        object[] decoded = DecodeReturnData("getCandidateCap", result);
-        if (decoded.Length != 1)
-            throw new InvalidOperationException("Expected 'getCandidateCap' to return exactly one result.");
-
-        return (UInt256)decoded[0]!;
-    }
-
-    public Address GetCandidateOwner(BlockHeader blockHeader, Address candidate)
-    {
-        CallInfo callInfo = new(blockHeader, "getCandidateOwner", Address.SystemUser, candidate);
-        using IReadOnlyTxProcessorSource source = readOnlyTxProcessingEnvFactory.Create();
-        IConstantContract constant = GetConstant(source);
-        object[] result = constant.Call(callInfo);
-        if (result.Length != 1)
-            throw new InvalidOperationException("Expected 'getCandidateOwner' to return exactly one result.");
-
-        return (Address)result[0]!;
-    }
-
-    public Address GetCandidateOwner(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, Address candidate)
-    {
-        byte[] result = base.CallCore(transactionProcessor, blockHeader, "getCandidateOwner", GenerateTransaction<Transaction>(ContractAddress, "getCandidateOwner", Address.SystemUser, candidate), true);
-        if (result.Length != 32)
-            throw new InvalidOperationException("Expected 'getCandidateOwner' to return exactly one result.");
-        return new Address(result.AsSpan().Slice(32 - Address.Size));
-    }
-
+    public Address GetCandidateOwner(BlockHeader blockHeader, Address candidate) =>
+        Call(blockHeader, GetCandidateOwnerFunction, candidate);
 
     public Address GetCandidateOwner(IWorldState worldState, Address candidate) =>
         ReadAddress(worldState, ValidatorsStateSlot(candidate));
 
-    [SkipLocalsInit]
     public Address[] GetVoters(IWorldState worldState, Address candidate)
     {
         // mapping(address => address[]) voters: the length sits at the mapping slot, the entries at keccak of it.
@@ -89,9 +63,7 @@ internal class MasternodeVotingContract(
             return [];
         }
 
-        EvmWord arraySlotWord = arraySlot.ToBigEndianWord();
-        ReadOnlySpan<byte> arraySlotBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref arraySlotWord, 1));
-        UInt256 entrySlot = new(ValueKeccak.Compute(arraySlotBytes).Bytes, isBigEndian: true);
+        UInt256 entrySlot = ArrayEntriesSlot(arraySlot);
 
         Address[] voters = new Address[(ulong)length];
         for (int i = 0; i < voters.Length; i++)
@@ -109,6 +81,15 @@ internal class MasternodeVotingContract(
 
     private static UInt256 ValidatorsStateSlot(Address candidate) =>
         MappingSlot(candidate, (UInt256)(byte)CandidateContractSlots.ValidatorsState);
+
+    /// <summary>Locates the first entry of a dynamic array whose length sits at <paramref name="arraySlot"/>.</summary>
+    [SkipLocalsInit]
+    private static UInt256 ArrayEntriesSlot(in UInt256 arraySlot)
+    {
+        EvmWord arraySlotWord = arraySlot.ToBigEndianWord();
+        ReadOnlySpan<byte> arraySlotBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref arraySlotWord, 1));
+        return new UInt256(ValueKeccak.Compute(arraySlotBytes).Bytes, isBigEndian: true);
+    }
 
     /// <summary>Locates <c>mapping[key]</c> for a mapping rooted at <paramref name="mappingSlot"/>.</summary>
     private static UInt256 MappingSlot(Address key, in UInt256 mappingSlot)
@@ -130,47 +111,60 @@ internal class MasternodeVotingContract(
     private Address ReadAddress(IWorldState worldState, in UInt256 slot)
     {
         worldState.Get(new StorageCell(ContractAddress!, slot), out UInt256 value);
+        if (value.IsZero) return Address.Zero;
 
         EvmWord word = value.ToBigEndianWord();
         ReadOnlySpan<byte> raw = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref word, 1));
         return new Address(raw.Slice(32 - Address.Size));
     }
 
-    public Address[] GetCandidates(BlockHeader blockHeader)
+    public Address[] GetCandidates(BlockHeader blockHeader) =>
+        Call(blockHeader, GetCandidatesFunction, default);
+
+    public Address[] GetCandidates(ITransactionProcessor transactionProcessor, BlockHeader blockHeader) =>
+        Call(transactionProcessor, blockHeader, GetCandidatesFunction, default);
+
+    private TResult Call<TArgs, TResult>(BlockHeader blockHeader, ContractFunction<TArgs, TResult> function, TArgs arguments)
     {
-        CallInfo callInfo = new(blockHeader, "getCandidates", Address.SystemUser);
         using IReadOnlyTxProcessorSource source = readOnlyTxProcessingEnvFactory.Create();
-        IConstantContract constant = GetConstant(source);
-        object[] result = constant.Call(callInfo);
-        return (Address[])result[0]!;
+        return GetConstant(source).Call(blockHeader, function, Address.SystemUser, arguments);
     }
 
-    public Address[] GetCandidates(ITransactionProcessor transactionProcessor, BlockHeader blockHeader)
+    private TResult Call<TArgs, TResult>(ITransactionProcessor transactionProcessor, BlockHeader blockHeader, ContractFunction<TArgs, TResult> function, TArgs arguments)
     {
-        byte[] result = base.CallCore(transactionProcessor, blockHeader, "getCandidates", GenerateTransaction<Transaction>(ContractAddress, "getCandidates", Address.SystemUser), true);
-        object[] decoded = DecodeReturnData("getCandidates", result);
-        return (Address[])decoded[0]!;
+        Transaction transaction = GenerateTransaction<Transaction>(EncodeCallData(function, arguments), Address.SystemUser);
+        byte[] result = CallCore(transactionProcessor, blockHeader, function.Signature.Name, transaction, callAndRestore: true);
+        return DecodeReturnData(function, result);
     }
 
-    /// <summary>
-    /// Returns an array of masternode candidates sorted by stake
-    /// </summary>
-    /// <param name="blockHeader"></param>
-    /// <returns></returns>
+    /// <summary>Returns the candidates in the state after <paramref name="blockHeader"/>, sorted by stake.</summary>
+    /// <remarks>
+    /// Reads the <c>candidates</c> array and each candidate's cap straight from contract storage, as XDPoSChain's
+    /// <c>UpdateM1</c> does. The array keeps the slots of resigned candidates, so it only grows, and a gas-capped
+    /// <c>getCandidates()</c> call would eventually run out of gas where the reference client keeps going.
+    /// </remarks>
     public Address[] GetCandidatesByStake(BlockHeader blockHeader)
     {
-        Address[] candidates = GetCandidates(blockHeader);
+        using IReadOnlyTxProcessorSource source = readOnlyTxProcessingEnvFactory.Create();
+        using IReadOnlyTxProcessingScope scope = source.Build(blockHeader);
+        IWorldState worldState = scope.WorldState;
 
-        using ArrayPoolList<CandidateStake> candidatesAndStake = new(candidates.Length);
-        foreach (Address candidate in candidates)
+        UInt256 arraySlot = candidatesSlot;
+        ulong length = (ulong)ReadSlot(worldState, arraySlot);
+        UInt256 entrySlot = ArrayEntriesSlot(arraySlot);
+
+        using ArrayPoolList<CandidateStake> candidatesAndStake = new((int)Math.Min(length, 256UL));
+        for (ulong i = 0; i < length; i++, entrySlot += UInt256.One)
         {
+            Address candidate = ReadAddress(worldState, entrySlot);
             if (candidate == Address.Zero)
                 continue;
 
             candidatesAndStake.Add(new CandidateStake()
             {
                 Address = candidate,
-                Stake = GetCandidateStake(blockHeader, candidate)
+                // validatorsState[candidate].cap: owner and isCandidate share the struct's first slot.
+                Stake = ReadSlot(worldState, ValidatorsStateSlot(candidate) + 1)
             });
         }
         XdcSort.Slice(candidatesAndStake, (x, y) => x.Stake.CompareTo(y.Stake) >= 0);

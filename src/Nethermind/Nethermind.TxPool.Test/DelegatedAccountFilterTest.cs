@@ -28,8 +28,8 @@ internal class DelegatedAccountFilterTest
 
     private static (TxDistinctSortedPool standardPool, TxDistinctSortedPool blobPool) CreatePools()
     {
-        TxDistinctSortedPool standardPool = new(new TxPoolConfig().Size, Substitute.For<IComparer<Transaction>>(), NullLogManager.Instance);
-        TxDistinctSortedPool blobPool = new BlobTxDistinctSortedPool(10, Substitute.For<IComparer<Transaction>>(), NullLogManager.Instance);
+        TxDistinctSortedPool standardPool = new(new TxPoolConfig().Size, Substitute.For<IComparer<MempoolTransaction>>(), NullLogManager.Instance);
+        TxDistinctSortedPool blobPool = new BlobTxDistinctSortedPool(10, Substitute.For<IComparer<MempoolTransaction>>(), NullLogManager.Instance);
         return (standardPool, blobPool);
     }
 
@@ -42,7 +42,7 @@ internal class DelegatedAccountFilterTest
             standardPool,
             blobPool,
             stateProvider ?? Substitute.For<IReadOnlyStateProvider>(),
-            delegationCache ?? new DelegationCache());
+            delegationCache ?? new DelegationCache(TestBlockchainIds.ChainId));
 
     private static TestReadOnlyStateProvider CreateDelegatedStateProvider(ulong accountNonce = 0)
     {
@@ -105,7 +105,7 @@ internal class DelegatedAccountFilterTest
     private static IEnumerable<TestCaseData> KeyedNonceDelegationCases()
     {
         yield return new TestCaseData((UInt256[])null, AcceptTxResult.NotCurrentNonceForDelegation).SetName("the account nonce domain");
-        yield return new TestCaseData(new UInt256[] { UInt256.Zero }, AcceptTxResult.NotCurrentNonceForDelegation).SetName("the [0] set, which aliases the account nonce");
+        yield return new TestCaseData(System.Array.Empty<UInt256>(), AcceptTxResult.NotCurrentNonceForDelegation).SetName("the empty set, which selects the account nonce");
         yield return new TestCaseData(new UInt256[] { 0xbeef }, AcceptTxResult.Accepted).SetName("a fresh keyed domain");
     }
 
@@ -200,8 +200,8 @@ internal class DelegatedAccountFilterTest
     public void Accept_SenderHasPendingDelegation_OnlyAcceptsIfNonceIsExactMatch(ulong nonce, AcceptTxResult expected)
     {
         (TxDistinctSortedPool standardPool, TxDistinctSortedPool blobPool) = CreatePools();
-        DelegationCache pendingDelegations = new();
-        pendingDelegations.IncrementDelegationCount(TestItem.AddressA);
+        DelegationCache pendingDelegations = new(TestBlockchainIds.ChainId);
+        pendingDelegations.Add(new AuthorizationTuple(0, TestItem.AddressC, 1, new Core.Crypto.Signature(new byte[64], 0), TestItem.AddressA));
         DelegatedAccountFilter filter = CreateFilter(standardPool, blobPool, delegationCache: pendingDelegations);
         Transaction transaction = Build.A.Transaction.WithNonce(nonce).SignedAndResolved(Ecdsa, TestItem.PrivateKeyA).TestObject;
         TestReadOnlyStateProvider stateProvider = new();
@@ -249,8 +249,8 @@ internal class DelegatedAccountFilterTest
     public void Accept_SetCodeTxHasAuthorityWithPendingTx_ReturnsDelegatorHasPendingTx()
     {
         (TxDistinctSortedPool standardPool, TxDistinctSortedPool blobPool) = CreatePools();
-        DelegationCache pendingDelegations = new();
-        pendingDelegations.IncrementDelegationCount(TestItem.AddressA);
+        DelegationCache pendingDelegations = new(TestBlockchainIds.ChainId);
+        pendingDelegations.Add(new AuthorizationTuple(0, TestItem.AddressC, 0, new Core.Crypto.Signature(new byte[64], 0), TestItem.AddressA));
         DelegatedAccountFilter filter = CreateFilter(standardPool, blobPool, delegationCache: pendingDelegations);
         Transaction transaction = Build.A.Transaction
             .WithNonce(1)

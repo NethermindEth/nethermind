@@ -16,12 +16,15 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Events;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Specs.Test;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -31,6 +34,7 @@ using Nethermind.Logging;
 using Nethermind.Logging.NLog;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -61,8 +65,11 @@ public partial class EngineModuleTests
         Assert.That(responseFirst.Result.ResultType, Is.EqualTo(ResultType.Success));
         ResultWrapper<ExecutionPayload?> responseSecond = await rpc.engine_getPayloadV1(payloadId);
         Assert.That(responseSecond, Is.Not.Null);
-        Assert.That(responseSecond.Result.ResultType, Is.EqualTo(ResultType.Success));
-        Assert.That(responseSecond.Data!.BlockHash!, Is.EqualTo(responseFirst.Data!.BlockHash!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(responseSecond.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(responseSecond.Data!.BlockHash!, Is.EqualTo(responseFirst.Data!.BlockHash!));
+        }
     }
 
     [Test]
@@ -95,6 +102,9 @@ public partial class EngineModuleTests
                 new PayloadAttributes { Timestamp = timestamp, SuggestedFeeRecipient = feeRecipient, PrevRandao = random }).Result.Data
             .PayloadId!;
 
+        // The payload is stored, and starts aging towards cleanup, only once the background empty block build completes.
+        ObservablePayloadPreparationService payloadPreparation = (ObservablePayloadPreparationService)chain.Container.Resolve<IPayloadPreparationService>();
+        await payloadPreparation.WaitForStoredBlockAsync(payloadId, static _ => true, chain.CancellationToken);
         await Task.Delay(PayloadPreparationService.SlotsPerOldPayloadCleanup * 2 * timePerSlot + timePerSlot);
         cancellationTimer.Elapsed += Raise.Event();
 
@@ -131,10 +141,7 @@ public partial class EngineModuleTests
         Transaction[] transactionsInBlock = getPayloadResult.TryGetTransactions().Data!;
         Assert.That(transactionsInBlock, Is.EqualTo(transactions).UsingTransactionComparer(
             nameof(Transaction.ChainId),
-            nameof(Transaction.SenderAddress),
-            nameof(Transaction.Timestamp),
-            nameof(Transaction.PoolIndex),
-            nameof(Transaction.GasBottleneck)));
+            nameof(Transaction.SenderAddress)));
 
         ResultWrapper<PayloadStatusV1> executePayloadResult = await rpc.engine_newPayloadV1(getPayloadResult);
         Assert.That(executePayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Valid));
@@ -149,11 +156,9 @@ public partial class EngineModuleTests
     {
         get
         {
-            yield return new TestCaseData(50, TimeSpan.Zero, 50) { TestName = "Production manages to finish" };
-            // The non-zero improve delay makes production yield before it pulls transactions,
-            // so forkchoiceUpdated returns and getPayload is what cancels the blocked pull.
-            yield return new TestCaseData(5, TimeSpan.FromMilliseconds(10), 5) { TestName = "Production makes partial block" };
-            yield return new TestCaseData(0, PayloadPreparationService.GetPayloadWaitForNonEmptyBlockMillisecondsDelay * 2, 0) { TestName = "Production takes too long" };
+            yield return new TestCaseData(50, 50) { TestName = "Production manages to finish" };
+            yield return new TestCaseData(5, 0) { TestName = "Production has unfinished transactions" };
+            yield return new TestCaseData(0, 0) { TestName = "Production has not processed transactions" };
         }
     }
 
@@ -166,7 +171,19 @@ public partial class EngineModuleTests
         // A boxed struct gives the cross-thread visibility a plain CancellationToken field lacks.
         private volatile object? _token;
         public CancellationToken Token => _token is CancellationToken token ? token : CancellationToken.None;
+        public IBlockImprovementContext Context { get; set; } = null!;
         public void Set(CancellationToken token) => _token = token;
+    }
+
+    private sealed class TokenCapturingBlockImprovementContextFactory(IBlockImprovementContextFactory inner, ProductionTokenHolder tokenHolder)
+        : IBlockImprovementContextFactory
+    {
+        public IBlockImprovementContext StartBlockImprovementContext(Block? currentBestBlock, BlockHeader parentHeader, PayloadAttributes payloadAttributes,
+            DateTimeOffset startDateTime, UInt256 currentBlockFees, SharedCancellationTokenSource cts)
+        {
+            tokenHolder.Set(cts.Token);
+            return tokenHolder.Context = inner.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
+        }
     }
 
     private class TxDelayedSource(
@@ -176,7 +193,9 @@ public partial class EngineModuleTests
         ITimestamper timestamper,
         TaskCompletionSource getTransactionsCalled,
         SemaphoreSlim gate,
-        ProductionTokenHolder tokenHolder) : ITxSource
+        ProductionTokenHolder tokenHolder,
+        ManualResetEventSlim finishBuild,
+        CancellationToken testCancellation) : ITxSource
     {
         private long _pulls;
 
@@ -184,18 +203,18 @@ public partial class EngineModuleTests
 
         public bool SupportsBlobs { get; }
 
-        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes, bool filterSource)
+        public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes, bool filterSource)
         {
             Hash256 startingHead = blockTree.HeadHash!;
             uint count = 50;
             int value = 10;
             Address recipient = TestItem.AddressF;
             PrivateKey sender = TestItem.PrivateKeyB;
-            Transaction[] transactions = BuildTransactions(blockTree, specProvider, stateReader, timestamper, startingHead, sender, recipient, count, value, out _, out _);
+            MempoolTransaction[] transactions = BuildMempoolTransactions(blockTree, specProvider, stateReader, timestamper, startingHead, sender, recipient, count, value, out _, out _);
 
             getTransactionsCalled.TrySetResult();
 
-            foreach (Transaction item in transactions)
+            foreach (MempoolTransaction item in transactions)
             {
                 Interlocked.Increment(ref _pulls);
                 bool cancelled = false;
@@ -210,6 +229,7 @@ public partial class EngineModuleTests
 
                 if (cancelled)
                 {
+                    finishBuild.Wait(testCancellation);
                     break;
                 }
 
@@ -219,14 +239,16 @@ public partial class EngineModuleTests
     }
 
     [TestCaseSource(nameof(WaitTestCases))]
-    public async Task getPayloadV1_waits_for_block_production(int permits, TimeSpan improveDelay, int expectedTxCount)
+    [CancelAfter(30000)]
+    public async Task getPayloadV1_returns_the_available_payload_without_waiting_for_production(int permits, int expectedTxCount)
     {
         TaskCompletionSource yieldedTransaction = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using SemaphoreSlim gate = new(permits);
+        using ManualResetEventSlim finishBuild = new();
         ProductionTokenHolder tokenHolder = new();
         TxDelayedSource txSource = null!;
         using MergeTestBlockchain chain = await CreateBlockchain(configurer: builder => builder
-            .AddSingleton<IBlockImprovementContextFactory, IBlockProducer>((producer) => new DelayBlockImprovementContextFactory(producer, TimeSpan.FromSeconds(10), improveDelay, tokenHolder.Set))
+            .AddDecorator<IBlockImprovementContextFactory>((_, inner) => new TokenCapturingBlockImprovementContextFactory(inner, tokenHolder))
             .AddSingleton(ConfigurePayloadPreparationService(TimeSpan.FromSeconds(10), null))
             .AddSingleton<IBlockProducerTxSourceFactory>(ctx =>
             {
@@ -238,7 +260,9 @@ public partial class EngineModuleTests
                     ctx.Resolve<ITimestamper>(),
                     yieldedTransaction,
                     gate,
-                    tokenHolder);
+                    tokenHolder,
+                    finishBuild,
+                    TestContext.CurrentContext.CancellationToken);
                 factory.Create().Returns(txSource);
                 return factory;
             }));
@@ -246,35 +270,46 @@ public partial class EngineModuleTests
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
 
-        Task improvedBlock = chain.WaitForImprovedBlock();
         string payloadId = (await rpc.engine_forkchoiceUpdatedV1(
             new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
             new PayloadAttributes { Timestamp = 100, PrevRandao = TestItem.KeccakA, SuggestedFeeRecipient = Address.Zero })).Data.PayloadId!;
+        await ((PayloadPreparationService)chain.PayloadPreparationService).WaitForPreparation(payloadId).WaitAsync(chain.CancellationToken);
+        IBlockImprovementContext improvement = tokenHolder.Context;
 
-        if (permits > 0 && permits < 50)
+        if (permits < 50)
         {
-            // Partial production: the source consumed every permit and blocks on the next
-            // pull. getPayload cancels that wait and returns the block built so far.
-            // The guard turns a production fault before the first pull into a timeout, not a hang.
             await yieldedTransaction.Task.WaitAsync(chain.CancellationToken);
             Assert.That(() => txSource.Pulls, Is.GreaterThanOrEqualTo(permits + 1).After(10000, 10));
-            // Exact count is safe: improvements are sequential per payload, and neither the
-            // getPayload cancel below nor the production timeout schedules a second one.
             Assert.That(txSource.Pulls, Is.EqualTo(permits + 1), "only one improvement may pull transactions before cancellation");
         }
 
         if (permits == 50)
         {
             // Full production: the improvement completes with every transaction included.
-            await improvedBlock;
+            await improvement.ImprovementTask.WaitAsync(chain.CancellationToken);
         }
 
-        // The first call cancels a blocked pull, but production can finish outside the call's
-        // 50ms non-empty wait under load. The stored context keeps the settled block, so the
-        // poll below reads it without a wall-clock cliff.
-        await rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId));
-        Assert.That(() => rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId)).Result.Data!.TryGetTransactions().Data!,
-            Has.Length.EqualTo(expectedTxCount).After(5000, 10));
+        ExecutionPayload first;
+        try
+        {
+            Task<ResultWrapper<ExecutionPayload?>> retrieval = rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId));
+            Assert.That(retrieval.IsCompleted, Is.True, "getPayload must not wait for the gated build");
+            first = (await retrieval).Data!;
+            Assert.That(first.TryGetTransactions().Data!, Has.Length.EqualTo(expectedTxCount));
+        }
+        finally
+        {
+            finishBuild.Set();
+        }
+
+        await improvement.ImprovementTask.WaitAsync(chain.CancellationToken);
+
+        ExecutionPayload again = (await rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId))).Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(again.BlockHash, Is.EqualTo(first.BlockHash));
+            Assert.That(again.TryGetTransactions().Data!, Has.Length.EqualTo(expectedTxCount));
+        }
     }
 
     [Test]
@@ -296,10 +331,13 @@ public partial class EngineModuleTests
 
         BlockHeader? currentHeader = chain.BlockTree.BestSuggestedHeader!;
 
-        Assert.That(currentHeader.UnclesHash!.ToString(), Is.EqualTo("0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347"));
-        Assert.That(currentHeader.Difficulty, Is.EqualTo((UInt256)0));
-        Assert.That(currentHeader.Nonce, Is.EqualTo(0));
-        Assert.That(currentHeader.MixHash, Is.EqualTo(random));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(currentHeader.UnclesHash!.ToString(), Is.EqualTo("0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347"));
+            Assert.That(currentHeader.Difficulty, Is.EqualTo((UInt256)0));
+            Assert.That(currentHeader.Nonce, Is.EqualTo(0));
+            Assert.That(currentHeader.MixHash, Is.EqualTo(random));
+        }
     }
 
     [Test]
@@ -388,14 +426,7 @@ public partial class EngineModuleTests
         TimeSpan delay = TimeSpan.FromMilliseconds(10);
         // The slot cutoff (timePerSlot * 1.3) must sit beyond the 30s test timeout.
         TimeSpan timePerSlot = TimeSpan.FromSeconds(60);
-        long txPoolPendingTransactionsAdded = 0;
-        long moreTransactionsExpected = 1;
         ITxPool txPool = Substitute.For<ITxPool>();
-        // Every read returns a fresh value until frozen, so each improvement-loop poll starts
-        // a new improvement without a timed background writer.
-        txPool.PendingTransactionsAdded.Returns((_) => Interlocked.Read(ref moreTransactionsExpected) == 1
-            ? Interlocked.Increment(ref txPoolPendingTransactionsAdded)
-            : Interlocked.Read(ref txPoolPendingTransactionsAdded));
 
         using MergeTestBlockchain chain = await CreateBlockchain(null, mergeConfig, configurer: (builder) => builder
             .AddSingleton<IBlockImprovementContextFactory>(static chain => new StoringBlockImprovementContextFactory(new MockBlockImprovementContextFactory()))
@@ -414,23 +445,16 @@ public partial class EngineModuleTests
         string payloadId = rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
             new PayloadAttributes { Timestamp = timestamp, SuggestedFeeRecipient = feeRecipient, PrevRandao = random }).Result.Data.PayloadId!;
 
-        Assert.That(() => improvementContextFactory.SnapshotCreatedContexts(), Has.Length.GreaterThanOrEqualTo(3).After(10000, 10));
+        for (int i = 1; i < 3; i++)
+        {
+            Assert.That(() => improvementContextFactory.SnapshotCreatedContexts(), Has.Length.EqualTo(i).After(10000, 10));
+            txPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(txPool, new TxEventArgs(Build.A.Transaction.TestObject));
+        }
+        Assert.That(() => improvementContextFactory.SnapshotCreatedContexts(), Has.Length.EqualTo(3).After(10000, 10));
 
         // The list is append-only, so the first two contexts are superseded and must be disposed.
         IBlockImprovementContext[] contexts = improvementContextFactory.SnapshotCreatedContexts();
         Assert.That(() => contexts[0].Disposed && contexts[1].Disposed, Is.True.After(5000, 10));
-
-        // Freeze the counter so the improvement chain parks in its delay loop. Wait for the
-        // context count to settle, or the retrieval below races a context it cannot dispose.
-        Interlocked.Exchange(ref moreTransactionsExpected, 0);
-        int lastCount = -1;
-        Assert.That(() =>
-        {
-            int count = improvementContextFactory.SnapshotCreatedContexts().Length;
-            bool stable = count == lastCount;
-            lastCount = count;
-            return stable;
-        }, Is.True.After(10000, 500));
 
         await rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId));
 
@@ -446,7 +470,7 @@ public partial class EngineModuleTests
             TimeSpan.FromSeconds(60), delay: TimeSpan.FromMilliseconds(10));
 
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        Hash256 startingHead = chain.BlockTree.HeadHash;
+        Hash256 startingHead = chain.BlockTree.HeadHash!;
 
         Task anyWait = chain.WaitForImprovedBlock(startingHead);
         Task minTxWait = chain.WaitForImprovedBlock(startingHead, minTransactions: 1);
@@ -500,9 +524,12 @@ public partial class EngineModuleTests
         chain.AddTransactions(BuildTransactions(chain, startingHead, TestItem.PrivateKeyC, TestItem.AddressA, 3, 10, out _, out _));
         await improvementWaitTask;
 
-        improvementWaitTask = improvementContextFactory.WaitForImprovedBlockWithCondition(chain.CancellationToken, static b => b.Transactions.Length == 11);
+        // An improvement starts building before it is stored for its payload, so a fast build can finish while
+        // the previous context is still the stored one. getPayload returns the stored context: wait for it.
+        ObservablePayloadPreparationService payloadPreparation = (ObservablePayloadPreparationService)chain.Container.Resolve<IPayloadPreparationService>();
+        Task storedImprovementTask = payloadPreparation.WaitForStoredBlockAsync(payloadId, static block => block.Transactions.Length == 11, chain.CancellationToken);
         chain.AddTransactions(BuildTransactions(chain, startingHead, TestItem.PrivateKeyA, TestItem.AddressC, 5, 10, out _, out _));
-        await improvementWaitTask;
+        await storedImprovementTask;
 
         ExecutionPayload getPayloadResult = (await rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId))).Data!;
 
@@ -517,6 +544,8 @@ public partial class EngineModuleTests
         Transaction[] txs = getPayloadResult.TryGetTransactions().Data!;
 
         Assert.That(txs.Length, Is.EqualTo(11));
+        PayloadStatusV1 accepted = (await rpc.engine_newPayloadV1(getPayloadResult)).Data;
+        Assert.That(accepted.Status, Is.EqualTo(PayloadStatus.Valid), accepted.ValidationError);
     }
 
     [Test]
@@ -545,8 +574,19 @@ public partial class EngineModuleTests
                 {
                     state.CreateAccount(new Address("0xBC2Fd1637C49839aDB7Bb57F9851EAE3194A90f7"), (UInt256)1200482917041833040, 1);
                 })
-                .AddSingleton(ConfigurePayloadPreparationService(timePerSlot, delay));
+                .AddSingleton(ConfigurePayloadPreparationService(timePerSlot, delay))
+                .ConfigureTestConfiguration(conf => conf.SuggestGenesisOnStart = false);
         });
+
+        // A build started before the pool has processed its parent is rebuilt once the pool catches up, even
+        // without new transactions. Subscribe the payload service first, so it sees the pool reach genesis.
+        ObservablePayloadPreparationService payloadPreparation = (ObservablePayloadPreparationService)chain.Container.Resolve<IPayloadPreparationService>();
+        Task genesisPoolHead = Wait.ForEventCondition<Block>(chain.CancellationToken,
+            h => chain.TxPool.TxPoolHeadChanged += h,
+            h => chain.TxPool.TxPoolHeadChanged -= h,
+            b => b.IsGenesis);
+        chain.MainProcessingContext.GenesisLoader.Load();
+        await genesisPoolHead;
 
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash!;
@@ -559,9 +599,9 @@ public partial class EngineModuleTests
             .Result.Data.PayloadId!;
         await improvedBlockWait;
 
-        improvedBlockWait = chain.WaitForImprovedBlock();
+        Task storedImprovementTask = payloadPreparation.WaitForStoredBlockAsync(payloadId, static block => block.Transactions.Length == 2, chain.CancellationToken);
         chain.AddTransactions(tx2);
-        await improvedBlockWait;
+        await storedImprovementTask;
 
         StoringBlockImprovementContextFactory improvementContextFactory = (StoringBlockImprovementContextFactory)chain.Container.Resolve<IBlockImprovementContextFactory>();
         List<int?> transactionsLength = improvementContextFactory.SnapshotCreatedContexts()
@@ -616,7 +656,9 @@ public partial class EngineModuleTests
     public async Task Cannot_build_invalid_block_with_the_branch()
     {
         TimeSpan delay = TimeSpan.FromMilliseconds(10);
-        TimeSpan timePerSlot = 4 * delay;
+        // The slot cutoff (timePerSlot * 1.3) must sit beyond the improvement the test waits for: with a 40 ms slot
+        // the loop stopped improving before the transactions that trigger it were submitted.
+        TimeSpan timePerSlot = TimeSpan.FromSeconds(60);
 
         using MergeTestBlockchain chain = await CreateBlockchain(configurer: builder => builder
             .AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(London.Instance))
@@ -848,7 +890,7 @@ public partial class EngineModuleTests
         TimeSpan timePerSlot,
         TimeSpan? delay = null
     ) =>
-        (producer, txPool, ctxFactory, timer, logManager) => new PayloadPreparationService(
+        (producer, txPool, ctxFactory, timer, logManager) => new ObservablePayloadPreparationService(
             producer,
             txPool,
             ctxFactory,
@@ -865,10 +907,10 @@ public partial class EngineModuleTests
     public async Task Lightweight_transaction_validation_is_applied_on_new_head(TransactionBuilder<Transaction> txBuilder, int blobCount, IReleaseSpec? blobSpec, IReleaseSpec initialSpec, IReleaseSpec nextBlockSpec, bool isForked)
     {
         // allocate blobs outside testcase to avoid excessive allocation
-        Transaction tx = txBuilder
+        MempoolTransaction tx = txBuilder
             .WithShardBlobTxTypeAndFields(blobCount, spec: blobSpec)
             .SignedAndResolved(TestItem.PrivateKeyA)
-            .TestObject;
+            .MempoolTestObject;
 
         using MergeTestBlockchain chain = await CreateBlockchain(configurer: builder => builder
             .WithGenesisPostProcessor((genesis, state) =>
@@ -943,6 +985,76 @@ public partial class EngineModuleTests
                     isForked)
                 { TestName = "Blob count higher than lowered maximum" + nameSuffix };
             }
+        }
+    }
+
+    /// <summary>Signals when the improvement stored for a payload, the one <c>getPayload</c> returns, holds a matching block.</summary>
+    /// <remarks>
+    /// A context is stored before its build completes, so waiters are checked both when a context is stored and when the
+    /// stored context's build completes. Registration and notification check the stored block under one lock, so a
+    /// publication cannot fall between a waiter's initial check and its registration.
+    /// </remarks>
+    private sealed class ObservablePayloadPreparationService(
+        IBlockProducer blockProducer,
+        ITxPool txPool,
+        IBlockImprovementContextFactory blockImprovementContextFactory,
+        ITimerFactory timerFactory,
+        ILogManager logManager,
+        TimeSpan timePerSlot,
+        int slotsPerOldPayloadCleanup,
+        TimeSpan? improvementDelay)
+        : PayloadPreparationService(blockProducer, txPool, blockImprovementContextFactory, timerFactory, logManager, timePerSlot,
+            slotsPerOldPayloadCleanup: slotsPerOldPayloadCleanup, improvementDelay: improvementDelay)
+    {
+        private readonly Lock _waitersLock = new();
+        private readonly List<StoredBlockWaiter> _waiters = [];
+
+        public Task WaitForStoredBlockAsync(string payloadId, Func<Block, bool> predicate, CancellationToken cancellationToken)
+        {
+            StoredBlockWaiter waiter = new(payloadId, predicate);
+            lock (_waitersLock)
+            {
+                if (StoredBlockMatches(waiter))
+                {
+                    return Task.CompletedTask;
+                }
+
+                _waiters.Add(waiter);
+            }
+
+            cancellationToken.Register(static state => ((StoredBlockWaiter)state!).Completion.TrySetCanceled(), waiter);
+            return waiter.Completion.Task;
+        }
+
+        protected override void ImproveBlock(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, Block? currentBestBlock, DateTimeOffset startDateTime, UInt256 currentBlockFees, SharedCancellationTokenSource cts)
+        {
+            base.ImproveBlock(payloadId, parentHeader, payloadAttributes, currentBestBlock, startDateTime, currentBlockFees, cts);
+
+            if (_payloadStorage.TryGetValue(payloadId, out IBlockImprovementContext? stored))
+            {
+                NotifyWaiters();
+                stored.ImprovementTask.ContinueWith(_ => NotifyWaiters(), TaskContinuationOptions.ExecuteSynchronously);
+            }
+        }
+
+        private void NotifyWaiters()
+        {
+            lock (_waitersLock)
+            {
+                _waiters.RemoveAll(waiter => waiter.Completion.Task.IsCompleted || (StoredBlockMatches(waiter) && waiter.Completion.TrySetResult()));
+            }
+        }
+
+        private bool StoredBlockMatches(StoredBlockWaiter waiter) =>
+            _payloadStorage.TryGetValue(waiter.PayloadId, out IBlockImprovementContext? context)
+            && context.Best.CurrentBestBlock is { } block
+            && waiter.Predicate(block);
+
+        private sealed class StoredBlockWaiter(string payloadId, Func<Block, bool> predicate)
+        {
+            public string PayloadId { get; } = payloadId;
+            public Func<Block, bool> Predicate { get; } = predicate;
+            public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 }

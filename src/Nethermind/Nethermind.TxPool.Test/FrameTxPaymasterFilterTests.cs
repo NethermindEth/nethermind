@@ -119,6 +119,23 @@ public class FrameTxPaymasterFilterTests
     }
 
     [Test]
+    public void Accept_DelegatedPaymaster_IsCappedAsNonCanonicalPaymaster()
+    {
+        TestReadOnlyStateProvider state = new();
+        state.CreateAccount(Sender, Unit.Ether);
+        state.InsertCode([.. Eip7702Constants.DelegationHeader, .. OtherPaymaster.Bytes], Paymaster);
+        PendingPaymasterCache cache = new();
+        Transaction first = FrameTx([OnlyVerify(PrefixFrameGas), Pay(Paymaster, PrefixFrameGas)], nonce: 0);
+        Transaction second = FrameTx([OnlyVerify(PrefixFrameGas), Pay(Paymaster, PrefixFrameGas)], nonce: 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Accept(state, cache, first), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(Accept(state, cache, second), Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached));
+        }
+    }
+
+    [Test]
     public void Accept_FirstPendingTxAdmitted_SecondRejected()
     {
         TestReadOnlyStateProvider state = new();
@@ -258,7 +275,7 @@ public class FrameTxPaymasterFilterTests
         (TxDistinctSortedPool standard, TxDistinctSortedPool blob) = tx.CarriesBlobs
             ? (Pool(blobs: false), pool ?? Pool(blobs: true))
             : (pool ?? Pool(blobs: false), Pool(blobs: true));
-        FrameTxPaymasterFilter filter = new(state, standard, blob, cache, LimboLogs.Instance.GetClassLogger<FrameTxPaymasterFilterTests>());
+        FrameTxPaymasterFilter filter = new(state, standard, blob, cache, new TxPoolConfig(), new SenderWidthCache(holdsPaymasters: true), new(), LimboLogs.Instance.GetClassLogger<FrameTxPaymasterFilterTests>());
         TxFilteringState filteringState = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
         return filter.Accept(tx, ref filteringState, TxHandlingOptions.None);
     }
@@ -271,12 +288,11 @@ public class FrameTxPaymasterFilterTests
             SenderAddress = Sender,
             Nonce = nonce,
             Frames = frames,
-            FrameSignatures = [],
             GasLimit = 1_000_000,
             GasPrice = gasPrice,
+            MaxFee = (UInt256)1_000_000 * gasPrice,
             DecodedMaxFeePerGas = gasPrice,
             BlobVersionedHashes = carriesBlobs ? [new byte[32]] : null,
-            MaxFeePerBlobGas = carriesBlobs ? UInt256.One : UInt256.Zero,
         };
         tx.Hash = tx.CalculateHash();
         return tx;

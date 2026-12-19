@@ -25,7 +25,7 @@ namespace Nethermind.Synchronization.ParallelSync
     ///     - Beacon modes have higher priority than conflicting modes.
     ///     - Their are enabled based on <see cref="IBeaconSyncStrategy.ShouldBeInBeaconHeaders"/> and <see cref="IBeaconSyncStrategy.ShouldBeInBeaconModeControl"/>.
     /// * When <see cref="ISyncConfig.FastSync"/> is enabled:
-    ///     - Beacon modes are exclusive with <see cref="SyncMode.FastSync"/>, <see cref="SyncMode.Full"/> and <see cref="SyncMode.StateNodes"/>.
+    ///     - Beacon modes are exclusive with <see cref="SyncMode.Full"/> and <see cref="SyncMode.StateNodes"/>.
     ///     - Beacon modes can run parallel with syncing old state (<see cref="SyncMode.FastHeaders"/>, <see cref="SyncMode.FastBlocks"/> (the default and always on) and <see cref="SyncMode.FastReceipts"/>).
     /// * When <see cref="ISyncConfig.FastSync"/> is disabled:
     ///     - Beacon modes are allied directly.
@@ -39,11 +39,6 @@ namespace Nethermind.Synchronization.ParallelSync
         IBetterPeerStrategy betterPeerStrategy,
         ILogManager logManager) : ISyncModeSelector
     {
-        /// <summary>
-        /// How many blocks can fast sync stay behind while state nodes is still syncing
-        /// </summary>
-        private const ulong StickyStateNodesDelta = 32;
-
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
         private readonly ISyncConfig _syncConfig = syncConfig;
@@ -69,8 +64,6 @@ namespace Nethermind.Synchronization.ParallelSync
 
         private CancellationTokenSource? _cancellation = new();
 
-        public event EventHandler<SyncModeChangedEventArgs>? Preparing;
-        public event EventHandler<SyncModeChangedEventArgs>? Changing;
         public event EventHandler<SyncModeChangedEventArgs>? Changed
         {
             add { lock (_modeLock) _changed += value; }
@@ -129,6 +122,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 // to avoid expensive checks we make this simple check at the beginning
                 else
                 {
+                    // Throws when the progress pointers stay misaligned. The loop in StartAsync logs it and keeps the current mode.
                     Snapshot best = EnsureSnapshot(peerDifficulty, peerBlock.Value, inBeaconControl);
                     best.IsInBeaconHeaders = ShouldBeInBeaconHeaders();
 
@@ -159,42 +153,31 @@ namespace Nethermind.Synchronization.ParallelSync
                     }
                     else
                     {
-                        try
-                        {
-                            best.IsInFastSync = ShouldBeInFastSyncMode(best);
-                            best.IsInStateSync = ShouldBeInStateSyncMode(best);
-                            best.IsInStateNodes = ShouldBeInStateNodesMode(best);
-                            best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
-                            best.IsInFastBodies = ShouldBeInFastBodiesMode(best);
-                            best.IsInFastReceipts = ShouldBeInFastReceiptsMode(best);
-                            best.IsInFastBlockAccessLists = ShouldBeInFastBlockAccessListsMode(best);
-                            best.IsInFullSync = ShouldBeInFullSyncMode(best);
-                            best.IsInDisconnected = ShouldBeInDisconnectedMode(best);
-                            best.IsInWaitingForBlock = ShouldBeInWaitingForBlockMode(best);
-                            if (_logger.IsTrace) _logger.Trace($"Snapshot: {BuildStateStringDebug(best)}");
+                        best.IsInStateSync = ShouldBeInStateSyncMode(best);
+                        best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
+                        best.IsInFastBodies = ShouldBeInFastBodiesMode(best);
+                        best.IsInFastReceipts = ShouldBeInFastReceiptsMode(best);
+                        best.IsInFastBlockAccessLists = ShouldBeInFastBlockAccessListsMode(best);
+                        best.IsInFullSync = ShouldBeInFullSyncMode(best);
+                        best.IsInDisconnected = ShouldBeInDisconnectedMode(best);
+                        best.IsInWaitingForBlock = ShouldBeInWaitingForBlockMode(best);
+                        if (_logger.IsTrace) _logger.Trace($"Snapshot: {BuildStateStringDebug(best)}");
 
-                            newModes = SyncMode.None;
-                            CheckAddFlag(best.IsInBeaconHeaders, SyncMode.BeaconHeaders, ref newModes);
-                            CheckAddFlag(best.IsInFastHeaders, SyncMode.FastHeaders, ref newModes);
-                            CheckAddFlag(best.IsInFastBodies, SyncMode.FastBodies, ref newModes);
-                            CheckAddFlag(best.IsInFastReceipts, SyncMode.FastReceipts, ref newModes);
-                            CheckAddFlag(best.IsInFastBlockAccessLists, SyncMode.FastBlockAccessLists, ref newModes);
-                            CheckAddFlag(best.IsInFastSync, SyncMode.FastSync, ref newModes);
-                            CheckAddFlag(best.IsInFullSync, SyncMode.Full, ref newModes);
-                            CheckAddFlag(best.IsInStateNodes, SyncMode.StateNodes, ref newModes);
-                            CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
-                            CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
-                            SyncMode current = Current;
-                            if (IsTheModeSwitchWorthMentioning(current, newModes))
-                            {
-                                if (_logger.IsInfo)
-                                    _logger.Info($"Changing sync {current.ToFlagsString()} to {newModes.ToFlagsString()} at {BuildStateString(best)}");
-                            }
-                        }
-                        catch (InvalidAsynchronousStateException)
+                        newModes = SyncMode.None;
+                        CheckAddFlag(best.IsInBeaconHeaders, SyncMode.BeaconHeaders, ref newModes);
+                        CheckAddFlag(best.IsInFastHeaders, SyncMode.FastHeaders, ref newModes);
+                        CheckAddFlag(best.IsInFastBodies, SyncMode.FastBodies, ref newModes);
+                        CheckAddFlag(best.IsInFastReceipts, SyncMode.FastReceipts, ref newModes);
+                        CheckAddFlag(best.IsInFastBlockAccessLists, SyncMode.FastBlockAccessLists, ref newModes);
+                        CheckAddFlag(best.IsInFullSync, SyncMode.Full, ref newModes);
+                        CheckAddFlag(best.IsInStateSync, SyncMode.StateNodes, ref newModes);
+                        CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
+                        CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
+                        SyncMode current = Current;
+                        if (IsTheModeSwitchWorthMentioning(current, newModes))
                         {
-                            newModes = SyncMode.Disconnected;
-                            reason = "Snapshot Misalignment";
+                            if (_logger.IsInfo)
+                                _logger.Info($"Changing sync {current.ToFlagsString()} to {newModes.ToFlagsString()} at {BuildStateString(best)}");
                         }
                     }
 
@@ -228,12 +211,6 @@ namespace Nethermind.Synchronization.ParallelSync
 
             SyncModeChangedEventArgs args = new(previous, newModes);
 
-            // Changing is invoked here so we can block until all the subsystems are ready to switch
-            // for example when switching to Full sync we need to ensure that we safely transition
-            // DBS and processors if needed
-
-            Preparing?.Invoke(this, args);
-            Changing?.Invoke(this, args);
             EventHandler<SyncModeChangedEventArgs>? changed;
             lock (_modeLock)
             {
@@ -262,7 +239,6 @@ namespace Nethermind.Synchronization.ParallelSync
             bool noDesiredPeerKnown = !AnyDesiredPeerKnown(best);
             bool postPivotPeerAvailable = best.AnyPostPivotPeerKnown;
             bool hasFastSyncBeenActive = best.Header >= best.PivotNumber;
-            bool notInFastSync = !best.IsInFastSync;
             bool notInStateSync = !best.IsInStateSync;
 
             bool result = inBeaconControl ||
@@ -270,7 +246,6 @@ namespace Nethermind.Synchronization.ParallelSync
                            noDesiredPeerKnown &&
                            postPivotPeerAvailable &&
                            hasFastSyncBeenActive &&
-                           notInFastSync &&
                            notInStateSync);
 
             if (_logger.IsTrace)
@@ -281,7 +256,6 @@ namespace Nethermind.Synchronization.ParallelSync
                     (nameof(noDesiredPeerKnown), noDesiredPeerKnown),
                     (nameof(postPivotPeerAvailable), postPivotPeerAvailable),
                     (nameof(hasFastSyncBeenActive), hasFastSyncBeenActive),
-                    (nameof(notInFastSync), notInFastSync),
                     (nameof(notInStateSync), notInStateSync));
             }
 
@@ -301,58 +275,28 @@ namespace Nethermind.Synchronization.ParallelSync
             return shouldBeInBeaconHeaders;
         }
 
-        private bool ShouldBeInFastSyncMode(Snapshot best)
+        private bool ShouldBeInFullSyncMode(Snapshot best) =>
+            best.IsInStateSync ? ShouldInsertBlocks(best) : ShouldProcessBlocks(best);
+
+        private bool ShouldInsertBlocks(Snapshot best)
         {
-            if (!FastSyncEnabled)
-            {
-                return false;
-            }
-
-            if (best.PivotNumber != 0 && best.Header == 0)
-            {
-                // do not start fast sync until at least one header is downloaded or we would start from zero
-                // we are fine to start from zero if we do not use fast blocks
-                return false;
-            }
-
-            // Shared with fast sync
-            bool notInBeaconModes = !best.IsInAnyBeaconMode;
-            bool postPivotPeerAvailable = best.AnyPostPivotPeerKnown || (_syncConfig.StaticSnapPivot && best.Peer.Block >= best.PivotNumber);
-
             // We stop `FastSyncLag` block before the highest known block in case the highest known block is non-canon
             // and we need to sync away from it.
             // Note: its ok if target block height is not accurate as long as full sync downloader does not stop
             //  earlier than this condition below which would cause a hang.
             bool notReachedFullSyncTransition = best.Header < best.TargetBlock - TotalSyncLag;
 
-            // Long range catch-up (switching back to fast/state sync when far behind) was removed.
-            // Replaying blocks in full sync is faster and doesn't depend on snap endpoints.
-            // Fast sync now only activates during initial sync when state was never downloaded.
-            bool stateNotDownloadedYet = !best.StateDownloaded;
-            bool notNeedToWaitForHeaders = NotNeedToWaitForHeaders;
-
-            bool result = notInBeaconModes &&
-                          postPivotPeerAvailable &&
-                          notReachedFullSyncTransition &&
-                          stateNotDownloadedYet &&
-                          notNeedToWaitForHeaders;
-
             if (_logger.IsTrace)
             {
-                LogDetailedSyncModeChecks("FAST",
-                    (nameof(notInBeaconModes), notInBeaconModes),
-                    (nameof(postPivotPeerAvailable), postPivotPeerAvailable),
-                    (nameof(notReachedFullSyncTransition), notReachedFullSyncTransition),
-                    (nameof(stateNotDownloadedYet), stateNotDownloadedYet),
-                    (nameof(notNeedToWaitForHeaders), notNeedToWaitForHeaders));
+                LogDetailedSyncModeChecks("FULL (INSERT)",
+                    (nameof(notReachedFullSyncTransition), notReachedFullSyncTransition));
             }
 
-            return result;
+            return notReachedFullSyncTransition;
         }
 
-        private bool ShouldBeInFullSyncMode(Snapshot best)
+        private bool ShouldProcessBlocks(Snapshot best)
         {
-            // Shared with fast sync
             bool notInBeaconModes = !best.IsInAnyBeaconMode;
             bool postPivotPeerAvailable = best.AnyPostPivotPeerKnown;
 
@@ -361,16 +305,14 @@ namespace Nethermind.Synchronization.ParallelSync
 
             // Full sync specific
             bool hasFastSyncBeenActive = best.Header >= best.PivotNumber;
-            bool notInFastSync = !best.IsInFastSync;
-            bool notInStateSync = !best.IsInStateSync;
+            bool stateDownloaded = best.StateDownloaded;
             bool notNeedToWaitForHeaders = NotNeedToWaitForHeaders;
 
             bool result = notInBeaconModes &&
                           desiredPeerKnown &&
                           postPivotPeerAvailable &&
                           hasFastSyncBeenActive &&
-                          notInFastSync &&
-                          notInStateSync &&
+                          stateDownloaded &&
                           notNeedToWaitForHeaders;
 
             if (_logger.IsTrace)
@@ -380,8 +322,7 @@ namespace Nethermind.Synchronization.ParallelSync
                     (nameof(desiredPeerKnown), desiredPeerKnown),
                     (nameof(postPivotPeerAvailable), postPivotPeerAvailable),
                     (nameof(hasFastSyncBeenActive), hasFastSyncBeenActive),
-                    (nameof(notInFastSync), notInFastSync),
-                    (nameof(notInStateSync), notInStateSync),
+                    (nameof(stateDownloaded), stateDownloaded),
                     (nameof(notNeedToWaitForHeaders), notNeedToWaitForHeaders));
             }
 
@@ -498,7 +439,6 @@ namespace Nethermind.Synchronization.ParallelSync
                 !best.IsInFastHeaders &&
                 !best.IsInFastReceipts &&
                 !best.IsInFastBlockAccessLists &&
-                !best.IsInFastSync &&
                 !best.IsInFullSync &&
                 !best.IsInStateSync &&
                 // maybe some more sophisticated heuristic?
@@ -509,19 +449,21 @@ namespace Nethermind.Synchronization.ParallelSync
         {
             bool fastSyncEnabled = FastSyncEnabled;
             bool notInBeaconModes = !best.IsInAnyBeaconMode;
-            bool hasFastSyncBeenActive = best.Header >= best.PivotNumber;
+            // do not start until at least one header is downloaded or blocks would be downloaded from zero
+            // we are fine to start from zero if we do not use fast blocks
+            bool hasHeaderToStartFrom = best.PivotNumber == 0 || best.Header != 0;
             bool hasAnyPostPivotPeer = best.AnyPostPivotPeerKnown || (_syncConfig.StaticSnapPivot && best.Peer.Block >= best.PivotNumber);
-            bool notInFastSync = !best.IsInFastSync;
             bool notNeedToWaitForHeaders = NotNeedToWaitForHeaders;
-            bool stickyStateNodes = best.TargetBlock - best.Header < _syncConfig.StateMinDistanceFromHead + StickyStateNodesDelta;
 
+            // Long range catch-up (switching back to fast/state sync when far behind) was removed.
+            // Replaying blocks in full sync is faster and doesn't depend on snap endpoints.
+            // State sync now only activates during initial sync when state was never downloaded.
             bool stateNotDownloadedYet = !best.StateDownloaded;
 
             bool result = fastSyncEnabled &&
                           notInBeaconModes &&
-                          hasFastSyncBeenActive &&
+                          hasHeaderToStartFrom &&
                           hasAnyPostPivotPeer &&
-                          (notInFastSync || stickyStateNodes) &&
                           stateNotDownloadedYet &&
                           notNeedToWaitForHeaders;
 
@@ -529,17 +471,15 @@ namespace Nethermind.Synchronization.ParallelSync
             {
                 LogDetailedSyncModeChecks("STATE",
                     (nameof(fastSyncEnabled), fastSyncEnabled),
-                    (nameof(hasFastSyncBeenActive), hasFastSyncBeenActive),
+                    (nameof(notInBeaconModes), notInBeaconModes),
+                    (nameof(hasHeaderToStartFrom), hasHeaderToStartFrom),
                     (nameof(hasAnyPostPivotPeer), hasAnyPostPivotPeer),
-                    ($"{nameof(notInFastSync)} || {nameof(stickyStateNodes)}", notInFastSync || stickyStateNodes),
                     (nameof(stateNotDownloadedYet), stateNotDownloadedYet),
                     (nameof(notNeedToWaitForHeaders), notNeedToWaitForHeaders));
             }
 
             return result;
         }
-
-        private static bool ShouldBeInStateNodesMode(Snapshot best) => best.IsInStateSync;
 
         private bool AnyDesiredPeerKnown(Snapshot best) =>
             _betterPeerStrategy.IsDesiredPeer(
@@ -593,6 +533,13 @@ namespace Nethermind.Synchronization.ParallelSync
             // need to find them in the reversed order otherwise we may fall behind the processing
             // and think that we have an invalid snapshot
             Snapshot best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
+
+            // A pre-merge reorg to a shorter, heavier branch lowers the best header between the reads.
+            // Recalculating then would reset the pointers by number, back onto the lighter branch.
+            if (IsSnapshotInvalid(best))
+            {
+                best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
+            }
 
             if (IsSnapshotInvalid(best))
             {
@@ -693,16 +640,14 @@ namespace Nethermind.Synchronization.ParallelSync
                 PivotNumber = pivotNumber;
 
                 IsInWaitingForBlock = IsInDisconnected = IsInFastReceipts = IsInFastBlockAccessLists = IsInFastBodies = IsInFastHeaders
-                    = IsInFastSync = IsInFullSync = IsInStateSync = IsInStateNodes = IsInBeaconHeaders = false;
+                    = IsInFullSync = IsInStateSync = IsInBeaconHeaders = false;
             }
 
             public bool IsInFastHeaders { get; set; }
             public bool IsInFastBodies { get; set; }
             public bool IsInFastReceipts { get; set; }
             public bool IsInFastBlockAccessLists { get; set; }
-            public bool IsInFastSync { get; set; }
             public bool IsInStateSync { get; set; }
-            public bool IsInStateNodes { get; set; }
             public bool IsInFullSync { get; set; }
             public bool IsInDisconnected { get; set; }
             public bool IsInWaitingForBlock { get; set; }

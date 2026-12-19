@@ -2,29 +2,51 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.ClearScript;
 using Microsoft.ClearScript.JavaScript;
 using Microsoft.ClearScript.V8;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Serialization.Json;
 #pragma warning disable CS0162 // Unreachable code detected
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
-public class Engine : IDisposable
+public partial class Engine : IDisposable
 {
     private const bool IsDebugging = false;
+
+    internal const int DefaultMaxCollectionLength = 1 << 20;
+    internal const int DefaultMaxJsonParseLength = 1 << 25;
+
+    /// <summary>
+    /// How often an external interrupt is sent again: V8 drops an interrupt that arrives while no script runs, so a
+    /// script entered just after it would otherwise run on.
+    /// </summary>
+    private static readonly TimeSpan InterruptRedeliveryPeriod = TimeSpan.FromMilliseconds(10);
     private V8ScriptEngine V8Engine { get; }
 
     private readonly IReleaseSpec _spec;
     private readonly TracerRuntime _runtime;
     private readonly bool _ownsRuntime;
 
-    private dynamic _bigInteger;
-    private dynamic _createUint8Array;
+    private ScriptObject? _nullThrowInvoker;
+    private ScriptObject? _resultStringifier;
+    private NullThrowObserver? _availableNullThrowObserver;
+    private ScriptObject _bigInteger;
+    private ScriptObject _createUint8Array;
+    private ScriptObject _toUint8Array;
     private int _disposed;
+    private int _externalInterruptRequested;
+    private readonly Lock _interruptGate = new();
+    private Timer? _interruptRedelivery;
+    private JavaScriptInputException? _inputError;
 
     [ThreadStatic] private static Engine? _currentEngine;
 
@@ -37,18 +59,24 @@ public class Engine : IDisposable
     /// <summary>
     /// Creates an engine in a runtime of its own, released together with the engine.
     /// </summary>
-    public Engine(IReleaseSpec spec) : this(spec, new TracerRuntime(), ownsRuntime: true)
+    public Engine(IReleaseSpec spec) : this(spec, new TracerRuntime(), ownsRuntime: true, DefaultMaxCollectionLength, DefaultMaxJsonParseLength)
     {
     }
 
     /// <summary>
     /// Creates an engine in its block tracer's runtime, which outlives the engine and is released by its owner.
     /// </summary>
-    internal Engine(IReleaseSpec spec, TracerRuntime runtime) : this(spec, runtime, ownsRuntime: false)
+    /// <param name="spec">The release spec of the traced block.</param>
+    /// <param name="runtime">The runtime that holds the engine.</param>
+    /// <param name="maxCollectionLength">The most elements a guarded built-in may handle in one call.</param>
+    /// <param name="maxJsonParseLength">The most characters <c>JSON.parse</c> accepts.</param>
+    internal Engine(IReleaseSpec spec, TracerRuntime runtime,
+        int maxCollectionLength = DefaultMaxCollectionLength, int maxJsonParseLength = DefaultMaxJsonParseLength)
+        : this(spec, runtime, ownsRuntime: false, maxCollectionLength, maxJsonParseLength)
     {
     }
 
-    private Engine(IReleaseSpec spec, TracerRuntime runtime, bool ownsRuntime)
+    private Engine(IReleaseSpec spec, TracerRuntime runtime, bool ownsRuntime, int maxCollectionLength, int maxJsonParseLength)
     {
         _spec = spec;
         _runtime = runtime;
@@ -60,25 +88,17 @@ public class Engine : IDisposable
             scriptEngine = runtime.CreateScriptEngine(IsDebugging
                 ? V8ScriptEngineFlags.AwaitDebuggerAndPauseOnStart | V8ScriptEngineFlags.EnableDebugging
                 : V8ScriptEngineFlags.None);
+            // An interrupt that lands in script a host helper re-entered must end the whole script, not surface as an
+            // error the tracer can catch and loop on.
+            scriptEngine.EnableRuntimeInterruptPropagation = true;
             V8Engine = scriptEngine;
-            Initialize();
+            Initialize(maxCollectionLength, maxJsonParseLength);
         }
         catch
         {
             // Creating the script engine and initializing it both run script, which fails while a heap-limit
             // violation is pending in the runtime. Release what was created so nothing leaks.
-            try
-            {
-                scriptEngine?.Dispose();
-            }
-            finally
-            {
-                if (ownsRuntime)
-                {
-                    runtime.Dispose();
-                }
-            }
-
+            DisposeScriptEngine(scriptEngine);
             throw;
         }
 
@@ -88,7 +108,8 @@ public class Engine : IDisposable
     /// <summary>
     /// Registers the host functions and evaluates the built-in scripts into the script engine.
     /// </summary>
-    private void Initialize()
+    [MemberNotNull(nameof(_bigInteger), nameof(_createUint8Array), nameof(_toUint8Array))]
+    private void Initialize(int maxCollectionLength, int maxJsonParseLength)
     {
         Func<object, ITypedArray<byte>> toWord = ToWord;
         Func<object?, string> toHex = ToHex;
@@ -106,8 +127,14 @@ public class Engine : IDisposable
         V8Engine.AddHostObject(nameof(toContract), toContract);
         V8Engine.AddHostObject(nameof(toContract2), toContract2);
 
-        _bigInteger = V8Engine.Evaluate(_runtime.BigInteger);
-        _createUint8Array = V8Engine.Evaluate(_runtime.CreateUint8Array);
+        V8Engine.Execute("delete globalThis.WebAssembly;");
+        _bigInteger = (ScriptObject)V8Engine.Evaluate(_runtime.BigInteger);
+        _createUint8Array = (ScriptObject)V8Engine.Evaluate(_runtime.CreateUint8Array);
+        _toUint8Array = (ScriptObject)V8Engine.Evaluate(_runtime.ToUint8Array);
+        using ScriptObject install = (ScriptObject)V8Engine.Evaluate(_runtime.CollectionLimits);
+        install.Invoke(false, maxCollectionLength, maxJsonParseLength);
+        // The stringifier captures built-ins such as Object.keys, so it must see the guarded ones.
+        _resultStringifier = (ScriptObject)V8Engine.Evaluate(_runtime.StringifyResult);
     }
 
     /// <summary>
@@ -118,12 +145,12 @@ public class Engine : IDisposable
     /// <summary>
     /// Converts input to hex string
     /// </summary>
-    private string ToHex(object? bytes) => bytes is null ? "0x" : bytes.ToBytes().ToHexString();
+    private string ToHex(object? bytes) => bytes is null ? "0x" : bytes.ToBytes().ToHexString(withZeroX: true);
 
     /// <summary>
     /// Converts input to 20 byte Address byte representation
     /// </summary>
-    private ITypedArray<byte> ToAddress(object address) => address.ToAddress().Bytes.ToArray().ToTypedScriptArray();
+    private ITypedArray<byte> ToAddress(object address) => address.ToAddress().Bytes.ToTypedScriptArray();
 
     /// <summary>
     /// Checks if contract at given address is a precompile
@@ -146,33 +173,58 @@ public class Engine : IDisposable
     /// <summary>
     /// Creates a contract address from sender and nonce (used for CREATE instruction)
     /// </summary>
-    private ITypedArray<byte> ToContract(object from, ulong nonce) => ContractAddress.From(from.ToAddress(), nonce).Bytes.ToArray().ToTypedScriptArray();
+    private ITypedArray<byte> ToContract(object from, ulong nonce) => ContractAddress.From(from.ToAddress(), nonce).Bytes.ToTypedScriptArray();
 
     /// <summary>
     /// Creates a contract address from sender, salt and initcode (used for CREATE2 instruction)
     /// </summary>
     private ITypedArray<byte> ToContract2(object from, string salt, object initcode) =>
-        ContractAddress.From(from.ToAddress(), Bytes.FromHexString(salt, EvmStack.WordSize), initcode.ToBytes()).Bytes.ToArray().ToTypedScriptArray();
+        ContractAddress.From(from.ToAddress(), Bytes.FromHexString(salt, EvmStack.WordSize), initcode.ToBytes()).Bytes.ToTypedScriptArray();
 
     /// <summary>
-    /// Stops the running script. Called from a timer thread, so the engine may be disposed between the check
-    /// and the call.
+    /// Stops the running script, and any script the engine runs later. Called from a timer thread, so the engine
+    /// may be disposed between the check and the call.
     /// </summary>
+    /// <remarks>
+    /// V8 ignores an interrupt that arrives while no script runs, so the interrupt is sent again every
+    /// <see cref="InterruptRedeliveryPeriod"/> until the engine is disposed. V8 interrupts the whole runtime, so until an
+    /// interrupted engine is disposed any other engine on the same <c>TracerRuntime</c> would be stopped too; callers keep
+    /// one live engine per runtime at a time.
+    /// </remarks>
     public void Interrupt()
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Interlocked.Exchange(ref _externalInterruptRequested, 1) == 0)
         {
-            return;
+            lock (_interruptGate)
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                    _interruptRedelivery = new Timer(static engine => ((Engine)engine!).DeliverInterrupt(), this,
+                        InterruptRedeliveryPeriod, InterruptRedeliveryPeriod);
+            }
         }
 
-        try
+        DeliverInterrupt();
+    }
+
+    private void DeliverInterrupt()
+    {
+        // The gate keeps a delivery from overlapping disposal, which stops the redelivery under the same gate.
+        lock (_interruptGate)
         {
-            V8Engine.Interrupt();
-        }
-        catch (ObjectDisposedException)
-        {
-            // The timeout fired after the tracing thread released the engine: there is no script left to stop,
-            // and the timer thread has no caller to report to.
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                V8Engine.Interrupt();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The timeout fired after the tracing thread released the engine: there is no script left to stop,
+                // and the timer thread has no caller to report to.
+            }
         }
     }
 
@@ -189,9 +241,31 @@ public class Engine : IDisposable
         }
 
         Interlocked.CompareExchange(ref _currentEngine, null, this);
+        lock (_interruptGate)
+        {
+            _interruptRedelivery?.Dispose();
+            _interruptRedelivery = null;
+        }
+
+        DisposeScriptEngine(V8Engine);
+    }
+
+    private void DisposeScriptEngine(V8ScriptEngine? scriptEngine)
+    {
         try
         {
-            V8Engine.Dispose();
+            try
+            {
+                _resultStringifier?.Dispose();
+                _nullThrowInvoker?.Dispose();
+                _toUint8Array?.Dispose();
+                _createUint8Array?.Dispose();
+                _bigInteger?.Dispose();
+            }
+            finally
+            {
+                scriptEngine?.Dispose();
+            }
         }
         finally
         {
@@ -205,15 +279,161 @@ public class Engine : IDisposable
     /// <summary>
     /// Creates a JavaScript V8Engine typed byte array
     /// </summary>
-    public ITypedArray<byte> CreateUint8Array(byte[] buffer) => _createUint8Array(buffer);
+    public ITypedArray<byte> CreateUint8Array(ReadOnlySpan<byte> buffer)
+    {
+        ITypedArray<byte> array = (ITypedArray<byte>)_createUint8Array.Invoke(false, buffer.Length);
+        if (buffer.Length > 0)
+        {
+            array.WriteBytes(buffer, 0, (ulong)buffer.Length, 0);
+        }
+
+        return array;
+    }
+
+    /// <summary>
+    /// Converts the elements of a script array to bytes the way assigning them to a <c>Uint8Array</c> does.
+    /// </summary>
+    /// <remarks>
+    /// As goja's <c>toUint8</c> in Geth, each element goes through JavaScript numeric coercion (so <c>'0x10'</c> and
+    /// objects with <c>valueOf</c> count), is truncated and wraps into a byte, and NaN and infinities become 0.
+    /// </remarks>
+    internal byte[] ToBytes(ScriptObject values)
+    {
+        using ITypedArray<byte> array = (ITypedArray<byte>)_toUint8Array.Invoke(false, values);
+        return array.Length == 0 ? [] : array.ToArray();
+    }
 
     /// <summary>
     /// Creates a JavaScript BigInteger object
     /// </summary>
-    public IJavaScriptObject CreateBigInteger(BigInteger value) => _bigInteger(value);
+    public IJavaScriptObject CreateBigInteger(BigInteger value) => (IJavaScriptObject)_bigInteger.Invoke(false, value);
 
     /// <summary>
     /// Creates a JavaScript tracer object from JavaScript code or name
     /// </summary>
-    public dynamic CreateTracer(string tracer) => V8Engine.Evaluate(_runtime.GetTracerScript(tracer));
+    public dynamic CreateTracer(string tracer)
+    {
+        try
+        {
+            return V8Engine.Evaluate(_runtime.GetTracerScript(tracer));
+        }
+        catch (ScriptEngineException ex) when (IdentifierRegex().IsMatch(tracer.Trim())
+            && ex.Message == $"ReferenceError: {tracer.Trim()} is not defined")
+        {
+            // Pack adds a leading '(', so the selector starts in column 2.
+            int line = 1, column = 2;
+            foreach (char character in tracer.AsSpan(0, tracer.Length - tracer.TrimStart().Length))
+            {
+                if (character == '\n')
+                {
+                    line++;
+                    column = 1;
+                }
+                else column++;
+            }
+            throw new InvalidDataException($"{ex.Message} at <eval>:{line}:{column}(0)", ex);
+        }
+        catch (ScriptEngineException ex) when (JavaScriptTraceFailure.IsRecoverable(ex))
+        {
+            throw new InvalidDataException(ex.Message, ex);
+        }
+    }
+
+    [GeneratedRegex(@"\A[A-Za-z_$][A-Za-z0-9_$]*\z")]
+    private static partial Regex IdentifierRegex();
+
+    internal string StringifyResult(object value, int maxDepth, out bool observedNullThrow)
+    {
+        observedNullThrow = false;
+        ThrowIfInterrupted();
+        bool exceededDepth = false;
+        try
+        {
+            return (string)InvokeCapturingNull(Undefined.Value, _resultStringifier!, value, maxDepth, true,
+                out observedNullThrow, (Action)(() => exceededDepth = true), true)!;
+        }
+        catch (ScriptEngineException exception) when (exceededDepth && JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow))
+        {
+            throw new JavaScriptResultDepthException(maxDepth);
+        }
+    }
+
+    // Capture the intrinsic before user code runs; strict frames hide the per-call marker from caller introspection.
+    internal void PrepareNullThrowCapture() => _nullThrowInvoker ??= (ScriptObject)V8Engine.Evaluate("""
+        (function () {
+            'use strict';
+            const apply = Reflect.apply;
+            return function (receiver, callback, markNull, first, second, hasSecond, third, hasThird) {
+                try {
+                    return apply(callback, receiver, hasThird ? [first, second, third] : hasSecond ? [first, second] : [first]);
+                } catch (error) {
+                    if (error === null) markNull();
+                    throw error;
+                }
+            };
+        })()
+        """);
+
+    internal object? InvokeCapturingNull(object receiver, ScriptObject callback, object? first, object? second, bool hasSecond,
+        out bool observedNullThrow, object? third = null, bool hasThird = false)
+    {
+        observedNullThrow = false;
+        NullThrowObserver observer = Interlocked.Exchange(ref _availableNullThrowObserver, null) ?? new();
+        try
+        {
+            return _nullThrowInvoker!.Invoke(false, receiver, callback, observer.MarkNull, first, second, hasSecond, third, hasThird);
+        }
+        catch
+        {
+            // Publish before rethrow: the caller's exception filter runs before this frame's finally blocks.
+            observedNullThrow = observer.CaughtNull;
+            throw;
+        }
+        finally
+        {
+            observer.CaughtNull = false;
+            Interlocked.CompareExchange(ref _availableNullThrowObserver, observer, null);
+        }
+    }
+
+    /// <remarks>
+    /// Callers must return without accessing the invalid input; V8 may deliver the interruption at a later safepoint.
+    /// </remarks>
+    internal JavaScriptInputException AbortInput(string message)
+    {
+        _inputError ??= new JavaScriptInputException(message);
+        V8Engine.Interrupt();
+        return _inputError;
+    }
+
+    internal void ThrowIfInputFailed()
+    {
+        ThrowIfInterrupted();
+        if (_inputError is { } error) throw error;
+    }
+
+    internal void ThrowIfInterrupted()
+    {
+        if (Volatile.Read(ref _externalInterruptRequested) != 0)
+            throw new ScriptInterruptedException("Script execution interrupted");
+    }
+
+    internal bool TryGetInputError(Exception exception, out string? message, bool observedNullThrow = false)
+    {
+        message = null;
+        // V8 uses the same interruption exception for input aborts and external requests; external requests take precedence.
+        if (_inputError is null || Volatile.Read(ref _externalInterruptRequested) != 0
+            || (!JavaScriptTraceFailure.IsInputFailure(exception, _inputError)
+                && !JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow))) return false;
+        message = _inputError.Message;
+        return true;
+    }
+
+    private sealed class NullThrowObserver
+    {
+        public bool CaughtNull;
+        public Action MarkNull { get; }
+
+        public NullThrowObserver() => MarkNull = () => CaughtNull = true;
+    }
 }

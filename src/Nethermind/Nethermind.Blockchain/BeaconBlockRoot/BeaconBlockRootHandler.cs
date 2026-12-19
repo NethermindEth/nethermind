@@ -15,7 +15,7 @@ public class BeaconBlockRootHandler(ITransactionProcessor processor, IWorldState
 {
     private const ulong LegacyGasLimit = 30_000_000UL;
 
-    private static readonly AccessList BeaconRootsOnlyAccessList = BuildAddressOnlyAccessList(Eip4788Constants.BeaconRootsAddress);
+    private static AccessList BeaconRootsOnlyAccessList => field ??= BuildAddressOnlyAccessList(Eip4788Constants.BeaconRootsAddress);
 
     AccessList? IHasAccessList.GetAccessList(Block block, IReleaseSpec spec)
         => BeaconRootsAccessList(block, spec, includeStorageCells: true).accessList;
@@ -64,15 +64,14 @@ public class BeaconBlockRootHandler(ITransactionProcessor processor, IWorldState
     {
         (Address? toAddress, AccessList? accessList) = BeaconRootsAccessList(block, spec, includeStorageCells: false);
 
-        if (toAddress is not null)
+        if (toAddress is not null && block.Header.ParentBeaconBlockRoot is { } parentBeaconBlockRoot)
         {
-            BlockHeader? header = block.Header;
             // EIP-8037 adds a state reservoir without reducing the 30M execution budget.
             // Retain the pre-fork intrinsic charge to avoid changing pre-Amsterdam consensus behavior.
             Transaction transaction = spec.IsEip8037Enabled
                 ? new SystemCall { GasLimit = Eip8037Constants.SystemCallGasLimit }
                 : new Transaction { GasLimit = LegacyGasLimit };
-            transaction.Data = header.ParentBeaconBlockRoot.Bytes.ToArray();
+            transaction.Data = parentBeaconBlockRoot.Bytes.ToArray();
             transaction.To = toAddress;
             transaction.SenderAddress = Address.SystemUser;
             transaction.AccessList = accessList;

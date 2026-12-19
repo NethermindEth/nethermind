@@ -16,6 +16,12 @@ public interface IStreamableResult
     ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken);
 }
 
+/// <summary>Marks a size-bounded result eligible for buffering on authenticated single-response HTTP requests.</summary>
+public interface IBoundedStreamableResult : IStreamableResult { }
+
+/// <summary>A result whose execution can still produce an RPC error while its JSON is being written.</summary>
+internal interface IDeferredExecutionResult : IStreamableResult { }
+
 internal interface IBatchAwareStreamableResult : IStreamableResult
 {
     ValueTask WriteToAsync(PipeWriter writer, bool isBatch, CancellationToken cancellationToken);

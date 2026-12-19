@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.EthStats.Messages;
@@ -26,6 +28,7 @@ namespace Nethermind.EthStats.Clients
         private readonly IMessageSender _messageSender = messageSender ?? throw new ArgumentNullException(nameof(messageSender));
         private readonly ILogger _logger = logManager?.GetClassLogger<EthStatsClient>() ?? throw new ArgumentNullException(nameof(logManager));
         private IWebsocketClient? _client;
+        private int _pongPending;
 
         internal string BuildUrl()
         {
@@ -58,7 +61,7 @@ namespace Nethermind.EthStats.Clients
                     ThrowIncorrectUrl();
                 }
                 websocketUrl = uriBuilder.ToString();
-                if (_logger.IsInfo) _logger.Info($"Moved ETH stats to: {websocketUrl}");
+                if (_logger.IsInfo) _logger.Info($"Moved ETH stats to: {SensitiveLogMasking.SafeUrl(websocketUrl)}");
 
             }
             return websocketUrl;
@@ -66,7 +69,7 @@ namespace Nethermind.EthStats.Clients
 
         public async Task<IWebsocketClient> InitAsync()
         {
-            if (_logger.IsInfo) _logger.Info($"Starting ETH stats [{_urlFromConfig}]...");
+            if (_logger.IsInfo) _logger.Info($"Starting ETH stats [{SensitiveLogMasking.SafeUrl(_urlFromConfig)}]...");
             string websocketUrl = BuildUrl();
             Uri url = new(websocketUrl);
             _client = new WebsocketClient(url)
@@ -75,19 +78,7 @@ namespace Nethermind.EthStats.Clients
                 ReconnectTimeout = TimeSpan.FromMilliseconds(_reconnectionInterval * ReconnectTimeoutMultiplier)
             };
 
-            _client.MessageReceived.Subscribe(async message =>
-            {
-                if (_logger.IsDebug) _logger.Debug($"Received ETH stats message '{message}'");
-                if (string.IsNullOrWhiteSpace(message.Text))
-                {
-                    return;
-                }
-
-                if (message.Text.Contains(ServerPingMessage))
-                {
-                    await HandlePingAsync(message.Text);
-                }
-            });
+            _client.MessageReceived.Subscribe(message => _ = HandleMessageAsync(message));
 
             try
             {
@@ -95,17 +86,21 @@ namespace Nethermind.EthStats.Clients
             }
             catch (Exception)
             {
-                if (!_client.Url.AbsoluteUri.EndsWith("/api"))
+                // A failed StartOrFail leaves the client marked as started with no retry scheduled,
+                // so any further Start call would be ignored until the client is stopped.
+                await _client.Stop(WebSocketCloseStatus.Empty, string.Empty);
+
+                if (!_client.Url.AbsoluteUri.TrimEnd('/').EndsWith("/api"))
                 {
-                    if (_logger.IsInfo) _logger.Info($"Failed to connect to ethstats at {websocketUrl}. Adding '/api' at the end and trying again.");
-                    _client.Url = new Uri(websocketUrl + "/api");
+                    if (_logger.IsInfo) _logger.Info($"Failed to connect to ethstats at {SensitiveLogMasking.SafeUrl(websocketUrl)}. Adding '/api' at the end and trying again.");
+                    _client.Url = new Uri(websocketUrl.TrimEnd('/') + "/api");
                 }
                 else
                 {
-                    if (_logger.IsWarn) _logger.Warn($"Failed to connect to ethstats at {websocketUrl}. Trying once again.");
+                    if (_logger.IsWarn) _logger.Warn($"Failed to connect to ethstats at {SensitiveLogMasking.SafeUrl(websocketUrl)}. Retrying every {_reconnectionInterval} ms.");
                 }
 
-                await _client.StartOrFail();
+                await _client.Start();
             }
 
             if (_logger.IsDebug) _logger.Debug($"Started ETH stats.");
@@ -115,8 +110,31 @@ namespace Nethermind.EthStats.Clients
 
         private void ThrowIncorrectUrl()
         {
-            if (_logger.IsError) _logger.Error($"Incorrect ETH stats url: {_urlFromConfig}");
-            throw new ArgumentException($"Incorrect ETH stats url: {_urlFromConfig}");
+            if (_logger.IsError) _logger.Error("Incorrect ETH stats URL");
+            throw new ArgumentException("Incorrect ETH stats URL");
+        }
+
+        /// <summary>Answers server pings; never throws.</summary>
+        /// <remarks>
+        /// Runs detached from the <see cref="IWebsocketClient.MessageReceived"/> subscription, where an escaping
+        /// exception would go unobserved, so failures are logged here instead.
+        /// </remarks>
+        private async Task HandleMessageAsync(ResponseMessage message)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Received ETH stats message '{message}'");
+            if (string.IsNullOrWhiteSpace(message.Text) || !message.Text.Contains(ServerPingMessage))
+            {
+                return;
+            }
+
+            try
+            {
+                await HandlePingAsync(message.Text);
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsError) _logger.Error("Failed to answer ETH stats ping.", e);
+            }
         }
 
         private async Task HandlePingAsync(string message)
@@ -135,8 +153,30 @@ namespace Nethermind.EthStats.Clients
 
             if (_client is not null)
             {
-                _client.Send(pong);
+                await SendPongAsync(_client, pong);
                 if (parsed) await _messageSender.SendAsync(_client, new LatencyMessage(latency));
+            }
+        }
+
+        internal async Task SendPongAsync(IWebsocketClient client, string pong)
+        {
+            if (Interlocked.Exchange(ref _pongPending, 1) != 0)
+            {
+                if (_logger.IsDebug) _logger.Debug("Skipping ETH stats pong: the previous pong has not been sent yet.");
+                return;
+            }
+
+            try
+            {
+                await client.SendInstant(pong);
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Failed to send ETH stats pong: {e.Message}");
+            }
+            finally
+            {
+                Volatile.Write(ref _pongPending, 0);
             }
         }
 

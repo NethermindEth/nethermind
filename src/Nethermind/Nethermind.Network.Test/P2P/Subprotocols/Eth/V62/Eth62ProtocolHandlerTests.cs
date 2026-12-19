@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,19 +14,21 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
+using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Core.Timers;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Stats;
@@ -37,6 +40,7 @@ using NUnit.Framework;
 using DotNetty.Buffers;
 using DotNetty.Transport.Channels;
 using Nethermind.Network.P2P.ProtocolHandlers;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
@@ -67,11 +71,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _session.Node.Returns(node);
             _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
             _syncManager = Substitute.For<ISyncServer>();
+            _syncManager.FindBlockRlp(Arg.Any<Hash256>()).Returns((MemoryManager<byte>?)null);
             _transactionPool = Substitute.For<ITxPool>();
             _genesisBlock = Build.A.Block.Genesis.TestObject;
             _syncManager.Head.Returns(_genesisBlock.Header);
             _syncManager.Genesis.Returns(_genesisBlock.Header);
-            ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
             _gossipPolicy = Substitute.For<IGossipPolicy>();
             _gossipPolicy.CanGossipBlocks.Returns(true);
             _gossipPolicy.ShouldGossipBlock(Arg.Any<BlockHeader>()).Returns(true);
@@ -79,12 +83,18 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _txGossipPolicy = Substitute.For<ITxGossipPolicy>();
             _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(true);
             _txGossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(true);
+            RecreateHandler();
+        }
+
+        private void RecreateHandler(INodeStatsManager? stats = null, IBackgroundTaskScheduler? scheduler = null)
+        {
+            _handler?.Dispose();
             _handler = new Eth62ProtocolHandler(
                 _session,
                 _svc,
-                new NodeStatsManager(timerFactory, LimboLogs.Instance),
+                stats ?? new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
                 _syncManager,
-                RunImmediatelyScheduler.Instance,
+                scheduler ?? RunImmediatelyScheduler.Instance,
                 _transactionPool,
                 _gossipPolicy,
                 LimboLogs.Instance,
@@ -104,14 +114,16 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Metadata_correct()
         {
-            Assert.That(_handler.ProtocolCode, Is.EqualTo("eth"));
-            Assert.That(_handler.Name, Is.EqualTo("eth62"));
-            Assert.That(_handler.ProtocolVersion, Is.EqualTo(62));
-            Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(8));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
-            Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
-            Assert.That(_handler.HeadHash, Is.Null);
-            Assert.That(_handler.HeadNumber, Is.EqualTo(0));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_handler.ProtocolCode, Is.EqualTo("eth"));
+                Assert.That(_handler.Name, Is.EqualTo("eth62"));
+                Assert.That(_handler.ProtocolVersion, Is.EqualTo(62));
+                Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(8));
+                Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
+                Assert.That(_handler.HeadHash, Is.Null);
+                Assert.That(_handler.HeadNumber, Is.EqualTo(0));
+            }
         }
 
         [Test]
@@ -119,24 +131,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         {
             _syncManager.Head.Returns((BlockHeader)null);
             Assert.Throws<InvalidOperationException>(() => _handler.Init());
-        }
-
-        [Test]
-        public void Should_stop_notifying_about_new_blocks_and_new_block_hashes_if_in_PoS()
-        {
-            _gossipPolicy.CanGossipBlocks.Returns(false);
-
-            _handler = new Eth62ProtocolHandler(
-                _session,
-                _svc,
-                new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager,
-                RunImmediatelyScheduler.Instance,
-                _transactionPool,
-                _gossipPolicy,
-                LimboLogs.Instance);
-
-            _syncManager.Received().StopNotifyingPeersAboutNewBlocks();
         }
 
         [Test]
@@ -185,6 +179,74 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _handler.NotifyOfNewBlock(block, (SendBlockMode)99);
         }
 
+        [TestCase(513UL, 0UL, SendBlockMode.FullBlock, false)]
+        [TestCase(513UL, 0UL, SendBlockMode.HashOnly, false)]
+        [TestCase(1000UL, 488UL, SendBlockMode.FullBlock, true)]
+        [TestCase(1000UL, 488UL, SendBlockMode.HashOnly, true)]
+        [TestCase(1000UL, 1000UL, SendBlockMode.FullBlock, true)]
+        [TestCase(1000UL, 1000UL, SendBlockMode.HashOnly, true)]
+        [TestCase(0UL, 500UL, SendBlockMode.FullBlock, true)]
+        [TestCase(0UL, 500UL, SendBlockMode.HashOnly, true)]
+        [TestCase(ulong.MaxValue, ulong.MaxValue, SendBlockMode.FullBlock, true)]
+        [TestCase(ulong.MaxValue, ulong.MaxValue, SendBlockMode.HashOnly, true)]
+        public void Notify_of_new_block_filters_only_blocks_older_than_peer_reorg_window(
+            ulong peerHeadNumber,
+            ulong blockNumber,
+            SendBlockMode mode,
+            bool shouldDeliver)
+        {
+            _handler.HeadNumber = peerHeadNumber;
+            _session.ClearReceivedCalls();
+            Block block = Build.A.Block.WithNumber(blockNumber).WithTotalDifficulty(1UL).TestObject;
+
+            _handler.NotifyOfNewBlock(block, mode);
+
+            if (shouldDeliver)
+            {
+                Type expectedMessageType = mode == SendBlockMode.FullBlock
+                    ? typeof(NewBlockMessage)
+                    : typeof(NewBlockHashesMessage);
+                _session.Received(1).DeliverMessage(Arg.Is<P2PMessage>(message => message.GetType() == expectedMessageType));
+            }
+            else
+            {
+                _session.DidNotReceive().DeliverMessage(Arg.Any<P2PMessage>());
+            }
+        }
+
+        [Test]
+        public void Notify_of_new_block_uses_the_latest_peer_head_number(
+            [Values(SendBlockMode.FullBlock, SendBlockMode.HashOnly)] SendBlockMode mode)
+        {
+            Block block = Build.A.Block.WithNumber(100UL).WithTotalDifficulty(1UL).TestObject;
+            _handler.HeadNumber = 1000UL;
+            _session.ClearReceivedCalls();
+
+            _handler.NotifyOfNewBlock(block, mode);
+            _session.DidNotReceive().DeliverMessage(Arg.Any<P2PMessage>());
+
+            _handler.HeadNumber = 100UL;
+            _session.ClearReceivedCalls();
+            _handler.NotifyOfNewBlock(block, mode);
+
+            Type expectedMessageType = mode == SendBlockMode.FullBlock
+                ? typeof(NewBlockMessage)
+                : typeof(NewBlockHashesMessage);
+            _session.Received(1).DeliverMessage(Arg.Is<P2PMessage>(message => message.GetType() == expectedMessageType));
+
+            _handler.HeadNumber = 1000UL;
+            Block newlyObservedHistoricalBlock = Build.A.Block
+                .WithNumber(100UL)
+                .WithNonce(1UL)
+                .WithTotalDifficulty(1UL)
+                .TestObject;
+            Assert.That(newlyObservedHistoricalBlock.Hash, Is.Not.EqualTo(block.Hash));
+            _session.ClearReceivedCalls();
+            _handler.NotifyOfNewBlock(newlyObservedHistoricalBlock, mode);
+
+            _session.DidNotReceive().DeliverMessage(Arg.Any<P2PMessage>());
+        }
+
         [Test]
         public void Get_headers_from_genesis()
         {
@@ -197,7 +259,33 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.GetBlockHeaders);
 
-            _syncManager.Received().FindHeaders(TestItem.KeccakA, 3, 1, true);
+            _syncManager.Received().FindHeadersRlp(TestItem.KeccakA, 3, 1, true);
+        }
+
+        /// <remarks>The skip goes through the message serializer, which decodes it as an unsigned 32-bit integer.</remarks>
+        [TestCase(0x7FFFFFFFL, 3, 3, int.MaxValue)]
+        [TestCase(0x80000000L, 3, 1, 0)]
+        [TestCase(0xFFFFFFFEL, 3, 1, 0)]
+        [TestCase(0xFFFFFFFFL, 3, 1, 0)]
+        [TestCase(0xFFFFFFFFL, 0, 0, 0)]
+        public void Get_headers_with_a_skip_above_int_range_asks_only_for_the_first_header(long skip, long maxHeaders, int expectedMaxHeaders, int expectedSkip)
+        {
+            byte[] directions = [0, 1];
+            HandleIncomingStatusMessage();
+            foreach (byte reverse in directions)
+            {
+                using GetBlockHeadersMessage msg = new();
+                msg.StartBlockHash = TestItem.KeccakA;
+                msg.MaxHeaders = maxHeaders;
+                msg.Skip = skip;
+                msg.Reverse = reverse;
+
+                HandleZeroMessage(msg, Eth62MessageCode.GetBlockHeaders);
+
+                _syncManager.Received(1).FindHeadersRlp(TestItem.KeccakA, expectedMaxHeaders, expectedSkip, reverse == 1);
+            }
+
+            _syncManager.ReceivedWithAnyArgs(2).FindHeadersRlp(default!, default, default, default);
         }
 
         [Test]
@@ -213,19 +301,30 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             packet.ReadByte();
 
             Assert.Throws<SubprotocolException>(
-                () => _handler.HandleMessage(new ZeroPacket(packet) { PacketType = Eth62MessageCode.GetBlockHeaders }));
+                () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth62MessageCode.GetBlockHeaders }));
         }
 
         [Test]
-        public void Get_headers_when_blocks_are_missing_at_the_end()
+        public void Disconnects_peer_sending_start_block_selector_above_32_bytes()
         {
-            BlockHeader[] headers = new BlockHeader[5];
-            headers[0] = Build.A.BlockHeader.TestObject;
-            headers[1] = Build.A.BlockHeader.TestObject;
-            headers[2] = Build.A.BlockHeader.TestObject;
+            HandleIncomingStatusMessage();
+            byte[] bytes = Bytes.FromHexString("e5a10102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021010201");
+            using DisposableByteBuffer packet = Unpooled.WrappedBuffer(bytes).AsDisposable();
+
+            Assert.Throws<RlpLimitException>(() => HandleZeroMessage(packet, Eth62MessageCode.GetBlockHeaders));
+            _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
+        }
+
+        [Test]
+        public void Get_headers_sends_the_encoded_headers_as_found()
+        {
+            BlockHeader[] headers = [Build.A.BlockHeader.WithNumber(100).TestObject, Build.A.BlockHeader.WithNumber(98).TestObject];
+            HeaderDecoder decoder = new();
+            ArrayPoolList<byte> encoded = new(0);
+            foreach (BlockHeader header in headers) encoded.AddRange(decoder.Encode(header));
 
             _syncManager.FindHash(100).Returns(TestItem.KeccakA);
-            _syncManager.FindHeaders(TestItem.KeccakA, 5, 1, true).Returns(headers.ToPooledList());
+            _syncManager.FindHeadersRlp(TestItem.KeccakA, 5, 1, true).Returns(encoded);
             _syncManager.Head.Returns(_genesisBlock.Header);
             _syncManager.Genesis.Returns(_genesisBlock.Header);
 
@@ -235,11 +334,21 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             msg.Skip = 1;
             msg.Reverse = 1;
 
+            BlockHeadersMessageSerializer serializer = new();
+            byte[]? sent = null;
+            _session.When(static s => s.DeliverMessage(Arg.Any<BlockHeadersMessage>())).Do(c =>
+            {
+                BlockHeadersMessage message = c.Arg<BlockHeadersMessage>();
+                sent = new byte[serializer.GetLength(message)];
+                serializer.Serialize(sent, message);
+            });
+
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.GetBlockHeaders);
 
-            _session.Received().DeliverMessage(Arg.Is<BlockHeadersMessage>(static bhm => bhm.BlockHeaders.Count == 3));
-            _syncManager.Received().FindHash(100);
+            Assert.That(sent, Is.Not.Null);
+            using BlockHeadersMessage decoded = serializer.Deserialize(sent);
+            Assert.That(decoded.BlockHeaders!.Select(static h => h.Hash), Is.EqualTo(headers.Select(static h => h.Hash)));
         }
 
         [Test]
@@ -250,38 +359,20 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         [Test]
-        public void Get_headers_stops_at_first_missing_block([Values] bool missingTail)
+        public void Reports_failed_validation_for_a_first_status_that_fails_to_decode([Values] bool statusReceived)
         {
-            BlockHeader[] headers = new BlockHeader[5];
-            headers[0] = Build.A.BlockHeader.TestObject;
-            headers[1] = Build.A.BlockHeader.TestObject;
-            headers[2] = null;
-            headers[3] = Build.A.BlockHeader.TestObject;
-            headers[4] = Build.A.BlockHeader.TestObject;
-            if (missingTail)
-            {
-                headers[3] = null;
-                headers[4] = null;
-            }
+            INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+            RecreateHandler(stats);
+            if (statusReceived) HandleIncomingStatusMessage();
+            // The eth/69 layout has the fork ID where earlier versions have the best hash.
+            using StatusMessage69 status = new() { ProtocolVersion = 69, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
+            StatusMessageSerializer69 serializer = new();
+            byte[] packet = new byte[serializer.GetLength(status)];
+            serializer.Serialize(packet, status);
+            using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(packet).AsDisposable();
 
-            _syncManager.FindHash(100).Returns(TestItem.KeccakA);
-            _syncManager.FindHeaders(TestItem.KeccakA, 5, 1, true)
-                .Returns(headers.ToPooledList());
-
-            _syncManager.Head.Returns(_genesisBlock.Header);
-            _syncManager.Genesis.Returns(_genesisBlock.Header);
-
-            using GetBlockHeadersMessage msg = new();
-            msg.StartBlockNumber = 100;
-            msg.MaxHeaders = 5;
-            msg.Skip = 1;
-            msg.Reverse = 1;
-
-            HandleIncomingStatusMessage();
-            HandleZeroMessage(msg, Eth62MessageCode.GetBlockHeaders);
-
-            _session.Received().DeliverMessage(Arg.Is<BlockHeadersMessage>(static bhm => bhm.BlockHeaders.Count == 2));
-            _syncManager.Received().FindHash(100);
+            Assert.That(() => HandleZeroMessage(buffer, Eth62MessageCode.Status), Throws.InstanceOf<RlpReaderException>());
+            stats.Received(statusReceived ? 0 : 1).ReportFailedValidation(_session.Node, CompatibilityValidationType.InvalidStatus);
         }
 
         [Test]
@@ -341,7 +432,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             getBlockHeadersPacket.ReadByte();
 
             _syncManager.WhenForAnyArgs(w => w.AddNewBlock(null!, _handler)).Do(_ => throw new Exception());
-            _handler.HandleMessage(new ZeroPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock });
+            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock });
 
             _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, Arg.Any<string>());
         }
@@ -352,6 +443,37 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             using NewBlockHashesMessage msg = new((Keccak.Zero, 1UL), (Keccak.Zero, 2UL));
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.NewBlockHashes);
+        }
+
+        [Test]
+        public void Rejects_a_trailing_byte_after_a_message(
+            [Values(Eth62MessageCode.Status, Eth62MessageCode.NewBlockHashes, Eth62MessageCode.NewBlock)] int messageCode,
+            [Values] bool trailingByte)
+        {
+            if (messageCode != Eth62MessageCode.Status)
+                HandleIncomingStatusMessage();
+
+            Block block = Build.A.Block.WithParent(_genesisBlock).TestObject;
+            using DisposableByteBuffer packet = messageCode switch
+            {
+                Eth62MessageCode.Status => Serialize(new StatusMessage { GenesisHash = _genesisBlock.Hash, BestHash = _genesisBlock.Hash, ForkId = new ForkId(0xfc64ec04, 1150000) }),
+                Eth62MessageCode.NewBlockHashes => Serialize(new NewBlockHashesMessage((Keccak.Zero, 1UL))),
+                _ => Serialize(new NewBlockMessage { Block = block, TotalDifficulty = _genesisBlock.Difficulty + block.Difficulty })
+            };
+            if (trailingByte)
+                packet.WriteByte(0);
+
+            Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode }), trailingByte ? Throws.InstanceOf<RlpReaderException>() : Throws.Nothing);
+
+            DisposableByteBuffer Serialize<T>(T message) where T : P2PMessage
+            {
+                using (message)
+                {
+                    DisposableByteBuffer serialized = _svc.ZeroSerialize(message).AsDisposable();
+                    serialized.ReadByte();
+                    return serialized;
+                }
+            }
         }
 
         [Test]
@@ -380,13 +502,15 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         public void Should_omit_unknown_hashes_from_get_block_bodies()
         {
             Block block = Build.A.Block.TestObject;
-            _syncManager.Find(Keccak.Zero).Returns((Block?)null);
-            _syncManager.Find(TestItem.KeccakA).Returns(block);
+            ServeBlock(TestItem.KeccakA, block);
 
             BlockBody?[] bodies = RequestBlockBodies(Keccak.Zero, TestItem.KeccakA);
 
-            Assert.That(bodies, Has.Length.EqualTo(1));
-            Assert.That(bodies[0], Is.SameAs(block.Body));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(bodies, Has.Length.EqualTo(1));
+                Assert.That(BlockBodyDecoder.Instance.Encode(bodies[0]), Is.EqualTo(BlockBodyDecoder.Instance.Encode(block.Body)));
+            }
         }
 
         [Test]
@@ -394,15 +518,17 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         {
             Block firstBlock = Build.A.Block.WithNonce(1).TestObject;
             Block thirdBlock = Build.A.Block.WithNonce(3).TestObject;
-            _syncManager.Find(TestItem.KeccakA).Returns(firstBlock);
-            _syncManager.Find(TestItem.KeccakB).Returns((Block?)null);
-            _syncManager.Find(TestItem.KeccakC).Returns(thirdBlock);
+            ServeBlock(TestItem.KeccakA, firstBlock);
+            ServeBlock(TestItem.KeccakC, thirdBlock);
 
             BlockBody?[] bodies = RequestBlockBodies(TestItem.KeccakA, TestItem.KeccakB, TestItem.KeccakC);
 
             Assert.That(bodies, Has.Length.EqualTo(2));
-            Assert.That(bodies[0], Is.SameAs(firstBlock.Body));
-            Assert.That(bodies[1], Is.SameAs(thirdBlock.Body));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(BlockBodyDecoder.Instance.Encode(bodies[0]), Is.EqualTo(BlockBodyDecoder.Instance.Encode(firstBlock.Body)));
+                Assert.That(BlockBodyDecoder.Instance.Encode(bodies[1]), Is.EqualTo(BlockBodyDecoder.Instance.Encode(thirdBlock.Body)));
+            }
         }
 
         [Test]
@@ -421,7 +547,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                     blocks.Add(Build.A.Block.WithTransactions(transactions).WithParent(blocks[^1]).TestObject);
                 }
 
-                _syncManager.Find(blocks[^1].Hash).Returns(blocks[^1]);
+                ServeBlock(blocks[^1].Hash, blocks[^1]);
             }
 
             using GetBlockBodiesMessage msg = new(blocks.Select(block => block.Hash).ToArray());
@@ -433,24 +559,120 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleZeroMessage(msg, Eth62MessageCode.GetBlockBodies);
 
             Assert.That(response, Is.Not.Null);
-            BlockBody[]? bodies = response.Bodies.Bodies;
-            Assert.That(bodies, Has.Length.EqualTo(SoftLimitTestHelper.CountBlocksWithinSoftLimit(blocks)));
-            foreach (BlockBody responseBody in bodies)
-            {
-                Assert.That(responseBody, Is.Not.Null);
-            }
+            Assert.That(response.Bodies.Count, Is.EqualTo(SoftLimitTestHelper.CountBlocksWithinSoftLimit(blocks)));
             response.Dispose();
+        }
+
+        [Test]
+        public void Disposes_every_served_block_lease_including_the_one_over_the_hard_limit()
+        {
+            Block[] blocks = [Build.A.Block.WithNonce(1).TestObject, Build.A.Block.WithNonce(2).TestObject, Build.A.Block.WithNonce(3).TestObject];
+            List<TrackedLease> leases = [];
+            foreach (Block block in blocks)
+            {
+                byte[] encoded = new BlockDecoder().Encode(block);
+                _syncManager.FindBlockRlp(block.Hash!).Returns(_ =>
+                {
+                    TrackedLease lease = new(encoded);
+                    leases.Add(lease);
+                    return lease;
+                });
+            }
+
+            ulong hardLimit = SyncPeerProtocolHandlerBase.HardOutgoingBodiesMessageSizeLimit;
+            SyncPeerProtocolHandlerBase.HardOutgoingBodiesMessageSizeLimit = (ulong)new BlockDecoder().Encode(blocks[0]).Length + 1;
+            try
+            {
+                BlockBody?[] bodies = RequestBlockBodies(blocks.Select(static block => block.Hash!).ToArray());
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(bodies, Has.Length.EqualTo(1));
+                    Assert.That(leases, Has.Count.EqualTo(2), "the second block is read, then dropped over the hard limit");
+                    Assert.That(leases.Select(static lease => lease.IsDisposed), Is.All.True);
+                }
+            }
+            finally
+            {
+                SyncPeerProtocolHandlerBase.HardOutgoingBodiesMessageSizeLimit = hardLimit;
+            }
+        }
+
+        [Test]
+        public void Releases_the_block_lease_when_a_stored_block_does_not_decode()
+        {
+            TrackedLease lease = new([0x01]);
+            _syncManager.FindBlockRlp(TestItem.KeccakA).Returns(lease);
+            using GetBlockBodiesMessage msg = new([TestItem.KeccakA]);
+
+            HandleIncomingStatusMessage();
+            HandleZeroMessage(msg, Eth62MessageCode.GetBlockBodies);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(lease.IsDisposed);
+                _session.DidNotReceive().DeliverMessage(Arg.Any<BlockBodiesMessage>());
+            }
+        }
+
+        [Test]
+        public void Prefetches_requested_bodies_a_window_at_a_time([Values(1, 16, 17, 40)] int count)
+        {
+            Hash256[] hashes = Enumerable.Range(0, count).Select(static i => Keccak.Compute(i.ToString())).ToArray();
+
+            RequestBlockBodies(hashes);
+
+            int[] starts = Enumerable.Range(0, (count + 15) / 16).Select(static w => w * 16).Where(start => count - start > 1).ToArray();
+            _syncManager.ReceivedWithAnyArgs(starts.Length).PrefetchBlocks(null!, 0, 0);
+            foreach (int start in starts) _syncManager.Received(1).PrefetchBlocks(Arg.Any<IReadOnlyList<Hash256>>(), start, Math.Min(16, count - start));
+        }
+
+        private void ServeBlock(Hash256 hash, Block block) =>
+            _syncManager.FindBlockRlp(hash).Returns(ArrayMemoryManager.From(new BlockDecoder().Encode(block)));
+
+        private sealed class TrackedLease(byte[] array) : MemoryManager<byte>
+        {
+            public bool IsDisposed { get; private set; }
+
+            protected override void Dispose(bool disposing) => IsDisposed = true;
+
+            public override Span<byte> GetSpan() => IsDisposed ? throw new ObjectDisposedException(nameof(TrackedLease)) : array;
+
+            public override MemoryHandle Pin(int elementIndex = 0) => default;
+
+            public override void Unpin() { }
         }
 
         [Test]
         public void Can_handle_transactions([Values(true, false)] bool canGossipTransactions)
         {
             _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(canGossipTransactions);
-            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).ToPooledList());
+            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).Select(static tx => (MempoolTransaction)tx).ToPooledList(3));
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.Transactions);
-            _transactionPool.Received(canGossipTransactions ? 3 : 0).SubmitTx(Arg.Any<Transaction>(), TxHandlingOptions.None);
+            _transactionPool.Received(canGossipTransactions ? 3 : 0).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
+        }
+
+        // The flood controller requests the disconnect on the first invalid transaction; a real session is closing from
+        // then on, so the rest of the message must not reach the pool's (possibly expensive) validation.
+        [Test]
+        public void Stops_submitting_the_rest_of_a_message_after_an_invalid_transaction_requests_a_disconnect()
+        {
+            _session.When(static s => s.InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>()))
+                .Do(_ => _session.IsClosing.Returns(true));
+            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None)
+                .Returns(AcceptTxResult.Invalid, AcceptTxResult.Accepted, AcceptTxResult.Accepted);
+            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).Select(static tx => (MempoolTransaction)tx).ToPooledList(3));
+
+            HandleIncomingStatusMessage();
+            HandleZeroMessage(msg, Eth62MessageCode.Transactions);
+
+            using (Assert.EnterMultipleScope())
+            {
+                _session.Received(1).InitiateDisconnect(DisconnectReason.InvalidTxReceived, "invalid tx");
+                _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
+            }
         }
 
         // TxFloodController's legacy-downgrade threshold is _notAcceptedSinceLastCheck > 600 (60s check interval,
@@ -467,17 +689,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _svc = new SerializationBuilder().WithEth()
                 .With(new TransactionsMessageSerializer(new TxPoolConfig { MaxTxSize = maxTxSize }))
                 .TestObject;
-            _handler = new Eth62ProtocolHandler(
-                _session,
-                _svc,
-                new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager,
-                RunImmediatelyScheduler.Instance,
-                _transactionPool,
-                _gossipPolicy,
-                LimboLogs.Instance,
-                _txGossipPolicy);
-            _handler.Init();
+            RecreateHandler();
 
             byte[][] oversizedItems = new byte[skipCount][];
             for (int i = 0; i < oversizedItems.Length; i++)
@@ -490,37 +702,28 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleZeroMessage(packet, Eth62MessageCode.Transactions);
 
             Assert.That(_handler.IsFloodDowngraded, Is.EqualTo(expectDowngraded), $"{skipCount} skips should {(expectDowngraded ? "have" : "not have")} crossed the downgrade threshold");
-            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         [Test]
         public void Should_schedule_transactions_without_value_tuple_request()
         {
             RecordingBackgroundTaskScheduler taskScheduler = new();
-            _handler.Dispose();
-            _handler = new Eth62ProtocolHandler(
-                _session,
-                _svc,
-                new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager,
-                taskScheduler,
-                _transactionPool,
-                _gossipPolicy,
-                LimboLogs.Instance,
-                _txGossipPolicy);
-            _handler.Init();
+            RecreateHandler(scheduler: taskScheduler);
 
-            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).ToPooledList());
+            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).Select(static tx => (MempoolTransaction)tx).ToPooledList(3));
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.Transactions);
 
+#pragma warning disable NUnit2045 // The collection shape must be checked before indexing or taking its first element.
             Assert.That(taskScheduler.RequestTypes, Has.Count.EqualTo(1));
+#pragma warning restore NUnit2045
             Assert.That(ContainsValueTuple(taskScheduler.RequestTypes[0]), Is.False);
         }
 
         /// <summary>
-        /// Calls <see cref="ZeroNettyP2PHandler.ExceptionCaught"/> with <see cref="RlpException"/> directly
+        /// Calls <see cref="ZeroNettyP2PHandler.ExceptionCaught"/> with <see cref="RlpReaderException"/> directly
         /// (without testing the whole pipeline) and verifies disconnect was triggered.
         /// </summary>
         [Test]
@@ -530,14 +733,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             IByteBuffer malformedTransactionsPacket = Unpooled.WrappedBuffer([0xc1, 0xc0]);
 
             HandleIncomingStatusMessage();
-            RlpException exception = Assert.Throws<RlpException>(() => HandleZeroMessage(malformedTransactionsPacket, Eth62MessageCode.Transactions));
+            RlpReaderException exception = Assert.Throws<RlpReaderException>(() => HandleZeroMessage(malformedTransactionsPacket, Eth62MessageCode.Transactions));
 
             ZeroNettyP2PHandler zeroNettyP2PHandler = new(_session, LimboLogs.Instance);
             zeroNettyP2PHandler.ExceptionCaught(Substitute.For<IChannelHandlerContext>(), exception!);
 
             _session.Received().InitiateDisconnect(
                 DisconnectReason.Exception,
-                Arg.Is<string>(details => details.Contains("RlpException") && details.Contains("Transaction decoding returned null")));
+                Arg.Is<string>(details => details.Contains("RlpReaderException") && details.Contains("Transaction decoding returned null")));
         }
 
         private class AlwaysTimeoutBackgroundTaskScheduler(bool reject = false) : IBackgroundTaskScheduler
@@ -587,37 +790,53 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             return false;
         }
 
+        /// <summary>Decodes transaction messages as usual, attaching a witness to every transaction it decodes.</summary>
+        private sealed class WitnessingTransactionsMessageSerializer : IMessageSerializer<TransactionsMessage>
+        {
+            private readonly TransactionsMessageSerializer _serializer = new();
+
+            public List<RecycledTransactionWitness> Witnesses { get; } = [];
+
+            public int Serialize(Span<byte> destination, TransactionsMessage message) => _serializer.Serialize(destination, message);
+
+            public int GetLength(TransactionsMessage message) => _serializer.GetLength(message);
+
+            public TransactionsMessage Deserialize(ReadOnlySpan<byte> data)
+            {
+                TransactionsMessage message = _serializer.Deserialize(data);
+                IOwnedReadOnlyList<MempoolTransaction> transactions = message.Transactions;
+                for (int i = 0; i < transactions.Count; i++)
+                {
+                    // Releases the decoder's pre-hash buffer, which the witness then replaces.
+                    transactions[i].ClearPreHash();
+                    Witnesses.Add(new RecycledTransactionWitness(transactions[i].Transaction, (byte)(i + 1)));
+                }
+
+                return message;
+            }
+        }
+
         [Test, NonParallelizable]
         public void Dropped_transaction_batch_is_returned_without_rescheduling([Values] bool reject)
         {
             _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(true);
-            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).ToPooledList());
+            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).Select(static tx => (MempoolTransaction)tx).ToPooledList(3));
+            WitnessingTransactionsMessageSerializer serializer = new();
+            _svc = Build.A.SerializationService().WithEth().With(serializer).TestObject;
 
             AlwaysTimeoutBackgroundTaskScheduler taskScheduler = new(reject);
-            _handler = new Eth62ProtocolHandler(
-                _session,
-                _svc,
-                new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-                _syncManager,
-                taskScheduler,
-                _transactionPool,
-                _gossipPolicy,
-                LimboLogs.Instance,
-                _txGossipPolicy);
-            _handler.Init();
+            RecreateHandler(scheduler: taskScheduler);
 
             HandleIncomingStatusMessage();
-            Transaction reusable = TxDecoder.TxObjectPool.Get();
-            TxDecoder.TxObjectPool.Return(reusable);
             HandleZeroMessage(msg, Eth62MessageCode.Transactions);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(taskScheduler.ScheduledTasks, Is.EqualTo(1));
-                Assert.That(reusable.Signature, Is.Null);
-                Assert.That(reusable.GasLimit, Is.Zero);
+                Assert.That(serializer.Witnesses, Has.Count.EqualTo(3));
+                Assert.That(serializer.Witnesses, Has.All.Property(nameof(RecycledTransactionWitness.WasRecycled)).True);
             }
-            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         [Test, NonParallelizable]
@@ -627,18 +846,20 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             for (int i = 0; i < txs.Length; i++)
             {
                 txs[i] = Build.A.Transaction.SignedAndResolved().TestObject;
-                txs[i].SetPreHashNoLock([(byte)(i + 1)]);
             }
 
-            ArrayPoolList<Transaction> list = new(txs.Length, txs);
+            txs[0].SetPreHashNoLock([1]);
+            RecycledTransactionWitness tailWitness = new(txs[1], 2);
+
+            ArrayPoolList<MempoolTransaction> list = new(txs.Length, txs.Select(static tx => (MempoolTransaction)tx));
 
             using CancellationTokenSource cts = new();
             bool triedToReschedule = false;
 
             // process first transaction and reschedule
-            _transactionPool.SubmitTx(Arg.Any<Transaction>(), TxHandlingOptions.None).Returns(ctx =>
+            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(ctx =>
             {
-                Transaction tx = ctx.Arg<Transaction>();
+                Transaction tx = ctx.Arg<MempoolTransaction>().Transaction;
                 _ = tx.Hash;
                 cts.Cancel();
                 return AcceptTxResult.Accepted;
@@ -649,8 +870,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 triedToReschedule = true;
                 if (rescheduleSucceeds)
                 {
-                    // The new task now owns the remaining txs: process tx[1] and release the list.
-                    list[1].ClearPreHash();
+                    // The new task now owns the remaining txs and releases the list.
                     list.Dispose();
                 }
                 return rescheduleSucceeds;
@@ -675,8 +895,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(triedToReschedule, Is.True);
                 Assert.That(txs[0].Hash, Is.Not.Null);
                 Assert.That(txs[0].Signature, Is.Not.Null);
-                Assert.That(txs[1].Hash, Is.Null);
-                Assert.That(txs[1].Signature is not null, Is.EqualTo(rescheduleSucceeds));
+                Assert.That(tailWitness.WasRecycled, Is.EqualTo(!rescheduleSucceeds));
                 Assert.Throws<ObjectDisposedException>(() => _ = list[0]);
             }
         }
@@ -687,11 +906,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             Transaction first = Build.A.Transaction.WithNonce(17).SignedAndResolved().TestObject;
             Transaction second = Build.A.Transaction.WithNonce(18).SignedAndResolved().TestObject;
             Hash256 firstHash = first.Hash!;
-            ArrayPoolList<Transaction> list = new(2) { first, second };
+            RecycledTransactionWitness tailWitness = new(second, 2);
+            ArrayPoolList<MempoolTransaction> list = new(2) { first, second };
             Transaction? published = null;
-            _transactionPool.SubmitTx(Arg.Any<Transaction>(), TxHandlingOptions.None).Returns(call =>
+            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(call =>
             {
-                published = call.Arg<Transaction>();
+                published = call.Arg<MempoolTransaction>().Transaction;
                 throw new InvalidOperationException("Subscriber failed after retaining the transaction");
             });
             using TestEth62ProtocolHandler handler = new(
@@ -707,11 +927,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(first.Hash, Is.EqualTo(firstHash));
                 Assert.That(first.Nonce, Is.EqualTo(17));
                 Assert.That(first.Signature, Is.Not.Null);
-                Assert.That(second.Signature, Is.Null);
-                Assert.That(second.Nonce, Is.Zero);
+                Assert.That(tailWitness.WasRecycled, Is.True);
                 Assert.Throws<ObjectDisposedException>(() => _ = list[0]);
             }
-            _transactionPool.Received(1).SubmitTx(Arg.Any<Transaction>(), TxHandlingOptions.None);
+            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
         }
 
         [Test]
@@ -720,16 +939,16 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             Transaction tx = Build.A.Transaction.WithNonce(17).SignedAndResolved().TestObject;
             Hash256 hash = tx.Hash!;
             Transaction? retained = null;
-            _transactionPool.SubmitTx(Arg.Any<Transaction>(), TxHandlingOptions.None).Returns(call =>
+            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None).Returns(call =>
             {
-                retained = call.Arg<Transaction>();
+                retained = call.Arg<MempoolTransaction>().Transaction;
                 return AcceptTxResult.AlreadyKnown;
             });
             using TestEth62ProtocolHandler handler = new(
                 _session, _svc, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
                 _syncManager, RunImmediatelyScheduler.Instance, _transactionPool, _gossipPolicy,
                 LimboLogs.Instance, _txGossipPolicy);
-            handler.HandleSlowPublic(new ArrayPoolList<Transaction>(1) { tx }, CancellationToken.None);
+            handler.HandleSlowPublic(new ArrayPoolList<MempoolTransaction>(1) { tx }, CancellationToken.None);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(retained, Is.SameAs(tx));
@@ -751,7 +970,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             ITxGossipPolicy? transactionsGossipPolicy = null)
             : Eth62ProtocolHandler(session, serializer, statsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, logManager, transactionsGossipPolicy)
         {
-            public void HandleSlowPublic(IOwnedReadOnlyList<Transaction> transactions, CancellationToken cancellationToken) =>
+            public void HandleSlowPublic(IOwnedReadOnlyList<MempoolTransaction> transactions, CancellationToken cancellationToken) =>
                 HandleSlow(new TransactionsRequest(transactions, 0), cancellationToken).GetAwaiter().GetResult();
         }
 
@@ -764,7 +983,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         [Test]
         public void Can_handle_transactions_without_filtering()
         {
-            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).ToPooledList());
+            using TransactionsMessage msg = new(Build.A.Transaction.SignedAndResolved().TestObjectNTimes(3).Select(static tx => (MempoolTransaction)tx).ToPooledList(3));
 
             _handler.DisableTxFiltering();
             HandleIncomingStatusMessage();
@@ -782,6 +1001,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             List<Hash256> requests = Enumerable.Repeat(Keccak.Zero, 1000).ToList();
 
             GetBlockBodiesMessage? getMsg = null;
+
+            NodeStatsLight nodeStats = new(_session.Node, timeProvider: new ManualTimeProvider());
+            INodeStatsManager nodeStatsManager = Substitute.For<INodeStatsManager>();
+            nodeStatsManager.GetOrAdd(Arg.Any<Node>()).Returns(nodeStats);
+            RecreateHandler(stats: nodeStatsManager);
 
             _session
                 .When(session => session.DeliverMessage(Arg.Any<GetBlockBodiesMessage>()))
@@ -805,6 +1029,35 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             await getTask;
 
             Assert.That(getMsg.BlockHashes.Count, Is.EqualTo(4));
+        }
+
+        [Test]
+        public async Task Rejects_more_block_bodies_than_the_hashes_sent([Values] bool moreThanSent)
+        {
+            using BlockBodiesMessage reply = new(Build.A.Block.TestObjectNTimes(moreThanSent ? 5 : 4));
+            List<Hash256> requests = Enumerable.Repeat(Keccak.Zero, 1000).ToList();
+            GetBlockBodiesMessage? sent = null;
+
+            NodeStatsLight nodeStats = new(_session.Node, timeProvider: new ManualTimeProvider());
+            INodeStatsManager nodeStatsManager = Substitute.For<INodeStatsManager>();
+            nodeStatsManager.GetOrAdd(Arg.Any<Node>()).Returns(nodeStats);
+            RecreateHandler(stats: nodeStatsManager);
+            _session
+                .When(session => session.DeliverMessage(Arg.Any<GetBlockBodiesMessage>()))
+                .Do(info => sent = (GetBlockBodiesMessage)info[0]);
+
+            HandleIncomingStatusMessage();
+            Task<OwnedBlockBodies> getTask = ((ISyncPeer)_handler).GetBlockBodies(requests, CancellationToken.None);
+            HandleZeroMessage(reply, Eth62MessageCode.BlockBodies);
+            using OwnedBlockBodies bodies = await getTask;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sent!.BlockHashes.Count, Is.EqualTo(4));
+                Assert.That(bodies.Count, Is.EqualTo(moreThanSent ? 0 : 4));
+            }
+
+            _session.Received(moreThanSent ? 1 : 0).InitiateDisconnect(DisconnectReason.BreachOfProtocol, Arg.Any<string>());
         }
 
         [Test]
@@ -856,7 +1109,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         [Test]
-        public void Queued_headers_request_is_cancelled_on_dispose()
+        public async Task Queued_headers_request_is_cancelled_on_dispose()
         {
             HandleIncomingStatusMessage();
 
@@ -866,17 +1119,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             _handler.Dispose();
 
-            Assert.ThrowsAsync<TaskCanceledException>(async () => await request1);
-            Assert.ThrowsAsync<TaskCanceledException>(async () => await request2);
-        }
-
-        [Test]
-        public void Add_remove_listener()
-        {
-            static void HandlerOnSubprotocolRequested(object sender, ProtocolEventArgs e) { }
-
-            _handler.SubprotocolRequested += HandlerOnSubprotocolRequested;
-            _handler.SubprotocolRequested -= HandlerOnSubprotocolRequested;
+            await Assert.ThrowsAsync<TaskCanceledException>(async () => await request1);
+            await Assert.ThrowsAsync<TaskCanceledException>(async () => await request2);
         }
 
         private static Transaction[] BuildTransactionsWithEqualSerializedLength(int txCount, int dataSize)
@@ -989,15 +1233,15 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 .InitiateDisconnect(DisconnectReason.UnexpectedHeaderHash, Arg.Any<string>());
         }
 
-        private void HandleZeroMessage<T>(T msg, int messageCode) where T : MessageBase
+        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
         {
             using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
             getBlockHeadersPacket.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
+            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
         }
 
         private void HandleZeroMessage(IByteBuffer msg, int messageCode) =>
-            _handler.HandleMessage(new ZeroPacket(msg) { PacketType = (byte)messageCode });
+            _handler.HandleMessage(new NettyBufferPacket(msg) { PacketType = (byte)messageCode });
 
         private BlockBody?[] RequestBlockBodies(params Hash256[] hashes)
         {
@@ -1010,7 +1254,9 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleZeroMessage(msg, Eth62MessageCode.GetBlockBodies);
 
             Assert.That(response, Is.Not.Null);
+#pragma warning disable NUnit2045 // The nullable value must be checked before accessing its contents.
             Assert.That(response!.Bodies, Is.Not.Null);
+#pragma warning restore NUnit2045
             Assert.That(response.Bodies!.Bodies, Is.Not.Null);
             return response.Bodies.Bodies!;
         }
@@ -1026,7 +1272,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             getBlockHeadersPacket.ReadByte();
             Assert.Throws<SubprotocolException>(
                 () => _handler.HandleMessage(
-                    new ZeroPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock }));
+                    new NettyBufferPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock }));
         }
 
         private void HandleIncomingStatusMessage()
@@ -1035,7 +1281,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
             statusPacket.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(statusPacket) { PacketType = 0 });
+            _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
         }
 
         [Test]
@@ -1046,7 +1292,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             using StatusMessage filler = new() { GenesisHash = _genesisBlock.Hash, BestHash = _genesisBlock.Hash };
             using DisposableByteBuffer packet = _svc.ZeroSerialize(filler).AsDisposable();
             packet.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(packet) { PacketType = 99 });
+            _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = 99 });
 
             _session.Received().InitiateDisconnect(DisconnectReason.BreachOfProtocol, Arg.Any<string>());
         }

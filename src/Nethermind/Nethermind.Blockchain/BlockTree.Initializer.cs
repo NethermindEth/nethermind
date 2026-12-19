@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.IO;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain;
@@ -23,6 +26,7 @@ public partial class BlockTree
         LoadBeaconBestKnown();
         LoadForkChoiceInfo();
         FixLowestInsertedBeaconHeader();
+        RaiseHighestCanonicalLevel(Math.Max(BestKnownNumber, BestKnownBeaconNumber));
     }
 
     private void FixLowestInsertedBeaconHeader()
@@ -35,14 +39,15 @@ public partial class BlockTree
 
         // An unclean shutdown between a beacon header write and its pointer update can leave
         // LowestInsertedBeaconHeader parked above headers the backfill had already inserted.
-        // Walk down through the contiguous beacon segment and stop at the merge junction — the
-        // first already-synced non-beacon block. Anchoring on IsKnownBlock keeps the walk bounded
-        // to the beacon segment even when the suggested pointers are missing or stale.
+        // Walk down through the contiguous beacon segment and stop at the first header that has no
+        // beacon level: the merge junction (an already-synced non-beacon block) or a header written by
+        // an interrupted bulk insert, which the backfill must fetch again. Anchoring on the stored beacon
+        // levels keeps the walk bounded to the beacon segment even when the suggested pointers are missing or stale.
         BlockHeader current = lowest;
         while (current.ParentHash is not null)
         {
             BlockHeader? parent = FindHeader(current.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            if (parent?.Hash is null || IsKnownBlock(parent.Number, parent.Hash))
+            if (parent?.Hash is null || parent.Hash == Head?.Hash || !IsKnownBeaconBlock(parent.Number, parent.Hash))
             {
                 break;
             }
@@ -111,7 +116,7 @@ public partial class BlockTree
         {
             ulong? persistedNumber = _stateBoundary.BestPersistedState;
             ulong blockNumber = persistedNumber ?? BestSuggestedHeader.Number;
-            ChainLevelInfo chainLevelInfo = LoadLevel(blockNumber);
+            ChainLevelInfo? chainLevelInfo = LoadLevel(blockNumber);
             BlockInfo? canonicalBlock = chainLevelInfo?.MainChainBlock;
             if (canonicalBlock?.WasProcessed == true && FindBlock(canonicalBlock.BlockHash, BlockTreeLookupOptions.None) is not null)
             {
@@ -194,9 +199,10 @@ public partial class BlockTree
     private void LoadBestKnown()
     {
         ulong pivotOrLowest = Math.Max(SyncPivot.BlockNumber, LowestInsertedHeader?.Number ?? 0);
-        ulong left = (Head?.Number ?? 0) == 0
+        ulong headNumber = Head?.Number ?? 0;
+        ulong left = headNumber == 0
             ? pivotOrLowest.SaturatingSub(1)
-            : Head.Number;
+            : headNumber;
 
         ulong right = left + BestKnownSearchLimit;
 
@@ -355,13 +361,17 @@ public partial class BlockTree
     private Hash256? DecodeMetadataKeccak(int key)
     {
         byte[]? rlp = _metadataDb.Get(key);
-        return rlp is null ? null : new RlpReader(rlp).DecodeKeccakOrNull();
+        if (rlp is null) return null;
+        RlpReader reader = new(rlp);
+        return reader.DecodeKeccakOrNull();
     }
 
     private ulong? DecodeMetadataULong(int key)
     {
         byte[]? rlp = _metadataDb.Get(key);
-        return rlp is null ? null : new RlpReader(rlp).DecodeULong();
+        if (rlp is null) return null;
+        RlpReader reader = new(rlp);
+        return reader.DecodeULong<OffFlag>();
     }
 
     public enum BinarySearchDirection
@@ -397,7 +407,7 @@ public partial class BlockTree
         }
         else
         {
-            byte[] data = _blockInfoDb.Get(HeadAddressInDb);
+            byte[]? data = _blockInfoDb.Get(HeadAddressInDb);
             if (data is not null)
             {
                 startBlock = FindBlock(new Hash256(data), BlockTreeLookupOptions.None);
@@ -425,7 +435,7 @@ public partial class BlockTree
                 "An attempt to set a head block that has not been stored in the DB.");
         ChainLevelInfo? level = LoadLevel(headBlock.Number);
         int? index = level?.FindIndex(headHash);
-        if (!index.HasValue)
+        if (level is null || !index.HasValue)
         {
             throw new InvalidDataException("Head block data missing from chain info");
         }

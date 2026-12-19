@@ -2,9 +2,9 @@
 
 Nethermind uses Autofac for DI with a custom DSL defined in `Nethermind.Core/ContainerBuilderExtensions.cs`.
 
-## Critical rules
+## Rules
 
-- **NEVER manually wire components** that DI modules already register. Check `Nethermind.Init/Modules/` first.
+- Don't manually wire components that DI modules already register: hand wiring breaks when a component gains a dependency and bypasses plugin decorators. Check `Nethermind.Init/Modules/` first.
 - **For tests and benchmarks**: use production modules with overrides (e.g., `DiagnosticMode.MemDb`), not manual construction. See `TestBlockchain` and `E2ESyncTests`.
 
 ## Production modules (`Nethermind.Init/Modules/`)
@@ -26,7 +26,7 @@ The table is not exhaustive — list `Nethermind.Init/Modules/` for the current 
 
 ## WorldState Architecture
 
-`IWorldState` handles the EVM→State interface. Previously it also handled storage concerns, but that was extracted into `IWorldStateScopeProvider`, leaving snapshot and journaling logic in `IWorldState`.
+`IWorldState` handles the EVM→State interface: snapshots and journaling. Storage concerns live in `IWorldStateScopeProvider`.
 
 `IWorldStateScopeProvider` is provided into each block processing context from `IWorldStateManager` manually depending on usage. Each instance of `IWorldStateScopeProvider` is NOT shareable across different block processing contexts. These are done in:
 
@@ -91,7 +91,7 @@ builder.AddSingleton<IWorldState, WorldState>();
 1. Simply registering another implementation via `AddSingleton` or `AddScoped` will replace the implementation entirely.
 2. This applies to child scopes too, which is the mechanism in block processing environments that allows an env to change the world state instance.
 3. In a lot more cases, one needs to intercept the service, in which case use `AddDecorator`.
-4. There can be multiple nested decorators, for example from plugins, therefore do not rely on casting to determine the actual implementation or wrapping. Rather, your decorator should delegate to another concrete class such as a store which you can then interact with safely.
+4. There can be multiple nested decorators, for example from plugins, therefore do not rely on casting to determine the actual implementation or wrapping. Rather, your decorator should delegate to another component such as a store, which you then reach safely through its interface.
 5. Never register test-specific stubs or `MemDb` overrides in a production module — put them in `TestEnvironmentModule` or `TestBlockProcessingModule`.
 
 ## Test modules (`Nethermind.Core.Test/Modules/`)

@@ -12,7 +12,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Evm.GasPolicy;
 
-public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
+public partial interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
 {
     static abstract TSelf FromULong(ulong value);
 
@@ -36,6 +36,17 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
 
     /// <summary>Zeros execution gas without changing state-gas accounting.</summary>
     static abstract void ClearExecutionGas(ref TSelf gas);
+
+    /// <summary>Tells a frame's policy that fixed-cost opcodes run on the carried execution gas alone ran out of gas.</summary>
+    /// <param name="gas">The policy of the frame the opcodes ran in.</param>
+    /// <param name="unspentGas">The execution gas left when the failed charge was attempted.</param>
+    /// <remarks>
+    /// Dispatch runs fixed-cost opcodes, alone or fused with their successor, on a local policy holding only the execution
+    /// gas, and drops it when they halt; a policy that records halts learns of this one here. Called only on that
+    /// out-of-gas exit. The default does nothing, so dispatch compiles the call away.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static virtual void OnFixedGasOutOfGas(ref TSelf gas, ulong unspentGas) { }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static virtual ulong CombineBlockGas(ulong blockExecutionGas, ulong blockStateGas) => Math.Max(blockExecutionGas, blockStateGas);
@@ -116,6 +127,10 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
     static virtual bool TryConsumeKeccak(ref TSelf gas, ulong words) =>
         TSelf.UpdateGas(ref gas, GasCostOf.Sha3 + GasCostOf.Sha3Word * words);
 
+    /// <remarks>
+    /// The MCOPY fast path in the untraced tables (<c>TryExecuteFast</c> in VirtualMachine.OpcodeHandlers.cs) charges
+    /// this copy without calling this; a change to this charge must be made there too.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static virtual bool TryConsumeMemoryCopy(ref TSelf gas, ulong words) =>
         TSelf.UpdateGas(ref gas, GasCostOf.VeryLow + GasCostOf.VeryLow * words);
@@ -134,12 +149,9 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
         where TEip8037 : struct, IFlag
         where TOpCreate : struct, EvmInstructions.IOpCreate
     {
-        ulong baseCost = spec.IsEip8038Enabled ? Eip8038Constants.CreateAccess
-            : TEip8037.IsActive ? GasCostOf.CreateExecution
-            : GasCostOf.Create;
+        ulong baseCost = CreateGasCost.Base<TOpCreate>(spec.IsEip8038Enabled, TEip8037.IsActive);
         ulong initCodeWordCost = spec.IsEip3860Enabled ? GasCostOf.InitCodeWord * initCodeWords : 0;
-        ulong create2HashCost = typeof(TOpCreate) == typeof(EvmInstructions.OpCreate2) ? GasCostOf.Sha3Word * initCodeWords : 0;
-        return TSelf.UpdateGas(ref gas, baseCost + initCodeWordCost + create2HashCost);
+        return TSelf.UpdateGas(ref gas, baseCost + initCodeWordCost + CreateGasCost.InitCodeHashing<TOpCreate>(initCodeWords));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -204,20 +216,17 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
     static abstract bool TryConsumeAccountAccessGasWithDelegation(ref TSelf gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         Address? delegated);
 
     static abstract bool TryConsumeAccountAccessGas(ref TSelf gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         AccountAccessKind kind = AccountAccessKind.Default);
 
     static abstract bool TryConsumeStorageAccessGas(ref TSelf gas,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         in StorageCell storageCell,
         StorageAccessType storageAccessType,
         IReleaseSpec spec);
@@ -225,20 +234,20 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
     /// <summary>Charges storage access using the selected fork flags.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static virtual bool TryConsumeStorageAccessGas<Eip2929, Eip8038>(ref TSelf gas,
-        ref readonly StackAccessTracker accessTracker, bool isTracingAccess,
+        ref readonly StackAccessTracker accessTracker,
         in StorageCell storageCell, StorageAccessType storageAccessType, IReleaseSpec spec)
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IFlag =>
-        TSelf.TryConsumeStorageAccessGas(ref gas, in accessTracker, isTracingAccess, in storageCell, storageAccessType, spec);
+        TSelf.TryConsumeStorageAccessGas(ref gas, in accessTracker, in storageCell, storageAccessType, spec);
 
     /// <summary>Charges account access using the selected fork flags.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static virtual bool TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref TSelf gas, IReleaseSpec spec,
-        ref readonly StackAccessTracker accessTracker, bool isTracingAccess, Address address,
+        ref readonly StackAccessTracker accessTracker, Address address,
         AccountAccessKind kind = AccountAccessKind.Default)
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IFlag =>
-        TSelf.TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, isTracingAccess, address, kind);
+        TSelf.TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, address, kind);
 
     /// <summary>Reserves CALL gas using the selected EIP-150 mode.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -283,6 +292,26 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
     static abstract bool TryConsumeStorageWrite<TEip8037, TIsSlotCreation>(ref TSelf gas, IReleaseSpec spec)
         where TEip8037 : struct, IFlag
         where TIsSlotCreation : struct, IFlag;
+
+    /// <summary>Returns the refund for clearing a non-zero storage value.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static virtual long GetStorageClearRefund(IReleaseSpec spec) => (long)spec.GasCosts.SClearRefund;
+
+    /// <summary>Returns the refund for restoring a storage slot to its original value.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static virtual long GetStorageReversalRefund(IReleaseSpec spec, bool originalIsZero) =>
+        (long)spec.GasCosts.RefundFromReversal(originalIsZero);
+
+    /// <summary>Applies policy-specific accounting for a changed persistent storage value.</summary>
+    /// <remarks>The policy may journal separate bookkeeping cells through <paramref name="vm"/>;
+    /// it must not mutate the primary storage cell or perform the primary write.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static virtual EvmExceptionType ApplyStorageTransitionAccounting(
+        ref TSelf gas,
+        VirtualMachine<TSelf> vm,
+        in StorageCell cell,
+        in UInt256 currentValue,
+        in UInt256 newValue) => EvmExceptionType.None;
 
     /// <summary>Charges a storage write using the selected EIP-8038 mode.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -347,7 +376,8 @@ public interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSelf>
         TSelf.CalculateIntrinsicGas(tx, spec, blockGasLimit: 0);
     static abstract IntrinsicGas<TSelf> CalculateIntrinsicGas(Transaction tx, IReleaseSpec spec, ulong blockGasLimit);
 
-    static abstract bool TryCreateAvailableFromIntrinsic(ulong gasLimit, in TSelf intrinsicGas, IReleaseSpec spec, out TSelf available);
+    /// <param name="capExecutionGas">Whether EIP-8037 caps the execution gas at TX_MAX_GAS_LIMIT and moves the rest into the state gas reservoir.</param>
+    static abstract bool TryCreateAvailableFromIntrinsic(ulong gasLimit, in TSelf intrinsicGas, IReleaseSpec spec, out TSelf available, bool capExecutionGas = true);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static virtual TSelf CreateChildFrameGas(ref TSelf parentGas, ulong childExecutionGas) => TSelf.FromULong(childExecutionGas);

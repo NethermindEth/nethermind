@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -44,14 +43,13 @@ namespace Nethermind.Db.Rpc
 
         public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => ThrowWritesNotSupported();
         public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => GetThroughRpc(key);
-        public KeyValuePair<byte[], byte[]?>[] this[byte[][] keys] => keys.Select(k => new KeyValuePair<byte[], byte[]?>(k, GetThroughRpc(k))).ToArray();
         public void Remove(ReadOnlySpan<byte> key) => ThrowWritesNotSupported();
         public bool KeyExists(ReadOnlySpan<byte> key) => GetThroughRpc(key) is not null;
         public void Flush(bool onlyWal = false) { }
         public void Clear() { }
-        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => _recordDb.GetAll();
-        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => _recordDb.GetAllKeys();
-        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => _recordDb.GetAllValues();
+        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => _recordDb.GetAll(ordered);
+        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => _recordDb.GetAllKeys(ordered);
+        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => _recordDb.GetAllValues(ordered);
         public IWriteBatch StartWriteBatch() => throw new InvalidOperationException("RPC DB does not support writes");
 
         private byte[]? GetThroughRpc(ReadOnlySpan<byte> key)

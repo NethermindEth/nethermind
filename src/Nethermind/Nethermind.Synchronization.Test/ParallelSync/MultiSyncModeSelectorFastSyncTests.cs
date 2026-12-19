@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Synchronization.Test.ParallelSync
@@ -58,25 +65,33 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .TheSyncModeShouldBe(SyncMode.Full);
 
         [Test]
+        public void Heavier_shorter_branch_becoming_best_mid_snapshot_does_not_recalculate_progress() =>
+            Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfAHeavierShorterBranchBecomesBestDuringTheSnapshot()
+                .PeersFromDesirableBranchAreKnown()
+                .WhenFullArchiveSyncIsConfigured()
+                .TheSyncModeShouldBe(SyncMode.WaitingForBlock);
+
+        [Test]
         public void Simple_fast_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
                 .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks(FastBlocksState.FinishedHeaders)
                 .AndGoodPeersAreKnown()
                 .When_FastSync_NoSnapSync_Configured()
-                .TheSyncModeShouldBe(SyncMode.FastSync);
+                .TheSyncModeShouldBe(SyncMode.Full | SyncMode.StateNodes);
 
         [Test]
         public void Simple_snap_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
                 .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks(FastBlocksState.FinishedHeaders)
                 .AndGoodPeersAreKnown()
                 .WhenSnapSyncIsConfigured()
-                .TheSyncModeShouldBe(SyncMode.FastSync);
+                .TheSyncModeShouldBe(SyncMode.Full | SyncMode.StateNodes);
 
         [Test]
         public void If_SnapSyncDisabled_RangesNotFinished_StateNodes() => Scenario.GoesLikeThis(_needToWaitForHeaders)
                 .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks(FastBlocksState.FinishedHeaders)
                 .AndGoodPeersAreKnown()
                 .WhenSnapSyncIsConfigured()
-                .TheSyncModeShouldBe(SyncMode.FastSync);
+                .TheSyncModeShouldBe(SyncMode.Full | SyncMode.StateNodes);
 
         [Test]
         public void Simple_fast_sync_with_fast_blocks() =>
@@ -101,7 +116,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks()
                 .AndGoodPeersAreKnown()
                 .When_FastSync_NoSnapSync_Configured()
-                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.FastHeaders | SyncMode.FastSync));
+                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.FastHeaders | SyncMode.Full | SyncMode.StateNodes));
 
         [Test]
         public void In_the_middle_of_fast_sync_with_fast_blocks_with_lesser_peers() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -115,7 +130,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks(FastBlocksState.FinishedHeaders)
                 .AndGoodPeersAreKnown()
                 .When_FastSync_NoSnapSync_Configured()
-                .TheSyncModeShouldBe(SyncMode.FastSync);
+                .TheSyncModeShouldBe(SyncMode.Full | SyncMode.StateNodes);
 
         [Test]
         public void In_the_middle_of_fast_sync_and_lesser_peers_are_known() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -172,7 +187,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .IfThisNodeIsBehindThePivotInFastSync()
                 .AndAPeerExactlyAtThePivotIsKnown()
                 .WhenStaticSnapPivotIsConfigured()
-                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.FastHeaders | SyncMode.FastSync));
+                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.FastHeaders | SyncMode.Full | SyncMode.StateNodes));
 
         [Test]
         public void StaticSnapPivot_peer_at_pivot_state_downloaded_idles() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -187,7 +202,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .AndGoodPeersAreKnown()
                 .WhenSnapSyncIsConfigured()
                 .WhenHeaderIsFarFromHead()
-                .TheSyncModeShouldBe(SyncMode.FastSync);
+                .TheSyncModeShouldBe(SyncMode.Full | SyncMode.StateNodes);
 
         [Test]
         public void Finished_fast_sync_and_snap_ranges() => Scenario.GoesLikeThis(_needToWaitForHeaders)
@@ -366,7 +381,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .IfThisNodeJustFinishedFastBlocksAndFastSync(FastBlocksState.FinishedHeaders)
                 .When_FastSync_NoSnapSync_Configured()
                 .AndPeersMovedSlightlyForward()
-                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.StateNodes | SyncMode.FastSync));
+                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.Full | SyncMode.StateNodes));
 
         [TestCase(FastBlocksState.None)]
         [TestCase(FastBlocksState.FinishedHeaders)]
@@ -374,7 +389,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .IfThisNodeJustFinishedFastBlocksAndFastSync(fastBlocksState)
                 .AndPeersMovedSlightlyForward()
                 .When_FastSync_NoSnapSync_Configured()
-                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.StateNodes | SyncMode.FastSync | fastBlocksState.GetSyncMode()));
+                .TheSyncModeShouldBe(GetExpectationsIfNeedToWaitForHeaders(SyncMode.Full | SyncMode.StateNodes | fastBlocksState.GetSyncMode()));
 
         /// <summary>
         /// we DO NOT want the thing like below to happen (incorrectly go back to StateNodes from Full)
@@ -397,6 +412,47 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .TheSyncModeShouldBe(SyncMode.Full);
 
         [Test]
+        public void When_node_has_been_offline_for_long_time_and_the_pivot_moves_up_to_its_state_stays_in_full_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeHasBeenOfflineForLongTime()
+                .AndPeersMovedForward()
+                .When_FastSync_NoSnapSync_Configured()
+                .WhenSnapSyncIsConfigured()
+                .AndThenThePivotMovesTo(Scenario.ChainHead.Number - Scenario.LargeDistanceBehindHead, SyncMode.Full)
+                .TheSyncModeShouldBe(SyncMode.Full);
+
+        [Test]
+        public void When_fully_synced_and_the_pivot_moves_to_the_head_stays_in_full_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeIsFullySynced()
+                .AndPeersMovedForward()
+                .ThenInAnyFastSyncConfiguration()
+                .AndThenThePivotMovesTo(Scenario.ChainHead.Number, SyncMode.Full)
+                .TheSyncModeShouldBe(SyncMode.Full);
+
+        [Test]
+        public void When_state_sync_just_finished_and_the_pivot_moves_up_to_the_state_stays_in_full_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeJustFinishedStateSyncAndFastBlocks()
+                .AndGoodPeersAreKnown()
+                .ThenInAnyFastSyncConfiguration()
+                .AndThenThePivotMovesTo(Scenario.ChainHead.Number - Scenario.FastSyncLag, SyncMode.Full)
+                .TheSyncModeShouldBe(SyncMode.Full);
+
+        [Test]
+        public void When_state_syncing_and_the_pivot_moves_up_to_the_best_header_stays_in_state_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeJustFinishedFastBlocksAndFastSync()
+                .AndGoodPeersAreKnown()
+                .WhenSnapSyncIsConfigured()
+                .AndThenThePivotMovesTo(Scenario.ChainHead.Number - Scenario.FastSyncLag, SyncMode.StateNodes)
+                .TheSyncModeShouldBe(SyncMode.StateNodes);
+
+        [Test]
+        public void When_fast_syncing_and_the_pivot_moves_ahead_of_the_best_header_stays_in_fast_sync() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeIsInTheMiddleOfFastSyncAndFastBlocks(FastBlocksState.FinishedHeaders)
+                .AndGoodPeersAreKnown()
+                .WhenSnapSyncIsConfigured()
+                .AndThenThePivotMovesTo(Scenario.Pivot.Number * 2, SyncMode.Full | SyncMode.StateNodes)
+                .TheSyncModeShouldBe(SyncMode.Full | SyncMode.StateNodes);
+
+        [Test]
         public void Does_not_move_back_to_state_sync_mistakenly_when_in_full_sync_because_of_thinking_that_it_needs_to_catch_up() => Scenario.GoesLikeThis(_needToWaitForHeaders)
                 .IfPeersMovedForwardBeforeThisNodeProcessedFirstFullBlock()
                 .AndPeersMovedSlightlyForwardWithFastSyncLag()
@@ -410,5 +466,56 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .ThenInAnyFastSyncConfiguration()
                 .TheSyncModeShouldBe(SyncMode.StateNodes);
 
+        /// <summary>
+        /// A snapshot that stays invalid after the recalculation fails the update and leaves the mode alone;
+        /// the loop in StartAsync logs the failure and tries again on the next tick.
+        /// </summary>
+        [Test]
+        public void Misaligned_snapshot_fails_the_update_and_keeps_the_mode([Values] bool fastSync)
+        {
+            ISyncProgressResolver resolver = Substitute.For<ISyncProgressResolver>();
+            ISyncPeer peer = Substitute.For<ISyncPeer>();
+            peer.HeadHash.Returns(Scenario.ChainHead.Hash);
+            peer.HeadNumber.Returns(Scenario.ChainHead.Number);
+            peer.TotalDifficulty.Returns(Scenario.ChainHead.TotalDifficulty);
+            peer.IsInitialized.Returns(true);
+            ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
+            pool.InitializedPeers.Returns([new PeerInfo(peer)]);
+            TestSyncConfig config = new() { FastSync = fastSync, NeedToWaitForHeader = _needToWaitForHeaders };
+            MultiSyncModeSelector selector = new(resolver, pool, config, No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            selector.Update();
+            SyncMode before = selector.Current;
+            int changed = 0;
+            selector.Changed += (_, _) => changed++;
+
+            // The best full block above the best header is a misaligned snapshot.
+            resolver.FindBestFullBlock().Returns(1UL);
+
+            Assert.That(before, Is.Not.EqualTo(SyncMode.Disconnected), "guard: the misalignment must not be mistaken for a switch to Disconnected");
+            Assert.That(() => selector.Update(), Throws.TypeOf<System.ComponentModel.InvalidAsynchronousStateException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(selector.Current, Is.EqualTo(before));
+                Assert.That(changed, Is.Zero);
+            }
+            resolver.Received(1).RecalculateProgressPointers();
+        }
+
+        [Test]
+        public async Task Update_rechecks_mode_waiters_when_the_mode_stays_the_same()
+        {
+            MultiSyncModeSelector selector = new(Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPeerPool>(), new TestSyncConfig { SynchronizationEnabled = false },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            selector.Update();
+            SyncMode before = selector.Current;
+            bool conditionMet = false;
+            Task wait = ((ISyncModeSelector)selector).WaitUntilMode(_ => conditionMet, CancellationToken.None);
+
+            conditionMet = true;
+            selector.Update();
+
+            await wait.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(selector.Current, Is.EqualTo(before));
+        }
     }
 }

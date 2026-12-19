@@ -65,7 +65,7 @@ public class RequestOrchestrator(
     public async Task<string> GetPayloadID(JsonRpcRequest originalRequest, string headBlockHash, bool fromCL = false)
     {
         _logger.Debug($"Getting payload ID for head block: {headBlockHash}");
-        string targetHost = _httpClient.BaseAddress?.ToString() ?? "unknown";
+        string targetHost = LogEndpoint.Url(_httpClient.BaseAddress?.ToString());
         _logger.Debug($"Will use execution client at: {targetHost}");
 
         try
@@ -185,7 +185,7 @@ public class RequestOrchestrator(
         }
         catch (Exception ex)
         {
-            _logger.Error($"Error in getting payload ID: {ex.Message}", ex);
+            _logger.Error($"Error in getting payload ID: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             throw;
         }
     }
@@ -218,7 +218,7 @@ public class RequestOrchestrator(
             await Task.Delay(500);
 
             // Get the payload and process it, passing along the parentBeaconBlockRoot
-            JsonRpcResponse response = await GetAndProcessPayload(payloadId, headBlock, parentBeaconBlockRoot, originalHeaders);
+            JsonRpcResponse response = await GetAndProcessPayload(payloadId, parentBeaconBlockRoot, originalHeaders);
 
             // Check if the response indicates success
             if (response.Error is not null)
@@ -240,7 +240,7 @@ public class RequestOrchestrator(
                 return false;
             }
 
-            _logger.Error($"Error in payload validation: {ex.Message}", ex);
+            _logger.Error($"Error in payload validation: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             return false;
         }
     }
@@ -253,7 +253,6 @@ public class RequestOrchestrator(
     /// <returns>The get payload response</returns>
     private async Task<JsonRpcResponse> GetAndProcessPayload(
         string payloadId,
-        Hash256 headBlock,
         string? parentBeaconBlockRoot = null,
         IReadOnlyDictionary<string, string>? originalHeaders = null)
     {
@@ -261,7 +260,7 @@ public class RequestOrchestrator(
 
         try
         {
-            string targetHost = _httpClient.BaseAddress?.ToString() ?? "unknown";
+            string targetHost = LogEndpoint.Url(_httpClient.BaseAddress?.ToString());
             _logger.Debug($"Getting payload from execution client at: {targetHost}");
 
             // Log the parentBeaconBlockRoot to track it through the validation flow
@@ -277,7 +276,7 @@ public class RequestOrchestrator(
             // Create getPayload request
             JsonRpcRequest getPayloadRequest = new(
                 _config.GetPayloadMethod,
-                new JsonArray(payloadId),
+                [(JsonNode)payloadId],
                 Guid.NewGuid().ToString())
             {
                 OriginalHeaders = CopyAuthHeader(originalHeaders)
@@ -307,14 +306,6 @@ public class RequestOrchestrator(
                     JsonObject? blobsBundle = payload["blobsBundle"] as JsonObject;
                     JsonArray blobVersionedHashes = _blobHashComputer.ComputeVersionedHashes(blobsBundle);
 
-                    // Store blob versioned hashes in tracker for this head block
-                    if (blobVersionedHashes.Count > 0)
-                    {
-                        string[] hashArray = BlobHashComputer.ToStringArray(blobVersionedHashes);
-                        _payloadTracker.AssociateBlobVersionedHashes(headBlock, hashArray);
-                        _logger.Debug($"Stored {hashArray.Length} blobVersionedHashes for head block {headBlock}");
-                    }
-
                     // Create newPayload request from the payload
                     _logger.Info($"Creating newPayload request from payload with parentBeaconBlockRoot: {parentBeaconBlockRoot}");
                     JsonRpcRequest newPayloadRequest = CreateNewPayloadRequest(payload, parentBeaconBlockRoot, blobVersionedHashes);
@@ -343,7 +334,7 @@ public class RequestOrchestrator(
                 catch (Exception ex)
                 {
                     // If newPayload fails, just log the error but don't stop the process
-                    _logger.Warn($"Error in synthetic newPayload validation, continuing: {ex.Message}");
+                    _logger.Warn($"Error in synthetic newPayload validation, continuing: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}");
                     return JsonRpcResponse.CreateErrorResponse(payloadResponse.Id, JsonRpcResponse.InternalErrorCode, $"Error in synthetic newPayload validation: {ex.Message}");
                 }
             }
@@ -354,7 +345,7 @@ public class RequestOrchestrator(
         }
         catch (Exception ex)
         {
-            _logger.Error($"Error getting and processing payload: {ex.Message}", ex);
+            _logger.Error($"Error getting and processing payload: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             throw;
         }
     }
@@ -410,7 +401,7 @@ public class RequestOrchestrator(
                     }
                     catch (Exception ex)
                     {
-                        _logger.Error($"Error retrieving parentBeaconBlockRoot for block hash {blockHash}: {ex.Message}");
+                        _logger.Error($"Error retrieving parentBeaconBlockRoot for block hash {blockHash}: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}");
                         parentBeaconBlockRoot = null;
                     }
                 }
@@ -444,7 +435,7 @@ public class RequestOrchestrator(
         }
         catch (Exception ex)
         {
-            _logger.Error($"Error creating newPayload request: {ex.Message}", ex);
+            _logger.Error($"Error creating newPayload request: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             throw;
         }
     }
@@ -460,7 +451,7 @@ public class RequestOrchestrator(
         {
             // Serialize request
             string requestJson = JsonSerializer.Serialize(request);
-            string targetHost = _httpClient.BaseAddress?.ToString() ?? "unknown";
+            string targetHost = LogEndpoint.Url(_httpClient.BaseAddress?.ToString());
             _logger.Debug($"Forwarding validation request to EL at: {targetHost}");
             _logger.Info($"PR -> EL|{request.Method}|V|{requestJson}");
             StringContent httpContent = new(requestJson, Encoding.UTF8, "application/json");
@@ -514,14 +505,14 @@ public class RequestOrchestrator(
             }
             catch (JsonException ex)
             {
-                _logger.Error($"Failed to deserialize JSON-RPC response: {ex.Message}", ex);
+                _logger.Error($"Failed to deserialize JSON-RPC response: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
 
                 return JsonRpcResponse.CreateErrorResponse(request.Id, -32700, "Proxy error: Invalid JSON response");
             }
         }
         catch (Exception ex)
         {
-            _logger.Error($"Error sending JSON-RPC request: {ex.Message}", ex);
+            _logger.Error($"Error sending JSON-RPC request: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
 
             // Return an error response instead of throwing
             return JsonRpcResponse.CreateErrorResponse(request.Id, JsonRpcResponse.InternalErrorCode, $"Proxy error: Sending JSON-RPC request: {ex.Message}");
@@ -554,7 +545,7 @@ public class RequestOrchestrator(
         request.Id?.DeepClone())
     {
         OriginalHeaders = request.OriginalHeaders is not null
-            ? new Dictionary<string, string>(request.OriginalHeaders)
+            ? [with(request.OriginalHeaders)]
             : null
     };
 
@@ -580,7 +571,7 @@ public class RequestOrchestrator(
             }
 
             // Get the payload using the existing method
-            JsonRpcResponse payloadResponse = await GetAndProcessPayload(payloadId, headBlock);
+            JsonRpcResponse payloadResponse = await GetAndProcessPayload(payloadId);
 
             // Extract the block hash from the response
             if (payloadResponse.Result is JsonObject payload)
@@ -603,7 +594,7 @@ public class RequestOrchestrator(
         }
         catch (Exception ex)
         {
-            _logger.Warn($"Error checking payload against block hash: {ex.Message}");
+            _logger.Warn($"Error checking payload against block hash: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}");
             return false;
         }
     }

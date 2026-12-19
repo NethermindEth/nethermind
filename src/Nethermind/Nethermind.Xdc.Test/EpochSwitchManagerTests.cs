@@ -174,9 +174,12 @@ internal class EpochSwitchManagerTests
         // Act
         bool result = _epochSwitchManager.IsEpochSwitchAtBlock(proposedHeader);
         // Assert
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
 
-        Assert.That(result, Is.True);
+            Assert.That(result, Is.True);
+        }
     }
 
     [Test]
@@ -206,9 +209,12 @@ internal class EpochSwitchManagerTests
         // Act
         bool result = _epochSwitchManager.IsEpochSwitchAtBlock(proposedHeader);
         // Assert
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.GreaterThan(extraFieldsV2.BlockRound));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.GreaterThan(extraFieldsV2.BlockRound));
 
-        Assert.That(result, Is.False);
+            Assert.That(result, Is.False);
+        }
     }
 
     [Test]
@@ -238,9 +244,12 @@ internal class EpochSwitchManagerTests
         // Act
         bool result = _epochSwitchManager.IsEpochSwitchAtBlock(proposedHeader);
         // Assert
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound));
 
-        Assert.That(result, Is.False);
+            Assert.That(result, Is.False);
+        }
     }
 
     [Test]
@@ -310,8 +319,11 @@ internal class EpochSwitchManagerTests
 
         bool result = _epochSwitchManager.IsEpochSwitchAtRound(currRound, chainHead);
         // Assert
-        Assert.That(result, Is.False);
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.GreaterThan(currRound));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.False);
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.GreaterThan(currRound));
+        }
     }
 
     [Test]
@@ -347,10 +359,16 @@ internal class EpochSwitchManagerTests
         bool result = _epochSwitchManager.IsEpochSwitchAtRound(extraFieldsV2.BlockRound, chainHead);
 
         // Assert
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound - 1));
-        Assert.That(currentEpochStartRound, Is.GreaterThan(chainHead.ExtraConsensusData!.BlockRound));
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
-        Assert.That(result, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound - 1));
+            Assert.That(currentEpochStartRound, Is.GreaterThan(chainHead.ExtraConsensusData!.BlockRound));
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
+            Assert.That(result, Is.True);
+        }
     }
 
     [Test]
@@ -386,10 +404,16 @@ internal class EpochSwitchManagerTests
         bool result = _epochSwitchManager.IsEpochSwitchAtRound(extraFieldsV2.BlockRound, chainHead);
 
         // Assert
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound - 1));
-        Assert.That(currentEpochStartRound, Is.EqualTo(chainHead.ExtraConsensusData!.BlockRound));
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
-        Assert.That(result, Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound - 1));
+            Assert.That(currentEpochStartRound, Is.EqualTo(chainHead.ExtraConsensusData!.BlockRound));
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
+            Assert.That(result, Is.False);
+        }
     }
 
     [Test]
@@ -425,10 +449,16 @@ internal class EpochSwitchManagerTests
         bool result = _epochSwitchManager.IsEpochSwitchAtRound(extraFieldsV2.BlockRound, chainHead);
 
         // Assert
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound - 1));
-        Assert.That(currentEpochStartRound, Is.LessThan(chainHead.ExtraConsensusData!.BlockRound));
-        Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
-        Assert.That(result, Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.EqualTo(extraFieldsV2.BlockRound - 1));
+            Assert.That(currentEpochStartRound, Is.LessThan(chainHead.ExtraConsensusData!.BlockRound));
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainHead.ExtraConsensusData!.BlockRound, Is.LessThan(extraFieldsV2.BlockRound));
+            Assert.That(result, Is.False);
+        }
     }
 
     [Test]
@@ -614,6 +644,33 @@ internal class EpochSwitchManagerTests
         BlockRoundInfo? result = _epochSwitchManager.GetBlockByEpochNumber(epochNumber);
 
         Assert.That(result?.BlockNumber, Is.EqualTo(expectedBlockNumber));
+    }
+
+    [Test]
+    public void GetBlockByEpochNumber_IgnoresNoncanonicalEpochSwitchInCache([Values] bool canonicalHeaderMissing)
+    {
+        ulong epochLength = 5ul;
+        ulong epochNumber = 7ul;
+        XdcReleaseSpec releaseSpec = new()
+        {
+            EpochLength = epochLength,
+            SwitchBlock = 0,
+            V2Configs = [new V2ConfigParams()]
+        };
+        _config.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        XdcBlockHeader chainHead = GetChainOfBlocks(_tree, _snapshotManager, releaseSpec, 100);
+        _tree.Head.Returns(new Block(chainHead));
+
+        // A replayed noncanonical sibling of the epoch switch block, as a trace of it would process.
+        XdcBlockHeader canonical = (XdcBlockHeader)_tree.FindHeader(epochNumber * epochLength)!;
+        XdcBlockHeader sibling = (XdcBlockHeader)canonical.Clone();
+        sibling.Hash = Keccak.Compute("sibling");
+        Assert.That(_epochSwitchManager.IsEpochSwitchAtBlock(sibling), Is.True, "precondition: the sibling is cached");
+        if (canonicalHeaderMissing) _tree.FindHeader(canonical.Number).Returns((BlockHeader?)null);
+
+        BlockRoundInfo? result = _epochSwitchManager.GetBlockByEpochNumber(epochNumber);
+
+        Assert.That(result?.Hash, canonicalHeaderMissing ? Is.Null : Is.EqualTo(canonical.Hash));
     }
 
     [Test]

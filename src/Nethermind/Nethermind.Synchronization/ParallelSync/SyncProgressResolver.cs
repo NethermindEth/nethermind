@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -16,7 +15,6 @@ namespace Nethermind.Synchronization.ParallelSync
         IBlockTree blockTree,
         IFullStateFinder fullStateFinder,
         ISyncConfig syncConfig,
-        [KeyFilter(nameof(HeadersSyncFeed))] ISyncFeed<HeadersSyncBatch?> headersSyncFeed,
         ISyncFeed<BodiesSyncBatch?> bodiesSyncFeed,
         ISyncFeed<ReceiptsSyncBatch?> receiptsSyncFeed,
         ISyncFeed<BlockAccessListsSyncBatch?> blockAccessListsSyncFeed)
@@ -27,6 +25,7 @@ namespace Nethermind.Synchronization.ParallelSync
         private readonly IFullStateFinder _fullStateFinder = fullStateFinder ?? throw new ArgumentNullException(nameof(fullStateFinder));
 
         public ulong FindBestFullState() => _fullStateFinder.FindBestFullState();
+        public void OnStateSynced(ulong blockNumber) => _fullStateFinder.OnStateSynced(blockNumber);
         public ulong FindBestHeader() => _blockTree.BestSuggestedHeader?.Number ?? _blockTree.Head?.Number ?? 0UL;
         public ulong FindBestFullBlock()
         {
@@ -60,7 +59,7 @@ namespace Nethermind.Synchronization.ParallelSync
             return totalDifficulty?.IsZero == true ? null : totalDifficulty;
         }
 
-        public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || headersSyncFeed.IsFinished;
+        public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || (_blockTree.LowestInsertedHeader?.Number ?? ulong.MaxValue) <= 1;
         public bool IsFastBlocksBodiesFinished() => !IsFastBlocks() || !_syncConfig.DownloadBodiesInFastSync || bodiesSyncFeed.IsFinished;
         public bool IsFastBlocksReceiptsFinished() => !IsFastBlocks() || !_syncConfig.DownloadReceiptsInFastSync || receiptsSyncFeed.IsFinished;
         public bool IsFastBlockAccessListsFinished() => !IsFastBlocks() || !_syncConfig.DownloadBlockAccessListsInFastSync || blockAccessListsSyncFeed.IsFinished;

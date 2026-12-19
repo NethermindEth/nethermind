@@ -1,14 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Linq;
 using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats.SyncLimits;
 using NUnit.Framework;
@@ -25,7 +30,7 @@ public class ReceiptsMessageSerializerTests
     {
         using ReceiptsMessage message = new(txReceipts?.ToPooledList());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
-        byte[] serialized = serializer.Serialize(message);
+        byte[] serialized = serializer.SerializeToArray(message);
         using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
 
         if (txReceipts is null)
@@ -65,6 +70,25 @@ public class ReceiptsMessageSerializerTests
                     }
                 }
             }
+        }
+    }
+
+    [Test]
+    public void Zero_length_bloom_decodes_only_on_a_chain_scheduling_eip7668([Values] bool eip7668)
+    {
+        IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
+        ReceiptsMessageSerializer serializer = new(new TestSingleReleaseSpecProvider(spec));
+        using ReceiptsMessage message = new(new TxReceipt[][] { [Build.A.Receipt.WithAllFieldsFilled.WithBloom(Bloom.ZeroLength).TestObject] }.ToPooledList());
+        byte[] serialized = serializer.SerializeToArray(message);
+
+        if (eip7668)
+        {
+            using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
+            Assert.That(deserialized.TxReceipts[0][0].Bloom, Is.SameAs(Bloom.ZeroLength));
+        }
+        else
+        {
+            Assert.That(() => serializer.Deserialize(serialized), Throws.TypeOf<RlpReaderException>());
         }
     }
 
@@ -127,16 +151,59 @@ public class ReceiptsMessageSerializerTests
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
         byte[] serialized = Bytes.FromHexString("c2c1c0");
 
-        RlpException? exception = Assert.Throws<RlpException>(() => serializer.Deserialize(serialized));
+        RlpReaderException? exception = Assert.Throws<RlpReaderException>(() => serializer.Deserialize(serialized));
         Assert.That(exception?.Message, Is.EqualTo("Unexpected null array element at index 0"));
     }
 
-    [Test]
-    public void Deserialize_empty()
+    private static IEnumerable<TestCaseData> EmptyResponses()
+    {
+        yield return new TestCaseData(RlpTestHelper.OfEmptyList).SetArgDisplayNames("empty list");
+    }
+
+    [TestCaseSource(nameof(EmptyResponses))]
+    public void Deserialize_empty_is_usable_after_an_earlier_one_is_disposed(byte[] bytes)
     {
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
-        using ReceiptsMessage receiptsMessage = serializer.Deserialize([]);
-        Assert.That(receiptsMessage.TxReceipts, Has.Count.EqualTo(0));
+        ReceiptsMessage first = serializer.Deserialize(bytes);
+        first.Dispose();
+
+        using ReceiptsMessage second = serializer.Deserialize(bytes);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Not.SameAs(first));
+            Assert.That(second.TxReceipts.ToArray(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Deserialize_rejects_no_bytes()
+    {
+        ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
+
+        Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize([]));
+    }
+
+    [TestCase("f90102817f", true, TestName = "Deserialize_old_form_bloom_with_its_header")]
+    [TestCase("f90103817f", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_length")]
+    [TestCase("f90102817e", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_last_header_byte")]
+    [TestCase("f90102807f", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_inner_prefix")]
+    public void Deserialize_checks_the_old_form_bloom_header(string bloomHeader, bool isValid)
+    {
+        // [[[status, gasUsed, bloom, logs]]] with the bloom in the old sequence form some nodes send.
+        byte[] bloomBytes = Enumerable.Repeat((byte)1, Bloom.ByteLength).ToArray();
+        string receipt = "f90108" + "01" + "01" + bloomHeader + bloomBytes.ToHexString() + "c0";
+        byte[] bytes = Bytes.FromHexString("f9010e" + "f9010b" + receipt);
+        ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
+
+        if (isValid)
+        {
+            using ReceiptsMessage message = serializer.Deserialize(bytes);
+            Assert.That(message.TxReceipts[0][0].Bloom, Is.EqualTo(new Bloom(bloomBytes)));
+        }
+        else
+        {
+            Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize(bytes));
+        }
     }
 
     [Test]
@@ -146,8 +213,8 @@ public class ReceiptsMessageSerializerTests
         using ReceiptsMessage message = new(data.ToPooledList());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
-        using DisposableByteBuffer buffer = Unpooled.Buffer(serializer.GetLength(message, out int _) + 1).AsDisposable();
-        buffer.WriteByte(Rlp.OfEmptyList[0]);
+        using DisposableByteBuffer buffer = Unpooled.Buffer(serializer.GetLength(message) + 1).AsDisposable();
+        buffer.WriteByte(RlpTestHelper.OfEmptyList[0]);
         buffer.ReadByte();
 
         serializer.Serialize(buffer, message);
@@ -162,7 +229,7 @@ public class ReceiptsMessageSerializerTests
         byte[] bytes = Bytes.FromHexString("f9012ef9012bf90128a08ccc6709a5df7acef07f97c5681356b6c37cfac15b554aff68e986f57116df2e825208b9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0");
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
         using ReceiptsMessage message = serializer.Deserialize(bytes);
-        byte[] serialized = serializer.Serialize(message);
+        byte[] serialized = serializer.SerializeToArray(message);
         Assert.That(serialized, Is.EqualTo(bytes));
     }
 
@@ -183,14 +250,28 @@ public class ReceiptsMessageSerializerTests
     [Test]
     public void Deserialize_Throws_On_TooMany_Receipts_In_A_Block()
     {
-        TxReceipt receipt = Build.A.Receipt.WithAllFieldsFilled.TestObject;
-        TxReceipt[][] txReceipts = [Enumerable.Repeat(receipt, NethermindSyncLimits.MaxHashesFetch + 1).ToArray()];
-        using ReceiptsMessage message = new(txReceipts.ToPooledList());
+        byte[] serialized = SerializeSingleBlock(BlockBodyDecoder.TransactionsCountLimit.Limit + 1);
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
-        byte[] serialized = serializer.Serialize(message);
-
         Assert.Throws<RlpLimitException>(() => serializer.Deserialize(serialized));
+    }
+
+    [Test]
+    public void Deserialize_Allows_More_Receipts_In_A_Block_Than_Hashes_Per_Request()
+    {
+        const int receiptCount = NethermindSyncLimits.MaxHashesFetch + 1;
+        byte[] serialized = SerializeSingleBlock(receiptCount);
+        ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
+
+        using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
+        Assert.That(deserialized.TxReceipts[0].Length, Is.EqualTo(receiptCount));
+    }
+
+    private static byte[] SerializeSingleBlock(int receiptCount)
+    {
+        TxReceipt receipt = new() { StatusCode = 1, GasUsedTotal = 21_000, Bloom = Bloom.Empty, Logs = [] };
+        using ReceiptsMessage message = new(new TxReceipt[][] { Enumerable.Repeat(receipt, receiptCount).ToArray() }.ToPooledList());
+        return new ReceiptsMessageSerializer(MainnetSpecProvider.Instance).SerializeToArray(message);
     }
 
     [Test]
@@ -203,7 +284,7 @@ public class ReceiptsMessageSerializerTests
         using ReceiptsMessage message = new(txReceipts.ToPooledList());
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
-        byte[] serialized = serializer.Serialize(message);
+        byte[] serialized = serializer.SerializeToArray(message);
         using ReceiptsMessage deserialized = serializer.Deserialize(serialized);
         Assert.That(deserialized.TxReceipts[0][0].Logs.Length, Is.EqualTo(FormerFixedLogsLimit + 1));
     }
@@ -221,9 +302,9 @@ public class ReceiptsMessageSerializerTests
     private static byte[] WrapInSequence(byte[] inner)
     {
         byte[] bytes = new byte[Rlp.LengthOfSequence(inner.Length)];
-        RlpWriter writer = new(bytes);
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
         writer.StartSequence(inner.Length);
-        inner.CopyTo(bytes, writer.Position);
+        inner.CopyTo(bytes, writer.Length);
         return bytes;
     }
 }

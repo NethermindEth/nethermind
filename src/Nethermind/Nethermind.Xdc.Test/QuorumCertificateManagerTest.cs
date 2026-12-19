@@ -95,6 +95,14 @@ public class QuorumCertificateManagerTest
         yield return new TestCaseData(new QuorumCertificate(roundInfo, [.. sigs, malleable], 0), headerBuilder, masterNodes, false)
             .SetName("MalleableDuplicateSigner");
 
+        Signature[] quorumSigs = XdcTestHelper.CreateVoteSignatures(roundInfo, 0, [.. keys.Take(quorumCount)]);
+        yield return new TestCaseData(new QuorumCertificate(roundInfo, [.. quorumSigs, quorumSigs[0]], 0), headerBuilder, masterNodes, true)
+            .SetName("RepeatedSignerWithQuorum");
+
+        Signature[] foldedRecoveryIdSigs = [XdcTestHelper.CreateFoldedRecoveryIdSignature(quorumSigs[0]), .. quorumSigs[1..]];
+        yield return new TestCaseData(new QuorumCertificate(roundInfo, foldedRecoveryIdSigs, 0), headerBuilder, masterNodes, false)
+            .SetName("RecoveryIdAboveOne");
+
         Signature[] highOnlySigs = XdcTestHelper.CreateVoteSignatures(roundInfo, 0, [.. keys.Take(quorumCount)])
             .Select(XdcTestHelper.CreateMalleableSignature)
             .ToArray();
@@ -150,9 +158,12 @@ public class QuorumCertificateManagerTest
 
         Assert.That(() => quorumCertificateManager.Initialize(genesisBlock), Throws.Nothing);
         Assert.That(context.HighestQC, Is.Not.Null);
-        Assert.That(context.HighestQC.ProposedBlockInfo.BlockNumber, Is.EqualTo(0));
-        Assert.That(context.HighestQC.ProposedBlockInfo.Round, Is.EqualTo(0UL));
-        Assert.That(context.CurrentRound, Is.EqualTo(1UL));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.HighestQC.ProposedBlockInfo.BlockNumber, Is.EqualTo(0));
+            Assert.That(context.HighestQC.ProposedBlockInfo.Round, Is.EqualTo(0UL));
+            Assert.That(context.CurrentRound, Is.EqualTo(1UL));
+        }
     }
 
     [Test]
@@ -342,8 +353,11 @@ public class QuorumCertificateManagerTest
 
         blockTree.OnUpdateMainChain += Raise.EventWith(blockTree, new OnUpdateMainChainArgs([genesisHeader], true));
 
-        Assert.That(context.HighestQC.ProposedBlockInfo.BlockNumber, Is.EqualTo(0));
-        Assert.That(context.CurrentRound, Is.EqualTo(1UL));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.HighestQC.ProposedBlockInfo.BlockNumber, Is.EqualTo(0));
+            Assert.That(context.CurrentRound, Is.EqualTo(1UL));
+        }
     }
 
     [Test]

@@ -2,7 +2,8 @@
 
 using System.Net;
 using System;
-using Nethermind.Monitoring.Config;
+using Nethermind.Api.Monitoring;
+using Nethermind.Core.Extensions;
 using Nethermind.Network;
 
 namespace Nethermind.HealthChecks
@@ -18,7 +19,7 @@ namespace Nethermind.HealthChecks
         {
             _description = description;
             _hostname = hostname;
-            IPAddress externalIp = ipResolver.Resolve().GetAwaiter().GetResult().ExternalIp;
+            IPAddress externalIp = ipResolver.Resolve().SafeGetResult().ExternalIp;
             _ip = externalIp.ToString();
             _nodeName = metricsConfig.NodeName;
         }

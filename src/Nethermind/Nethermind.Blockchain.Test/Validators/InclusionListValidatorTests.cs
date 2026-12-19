@@ -1,17 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
+using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -36,6 +40,9 @@ public class InclusionListValidatorTests
 
             yield return Case("Full block is satisfied", [_validTx], true, gasUsed: 30_000_000);
             yield return Case("All IL txs included", [_validTx], true, blockTxs: [_validTx]);
+            Transaction second = BuildTx(to: TestItem.AddressB);
+            Transaction third = BuildTx(to: TestItem.AddressC);
+            yield return Case("Reordered entries after an included prefix", [_validTx, third, second], true, [_validTx, second, third]);
             yield return Case("Appendable IL tx excluded", [_validTx], false);
             // Null IL = non-engine-API path (genesis, RLP import); validator treats as not applicable.
             yield return Case("No IL", null, true);
@@ -52,10 +59,9 @@ public class InclusionListValidatorTests
             yield return Case("Same-nonce replacement advances nonce", [_validTx], true, blockTxs: [BuildTx(value: UInt256.One, to: TestItem.AddressC)], senderNonce: 1);
             // EIP-1559 fee check uses MaxFeePerGas (cap), not the tip: cap above baseFee → appendable.
             yield return Case("EIP-1559 low tip but sufficient fee cap", [Build1559Tx()], false, baseFee: 5.GWei);
-            // The blob carve-out applies to building an IL, not to judging one.
-            yield return Case("Blob tx", [BuildBlobTx()], false);
-            // Blob gas is paid up front, so a blob fee beyond the balance makes the tx unappendable.
-            yield return Case("Blob tx cannot afford blob fee", [BuildBlobTx(maxFeePerBlobGas: 100_000.GWei)], true);
+            yield return Case("Blob tx is ignored", [BuildBlobTx()], true);
+            yield return Case("Blob entry does not hide an omitted ordinary tx", [BuildBlobTx(), _validTx], false);
+            yield return Case("Blob entry is ignored after an included ordinary tx", [_validTx, BuildBlobTx()], true, blockTxs: [_validTx]);
             // A tx normal execution rejects must not be reported appendable.
             yield return Case("Malformed 1559 tx (tip > fee cap)", [BuildMalformed1559Tx()], true);
             // A tx whose GasLimit is below the intrinsic cost cannot execute.
@@ -79,6 +85,8 @@ public class InclusionListValidatorTests
             .WithGasUsed(gasUsed)
             .WithBaseFeePerGas(baseFee)
             .WithTransactions(blockTxs)
+            .WithBlobGasUsed(0)
+            .WithExcessBlobGas(0)
             .WithInclusionListTransactions(il)
             .TestObject;
 
@@ -86,27 +94,84 @@ public class InclusionListValidatorTests
         Assert.That(InclusionListValidator.IsSatisfied(block, state, _specProvider.GetSpec(block.Header), _txValidator), Is.EqualTo(satisfied));
     }
 
-    // Withdrawals land after the block's transactions, so judging against the raw post-block balance
-    // would make an honest builder look like a censor.
-    [TestCase(0UL, ExpectedResult = false, TestName = "Sender funded before withdrawals is appendable")]
-    [TestCase(9_500_000_000UL, ExpectedResult = true, TestName = "Sender funded only by this block's withdrawal is not appendable")]
-    public bool Withdrawals_are_not_spendable_by_an_appended_tx(ulong withdrawnGwei)
+    // EIP-8037 admits a transaction per dimension, so an entry that fits the state gas the block actually spent
+    // is appendable even though it exceeds the header's max(execution, state). Numbers are those of
+    // test_preparation_rollback_restores_block_state_budget, where a 97_920-gas state total sits under a
+    // 513_317-gas execution total.
+    [TestCase(34_067_749UL, true, ExpectedResult = false, TestName = "Entry at the exact state budget is appendable")]
+    [TestCase(34_067_750UL, true, ExpectedResult = true, TestName = "Entry one gas past the state budget is not appendable")]
+    // Without the per-dimension totals — no in-memory copy of the executed block left — both fall back to that max.
+    [TestCase(34_067_749UL, false, ExpectedResult = true, TestName = "Entry is judged on the combined gas when dimensions are unknown")]
+    public bool Appendability_is_judged_per_block_gas_dimension(ulong ilGasLimit, bool dimensionsKnown)
     {
-        Withdrawal[] withdrawals = withdrawnGwei == 0
-            ? []
-            : [Build.A.Withdrawal.WithRecipient(TestItem.AddressA).WithAmount(withdrawnGwei).TestObject];
-
         Block block = Build.A.Block
-            .WithGasLimit(30_000_000)
-            .WithGasUsed(1_000_000)
+            .WithGasLimit(34_165_669)
+            .WithGasUsed(513_317)
             .WithBaseFeePerGas(UInt256.Zero)
             .WithTransactions([])
-            .WithWithdrawals(withdrawals)
-            .WithInclusionListTransactions([_validTx])
+            .WithInclusionListTransactions([BuildTx(gasLimit: ilGasLimit, to: TestItem.AddressB)])
             .TestObject;
+        if (dimensionsKnown) block.Header.GasUsedPerDimension = (513_317, 97_920);
 
-        // Withdrawing 9.5 of the 10 ether leaves 0.5, below _validTx's ~1.001 ether cost.
         return InclusionListValidator.IsSatisfied(block, StateWith(TestItem.AddressA, 10.Ether, 0), _specProvider.GetSpec(block.Header), _txValidator);
+    }
+
+    [TestCase(34_067_749UL, 0UL, null)]
+    [TestCase(34_067_749UL, 1UL, true)]
+    [TestCase(100_000UL, 0UL, false)]
+    public void Unknown_gas_dimensions_check_well_formedness_once(ulong gasLimit, ulong nonce, bool? expected)
+    {
+        Transaction tx = BuildTx(gasLimit: gasLimit, nonce: nonce, to: TestItem.AddressB);
+        Block block = Build.A.Block.WithGasLimit(34_165_669).WithGasUsed(513_317).WithInclusionListTransactions([tx]).TestObject;
+        ITxValidator validator = Substitute.For<ITxValidator>();
+        validator.IsWellFormed(tx, Bogota.Instance, block.GasLimit).Returns(_txValidator.IsWellFormed(tx, Bogota.Instance, block.GasLimit));
+
+        bool? verdict = InclusionListValidator.EvaluateFromState(block, StateWith(TestItem.AddressA, 10.Ether, 0), Bogota.Instance, validator);
+
+        Assert.That(verdict, Is.EqualTo(expected));
+        validator.Received(1).IsWellFormed(tx, Bogota.Instance, block.GasLimit);
+    }
+
+    [Test]
+    public void Definite_omission_takes_precedence_over_an_earlier_uncertain_entry()
+    {
+        Block block = Build.A.Block.WithGasLimit(34_165_669).WithGasUsed(513_317)
+            .WithInclusionListTransactions([BuildTx(gasLimit: 34_067_749, to: TestItem.AddressB), _validTx]).TestObject;
+        Assert.That(InclusionListValidator.EvaluateFromState(block, StateWith(TestItem.AddressA, 10.Ether, 0), Bogota.Instance, _txValidator), Is.False);
+    }
+
+    [Test]
+    public void Sender_reads_batch_distinct_accounts_after_the_first_candidate([Values] bool firstAppendable)
+    {
+        PrivateKey[] keys = [TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyB, TestItem.PrivateKeyC, TestItem.PrivateKeyD, TestItem.PrivateKeyE];
+        Transaction[] il = keys.Select(key => Build.A.Transaction.WithGasPrice(10.GWei).WithGasLimit(50_000)
+            .SignedAndResolved(key).TestObject).ToArray();
+        Block block = Build.A.Block.WithGasLimit(30_000_000).WithInclusionListTransactions(il).TestObject;
+        RecordingState state = new(firstAppendable);
+
+        bool verdict = InclusionListValidator.IsSatisfied(block, state, Bogota.Instance, _txValidator);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verdict, Is.EqualTo(!firstAppendable));
+            Assert.That(state.Reads, Is.EquivalentTo(firstAppendable ? [TestItem.AddressA] : keys.Select(k => k.Address).Distinct().ToArray()));
+            if (firstAppendable) Assert.That(state.Batches, Is.Empty);
+            else Assert.That(state.Batches.Single(), Is.EquivalentTo(keys.Skip(1).Select(k => k.Address).Distinct()));
+        }
+    }
+
+    private sealed class RecordingState(bool firstAppendable) : WorldStateDecorator(Substitute.For<IWorldState>()), IReadOnlyStateProvider
+    {
+        public List<Address> Reads { get; } = [];
+        public List<Address[]> Batches { get; } = [];
+
+        void IReadOnlyStateProvider.PrefetchAccounts(Span<Address> accounts) => Batches.Add(accounts.ToArray());
+
+        public override bool TryGetAccount(Address address, out AccountStruct account)
+        {
+            Reads.Add(address);
+            account = new AccountStruct(0, firstAppendable && address == TestItem.AddressA ? 10.Ether : UInt256.Zero);
+            return true;
+        }
     }
 
     // Judging a frame transaction by the Profile 1 rules would read the account nonce it does not use. The
@@ -137,7 +202,6 @@ public class InclusionListValidatorTests
         SenderAddress = TestItem.AddressA,
         Nonce = 0,
         Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default)],
-        FrameSignatures = [],
         GasLimit = 100_000,
         GasPrice = 1.GWei,
         DecodedMaxFeePerGas = 10.GWei,
@@ -162,13 +226,14 @@ public class InclusionListValidatorTests
     public bool Sender_with_code_appendability_depends_on_delegation(bool isDelegated)
     {
         IReadOnlyStateProvider state = Substitute.For<IReadOnlyStateProvider>();
+        ValueHash256 codeHash = new("0x" + new string('a', 64));
         state.TryGetAccount(TestItem.AddressA, out Arg.Any<AccountStruct>()).Returns(call =>
         {
             // Any non-empty codehash → HasCode = true.
-            call[1] = new AccountStruct(0UL, 10.Ether, Keccak.EmptyTreeHash, new ValueHash256("0x" + new string('a', 64)));
+            call[1] = new AccountStruct(0UL, 10.Ether, Keccak.EmptyTreeHash, codeHash);
             return true;
         });
-        state.IsDelegatedCode(TestItem.AddressA).Returns(isDelegated);
+        state.IsDelegatedCode(codeHash).Returns(isDelegated);
 
         Block block = Build.A.Block
             .WithGasLimit(30_000_000)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -16,6 +17,29 @@ namespace Nethermind.Trie.Test;
 public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
 {
     [Test]
+    public void Batch_delete_removes_only_the_half_path_key([Values] bool storageTrie)
+    {
+        TestMemDb db = new();
+        NodeStorage storage = new(db, currentKeyScheme);
+        Hash256? address = storageTrie ? TestItem.KeccakB : null;
+        TreePath path = TreePath.FromHexString("123456");
+        byte[] pathKey = NodeStorage.GetHalfPathNodeStoragePath(address, path, TestItem.KeccakA);
+        db[TestItem.KeccakA.Bytes] = [1];
+        db[pathKey] = [2];
+
+        using (INodeStorage.IWriteBatch batch = storage.StartWriteBatch())
+        {
+            batch.Set(address, path, TestItem.KeccakA, default, WriteFlags.None);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(db[pathKey], Is.Null);
+            Assert.That(db[TestItem.KeccakA.Bytes], Is.EqualTo(new byte[] { 1 }));
+        }
+    }
+
+    [Test]
     public void Should_StoreAndRead()
     {
         TestMemDb testDb = new();
@@ -23,8 +47,13 @@ public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
 
         Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, TestItem.KeccakA), Is.False);
         nodeStorage.Set(null, TreePath.Empty, TestItem.KeccakA, TestItem.KeccakA.BytesToArray());
-        Assert.That(nodeStorage.Get(null, TreePath.Empty, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
-        Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, TestItem.KeccakA), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nodeStorage.Get(null, TreePath.Empty, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+            Assert.That(TryGetCopy(nodeStorage, null, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+            Assert.That(TryGetCopy(nodeStorage, null, Keccak.EmptyTreeHash), Is.EqualTo(Bytes.FromHexString("0x80")));
+            Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, TestItem.KeccakA), Is.True);
+        }
 
         if (currentKeyScheme == INodeStorage.KeyScheme.Hash)
         {
@@ -44,8 +73,12 @@ public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
 
         Assert.That(nodeStorage.KeyExists(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.False);
         nodeStorage.Set(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA, TestItem.KeccakA.BytesToArray());
-        Assert.That(nodeStorage.Get(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
-        Assert.That(nodeStorage.KeyExists(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nodeStorage.Get(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+            Assert.That(TryGetCopy(nodeStorage, TestItem.KeccakB, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+            Assert.That(nodeStorage.KeyExists(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.True);
+        }
 
         if (currentKeyScheme == INodeStorage.KeyScheme.Hash)
         {
@@ -63,10 +96,14 @@ public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
         TestMemDb testDb = new();
         NodeStorage nodeStorage = new(testDb, currentKeyScheme);
 
-        Assert.That(nodeStorage.Get(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nodeStorage.Get(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.Null);
+            Assert.That(TryGetCopy(nodeStorage, TestItem.KeccakB, TestItem.KeccakA), Is.Null);
+        }
 
-        testDb.KeyWasRead(TestItem.KeccakA.Bytes.ToArray());
-        testDb.KeyWasRead(NodeStorage.GetHalfPathNodeStoragePath(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA));
+        testDb.KeyWasRead(TestItem.KeccakA.Bytes.ToArray(), times: 2);
+        testDb.KeyWasRead(NodeStorage.GetHalfPathNodeStoragePath(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), times: 2);
     }
 
     [Test]
@@ -85,7 +122,11 @@ public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
             testDb[TestItem.KeccakA.Bytes] = TestItem.KeccakA.BytesToArray();
         }
 
-        Assert.That(nodeStorage.Get(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nodeStorage.Get(TestItem.KeccakB, TreePath.Empty, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+            Assert.That(TryGetCopy(nodeStorage, TestItem.KeccakB, TestItem.KeccakA), Is.EqualTo(TestItem.KeccakA.BytesToArray()));
+        }
     }
 
     [TestCase(false, 0, "000000000000000000003333333333333333333333333333333333333333333333333333333333333333")]
@@ -139,5 +180,13 @@ public class NodeStorageTests(INodeStorage.KeyScheme currentKeyScheme)
 
         nodeStorage.Get(address, path, Keccak.Zero, ReadFlags.HintReadAhead);
         testDb.KeyWasReadWithFlags(NodeStorage.GetHalfPathNodeStoragePath(address, path, Keccak.Zero), expectedReadFlags);
+    }
+
+    /// <returns>A copy of the RLP <see cref="INodeStorage.TryGet{TArg}"/> passes, or null when it finds nothing.</returns>
+    private static byte[]? TryGetCopy(INodeStorage nodeStorage, Hash256? address, Hash256 keccak)
+    {
+        byte[]? copy = null;
+        nodeStorage.TryGet(address, TreePath.Empty, keccak, ReadFlags.None, static (rlp, result) => result[0] = rlp.ToArray(), new Span<byte[]?>(ref copy));
+        return copy;
     }
 }

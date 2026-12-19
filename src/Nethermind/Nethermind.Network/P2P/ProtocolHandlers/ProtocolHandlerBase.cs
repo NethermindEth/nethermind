@@ -2,19 +2,22 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DotNetty.Buffers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Utils;
+using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.Rlpx;
-using Nethermind.Serialization.Rlp;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
@@ -29,8 +32,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected internal ISession Session { get; }
         protected long Counter;
         private IProtocolRegistrar? _protocolRegistrar;
-        private EventHandler<ProtocolInitializedEventArgs>? _protocolInitialized;
-        private EventHandler<ProtocolEventArgs>? _subprotocolRequested;
 
         private readonly TaskCompletionSource<MessageBase> _initCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -53,54 +54,33 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         protected BackgroundTaskSchedulerWrapper BackgroundTaskScheduler { get; }
 
-        protected T Deserialize<T>(byte[] data) where T : P2PMessage
-        {
-            int size = data.Length;
-            try
-            {
-                return _serializer.Deserialize<T>(data);
-            }
-            catch (RlpLimitException e)
-            {
-                HandleRlpLimitException<T>(size, e);
-                throw;
-            }
-            catch (RlpException e)
-            {
-                HandleRlpException<T>(size, e);
-                throw;
-            }
-        }
-
-        private void HandleRlpException<T>(int dataLength, RlpException e) where T : P2PMessage
+        private void HandleRlpException<T>(int dataLength, RlpReaderException e) where T : P2PMessage
         {
             if (Logger.IsTrace) TraceRlpException(typeof(T).Name, e);
-            ReportIn($"{typeof(T).Name} - Deserialization exception", dataLength);
+            if (Logger.IsTrace || NetworkDiagTracer.IsEnabled) ReportIn($"{typeof(T).Name} - Deserialization exception", dataLength);
         }
 
         private void HandleRlpLimitException<T>(int dataLength, RlpLimitException e) where T : P2PMessage
         {
             Session.InitiateDisconnect(DisconnectReason.MessageLimitsBreached, e.Message);
             if (Logger.IsTrace) TraceRlpLimitException(typeof(T).Name, e);
-            ReportIn($"{typeof(T).Name} - Deserialization limit exception", dataLength);
+            if (Logger.IsTrace || NetworkDiagTracer.IsEnabled) ReportIn($"{typeof(T).Name} - Deserialization limit exception", dataLength);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void TraceRlpException(string messageType, RlpException exception) =>
-            Logger.Trace($"Failed to deserialize message {messageType} on session {Session}, with exception {exception}");
+        private void TraceRlpException(string messageType, RlpReaderException exception) =>
+            Logger.Trace($"Failed to deserialize message {messageType} on session {Session:hide}, with exception {exception:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void TraceRlpLimitException(string messageType, RlpLimitException exception) =>
-            Logger.Trace($"Failed to deserialize message {messageType} on session {Session} due to rlp limits, with exception {exception}");
+            Logger.Trace($"Failed to deserialize message {messageType} on session {Session:hide} due to rlp limits, with exception {exception:hide}");
 
-        protected T Deserialize<T>(IByteBuffer data) where T : P2PMessage
+        protected T Deserialize<T>(ZeroPacket message) where T : P2PMessage
         {
-            int size = data.ReadableBytes;
+            int size = message.Content.Length;
             try
             {
-                int originalReaderIndex = data.ReaderIndex;
-                T result = _serializer.Deserialize<T>(data);
-                if (data.IsReadable()) ThrowIncompleteDeserializationException(data, originalReaderIndex);
+                T result = _serializer.Deserialize<T>(message);
                 if (Logger.IsTrace) Logger.Trace($"{Counter} Got {typeof(T).Name}");
 
                 return result;
@@ -110,15 +90,12 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 HandleRlpLimitException<T>(size, e);
                 throw;
             }
-            catch (RlpException e)
+            catch (RlpReaderException e)
             {
                 HandleRlpException<T>(size, e);
                 throw;
             }
         }
-
-        [DoesNotReturn]
-        private static void ThrowIncompleteDeserializationException(IByteBuffer data, int originalReaderIndex) => throw new IncompleteDeserializationException($"Incomplete deserialization detected. Buffer is still readable. Read bytes: {data.ReaderIndex - originalReaderIndex}. Readable bytes: {data.ReadableBytes}");
 
         protected internal void Send<T>(T message) where T : P2PMessage
         {
@@ -146,7 +123,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 {
                     if (Logger.IsTrace)
                     {
-                        Logger.Trace($"Disconnecting due to timeout for protocol init message ({Name}): {Session.RemoteNodeId}");
+                        Logger.Trace($"Disconnecting due to timeout for protocol init message ({Name}): {Session.RemoteNodeId:hide}");
                     }
 
                     _initCompletionSource.TrySetCanceled();
@@ -185,6 +162,54 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 NetworkDiagTracer.ReportIncomingMessage(Session?.Node?.Address, Name, messageInfo, size);
         }
 
+        private protected void HandleCorrelatedResponse<TRequest, TResponse, TData>(
+            MessageDictionary<TRequest, TData> requests,
+            ZeroPacket message,
+            int size,
+            Func<TResponse, int, TData> selectData,
+            Action<ReadOnlySpan<byte>, TRequest>? validate = null)
+            where TRequest : P2PMessage, IEth66Message
+            where TResponse : P2PMessage, IEth66Message
+        {
+            bool lateResponse = false;
+            long lateResponseId = 0;
+            using (MessageDictionary<TRequest, TData>.ResponseScope response = requests.BeginResponse(message.Content))
+            {
+                if (response.IsExpired)
+                {
+                    lateResponse = true;
+                    lateResponseId = response.RequestId;
+                }
+                else
+                {
+                    validate?.Invoke(message.Content, response.Message);
+                    TResponse responseMessage = Deserialize<TResponse>(message);
+                    bool dataSelected = false;
+                    try
+                    {
+                        ReportIn(responseMessage, size);
+                        TData data = selectData(responseMessage, size);
+                        dataSelected = true;
+                        response.Complete(responseMessage.RequestId, data, size);
+                    }
+                    catch
+                    {
+                        if (!dataSelected)
+                        {
+                            responseMessage.TryDispose();
+                        }
+
+                        throw;
+                    }
+                }
+            }
+
+            if (lateResponse)
+            {
+                requests.TraceLateResponse(lateResponseId);
+            }
+        }
+
         /// <summary>
         /// Deserializes <paramref name="message"/> into <typeparamref name="TReq"/> and schedules
         /// <paramref name="handle"/> on the background task scheduler.
@@ -211,39 +236,61 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected void HandleInBackground<TReq>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask> handle) where TReq : P2PMessage =>
             BackgroundTaskScheduler.TryScheduleBackgroundTask(DeserializeAndReport<TReq>(message), handle);
 
+        /// <summary>
+        /// Deserializes <paramref name="message"/> into a request that leases the packet's buffer, and schedules
+        /// <paramref name="handle"/> on the background task scheduler.
+        /// </summary>
+        /// <remarks>
+        /// The leased buffer counts against the handler's retained-byte budget for sync-serve requests until the request finishes,
+        /// so a peer cannot hold more than that budget in queued requests. Ownership is as for
+        /// <see cref="HandleInBackground{TReq, TRes}(ZeroPacket, Func{TReq, CancellationToken, ValueTask{TRes}})"/>.
+        /// </remarks>
+        private protected void HandleLeasingRequestInBackground<TReq, TRes>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask<TRes>> handle)
+            where TReq : P2PMessage
+            where TRes : P2PMessage
+        {
+            int leasedBytes = GetLeasedBytes(message);
+            BackgroundTaskScheduler.TryScheduleSyncServe(DeserializeAndReport<TReq>(message), handle, leasedBytes);
+        }
+
+        /// <summary>Gets the size of the buffer that a lease on the packet's content keeps from being reused.</summary>
+        private static int GetLeasedBytes(ZeroPacket packet) => packet switch
+        {
+            PooledPacket pooled => pooled.Buffer.Length,
+            // Capacity is the size requested; a pooled DotNetty arena can round it up to a power of two, so that is charged as an upper bound.
+            NettyBufferPacket netty => (int)BitOperations.RoundUpToPowerOf2((uint)GetRootBuffer(netty.Buffer).Capacity),
+            _ => packet.Content.Length
+        };
+
+        // A slice or duplicate keeps its whole parent buffer alive.
+        private static IByteBuffer GetRootBuffer(IByteBuffer buffer)
+        {
+            while (buffer.Unwrap() is { } parent)
+            {
+                buffer = parent;
+            }
+
+            return buffer;
+        }
+
         private TReq DeserializeAndReport<TReq>(ZeroPacket message) where TReq : P2PMessage
         {
-            TReq messageObject = Deserialize<TReq>(message.Content);
-            ReportIn(messageObject, message.Content.ReadableBytes);
+            TReq messageObject = Deserialize<TReq>(message);
+            ReportIn(messageObject, message.Content.Length);
             return messageObject;
         }
 
-        public virtual void RegisterWith(ISession session, IProtocolRegistrar registrar)
+        public void Init(IProtocolRegistrar registrar)
         {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
-        protected void SetProtocolRegistrar(IProtocolRegistrar registrar) =>
             _protocolRegistrar = registrar ?? throw new ArgumentNullException(nameof(registrar));
+            Init();
+        }
 
-        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args)
-        {
-            _protocolInitialized?.Invoke(this, args);
+        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args) =>
             _protocolRegistrar?.OnProtocolInitialized(Session, this, args);
-        }
 
-        protected void NotifySubprotocolRequested(string protocolCode, int version)
-        {
-            _subprotocolRequested?.Invoke(this, new ProtocolEventArgs(protocolCode, version));
+        protected void NotifySubprotocolRequested(string protocolCode, int version) =>
             _protocolRegistrar?.OnSubprotocolRequested(Session, this, protocolCode, version);
-        }
-
-        protected void ClearProtocolEvents()
-        {
-            _protocolInitialized = null;
-            _subprotocolRequested = null;
-        }
 
         public abstract void Dispose();
 
@@ -255,22 +302,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public abstract void Init();
 
-        public abstract void HandleMessage(Packet message);
+        public abstract void HandleMessage(ZeroPacket message);
 
         public abstract void DisconnectProtocol(DisconnectReason disconnectReason, string details);
-
-        public virtual event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized
-        {
-            add => _protocolInitialized += value;
-            remove => _protocolInitialized -= value;
-        }
-
-        public virtual event EventHandler<ProtocolEventArgs> SubprotocolRequested
-        {
-            add => _subprotocolRequested += value;
-            remove => _subprotocolRequested -= value;
-        }
     }
-
-    public class IncompleteDeserializationException(string msg) : Exception(msg);
 }

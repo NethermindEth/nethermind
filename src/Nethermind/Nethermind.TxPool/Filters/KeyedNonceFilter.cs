@@ -9,14 +9,14 @@ using Nethermind.TxPool.Collections;
 namespace Nethermind.TxPool.Filters;
 
 /// <summary>Admits an EIP-8250 transaction selecting protocol-managed nonce domains, replacing the account-nonce checks that do not apply to it.</summary>
-/// <remarks><c>nonce_seq</c> must equal every selected key's current sequence, so a keyed transaction is never future or gapped and never <see cref="AcceptTxResult.OldNonce"/>.</remarks>
+/// <remarks>For a non-empty key set, <c>nonce_seq</c> must equal every selected key's current sequence, or for a single-use set every key must read 0, so a keyed transaction is never future or gapped and never <see cref="AcceptTxResult.OldNonce"/>.</remarks>
 internal sealed class KeyedNonceFilter(
     IReadOnlyStateProvider stateProvider,
     ITxPoolConfig txPoolConfig,
     TxDistinctSortedPool standardPool,
     TxDistinctSortedPool blobPool) : IIncomingTxFilter
 {
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
     {
         if (tx.NonceKeys is not { } nonceKeys || !KeyedNonceManager.UsesKeyedDomain(nonceKeys))
         {
@@ -29,7 +29,7 @@ internal sealed class KeyedNonceFilter(
             return AcceptTxResult.KeyedNonceUnmet;
         }
 
-        if (ExceedsPerSenderLimit(tx))
+        if (ExceedsPerSenderLimit(tx.Transaction))
         {
             Metrics.PendingTransactionsNonceTooFarInFuture++;
             return AcceptTxResult.NonceTooFarInFuture.WithMessage("too many pending keyed nonce transactions for sender");

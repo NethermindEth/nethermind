@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
@@ -13,6 +14,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using static Nethermind.Consensus.Processing.BlockProcessor;
 using static Nethermind.State.BlockAccessListBasedWorldState;
@@ -46,10 +48,8 @@ public partial class BlockAccessListManager
         ulong totalReceiptGas = 0;
         for (int chunkStart = 0; chunkStart < len; chunkStart += GasValidationChunkSize)
         {
-            if (token.IsCancellationRequested)
-            {
-                return;
-            }
+            // Throws rather than returns: an early return would read as a validated block.
+            token.ThrowIfCancellationRequested();
 
             int chunkEnd = Math.Min(chunkStart + GasValidationChunkSize, len);
             for (int j = chunkStart; j < chunkEnd; j++)
@@ -62,8 +62,18 @@ public partial class BlockAccessListManager
                 // Surface the worker's original tx-rejection reason before running any
                 // downstream gas accounting. Otherwise CheckGasUsed can mask the true cause,
                 // unlike the sequential path, which never reaches accounting on a rejected tx.
-                if (gasResult.Exception is not null)
-                    throw new ParallelExecutionException(gasResult.Exception);
+                if (gasResult.Exception is { } failure)
+                {
+                    // EIP-8141: an invalid frame's accesses need not be declared. Earlier changes have passed
+                    // in-order validation, so the frame alone can distinguish its own error from a missing access.
+                    if (failure is InvalidBlockLevelAccessListException { UndeclaredAccess: true } && tx.Type == TxType.FrameTx)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        TransactionResult result = _parallelTxProcessorWithWorldStateManager!.Value.RetryFrame(block, j);
+                        if (!result) BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(result, block.Header, tx, j);
+                    }
+                    throw new ParallelExecutionException(failure);
+                }
 
                 totalExecutionGas += gasResult.BlockGasUsed;
                 totalStateGas += gasResult.BlockStateGasUsed;
@@ -96,6 +106,7 @@ public partial class BlockAccessListManager
 
         // EIP-8037: 2D gas accounting — block gasUsed = max(sum_execution, sum_state)
         _blockExecutionContext.Value.Header.GasUsed = EthereumGasPolicy.CombineBlockGas(totalExecutionGas, totalStateGas);
+        _blockExecutionContext.Value.Header.GasUsedPerDimension = (totalExecutionGas, totalStateGas);
 
         static void CheckGasUsed(int index, Block block, ulong effectiveGas)
         {
@@ -148,6 +159,9 @@ public partial class BlockAccessListManager
         if (block.BlockAccessList is null) return;
 
         CheckInitialized();
+
+        // A mismatch throws and rejects the block, so counting before the checks is safe.
+        if (index == _validatedRowCount) _validatedRowCount++;
 
         if (TryFastPath(block, index, validateStorageReads)) return;
 
@@ -207,6 +221,7 @@ public partial class BlockAccessListManager
             {
                 if (!gen.ChangesAtIndexEqual(sug, index))
                 {
+                    if (gen.HasNoChangesAtIndex(index)) ThrowSurplusChanges(block, gen.Address, index);
                     ThrowIncorrectChanges(block, gen.Address, index);
                 }
                 continue;
@@ -249,37 +264,43 @@ public partial class BlockAccessListManager
             ThrowIncorrectChanges(block, overflowAddress, overflowIndex);
         }
 
-        // Pass 1: every account generated touched must match suggested at this row (lane compare)
-        // or be a tolerated generated-only entry.
+        // Membership comes from the suggested bitmap, which never changes: workers indexing later rows keep setting
+        // bits in the generated one, so two passes reading it could both skip an account. This row is final, though,
+        // so its contents decide between incorrect and surplus changes.
+        // Pass 1: every declared account must match suggested at this row.
+        foreach (int ordinal in sug.EnumerateMarkedOrdinals())
+        {
+            if (gen.Lanes.ChangesAtRowEqualForOrdinal(sug.Lanes, row, ordinal)) continue;
+            if (gen.Lanes.HasAt(row, ordinal)) ThrowIncorrectChanges(block, sug.AddressOf(ordinal), index);
+            ThrowSurplusChanges(block, sug.AddressOf(ordinal), index);
+        }
+
+        // Pass 2: accounts only generated touched must be tolerated generated-only entries. Workers only mark
+        // declared accounts, so this set is the in-order validator's alone.
         foreach (int ordinal in gen.EnumerateMarkedOrdinals())
         {
+            if (sug.HasAccount(ordinal)) continue;
+
             Address address = gen.AddressOf(ordinal);
-
-            if (sug.HasAccount(ordinal))
-            {
-                if (!gen.Lanes.ChangesAtRowEqualForOrdinal(sug.Lanes, row, ordinal)) ThrowIncorrectChanges(block, address, index);
-                continue;
-            }
-
-            // With coverage, BAL-backed storage reads reject undeclared accounts before completing.
-            // Generated-only storage-read tolerance therefore applies only to materialized reads.
-            bool hasChargeableReads = !IsSystemContract(address) && gen.HasStorageReadsForOrdinal(ordinal);
+            bool hasChargeableReads = index == 0 && address == Address.SystemUser && gen.HasStorageReadsForOrdinal(ordinal);
             if (IsToleratedGeneratedOnlyAccount(address, index, hasNoChangesAtIndex: !gen.Lanes.HasAt(row, ordinal), hasChargeableReads)) continue;
 
             ThrowMissingAccountChanges(block, address, index);
-        }
-
-        // Pass 2: accounts only in suggested must carry no changes at this row (else surplus).
-        foreach (int ordinal in sug.EnumerateMarkedOrdinals())
-        {
-            if (gen.HasAccount(ordinal)) continue; // already handled in Pass 1
-            if (sug.Lanes.HasAt(row, ordinal)) ThrowSurplusChanges(block, sug.AddressOf(ordinal), index);
         }
 
         // Storage-read gas budget — counts already tracked block-cumulative on both sides.
         ulong surplusReads = _suggestedChargeableStorageReads.SaturatingSub(_generatedChargeableStorageReads);
         ThrowIfStorageReadBudgetExceeded(block, surplusReads, validateStorageReads);
     }
+
+    /// <summary>Sizes and clears the per-transaction flags that <see cref="PrecomputeSliceValidation"/> sets.</summary>
+    private partial void PrepareSlicePrecompute(int txCount);
+
+    /// <summary>Runs on the worker, after it stashed the slice and before it publishes the transaction's gas result.</summary>
+    private partial void PrecomputeSliceValidation(uint balIndex);
+
+    /// <summary>Clears and returns whether a worker already indexed the slice at <paramref name="balIndex"/>.</summary>
+    private partial bool TryTakePrecomputedSlice(uint balIndex);
 
     /// <summary>
     /// Hook called by <see cref="ITxProcessorWithWorldStateManager.MergeAndReturnBal"/> after each
@@ -299,11 +320,20 @@ public partial class BlockAccessListManager
             return;
         }
 
+        if (ParallelExecutionEnabled && TryTakePrecomputedSlice(slice.Index))
+        {
+            _generatedChargeableStorageReads += slice.CoveredStorageReads;
+
+            _hasGeneratedValidationIndexUpdates = true;
+            return;
+        }
+
         _generatedValidationIndex.Add(slice);
         _generatedChargeableStorageReads += slice.CoveredStorageReads;
         foreach (AccountChangesAtIndex ac in slice.AccountChanges)
         {
-            if (!IsSystemContract(ac.Address))
+            // An account without reads adds nothing, so the address scan is skipped for it.
+            if (ac.StorageReads.Count != 0 && !IsSystemContract(ac.Address))
             {
                 if (_readPlan is null) _generatedChargeableStorageReads += (ulong)ac.StorageReads.Count;
                 else
@@ -326,8 +356,8 @@ public partial class BlockAccessListManager
     }
 
     /// <summary>
-    /// True iff any account in <paramref name="slice"/> has no state changes, isn't a tolerated
-    /// read-only entry (system-user at index 0 or any storage-read row), and isn't declared in
+    /// True iff any account in <paramref name="slice"/> has no state changes, isn't the tolerated
+    /// system-user read at index 0, and isn't declared in
     /// <paramref name="suggestedValidationIndex"/>. Such an account is invisible to the
     /// column-index fast path (no lane rows land for it on either side) but must still be
     /// rejected — <see cref="ValidateBlockAccessList"/>'s fallback walk catches it.
@@ -337,7 +367,7 @@ public partial class BlockAccessListManager
         foreach (AccountChangesAtIndex ac in slice.AccountChanges)
         {
             if (HasStateChanges(ac)) continue;
-            if (IsSystemUserReadAt0(ac, slice.Index) || ac.StorageReads.Count > 0) continue;
+            if (IsSystemUserReadAt0(ac, slice.Index)) continue;
             if (!suggestedValidationIndex.HasAccount(ac.Address)) return true;
         }
         return false;
@@ -352,15 +382,37 @@ public partial class BlockAccessListManager
     private static bool IsSystemUserReadAt0(AccountChangesAtIndex ac, uint index)
         => index == 0 && ac.Address == Address.SystemUser && !HasStateChanges(ac) && ac.StorageReads.Count == 0;
 
+    private static readonly Address[] SystemContracts =
+    [
+        Eip7002Constants.WithdrawalRequestPredeployAddress,
+        Eip7251Constants.ConsolidationRequestPredeployAddress,
+        Eip8282Constants.BuilderDepositRequestPredeployAddress,
+        Eip8282Constants.BuilderExitRequestPredeployAddress,
+    ];
+
     private static bool IsSystemContract(Address address)
-        => address == Eip7002Constants.WithdrawalRequestPredeployAddress
-        || address == Eip7251Constants.ConsolidationRequestPredeployAddress
-        || address == Eip8282Constants.BuilderDepositRequestPredeployAddress
-        || address == Eip8282Constants.BuilderExitRequestPredeployAddress;
+    {
+        foreach (Address systemContract in SystemContracts)
+        {
+            if (address == systemContract) return true;
+        }
+
+        return false;
+    }
+
+    private static ulong SystemContractStorageReads(ReadOnlyBlockAccessList blockAccessList)
+    {
+        ulong reads = 0;
+        foreach (Address address in SystemContracts)
+        {
+            reads += (ulong)(blockAccessList.GetAccountChanges(address)?.StorageReads.Length ?? 0);
+        }
+
+        return reads;
+    }
 
     private static bool IsToleratedGeneratedOnlyAccount(Address address, uint index, bool hasNoChangesAtIndex, bool hasChargeableReads)
-        => hasNoChangesAtIndex
-        && ((index == 0 && address == Address.SystemUser && !hasChargeableReads) || hasChargeableReads);
+        => hasNoChangesAtIndex && index == 0 && address == Address.SystemUser && !hasChargeableReads;
 
     /// <summary>
     /// Upper bound on the chargeable storage reads the post-execution request calls can add without spending block gas.
@@ -415,6 +467,74 @@ public partial class BlockAccessListManager
         => throw new InvalidBlockLevelAccessListException(block.Header, $"Suggested block-level access list contained surplus changes for {address} at index {index}.");
 
     /// <summary>
+    /// Counterpart of <see cref="ValidateStructuralEquivalence"/> for a constructed <see cref="GeneratedBlockAccessList"/>:
+    /// checks the account set and the exact storage_reads per account against the suggested BAL.
+    /// </summary>
+    /// <remarks>
+    /// Reads the constructed list's per-account read sets directly, so the generated index does not have to
+    /// track and sort the reads. The decoder rejects duplicate suggested reads, so equal counts plus containment
+    /// mean equal sets.
+    /// </remarks>
+    private void ValidateGeneratedStructuralEquivalence(Block block)
+    {
+        if (_generatedValidationIndex!.TryGetGeneratedOverflow(out Address overflowAddress, out uint overflowIndex))
+        {
+            ThrowIncorrectChanges(block, overflowAddress, overflowIndex);
+        }
+
+        GeneratedBlockAccessList generated = GeneratedBlockAccessList;
+        ReadOnlyBlockAccessList suggested = block.BlockAccessList!;
+        if (generated.AccountChanges.Count != suggested.AccountChanges.Count)
+        {
+            ThrowStructuralMismatch(block, BlockAccessListValidationIndex.StructuralMismatchKind.AccountCountMismatch, null, generated.AccountChanges.Count);
+        }
+
+        foreach (ReadOnlyAccountChanges suggestedAccount in suggested.AccountChanges)
+        {
+            Address address = suggestedAccount.Address;
+            GeneratedAccountChanges? generatedAccount = generated.GetAccountChanges(address);
+            if (generatedAccount is null)
+            {
+                ThrowStructuralMismatch(block, BlockAccessListValidationIndex.StructuralMismatchKind.MissingInGenerated, address, generated.AccountChanges.Count);
+            }
+
+            IReadOnlySet<UInt256> generatedReads = generatedAccount.StorageReads;
+            ReadOnlySpan<UInt256> suggestedReads = suggestedAccount.StorageReads;
+            if (generatedReads.Count != suggestedReads.Length)
+            {
+                ThrowStructuralMismatch(block, BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsCountMismatch, address, generated.AccountChanges.Count);
+            }
+
+            foreach (UInt256 slot in suggestedReads)
+            {
+                if (!generatedReads.Contains(slot))
+                {
+                    ThrowStructuralMismatch(block, BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsContentMismatch, address, generated.AccountChanges.Count);
+                }
+            }
+        }
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowStructuralMismatch(Block block, BlockAccessListValidationIndex.StructuralMismatchKind mismatch, Address? address, int generatedAccountCount)
+    {
+        string error = mismatch switch
+        {
+            BlockAccessListValidationIndex.StructuralMismatchKind.AccountCountMismatch
+                => $"Account-set size mismatch: suggested={block.BlockAccessList!.AccountChanges.Count}, generated={generatedAccountCount}.",
+            BlockAccessListValidationIndex.StructuralMismatchKind.MissingInGenerated
+                => $"Suggested BAL declares account {address} which execution did not touch.",
+            BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsCountMismatch
+                => $"storage_reads count mismatch for {address}.",
+            BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsContentMismatch
+                => $"storage_reads mismatch for {address}.",
+            _ => throw new InvalidOperationException($"Unhandled {nameof(BlockAccessListValidationIndex.StructuralMismatchKind)}: {mismatch}"),
+        };
+
+        throw new InvalidBlockLevelAccessListException(block.Header, error);
+    }
+
+    /// <summary>
     /// Closes the gap between the column-index per-row validation and what the end-of-block
     /// canonical-bytes hash compare used to catch: namely, account-set presence and the exact
     /// set of storage_reads per account. Throws <see cref="InvalidBlockLevelAccessListException"/>
@@ -441,21 +561,11 @@ public partial class BlockAccessListManager
         BlockAccessListValidationIndex.StructuralMismatchKind mismatch =
             generatedIndex.FindStructuralMismatch(suggested, out Address? mismatchAddress, out int generatedAccountCount);
 
-        string? error = mismatch switch
+        if (mismatch is not BlockAccessListValidationIndex.StructuralMismatchKind.None)
         {
-            BlockAccessListValidationIndex.StructuralMismatchKind.None => null,
-            BlockAccessListValidationIndex.StructuralMismatchKind.AccountCountMismatch
-                => $"Account-set size mismatch: suggested={suggested.AccountChanges.Count}, generated={generatedAccountCount}.",
-            BlockAccessListValidationIndex.StructuralMismatchKind.MissingInGenerated
-                => $"Suggested BAL declares account {mismatchAddress} which execution did not touch.",
-            BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsCountMismatch
-                => $"storage_reads count mismatch for {mismatchAddress}.",
-            BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsContentMismatch
-                => $"storage_reads mismatch for {mismatchAddress}.",
-            _ => throw new InvalidOperationException($"Unhandled {nameof(BlockAccessListValidationIndex.StructuralMismatchKind)}: {mismatch}"),
-        };
+            ThrowStructuralMismatch(block, mismatch, mismatchAddress, generatedAccountCount);
+        }
 
-        if (error is not null) throw new InvalidBlockLevelAccessListException(block.Header, error);
         // EIP-7928: coverage rejects unused declared reads; BlockAccessListBasedWorldState.Get/GetOriginal
         // reject undeclared storage accesses, while incremental validation checks the write lanes.
         if (_readPlan?.TryFindUncovered(out Address? uncovered) == true)

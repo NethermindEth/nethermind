@@ -4,11 +4,12 @@
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
+using Nethermind.Int256;
 
 namespace Nethermind.Facade.Filters
 {
     public class LogFilter(
-        int id,
+        UInt256 id,
         BlockParameter fromBlock,
         BlockParameter toBlock,
         AddressFilter addressFilter,
@@ -20,6 +21,9 @@ namespace Nethermind.Facade.Filters
         public BlockParameter FromBlock { get; } = fromBlock;
         public BlockParameter ToBlock { get; } = toBlock;
         public bool UseIndex { get; set; } = true;
+
+        /// <summary>Whether the filter selects the single block of a <c>blockHash</c>, rather than a range.</summary>
+        public bool IsBlockHashFilter => FromBlock.Type == BlockParameterType.BlockHash && FromBlock.Equals(ToBlock);
 
         public bool AcceptsAnyBlock =>
             AddressFilter.Addresses.Count == 0 &&

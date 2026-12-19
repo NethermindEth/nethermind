@@ -4,6 +4,7 @@
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Consensus.Stateless;
 
@@ -16,8 +17,10 @@ namespace Nethermind.Consensus.Stateless;
 /// Installed only inside the dedicated witness processing graph, so it records unconditionally — there
 /// is no armed/disarmed state to consult.
 /// </remarks>
-public sealed class WitnessCapturingHeaderFinder(IHeaderFinder inner, WitnessHeaderRecorder recorder) : IHeaderFinder
+public sealed class WitnessCapturingHeaderFinder(IHeaderFinder inner, WitnessHeaderRecorder recorder) : IHeaderFinder, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(inner);
+
     public BlockHeader? Get(Hash256 blockHash, ulong? blockNumber = null)
     {
         BlockHeader? header = inner.Get(blockHash, blockNumber);

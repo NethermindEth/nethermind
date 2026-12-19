@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -18,17 +19,20 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Evm;
-using Nethermind.Network;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using Nethermind.Stats.Model;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
@@ -36,7 +40,6 @@ using NSubstitute;
 using NUnit.Framework;
 using BlockTree = Nethermind.Blockchain.BlockTree;
 using Autofac;
-using Autofac.Features.AttributeFilters;
 using Humanizer;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -112,9 +115,12 @@ public partial class BlockDownloaderTests
         syncPeer.ExtendTree(chainLength * 2);
         await ctx.FullSyncUntilNoRequest(peerInfo);
 
-        Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
-        // full sync does not set main chain, but triggers it processing which eventually set main chain
-        Assert.That(ctx.BlockTree.IsMainChain(ctx.BlockTree.BestSuggestedHeader!.Hash!), Is.EqualTo(false));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
+            // full sync does not set main chain, but triggers it processing which eventually set main chain
+            Assert.That(ctx.BlockTree.IsMainChain(ctx.BlockTree.BestSuggestedHeader!.Hash!), Is.EqualTo(false));
+        }
 
         if (enableFastSync)
         {
@@ -128,6 +134,142 @@ public partial class BlockDownloaderTests
             }
 
             Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(withReceipts ? receiptCount : 0));
+        }
+    }
+
+    [Test]
+    public async Task BlockDownloader_uses_non_blocking_suggestions_only_for_processing()
+    {
+        await using IContainer node = CreateNode(configProvider: new ConfigProvider(new SyncConfig
+        {
+            FastSync = true,
+            SnapSync = true,
+            StateMinDistanceFromHead = 2
+        }));
+        Context ctx = node.Resolve<Context>();
+        SuggestedStateRoots suggestedStateRoots = node.Resolve<SuggestedStateRoots>();
+        SyncPeerMock syncPeer = new(8, true, Response.AllCorrect | Response.WithTransactions);
+        PeerInfo peerInfo = new(syncPeer);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        await ctx.FastSyncUntilNoRequest(peerInfo);
+
+        // The state arrives while bodies downloaded for insertion are still buffered without their receipts.
+        syncPeer.ExtendTree(16);
+        await ctx.HandleFastSyncOneRequest(peerInfo);
+        int insertedReceipts = ctx.ReceiptStorage.Count;
+        await ctx.FullSyncUntilNoRequest(peerInfo);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
+            Assert.That(ctx.ReceiptStorage.Count, Is.EqualTo(insertedReceipts), "the buffered blocks must be processed, not inserted");
+        }
+        Assert.That(suggestedStateRoots.SuggestedOptions.Any(options => options == BlockTreeSuggestOptions.None), Is.True,
+            "fast-sync suggestions must not opt into asynchronous processing");
+        BlockTreeSuggestOptions[] processingOptions = suggestedStateRoots.SuggestedOptions
+            .Where(options => options.ContainsFlag(BlockTreeSuggestOptions.ShouldProcess))
+            .ToArray();
+        Assert.That(processingOptions, Is.Not.Empty, "the test must observe at least one processing suggestion");
+        Assert.That(processingOptions.All(options => options.ContainsFlag(BlockTreeSuggestOptions.NonBlockingProcessing)), Is.True,
+            "processing suggestions must opt into asynchronous processing");
+    }
+
+    [Test]
+    public async Task Dispatches_ready_cached_tail_before_requesting_new_headers()
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+        List<ulong> suggestedNumbers = [];
+        TaskCompletionSource<object?> allBodiesSuggested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ctx.BlockTree.NewBestSuggestedBlock += (_, args) =>
+        {
+            suggestedNumbers.Add(args.Block.Number);
+            if (suggestedNumbers.Count == 128) allBodiesSuggested.TrySetResult(null);
+        };
+
+        PeerInfo originalPeer = new(Substitute.For<ISyncPeer>());
+        ISyncPeer originalSyncPeer = originalPeer.SyncPeer;
+        originalSyncPeer.IsInitialized.Returns(true);
+        originalSyncPeer.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
+        originalSyncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        originalSyncPeer.HeadHash.Returns(TestItem.KeccakA);
+        originalSyncPeer.HeadNumber.Returns(1000UL);
+
+        PeerInfo preferredPeer = new(Substitute.For<ISyncPeer>());
+        ISyncPeer preferredSyncPeer = preferredPeer.SyncPeer;
+        preferredSyncPeer.IsInitialized.Returns(true);
+        preferredSyncPeer.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.2", 30303));
+        preferredSyncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        preferredSyncPeer.HeadHash.Returns(TestItem.KeccakB);
+        preferredSyncPeer.HeadNumber.Returns(1001UL);
+
+        ctx.PeerPool.GetPeer(originalSyncPeer.Node).Returns(originalPeer);
+        ctx.PeerPool.GetPeer(preferredSyncPeer.Node).Returns(preferredPeer);
+        int allocations = 0;
+        ctx.PeerPool.Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                PeerInfo peer = Interlocked.Increment(ref allocations) == 1 ? originalPeer : preferredPeer;
+                SyncPeerAllocation allocation = new(AllocationContexts.ForwardHeader, null);
+                allocation.AllocatePeer(peer);
+                return Task.FromResult(allocation);
+            });
+
+        TaskCompletionSource<object?> preferredHeaderRequestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IOwnedReadOnlyList<BlockHeader>?> blockedHeaderResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<ulong> blockedHeaderStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        preferredSyncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                preferredHeaderRequestStarted.TrySetResult(null);
+                blockedHeaderStart.TrySetResult(callInfo.ArgAt<ulong>(0));
+                return blockedHeaderResponse.Task;
+            });
+        originalSyncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                ulong start = callInfo.ArgAt<ulong>(0);
+                int count = Math.Min(callInfo.ArgAt<int>(1), (int)(129 - start));
+                return ctx.ResponseBuilder.BuildHeaderResponse(start, count, Response.AllCorrect | Response.WithTransactions);
+            });
+
+        BlocksRequest firstRequest = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest()
+            ?? throw new AssertionException("The initial body request was not prepared.");
+        Assert.That(firstRequest.BodiesRequests, Has.Count.EqualTo(128));
+
+        firstRequest.OwnedBodies = await ctx.ResponseBuilder.BuildBlocksResponse(
+            firstRequest.BodiesRequests.Select(static header => header.Hash!).ToArray(),
+            Response.AllCorrect | Response.WithTransactions);
+
+        Assert.That(ctx.ForwardSyncFeedComponent.Feed.HandleResponse(firstRequest, originalPeer), Is.EqualTo(SyncResponseHandlingResult.OK));
+
+        Task<BlocksRequest> followUpTask = ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        try
+        {
+            Task firstProgress = await Task.WhenAny(allBodiesSuggested.Task, preferredHeaderRequestStarted.Task, followUpTask)
+                .WaitAsync(TimeSpan.FromSeconds(2));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(firstProgress, Is.SameAs(allBodiesSuggested.Task),
+                    "ready body dispatch must win before the different preferred peer's header request");
+                Assert.That(suggestedNumbers, Is.EqualTo(Enumerable.Range(1, 128).Select(static number => (ulong)number)),
+                    "all 128 ready bodies must be suggested before the preferred peer's header response is released");
+                Assert.That(blockedHeaderResponse.Task.IsCompleted, Is.False,
+                    "ready body dispatch must not depend on the different preferred peer's gated response");
+            }
+        }
+        finally
+        {
+            if (preferredHeaderRequestStarted.Task.IsCompleted)
+            {
+                ulong start = await blockedHeaderStart.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                blockedHeaderResponse.TrySetResult(await ctx.ResponseBuilder.BuildHeaderResponse(start, 1, Response.AllCorrect));
+            }
+
+            BlocksRequest? cleanupRequest = await followUpTask.WaitAsync(TimeSpan.FromSeconds(2));
+            cleanupRequest?.Dispose();
         }
     }
 
@@ -207,14 +349,18 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Full_sync_fast_forwards_over_blocks_already_covered_by_persisted_state()
+    public async Task Full_sync_fast_forwards_over_blocks_already_covered_by_persisted_state([Values] bool fastSync)
     {
+        ulong persistedState = 16;
         SettableFullStateFinder stateFinder = new();
-        await using IContainer node = CreateNode(builder => builder.AddSingleton<IFullStateFinder>(stateFinder));
+        void Configure(ContainerBuilder builder) => builder.AddSingleton<IFullStateFinder>(stateFinder);
+        await using IContainer node = fastSync ? CreateFastSyncNode(configurer: Configure) : CreateNode(Configure);
+        // State exactly at the pivot is available, so fast sync does not lag behind the head either.
+        node.Resolve<IBlockTree>().SyncPivot = (persistedState, Keccak.Zero);
         Context ctx = node.Resolve<Context>();
+        SuggestedStateRoots suggestedStateRoots = node.Resolve<SuggestedStateRoots>();
         Assert.That(node.Resolve<IFullStateFinder>(), Is.SameAs(stateFinder));
 
-        ulong persistedState = 16;
         stateFinder.Best = persistedState;
 
         SyncPeerMock syncPeer = new(persistedState + 1, withReceipts: true, Response.AllCorrect | Response.WithTransactions);
@@ -233,10 +379,83 @@ public partial class BlockDownloaderTests
 
         await ctx.FullSyncUntilNoRequest(peerInfo);
 
+        // The pivot follows the persisted state and can be raised before the finder reports that state.
+        syncPeer.ExtendTree(96);
+        await ctx.FastSyncUntilNoRequest(peerInfo);
+
         Hash256 gapBlockHash = ctx.BlockTree.FindHeader(advancedState, BlockTreeLookupOptions.None)!.Hash!;
-        Assert.That(ctx.BlockTree.IsMainChain(gapBlockHash), Is.True);
-        Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
-        Assert.That(ctx.ReceiptStorage.Count, Is.GreaterThan(0));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.IsMainChain(gapBlockHash), Is.True);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(peerInfo.HeadNumber));
+            Assert.That(ctx.ReceiptStorage.Count, Is.GreaterThan(0));
+            // One header batch spans the state, and only the blocks above it are processed.
+            Assert.That(suggestedStateRoots.SuggestedOptions.Select(static options => options.ContainsFlag(BlockTreeSuggestOptions.ShouldProcess)),
+                Is.EqualTo(Enumerable.Range(1, (int)peerInfo.HeadNumber).Select(number => (ulong)number > advancedState)));
+        }
+    }
+
+    [Test]
+    public async Task Full_sync_keeps_early_blocks_buffered_until_due()
+    {
+        IBlockAdmissionDelay admission = Substitute.For<IBlockAdmissionDelay>();
+        admission.ShouldDefer(Arg.Any<BlockHeader>()).Returns(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockAdmissionDelay>(admission));
+        Context ctx = node.Resolve<Context>();
+        PeerInfo peer = new(new SyncPeerMock(5, false, Response.AllCorrect | Response.WithTransactions));
+        ctx.ConfigureBestPeer(peer);
+        Assert.That(await ctx.HandleOneRequest(peer), Is.EqualTo(SyncResponseHandlingResult.OK));
+
+        using BlocksRequest? early = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(early, Is.Null);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.Zero);
+        }
+
+        admission.ShouldDefer(Arg.Any<BlockHeader>()).Returns(false);
+        using BlocksRequest? due = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(due, Is.Null);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(4));
+            Assert.That(() => ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!), Throws.Nothing);
+        }
+    }
+
+    [Test]
+    public async Task Full_sync_keeps_processing_when_head_is_genesis_without_persisted_state()
+    {
+        SettableFullStateFinder stateFinder = new();
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IFullStateFinder>(stateFinder));
+        Context ctx = node.Resolve<Context>();
+        SuggestedStateRoots suggestedStateRoots = node.Resolve<SuggestedStateRoots>();
+        SyncPeerMock syncPeer = new(131, withReceipts: false, Response.AllCorrect);
+        PeerInfo peerInfo = new(syncPeer);
+        ctx.ConfigureBestPeer(peerInfo);
+        // Without fast sync no state sync fills in the state at the pivot, so the pivot must not matter.
+        ctx.StateMissing = true;
+
+        await ctx.HandleOneRequest(peerInfo);
+        await ctx.HandleOneRequest(peerInfo);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.Head!.Number, Is.Zero);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.GreaterThan(1));
+            Assert.That(stateFinder.FindBestFullState(), Is.Zero);
+        }
+
+        using BlocksRequest? finalRequest = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(finalRequest, Is.Null);
+            Assert.That(ctx.ReceiptStorage.Count, Is.Zero);
+
+            BlockTreeSuggestOptions processingOptions = BlockTreeSuggestOptions.ShouldProcess | BlockTreeSuggestOptions.NonBlockingProcessing;
+            Assert.That(suggestedStateRoots.SuggestedOptions, Is.Not.Empty);
+            Assert.That(suggestedStateRoots.SuggestedOptions, Has.All.EqualTo(processingOptions));
+        }
     }
 
     [Test]
@@ -284,10 +503,7 @@ public partial class BlockDownloaderTests
             configurer: (builder) => builder.AddSingleton<IForwardHeaderProvider>(mockForwardHeaderProvider));
 
         Context ctx = node.Resolve<Context>();
-        Func<Task<BlocksRequest?>> act = () => ctx.FastSyncFeedComponent.BlockDownloader.PrepareRequest(
-            DownloaderOptions.Insert,
-            0,
-            CancellationToken.None);
+        Func<Task<BlocksRequest?>> act = () => ctx.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(CancellationToken.None);
 
         Assert.That(async () => await act(), Throws.Nothing);
     }
@@ -317,7 +533,7 @@ public partial class BlockDownloaderTests
         try
         {
             Assert.That(ctx.BlockTree.CanAcceptNewBlocks, Is.False);
-            using BlocksRequest? request = await ctx.FullSyncFeedComponent.Feed.PrepareRequest();
+            using BlocksRequest? request = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(request, Is.Null);
@@ -363,10 +579,7 @@ public partial class BlockDownloaderTests
             configurer: (builder) => builder.AddSingleton<IForwardHeaderProvider>(mockForwardHeaderProvider));
 
         Context ctx = node.Resolve<Context>();
-        Func<Task<BlocksRequest?>> act = () => ctx.FastSyncFeedComponent.BlockDownloader.PrepareRequest(
-            DownloaderOptions.Insert,
-            0,
-            cts.Token);
+        Func<Task<BlocksRequest?>> act = () => ctx.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(cts.Token);
 
         // A cancelled request must surface as cancellation to the dispatcher, which owns the cancel
         // handling; converting it to a null request hides the shutdown from the feed lifecycle.
@@ -392,11 +605,54 @@ public partial class BlockDownloaderTests
             configurer: (builder) => builder.AddSingleton<IForwardHeaderProvider>(mockForwardHeaderProvider));
 
         Context ctx = node.Resolve<Context>();
-        BlocksRequest? res = await ctx.FastSyncFeedComponent.BlockDownloader.PrepareRequest(
-            DownloaderOptions.Insert,
-            0,
-            CancellationToken.None);
+        BlocksRequest? res = await ctx.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(CancellationToken.None);
         Assert.That(res, Is.Null);
+    }
+
+    // The request lists are locals, so the shared pool shows whether they went back: it hands a thread the array that
+    // thread returned last, per size class (the technique of TxTrieTests.Encoding_failure_returns_the_scratch_rental).
+    [Test]
+    public async Task Returns_the_request_lists_to_the_pool_when_assembling_a_request_throws()
+    {
+        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IForwardHeaderProvider>(headerProvider));
+        Context ctx = node.Resolve<Context>();
+
+        using IOwnedReadOnlyList<BlockHeader> chain = (await ctx.ResponseBuilder.BuildHeaderResponse(0, 3, Response.AllCorrect))!;
+        // Capacity 100 puts the batch in another size class, so its own return cannot hide the request lists.
+        ArrayPoolList<BlockHeader?> headers = new(100, chain);
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(headers));
+        int estimates = 0;
+        ctx.PeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
+            .Returns<Task<int?>>(_ =>
+            {
+                estimates++;
+                throw new InvalidOperationException("estimate failed");
+            });
+
+        int size = headers.Count;
+        BlockHeader[] headerList = ArrayPool<BlockHeader>.Shared.Rent(size);
+        ArrayPool<BlockHeader>.Shared.Return(headerList);
+        int[] countList = ArrayPool<int>.Shared.Rent(size);
+        ArrayPool<int>.Shared.Return(countList);
+
+        Task<BlocksRequest?> request = ctx.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(CancellationToken.None);
+        bool completedOnThisThread = request.IsCompleted;
+        BlockHeader[] headerListAfter = ArrayPool<BlockHeader>.Shared.Rent(size);
+        int[] countListAfter = ArrayPool<int>.Shared.Rent(size);
+        ArrayPool<BlockHeader>.Shared.Return(headerListAfter);
+        ArrayPool<int>.Shared.Return(countListAfter);
+        BlocksRequest? result = await request;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(completedOnThisThread, Is.True, "the pool check needs the request to complete on this thread");
+            Assert.That(result, Is.Null);
+            Assert.That(estimates, Is.EqualTo(1), "the first request-limit estimate must be the throw site");
+            Assert.That(headerListAfter, Is.SameAs(headerList), "the first header list was not returned to the pool");
+            Assert.That(countListAfter, Is.SameAs(countList), "the receipt count list was not returned to the pool");
+        }
     }
 
     [Test]
@@ -405,6 +661,7 @@ public partial class BlockDownloaderTests
         IForwardHeaderProvider mockForwardHeaderProvider = Substitute.For<IForwardHeaderProvider>();
         IBlockProcessingQueue blockProcessingQueue = Substitute.For<IBlockProcessingQueue>();
         blockProcessingQueue.Count.Returns(10000);
+        IFullStateFinder fullStateFinder = Substitute.For<IFullStateFinder>();
 
         await using IContainer node = CreateNode(configProvider: new ConfigProvider(new SyncConfig()
         {
@@ -413,17 +670,16 @@ public partial class BlockDownloaderTests
         }),
             configurer: (builder) => builder
                 .AddSingleton<IForwardHeaderProvider>(mockForwardHeaderProvider)
-                .AddSingleton<IBlockProcessingQueue>(blockProcessingQueue));
+                .AddSingleton<IBlockProcessingQueue>(blockProcessingQueue)
+                .AddSingleton<IFullStateFinder>(fullStateFinder));
 
         Context ctx = node.Resolve<Context>();
-        BlocksRequest? request = await ctx.FastSyncFeedComponent.BlockDownloader.PrepareRequest(
-            DownloaderOptions.Insert,
-            0,
-            CancellationToken.None);
+        BlocksRequest? request = await ctx.ForwardSyncFeedComponent.BlockDownloader.PrepareRequest(CancellationToken.None);
 
         Assert.That(request, Is.Null);
         await mockForwardHeaderProvider.DidNotReceive()
             .GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+        fullStateFinder.DidNotReceive().FindBestFullState();
     }
 
     [Test]
@@ -542,6 +798,7 @@ public partial class BlockDownloaderTests
             .Returns(ci =>
             {
                 IList<Hash256> blockHashes = ci.ArgAt<IList<Hash256>>(0);
+                int responseLength = Math.Min(minResponseLength, blockHashes.Count);
                 lock (requestedHashes)
                 {
                     blockHashes = blockHashes.Where((hash) =>
@@ -562,9 +819,9 @@ public partial class BlockDownloaderTests
                     .Result
                     .Bodies!;
 
-                if (response.Length < minResponseLength)
+                if (response.Length < responseLength)
                 {
-                    BlockBody?[] nullPaddedResponse = new BlockBody[minResponseLength];
+                    BlockBody?[] nullPaddedResponse = new BlockBody[responseLength];
                     for (int i = 0; i < response.Length; i++)
                     {
                         nullPaddedResponse[i] = response[i];
@@ -684,11 +941,111 @@ public partial class BlockDownloaderTests
         ctx.ConfigureBestPeer(peerInfo);
 
         BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
-        await ctx.FullSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
+        await ctx.ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
         ctx.Feed.HandleResponse(blockRequest, peerInfo);
         _ = await ctx.Feed.PrepareRequest(default); // The block is validated here.
 
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task Reports_breach_on_body_that_does_not_decode([Values] bool rlpError)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+
+        Response options = Response.AllCorrect | Response.Consistent;
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
+        // A body whose uncles item is a byte string instead of a sequence, or one whose uncle decode fails otherwise.
+        byte[] malformedBody = rlpError ? [0xc2, 0xc0, 0x80] : ThrowingHeaderDecoder.BodyWithUncle();
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(malformedBody.Length);
+        malformedBody.CopyTo(memory.Memory);
+        blockRequest.OwnedBodies = new OwnedBlockBodies(memory, [new Range(0, malformedBody.Length)],
+            rlpError ? BlockBodyDecoder.Instance : ThrowingHeaderDecoder.BodyDecoder);
+
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(blockRequest, peerInfo);
+
+        Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task Rejects_more_bodies_than_requested_without_decoding_them([Values] bool lastEntryEmpty)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+
+        Response options = Response.AllCorrect | Response.Consistent;
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
+        int present = lastEntryEmpty ? blockRequest.BodiesRequests.Count : blockRequest.BodiesRequests.Count + 1;
+        byte[] body = ThrowingHeaderDecoder.BodyWithUncle();
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(body.Length * (blockRequest.BodiesRequests.Count + 1));
+        Range[] ranges = new Range[blockRequest.BodiesRequests.Count + 1];
+        for (int i = 0; i < present; i++)
+        {
+            body.CopyTo(memory.Memory[(i * body.Length)..]);
+            ranges[i] = new Range(i * body.Length, (i + 1) * body.Length);
+        }
+
+        if (lastEntryEmpty)
+        {
+            memory.Memory.Span[present * body.Length] = Rlp.EmptyListByte;
+            ranges[present] = new Range(present * body.Length, present * body.Length + 1);
+        }
+
+        blockRequest.OwnedBodies = new OwnedBlockBodies(memory, ranges, ThrowingHeaderDecoder.BodyDecoder);
+
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(blockRequest, peerInfo);
+
+        Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "more block bodies received than requested");
+        ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    [Test]
+    public async Task Reports_breach_on_receipts_that_do_not_decode()
+    {
+        await using IContainer node = CreateNode(configProvider: new ConfigProvider(new SyncConfig { FastSync = true, SnapSync = true }));
+        Context ctx = node.Resolve<Context>();
+        SyncPeerMock syncPeer = new(101, withReceipts: true, Response.AllCorrect | Response.WithTransactions);
+        PeerInfo peerInfo = new(syncPeer);
+        ctx.ConfigureBestPeer(peerInfo);
+        ctx.StateMissing = true;
+        ISyncFeed<BlocksRequest> feed = ctx.ForwardSyncFeedComponent.Feed;
+
+        BlocksRequest bodiesRequest = await feed.PrepareRequest(default);
+        await ctx.ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, bodiesRequest, default);
+        feed.HandleResponse(bodiesRequest, peerInfo);
+        BlocksRequest receiptsRequest = await feed.PrepareRequest(default);
+        Assert.That(receiptsRequest.ReceiptsRequests, Is.Not.Empty);
+        // Receipts kept encoded decode on the first read, so a malformed peer reply throws there.
+        IOwnedReadOnlyList<TxReceipt[]?> receipts = Substitute.For<IOwnedReadOnlyList<TxReceipt[]?>>();
+        receipts.Count.Returns(receiptsRequest.ReceiptsRequests.Count);
+        receipts[Arg.Any<int>()].Throws(new RlpReaderException("malformed"));
+        receiptsRequest.Receipts = receipts;
+
+        SyncResponseHandlingResult result = feed.HandleResponse(receiptsRequest, peerInfo);
+
+        Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid receipts received");
     }
 
     [Test]
@@ -710,18 +1067,24 @@ public partial class BlockDownloaderTests
         IForwardSyncController forwardSyncController = ctx.ForwardSyncController;
 
         ctx.ConfigureBestPeer(syncPeer);
-        Assert.That((await forwardSyncController.PrepareRequest(DownloaderOptions.Insert, 0)), Is.Not.Null);
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+        Assert.That((await forwardSyncController.PrepareRequest()), Is.Not.Null);
+#pragma warning restore NUnit2045
         Assert.That(forwardSyncController.DownloadRequestBufferSize, Is.EqualTo(32));
 
         ctx.ConfigureBestPeer(syncPeer2);
-        Assert.That((await forwardSyncController.PrepareRequest(DownloaderOptions.Insert, 0)), Is.Not.Null);
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+        Assert.That((await forwardSyncController.PrepareRequest()), Is.Not.Null);
+#pragma warning restore NUnit2045
         Assert.That(forwardSyncController.DownloadRequestBufferSize, Is.EqualTo(64));
 
         ctx.ConfigureBestPeer(syncPeer3);
-        Assert.That((await forwardSyncController.PrepareRequest(DownloaderOptions.Insert, 0)), Is.Not.Null);
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+        Assert.That((await forwardSyncController.PrepareRequest()), Is.Not.Null);
+#pragma warning restore NUnit2045
         Assert.That(forwardSyncController.DownloadRequestBufferSize, Is.EqualTo(96));
 
-        Assert.That((await forwardSyncController.PrepareRequest(DownloaderOptions.Insert, 0)), Is.Null);
+        Assert.That((await forwardSyncController.PrepareRequest()), Is.Null);
         Assert.That(forwardSyncController.DownloadRequestBufferSize, Is.EqualTo(32));
     }
 
@@ -768,26 +1131,27 @@ public partial class BlockDownloaderTests
         PeerInfo peerInfo = new(syncPeer);
         ctx.ConfigureBestPeer(peerInfo);
 
-        BlocksRequest req1 = await ctx.FastSyncFeedComponent.Feed.PrepareRequest();
+        ctx.StateMissing = true;
+        BlocksRequest req1 = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
         Assert.That(req1, Is.Not.Null);
-        await ctx.FastSyncFeedComponent.Downloader.Dispatch(peerInfo, req1, default);
+        await ctx.ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, req1, default);
 
         while (true)
         {
-            BlocksRequest? req = await ctx.FastSyncFeedComponent.Feed.PrepareRequest();
+            BlocksRequest? req = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
             if (req is null) break;
-            await ctx.FastSyncFeedComponent.Downloader.Dispatch(peerInfo, req, default);
-            ctx.FastSyncFeedComponent.Feed.HandleResponse(req);
+            await ctx.ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, req, default);
+            ctx.ForwardSyncFeedComponent.Feed.HandleResponse(req);
         }
 
-        ctx.FastSyncFeedComponent.Feed.HandleResponse(req1);
+        ctx.ForwardSyncFeedComponent.Feed.HandleResponse(req1);
 
         // Receipt for the first req
-        BlocksRequest finalReq = await ctx.FastSyncFeedComponent.Feed.PrepareRequest();
-        await ctx.FastSyncFeedComponent.Downloader.Dispatch(peerInfo, finalReq, default);
-        ctx.FastSyncFeedComponent.Feed.HandleResponse(finalReq);
+        BlocksRequest finalReq = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        await ctx.ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, finalReq, default);
+        ctx.ForwardSyncFeedComponent.Feed.HandleResponse(finalReq);
 
-        _ = await ctx.FastSyncFeedComponent.Feed.PrepareRequest();
+        _ = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
 
         ctx.ShouldFastSyncedUntil(beaconPivotNumber - fastSyncLag);
     }
@@ -816,7 +1180,7 @@ public partial class BlockDownloaderTests
         }
         ulong bestKnownAfterPropagation = ctx.BlockTree.BestKnownNumber;
 
-        using BlocksRequest? secondRequest = await ctx.FullSyncFeedComponent.Feed.PrepareRequest();
+        using BlocksRequest? secondRequest = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
         Assert.That(secondRequest, Is.Not.Null);
         Assert.That(secondRequest.BodiesRequests.Count, Is.GreaterThan(0));
         Assert.That(secondRequest.BodiesRequests[0].Number, Is.GreaterThan(bestKnownAfterPropagation));
@@ -851,13 +1215,78 @@ public partial class BlockDownloaderTests
         syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<OwnedBlockBodies>(new TimeoutException()));
 
-        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
 
         PeerInfo peerInfo = new(syncPeer);
         syncPeer.HeadNumber.Returns(1UL);
         ctx.ConfigureBestPeer(peerInfo);
         Assert.That((await ctx.HandleOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+    }
+
+    [Test]
+    public async Task Sparse_bodies_response_is_matched_by_content_and_not_reported()
+    {
+        // Check bodies against their headers for real, so a body paired with the wrong header is caught.
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator
+            .ValidateBodyAgainstHeader(Arg.Any<BlockHeader>(), Arg.Any<BlockBody>(), out Arg.Any<string?>())
+            .Returns(ci => BlockValidator.ValidateTxRootMatchesTxs(ci.ArgAt<BlockHeader>(0), ci.ArgAt<BlockBody>(1), out _));
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockValidator>(blockValidator));
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect | Response.WithTransactions));
+
+        // The peer omits the first requested body, as the protocol allows for a body it does not have.
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(async ci =>
+            {
+                OwnedBlockBodies full = await ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions);
+                return new OwnedBlockBodies(full.Bodies.Skip(1).ToArray());
+            });
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(8UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        Assert.That(await ctx.HandleOneRequest(peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+        ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
+
+        // The bodies that were sent were matched to their headers, so only the omitted body is asked for again.
+        using BlocksRequest? followUp = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+        Assert.That(followUp, Is.Not.Null);
+        Assert.That(followUp!.BodiesRequests.Select(static b => b.Number), Is.EqualTo(new[] { 1UL }));
+    }
+
+    [Test]
+    public async Task Downloaded_blocks_are_validated_without_deriving_the_body_roots_again()
+    {
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockValidator>(blockValidator));
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect | Response.WithTransactions));
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(2UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        Assert.That(await ctx.HandleOneRequest(peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+        using BlocksRequest? followUp = await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest();
+
+        blockValidator.Received().ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>(), false);
+        blockValidator.DidNotReceive().ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out Arg.Any<string?>(), true);
     }
 
     [Test]
@@ -875,7 +1304,7 @@ public partial class BlockDownloaderTests
         syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
 
-        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<IOwnedReadOnlyList<TxReceipt[]?>>(new TimeoutException()));
 
         PeerInfo peerInfo = new(syncPeer);
@@ -906,11 +1335,11 @@ public partial class BlockDownloaderTests
         syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
             .Returns(ci => syncPeerInternal.GetBlockBodies(ci.ArgAt<IReadOnlyList<Hash256>>(0), ci.ArgAt<CancellationToken>(1)));
 
-        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
             .Returns(async ci =>
             {
                 ArrayPoolList<TxReceipt[]?> receipts = (await syncPeerInternal
-                    .GetReceipts(ci.ArgAt<IReadOnlyList<Hash256>>(0), ci.ArgAt<CancellationToken>(1)))
+                    .GetReceipts(ci.ArgAt<IReadOnlyList<Hash256>>(0), ci.ArgAt<CancellationToken>(2)))
                     .ToPooledList();
                 receipts[^1] = null;
                 return (IOwnedReadOnlyList<TxReceipt[]?>)receipts;
@@ -923,9 +1352,11 @@ public partial class BlockDownloaderTests
         PeerInfo peerInfo = new(syncPeer);
         ctx.ConfigureBestPeer(peerInfo);
         Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.OK));
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
         Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.OK));
+#pragma warning restore NUnit2045
 
-        Assert.That((await ctx.FastSyncFeedComponent.Feed.PrepareRequest(default)).ReceiptsRequests.Count, Is.GreaterThan(0));
+        Assert.That((await ctx.ForwardSyncFeedComponent.Feed.PrepareRequest(default)).ReceiptsRequests.Count, Is.GreaterThan(0));
     }
 
     [Test]
@@ -942,7 +1373,7 @@ public partial class BlockDownloaderTests
         syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
 
-        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions)
                 .Result.Select(r => r is null || r.Length == 0 ? r : r.Skip(1).ToArray()).ToPooledList(10));
 
@@ -954,7 +1385,7 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Mark_low_quality_on_incorrect_receipts_root()
+    public async Task Mark_low_quality_on_incorrect_receipts_root([Values] bool eth69)
     {
         await using IContainer node = CreateFastSyncNode(fastSyncLag: 1);
         Context ctx = node.Resolve<Context>();
@@ -968,14 +1399,155 @@ public partial class BlockDownloaderTests
         syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
             .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
 
-        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
-            .Returns(ci => ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions | Response.IncorrectReceiptRoot).Result);
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions | Response.IncorrectReceiptRoot, eth69).Result);
 
         PeerInfo peerInfo = new(syncPeer);
         syncPeer.HeadNumber.Returns(2UL);
         ctx.ConfigureBestPeer(peerInfo);
         Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.OK));
         Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+    }
+
+    [Test]
+    public async Task Validates_eth69_network_receipts_from_encoded_bytes([Values] bool invalidRoot)
+    {
+        SyncConfig syncConfig = new()
+        {
+            FastSync = true,
+            SnapSync = true,
+            StateMinDistanceFromHead = 1,
+        };
+        await using IContainer node = CreateNode(
+            builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Cancun.Instance)),
+            new ConfigProvider(syncConfig));
+        Context ctx = node.Resolve<Context>();
+
+        ReceiptMessageDecoder receiptDecoder = new();
+        ReceiptMessageDecoder69 decoder69 = new();
+        BlockHeader genesisHeader = ctx.BlockTree.Genesis!;
+        Block[] chain = new Block[3];
+        TxReceipt[][] validReceipts = new TxReceipt[3][];
+        Block parent = new(genesisHeader);
+        for (int i = 1; i <= 2; i++)
+        {
+            Transaction tx = Build.A.Transaction.WithNonce((ulong)i).SignedAndResolved().TestObject;
+            LogEntry log = Build.A.LogEntry.WithAddress(tx.SenderAddress!).WithTopics(TestItem.KeccakA).TestObject;
+            TxReceipt receipt = Build.A.Receipt
+                .WithBlockNumber((ulong)i)
+                .WithStatusCode(StatusCode.Success)
+                .WithGasUsedTotal(21_000)
+                .WithLogs(log)
+                .TestObject;
+            validReceipts[i] = [receipt];
+            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(Cancun.Instance, validReceipts[i], receiptDecoder);
+            parent = chain[i] = Build.A.Block
+                .WithParent(parent)
+                .WithTransactions(tx)
+                .WithReceiptsRoot(receiptsRoot)
+                .TestObject;
+        }
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                ulong start = ci.ArgAt<ulong>(0);
+                int max = ci.ArgAt<int>(1);
+                ArrayPoolList<BlockHeader> headers = [with(max)];
+                for (int i = 0; i < max && start + (ulong)i <= 2; i++)
+                {
+                    ulong num = start + (ulong)i;
+                    headers.Add(num == 0 ? genesisHeader : chain[(int)num].Header);
+                }
+
+                return Task.FromResult<IOwnedReadOnlyList<BlockHeader>?>(headers);
+            });
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                IReadOnlyList<Hash256> hashes = ci.ArgAt<IReadOnlyList<Hash256>>(0);
+                BlockBody[] bodies = hashes.Select(h => chain.First(b => b?.Hash == h).Body).ToArray();
+                return Task.FromResult(new OwnedBlockBodies(bodies));
+            });
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                IReadOnlyList<Hash256> hashes = ci.ArgAt<IReadOnlyList<Hash256>>(0);
+                ArrayPoolList<byte> buffer = [with(hashes.Count * 128)];
+                Range[] ranges = new Range[hashes.Count];
+                for (int i = 0; i < hashes.Count; i++)
+                {
+                    Block block = chain.First(b => b?.Hash == hashes[i]);
+                    TxReceipt wire = invalidRoot
+                        ? Build.A.Receipt.WithStatusCode(StatusCode.Failure).WithGasUsedTotal(99_000).WithLogs(validReceipts[block.Number][0].Logs!).TestObject
+                        : validReceipts[block.Number][0];
+                    int start = buffer.Count;
+                    buffer.AddRange(RlpTestHelper.EncodeSequence([decoder69.Encode(wire, RlpBehaviors.Eip658Receipts)]));
+                    ranges[i] = new Range(start, buffer.Count);
+                }
+
+                // Set Bloom.Empty on decoded receipts so falling back to ReceiptTrie.CalculateRoot(blockReceipts) would mismatch the log bloom root.
+                IOwnedReadOnlyList<TxReceipt[]?> networkReceipts = (IOwnedReadOnlyList<TxReceipt[]?>)(object)NetworkBlockReceipts.FromBuffer(
+                    buffer,
+                    ranges,
+                    withBloom: false,
+                    (ref RlpReader reader) => reader.DecodeNonNullArray((ref RlpReader item) =>
+                    {
+                        TxReceipt decoded = decoder69.Decode(ref item, RlpBehaviors.Eip658Receipts)!;
+                        decoded.Bloom = Bloom.Empty;
+                        return decoded;
+                    })!);
+                return Task.FromResult(networkReceipts);
+            });
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(3UL);
+        ctx.ConfigureBestPeer(peerInfo);
+        Assert.That(await ctx.HandleFastSyncOneRequest(peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+        Assert.That(
+            await ctx.HandleFastSyncOneRequest(peerInfo),
+            Is.EqualTo(invalidRoot ? SyncResponseHandlingResult.LesserQuality : SyncResponseHandlingResult.OK));
+    }
+
+    [Test]
+    public async Task Requests_receipts_with_block_transaction_counts()
+    {
+        await using IContainer node = CreateFastSyncNode(fastSyncLag: 1);
+        Context ctx = node.Resolve<Context>();
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), Response.AllCorrect | Response.WithTransactions));
+
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
+
+        List<int> expectedCounts = [];
+        List<int> receiptCounts = [];
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                IOwnedReadOnlyList<TxReceipt[]?> receipts = ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions).Result;
+                expectedCounts.AddRange(ci.ArgAt<ReadOnlyMemory<int>>(1).ToArray());
+                receiptCounts.AddRange(receipts.Select(static r => r?.Length ?? 0));
+                return receipts;
+            });
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(2UL);
+        ctx.ConfigureBestPeer(peerInfo);
+        Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.OK));
+        await ctx.HandleFastSyncOneRequest(peerInfo);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptCounts, Is.Not.Empty);
+            Assert.That(expectedCounts, Is.EqualTo(receiptCounts));
+        }
     }
 
     [Flags]
@@ -991,8 +1563,8 @@ public partial class BlockDownloaderTests
         IncorrectReceiptRoot = 256
     }
 
-    private IContainer CreateFastSyncNode(ulong fastSyncLag = 1) =>
-        CreateNode(configProvider: new ConfigProvider(new SyncConfig()
+    private IContainer CreateFastSyncNode(ulong fastSyncLag = 1, Action<ContainerBuilder>? configurer = null) =>
+        CreateNode(configurer, new ConfigProvider(new SyncConfig()
         {
             FastSync = true,
             SnapSync = true,
@@ -1047,10 +1619,10 @@ public partial class BlockDownloaderTests
         private static readonly TimeSpan SyncUntilNoRequestTimeout = TimeSpan.FromMinutes(2);
 
         private readonly ConcurrentDictionary<Hash256, bool> _wasSuggested = new();
-        public ActivatedSyncFeed<BlocksRequest> Feed => (ActivatedSyncFeed<BlocksRequest>)FullSyncFeedComponent.Feed;
+        private readonly (ulong BlockNumber, Hash256? BlockHash) _syncPivot;
+        public ActivatedSyncFeed<BlocksRequest> Feed => (ActivatedSyncFeed<BlocksRequest>)ForwardSyncFeedComponent.Feed;
         public ResponseBuilder ResponseBuilder { get; init; }
-        public SyncFeedComponent<BlocksRequest> FastSyncFeedComponent { get; init; }
-        public SyncFeedComponent<BlocksRequest> FullSyncFeedComponent { get; init; }
+        public SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent { get; init; }
         public IForwardSyncController ForwardSyncController { get; init; }
         public IBlockTree BlockTree { get; init; }
         public InMemoryReceiptStorage ReceiptStorage { get; init; }
@@ -1058,8 +1630,7 @@ public partial class BlockDownloaderTests
 
         public Context(
             ResponseBuilder ResponseBuilder,
-            [KeyFilter(nameof(FastSyncFeed))] SyncFeedComponent<BlocksRequest> FastSyncFeedComponent,
-            [KeyFilter(nameof(FullSyncFeed))] SyncFeedComponent<BlocksRequest> FullSyncFeedComponent,
+            SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent,
             IForwardSyncController ForwardSyncController,
             IBlockTree BlockTree,
             InMemoryReceiptStorage ReceiptStorage,
@@ -1067,13 +1638,19 @@ public partial class BlockDownloaderTests
         )
         {
             this.ResponseBuilder = ResponseBuilder;
-            this.FastSyncFeedComponent = FastSyncFeedComponent;
-            this.FullSyncFeedComponent = FullSyncFeedComponent;
+            this.ForwardSyncFeedComponent = ForwardSyncFeedComponent;
             this.ForwardSyncController = ForwardSyncController;
             this.BlockTree = BlockTree;
             this.ReceiptStorage = ReceiptStorage;
             this.PeerPool = PeerPool;
+            _syncPivot = BlockTree.SyncPivot;
             BlockTree.NewBestSuggestedBlock += (sender, args) => _wasSuggested[args.Block.Hash!] = true;
+        }
+
+        /// <summary>Keeps the sync pivot above the blocks of any test chain, and so above any available state, so that a node with fast sync enabled only inserts blocks.</summary>
+        public bool StateMissing
+        {
+            set => BlockTree.SyncPivot = value ? (10_000UL, Keccak.Zero) : _syncPivot;
         }
 
         public void ConfigureBestPeer(ISyncPeer syncPeer) =>
@@ -1081,6 +1658,7 @@ public partial class BlockDownloaderTests
 
         public void ConfigureBestPeer(PeerInfo peerInfo)
         {
+            PeerPool.GetPeer(peerInfo.SyncPeer.Node).Returns(peerInfo);
             SemaphoreSlim peerSemaphore = new(1, 1);
             PeerPool
                 .Allocate(Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -1094,13 +1672,14 @@ public partial class BlockDownloaderTests
                 });
         }
 
-        public async Task SyncUntilNoRequest(SyncFeedComponent<BlocksRequest> component, PeerInfo peerInfo)
+        private async Task SyncUntilNoRequest(PeerInfo peerInfo, bool stateMissing)
         {
+            StateMissing = stateMissing;
             using AutoCancelTokenSource cts = AutoCancelTokenSource.ThatCancelAfter(SyncUntilNoRequestTimeout);
 
             while (true)
             {
-                BlocksRequest? blockRequest = await component.Feed.PrepareRequest(cts.Token);
+                BlocksRequest? blockRequest = await ForwardSyncFeedComponent.Feed.PrepareRequest(cts.Token);
                 if (blockRequest is null)
                 {
                     Assert.That(cts.Token.IsCancellationRequested, Is.False,
@@ -1108,16 +1687,16 @@ public partial class BlockDownloaderTests
                     break;
                 }
 
-                await component.Downloader.Dispatch(peerInfo, blockRequest, cts.Token);
-                component.Feed.HandleResponse(blockRequest, peerInfo);
+                await ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, cts.Token);
+                ForwardSyncFeedComponent.Feed.HandleResponse(blockRequest, peerInfo);
             }
         }
 
         public Task FastSyncUntilNoRequest(PeerInfo peerInfo) =>
-            SyncUntilNoRequest(FastSyncFeedComponent, peerInfo);
+            SyncUntilNoRequest(peerInfo, stateMissing: true);
 
         public Task FullSyncUntilNoRequest(PeerInfo peerInfo) =>
-            SyncUntilNoRequest(FullSyncFeedComponent, peerInfo);
+            SyncUntilNoRequest(peerInfo, stateMissing: false);
 
         public void WasSuggested(Hash256 blockHash) =>
             Assert.That(_wasSuggested.TryGetValue(blockHash, out _), Is.True);
@@ -1132,51 +1711,51 @@ public partial class BlockDownloaderTests
                 (arg) => arg.Block.Number == untilBestSuggestedHeaderIs);
 
             if (BlockTree.BestSuggestedHeader?.Number == untilBestSuggestedHeaderIs) return;
-            Task dLoop = FullSyncFeedComponent.Dispatcher.Start(cts.Token);
-            FullSyncFeedComponent.Feed.Activate();
+            Task dLoop = ForwardSyncFeedComponent.Dispatcher.Start(cts.Token);
+            ForwardSyncFeedComponent.Feed.Activate();
 
             await waitTask;
-            FullSyncFeedComponent.Feed.Finish();
+            ForwardSyncFeedComponent.Feed.Finish();
             await dLoop;
         }
 
         public async Task<SyncResponseHandlingResult> HandleOneRequest(PeerInfo peerInfo)
         {
-            BlocksRequest blockRequest = await FullSyncFeedComponent.Feed.PrepareRequest(default);
+            BlocksRequest blockRequest = await ForwardSyncFeedComponent.Feed.PrepareRequest(default);
             try
             {
-                await FullSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
+                await ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
             }
             catch (Exception)
             {
             }
 
-            return FullSyncFeedComponent.Feed.HandleResponse(blockRequest, peerInfo);
+            return ForwardSyncFeedComponent.Feed.HandleResponse(blockRequest, peerInfo);
         }
 
         public async Task<SyncResponseHandlingResult> HandleFastSyncOneRequest(PeerInfo peerInfo)
         {
-            BlocksRequest blockRequest = await FastSyncFeedComponent.Feed.PrepareRequest(default);
+            StateMissing = true;
+            BlocksRequest blockRequest = await ForwardSyncFeedComponent.Feed.PrepareRequest(default);
             Assert.That(blockRequest, Is.Not.Null);
             try
             {
-                await FastSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
+                await ForwardSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
             }
             catch (Exception)
             {
             }
 
-            return FastSyncFeedComponent.Feed.HandleResponse(blockRequest, peerInfo);
+            return ForwardSyncFeedComponent.Feed.HandleResponse(blockRequest, peerInfo);
         }
 
         public virtual void ShouldFastSyncedUntil(ulong blockNumber) =>
             Assert.That(BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(blockNumber));
 
-        public void Deconstruct(out ResponseBuilder ResponseBuilder, out SyncFeedComponent<BlocksRequest> FastSyncFeedComponent, out SyncFeedComponent<BlocksRequest> FullSyncFeedComponent, out IForwardSyncController ForwardSyncController, out IBlockTree BlockTree, out InMemoryReceiptStorage ReceiptStorage, out ISyncPeerPool PeerPool)
+        public void Deconstruct(out ResponseBuilder ResponseBuilder, out SyncFeedComponent<BlocksRequest> ForwardSyncFeedComponent, out IForwardSyncController ForwardSyncController, out IBlockTree BlockTree, out InMemoryReceiptStorage ReceiptStorage, out ISyncPeerPool PeerPool)
         {
             ResponseBuilder = this.ResponseBuilder;
-            FastSyncFeedComponent = this.FastSyncFeedComponent;
-            FullSyncFeedComponent = this.FullSyncFeedComponent;
+            ForwardSyncFeedComponent = this.ForwardSyncFeedComponent;
             ForwardSyncController = this.ForwardSyncController;
             BlockTree = this.BlockTree;
             ReceiptStorage = this.ReceiptStorage;
@@ -1187,11 +1766,18 @@ public partial class BlockDownloaderTests
     private sealed class SuggestedStateRoots
     {
         private readonly ConcurrentDictionary<Hash256, bool> _roots = new();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<BlockTreeSuggestOptions> _suggestedOptions = new();
+
+        public IReadOnlyCollection<BlockTreeSuggestOptions> SuggestedOptions => _suggestedOptions;
 
         public bool Contains(Hash256 stateRoot) => _roots.ContainsKey(stateRoot);
 
-        public AddBlockResult Record(Block block, AddBlockResult result)
+        public AddBlockResult Record(Block block, BlockTreeSuggestOptions options, AddBlockResult result)
         {
+            if (block.Number != 0)
+            {
+                _suggestedOptions.Enqueue(options);
+            }
             if (result is AddBlockResult.Added or AddBlockResult.AlreadyKnown)
             {
                 _roots.TryAdd(block.StateRoot!, true);
@@ -1204,10 +1790,10 @@ public partial class BlockDownloaderTests
     private sealed class StateTrackingBlockTree(IBlockTree blockTree, SuggestedStateRoots stateRoots) : BlockTreeTestDouble(blockTree)
     {
         public override AddBlockResult SuggestBlock(Block block, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
-            stateRoots.Record(block, base.SuggestBlock(block, options));
+            stateRoots.Record(block, options, base.SuggestBlock(block, options));
 
         public override async ValueTask<AddBlockResult> SuggestBlockAsync(Block block, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
-            stateRoots.Record(block, await base.SuggestBlockAsync(block, options));
+            stateRoots.Record(block, options, await base.SuggestBlockAsync(block, options));
     }
 
     private sealed class SuggestedFullStateFinder(IBlockTree blockTree, SuggestedStateRoots stateRoots) : IFullStateFinder
@@ -1297,6 +1883,7 @@ public partial class BlockDownloaderTests
         public Node Node { get; } = null!;
         public string ClientId { get; } = null!;
         public byte ProtocolVersion { get; } = default;
+        public bool CanGetNodeData => true;
         public string ProtocolCode { get; } = null!;
         public Hash256 HeadHash { get; set; } = null!;
         public PublicKey Id => Node.Id;
@@ -1305,17 +1892,22 @@ public partial class BlockDownloaderTests
         public bool IsInitialized { get; set; }
         public bool IsPriority { get; set; }
 
+        public System.Collections.Concurrent.ConcurrentQueue<ulong> RequestedBodyNumbers { get; } = new();
+
         public async Task<OwnedBlockBodies> GetBlockBodies(IReadOnlyList<Hash256> blockHashes, CancellationToken token)
         {
             BlockBody[] headers = new BlockBody[blockHashes.Count];
             int i = 0;
             foreach (Hash256 blockHash in blockHashes)
             {
-                headers[i++] = BlockTree.FindBlock(blockHash, BlockTreeLookupOptions.None)!.Body;
+                Block block = BlockTree.FindBlock(blockHash, BlockTreeLookupOptions.None)!;
+                RequestedBodyNumbers.Enqueue(block.Number);
+                headers[i++] = block.Body;
             }
 
             using BlockBodiesMessage message = new(headers);
-            byte[] messageSerialized = _bodiesSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_bodiesSerializer.GetLength(message)];
+            _bodiesSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_bodiesSerializer.Deserialize(messageSerialized).Bodies!);
         }
 
@@ -1336,7 +1928,8 @@ public partial class BlockDownloaderTests
             }
 
             using BlockHeadersMessage message = new(headers.ToPooledList());
-            byte[] messageSerialized = _headersSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_headersSerializer.GetLength(message)];
+            _headersSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_headersSerializer.Deserialize(messageSerialized).BlockHeaders);
         }
 
@@ -1352,7 +1945,8 @@ public partial class BlockDownloaderTests
             }
 
             using ReceiptsMessage message = new(receipts.ToPooledList());
-            byte[] messageSerialized = _receiptsSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_receiptsSerializer.GetLength(message)];
+            _receiptsSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_receiptsSerializer.Deserialize(messageSerialized).TxReceipts);
         }
 
@@ -1368,7 +1962,7 @@ public partial class BlockDownloaderTests
         public void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
             throw new NotImplementedException();
 
-        public void SendNewTransactions(IEnumerable<Transaction> txs, bool sendFullTx) =>
+        public void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) =>
             throw new NotImplementedException();
 
         public Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) =>
@@ -1445,13 +2039,15 @@ public partial class BlockDownloaderTests
             }
 
             using BlockHeadersMessage message = new(headers.ToPooledList());
-            byte[] messageSerialized = _headersSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_headersSerializer.GetLength(message)];
+            _headersSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_headersSerializer.Deserialize(messageSerialized).BlockHeaders);
         }
 
         private readonly BlockHeadersMessageSerializer _headersSerializer = new();
         private readonly BlockBodiesMessageSerializer _bodiesSerializer = new();
         private readonly ReceiptsMessageSerializer _receiptsSerializer = new(MainnetSpecProvider.Instance);
+        private readonly ReceiptsMessageInnerSerializer69 _receiptsSerializer69 = new(MainnetSpecProvider.Instance);
         private readonly Dictionary<Hash256, BlockHeader> _headers = [];
         private readonly Dictionary<Hash256, BlockBody> _bodies = [];
 
@@ -1502,7 +2098,8 @@ public partial class BlockDownloaderTests
             }
 
             using BlockBodiesMessage message = new(blockBodies);
-            byte[] messageSerialized = _bodiesSerializer.Serialize(message);
+            byte[] messageSerialized = new byte[_bodiesSerializer.GetLength(message)];
+            _bodiesSerializer.Serialize(messageSerialized, message);
             return await Task.FromResult(_bodiesSerializer.Deserialize(messageSerialized).Bodies!);
         }
 
@@ -1521,29 +2118,37 @@ public partial class BlockDownloaderTests
             return block;
         }
 
-        public async Task<IOwnedReadOnlyList<TxReceipt[]?>> BuildReceiptsResponse(IList<Hash256> blockHashes, Response flags = Response.AllCorrect)
+        public async Task<IOwnedReadOnlyList<TxReceipt[]?>> BuildReceiptsResponse(IList<Hash256> blockHashes, Response flags = Response.AllCorrect, bool eth69 = false)
         {
             TxReceipt[][] receipts = new TxReceipt[blockHashes.Count][];
             for (int i = 0; i < receipts.Length; i++)
             {
                 BlockBody body = _bodies[blockHashes[i]];
+                ulong blockNumber = _headers[blockHashes[i]].Number;
                 receipts[i] = body.Transactions
-                    .Select(static t => Build.A.Receipt
-                        .WithStatusCode(StatusCode.Success)
-                        .WithGasUsed(10)
-                        .WithBloom(Bloom.Empty)
-                        .WithLogs(Build.A.LogEntry.WithAddress(t.SenderAddress!).WithTopics(TestItem.KeccakA).TestObject)
-                        .TestObject)
+                    .Select(t =>
+                    {
+                        ReceiptBuilder builder = Build.A.Receipt
+                            .WithBlockNumber(blockNumber)
+                            .WithStatusCode(StatusCode.Success)
+                            .WithGasUsed(10)
+                            .WithGasUsedTotal(10)
+                            .WithLogs(Build.A.LogEntry.WithAddress(t.SenderAddress!).WithTopics(TestItem.KeccakA).TestObject);
+                        if (!eth69) builder.WithBloom(Bloom.Empty);
+                        return builder.TestObject;
+                    })
                     .ToArray();
 
                 _headers[blockHashes[i]].ReceiptsRoot = flags.HasFlag(Response.IncorrectReceiptRoot)
                     ? Keccak.EmptyTreeHash
-                    : ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec((ForkActivation)_headers[blockHashes[i]].Number), receipts[i], ReceiptDecoder);
+                    : ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec((ForkActivation)blockNumber), receipts[i], ReceiptDecoder);
             }
 
+            ReceiptsMessageSerializer serializer = eth69 ? _receiptsSerializer69 : _receiptsSerializer;
             using ReceiptsMessage message = new(receipts.ToPooledList());
-            byte[] messageSerialized = _receiptsSerializer.Serialize(message);
-            return await Task.FromResult(_receiptsSerializer.Deserialize(messageSerialized).TxReceipts);
+            byte[] messageSerialized = new byte[serializer.GetLength(message)];
+            serializer.Serialize(messageSerialized, message);
+            return await Task.FromResult(serializer.Deserialize(messageSerialized).TxReceipts);
         }
 
         public BlockHeader? GetHeader(Hash256 hash) =>

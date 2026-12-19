@@ -33,8 +33,15 @@ namespace Nethermind.Consensus.Validators
 
         public static bool ValidateHash(BlockHeader header, out Hash256 actualHash)
         {
-            actualHash = header.CalculateHash();
-            return header.Hash == actualHash;
+            ValueHash256 calculatedHash = header.CalculateValueHash();
+            if (header.Hash is { } hash && hash.ValueHash256 == calculatedHash)
+            {
+                actualHash = hash;
+                return true;
+            }
+
+            actualHash = new Hash256(calculatedHash);
+            return false;
         }
 
         public static bool ValidateHash(BlockHeader header) => ValidateHash(header, out _);
@@ -90,21 +97,71 @@ namespace Nethermind.Consensus.Validators
                    && (!validateHash || ValidateHash(header, ref error))
                    && ValidateExtraData(header, spec = _specProvider.GetSpec(header), isUncle, ref error)
                    && (orphaned || ValidateParent(header, parent, ref error))
+                   && (orphaned || ValidateBlockNumber(header, parent, ref error))
                    && (orphaned || ValidateTotalDifficulty(header, parent, ref error))
                    && (orphaned || ValidateSeal(header, parent, isUncle, ref error))
                    && ValidateGasUsed(header, ref error)
                    && (orphaned || ValidateGasLimitRange(header, parent, spec, ref error))
                    && (orphaned || ValidateTimestamp(header, parent, ref error))
-                   && (orphaned || ValidateBlockNumber(header, parent, ref error))
+                   && ValidateBaseFeeActivation(header, spec, ref error)
                    && (orphaned || Validate1559(header, parent, spec, ref error))
-                   && (orphaned || ValidateBlobGasFields(header, parent, spec, ref error))
+                   && ValidateWithdrawalsRoot(header, spec, ref error)
+                   && ValidateBlobGasFields(header, spec, ref error)
+                   && (orphaned || ValidateExcessBlobGas(header, parent, spec, ref error))
+                   && ValidateParentBeaconBlockRoot(header, spec, ref error)
                    && ValidateRequestsHash(header, spec, ref error)
                    && ValidateBlockAccessListHash(header, spec, ref error)
-                   && ValidateSlotNumber(header, spec, ref error);
+                   && ValidateSlotNumber(header, spec, ref error)
+                   && ValidateBloom(header, spec, ref error);
         }
 
         public bool ValidateOrphaned(BlockHeader header, [NotNullWhen(false)] out string? error) =>
             Validate<OnFlag>(header, null, false, out error, validateHash: true);
+
+        /// <summary>Checks that the EIP-4895 withdrawals root is present exactly when the fork enables it.</summary>
+        /// <remarks>Parent-independent, so it also runs for orphaned headers and header-only validation.</remarks>
+        protected virtual bool ValidateWithdrawalsRoot(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (spec.WithdrawalsEnabled)
+            {
+                if (header.WithdrawalsRoot is null)
+                {
+                    if (_logger.IsWarn) _logger.Warn("WithdrawalsRoot field is not set.");
+                    error = BlockErrorMessages.MissingWithdrawalsRoot;
+                    return false;
+                }
+            }
+            else
+            {
+                if (header.WithdrawalsRoot is not null)
+                {
+                    if (_logger.IsWarn) _logger.Warn("WithdrawalsRoot field should not have value.");
+                    error = BlockErrorMessages.WithdrawalsRootNotEnabled;
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        protected virtual bool ValidateParentBeaconBlockRoot(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (spec.IsBeaconBlockRootAvailable)
+            {
+                if (header.ParentBeaconBlockRoot is null)
+                {
+                    if (_logger.IsWarn) _logger.Warn("ParentBeaconBlockRoot field is not set.");
+                    error = BlockErrorMessages.MissingParentBeaconBlockRoot;
+                    return false;
+                }
+            }
+            else if (header.ParentBeaconBlockRoot is not null)
+            {
+                if (_logger.IsWarn) _logger.Warn("ParentBeaconBlockRoot field should not have value.");
+                error = BlockErrorMessages.ParentBeaconBlockRootNotEnabled;
+                return false;
+            }
+            return true;
+        }
 
         protected virtual bool ValidateRequestsHash(BlockHeader header, IReleaseSpec spec, ref string? error)
         {
@@ -129,11 +186,25 @@ namespace Nethermind.Consensus.Validators
             return true;
         }
 
+        private bool ValidateBaseFeeActivation(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (header.BaseFeePerGas.IsZero || spec.IsEip1559Enabled) return true;
+
+            if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - nonzero base fee before EIP-1559");
+            error = BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, header.BaseFeePerGas);
+            return false;
+        }
+
         protected virtual bool Validate1559(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
         {
             if (spec.IsEip1559Enabled)
             {
-                UInt256? expectedBaseFee = BaseFeeCalculator.Calculate(parent, spec);
+                if (!BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 expectedBaseFee))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.ToString(BlockHeader.Format.Short)}) incorrect base fee. Calculated base fee exceeds 2^256 - 1, Current base fee: {header.BaseFeePerGas} ");
+                    error = BlockErrorMessages.BaseFeePerGasOverflow;
+                    return false;
+                }
 
                 if (expectedBaseFee != header.BaseFeePerGas)
                 {
@@ -217,12 +288,12 @@ namespace Nethermind.Consensus.Validators
 
         protected virtual bool ValidateSeal(BlockHeader header, BlockHeader parent, bool isUncle, ref string? error)
         {
-            bool result = _sealValidator.ValidateParams(parent, header, isUncle);
+            bool result = _sealValidator.ValidateParams(parent, header, isUncle, out bool retryable);
 
             if (!result)
             {
                 if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - seal parameters incorrect");
-                error = BlockErrorMessages.InvalidSealParameters;
+                error = retryable ? BlockErrorMessages.FutureSealParameters : BlockErrorMessages.InvalidSealParameters;
             }
 
             return result;
@@ -337,7 +408,11 @@ namespace Nethermind.Consensus.Validators
             header.Bloom is not null &&
             header.ExtraData.Length <= _specProvider.GenesisSpec.MaximumExtraDataSize;
 
-        protected virtual bool ValidateBlobGasFields(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
+        /// <summary>
+        /// Checks that the EIP-4844 blob-gas fields are present exactly when the fork enables them.
+        /// </summary>
+        /// <remarks>Parent-independent, so it also runs for orphaned headers.</remarks>
+        protected virtual bool ValidateBlobGasFields(BlockHeader header, IReleaseSpec spec, ref string? error)
         {
             if (spec.IsEip4844Enabled)
             {
@@ -352,14 +427,6 @@ namespace Nethermind.Consensus.Validators
                 {
                     if (_logger.IsWarn) _logger.Warn("ExcessBlobGas field is not set.");
                     error = BlockErrorMessages.MissingExcessBlobGas;
-                    return false;
-                }
-
-                ulong? expectedExcessBlobGas = CalculateExcessBlobGas(parent, spec);
-                if (header.ExcessBlobGas != expectedExcessBlobGas)
-                {
-                    if (_logger.IsWarn) _logger.Warn($"ExcessBlobGas field is incorrect: {header.ExcessBlobGas}, should be {expectedExcessBlobGas}.");
-                    error = BlockErrorMessages.IncorrectExcessBlobGas(expectedExcessBlobGas, header.ExcessBlobGas);
                     return false;
                 }
             }
@@ -378,6 +445,28 @@ namespace Nethermind.Consensus.Validators
                     error = BlockErrorMessages.NotAllowedExcessBlobGas;
                     return false;
                 }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Checks that <see cref="BlockHeader.ExcessBlobGas"/> matches the value derived from <paramref name="parent"/>.
+        /// </summary>
+        /// <remarks>Assumes <see cref="ValidateBlobGasFields"/> has passed.</remarks>
+        protected virtual bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
+        {
+            if (!spec.IsEip4844Enabled)
+            {
+                return true;
+            }
+
+            ulong? expectedExcessBlobGas = CalculateExcessBlobGas(parent, spec);
+            if (header.ExcessBlobGas != expectedExcessBlobGas)
+            {
+                if (_logger.IsWarn) _logger.Warn($"ExcessBlobGas field is incorrect: {header.ExcessBlobGas}, should be {expectedExcessBlobGas}.");
+                error = BlockErrorMessages.IncorrectExcessBlobGas(expectedExcessBlobGas, header.ExcessBlobGas);
+                return false;
             }
 
             return true;
@@ -431,6 +520,19 @@ namespace Nethermind.Consensus.Validators
             }
 
             return true;
+        }
+
+        /// <summary>Checks the logs bloom is zero-length exactly when EIP-7668 is active.</summary>
+        protected bool ValidateBloom(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (spec.IsEip7668Enabled == (header.Bloom?.IsZeroLength ?? false))
+            {
+                return true;
+            }
+
+            if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - logs bloom length does not match EIP-7668 activation.");
+            error = BlockErrorMessages.InvalidLogsBloomLength(spec.IsEip7668Enabled);
+            return false;
         }
 
     }

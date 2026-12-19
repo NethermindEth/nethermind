@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
-using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
@@ -83,6 +82,9 @@ public class GuestMixerTests
 
     private static readonly UInt256 SecondSeed = new(0x219B4AD604915E33UL, 0x28811B0595AE539EUL,
         0x5D38E6AFF0752500UL, 0xC8AEAC7F08A75C3DUL);
+
+    private static readonly UInt256 VectorSeed = new(0x243F6A8885A308D3UL, 0x13198A2E03707344UL,
+        0xA4093822299F31D0UL, 0x082EFA98EC4E6C89UL);
 
     /// <summary>Restores the assembly seed after tests that change process-wide state.</summary>
     [TearDown]
@@ -243,7 +245,8 @@ public class GuestMixerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(UInt256Comparer.GetOptimized(), Is.SameAs(UInt256Comparer.Instance));
-            Assert.That(UInt256Comparer.Instance.GetHashCode(slot), Is.EqualTo(((ReadOnlySpan<byte>)slot.ToLittleEndian()).FastHash()));
+            ulong hash = SpanExtensions.MixSlotIndex(slot.u0, slot.u1, slot.u2, slot.u3);
+            Assert.That(UInt256Comparer.Instance.GetHashCode(slot), Is.EqualTo((int)(hash ^ (hash >> 32))));
         }
     }
 
@@ -265,6 +268,7 @@ public class GuestMixerTests
     [TestCase(15, 1376555104)]
     [TestCase(16, 703589929)]
     [TestCase(17, -381711026)]
+    [TestCase(20, 1373945996)]
     [TestCase(31, 686656626)]
     [TestCase(33, -174859442)]
     [TestCase(63, 2140830044)]
@@ -272,12 +276,19 @@ public class GuestMixerTests
     [TestCase(65, -499937045)]
     public void Scalar_hash_preserves_tail_and_block_boundary_vectors(int length, int expected)
     {
-        SpanExtensions.SeedHashes(new UInt256(0x243F6A8885A308D3UL, 0x13198A2E03707344UL,
-            0xA4093822299F31D0UL, 0x082EFA98EC4E6C89UL));
+        SpanExtensions.SeedHashes(VectorSeed);
         byte[] input = new byte[length];
         for (int i = 0; i < input.Length; i++) input[i] = (byte)(i * 37 + 11);
 
         Assert.That(SpanExtensions.FastHashFallback(input), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Slot_index_hash_preserves_vector()
+    {
+        SpanExtensions.SeedHashes(VectorSeed);
+
+        Assert.That(SpanExtensions.MixSlotIndex(0xAB, 0xCD, 0xEF, 0x01), Is.EqualTo(10079234066663824007UL));
     }
 
     [Test]
@@ -347,6 +358,15 @@ public class GuestMixerTests
         return (ulong)(product & ulong.MaxValue) ^ (ulong)(product >> 64);
     }
 
+    [Test]
+    public void Multiply_fold_matches_full_width_product(
+        [Values(0UL, 1UL, 0xffffffffUL, 0x100000000UL, 0xffffffff00000000UL, 0x8000000000000000UL, ulong.MaxValue)] ulong a,
+        [Values(0UL, 1UL, 0xffffffffUL, 0x100000000UL, 0xffffffff00000000UL, 0x8000000000000000UL, ulong.MaxValue)] ulong b)
+    {
+        ulong actual = (ulong)SpanExtensions.MumFold(a ^ 0x9E3779B97F4A7C15UL, b ^ 0xBF58476D1CE4E5B9UL);
+        Assert.That(actual, Is.EqualTo(ReferenceFold(a, b)));
+    }
+
     /// <summary>Recomputes the 32-byte lane mixer in <see cref="BigInteger"/> arithmetic.</summary>
     private static ulong ReferenceMix(in UInt256 value, in UInt256 seed)
     {
@@ -367,10 +387,10 @@ public class GuestMixerTests
 
     private static void AssertWindowsAreDistributed(long[] hashes, string context)
     {
-        HashSet<long> fullHashes = new(hashes.Length);
-        HashSet<int> way0Sets = new(hashes.Length);
-        HashSet<int> signatures = new(hashes.Length);
-        HashSet<int> way1Sets = new(hashes.Length);
+        HashSet<long> fullHashes = [with(hashes.Length)];
+        HashSet<int> way0Sets = [with(hashes.Length)];
+        HashSet<int> signatures = [with(hashes.Length)];
+        HashSet<int> way1Sets = [with(hashes.Length)];
 
         foreach (long hash in hashes)
         {

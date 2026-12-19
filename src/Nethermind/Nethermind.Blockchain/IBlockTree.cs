@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -82,6 +84,15 @@ namespace Nethermind.Blockchain
         /// <param name="block">Block to add</param>
         /// <returns>Result of the operation, eg. Added, AlreadyKnown, etc.</returns>
         AddBlockResult Insert(Block block, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
+            BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None, WriteFlags bodiesWriteFlags = WriteFlags.None);
+
+        /// <summary>
+        /// Inserts a disconnected block (not for processing) made of <paramref name="header"/> and an encoded body,
+        /// as <see cref="Insert(Block, BlockTreeInsertBlockOptions, BlockTreeInsertHeaderOptions, WriteFlags)"/> does.
+        /// </summary>
+        /// <param name="body">The encoded body with its sequence prefix, as a block bodies message carries it.</param>
+        /// <remarks>The body is stored as it is. No block access list is stored, as a block body does not carry one.</remarks>
+        AddBlockResult Insert(BlockHeader header, ReadOnlySpan<byte> body, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
             BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None, WriteFlags bodiesWriteFlags = WriteFlags.None);
 
         /// <summary>Writes the persisted head pointer without moving the live head.</summary>
@@ -171,8 +182,6 @@ namespace Nethermind.Blockchain
 
         Task Accept(IBlockTreeVisitor blockTreeVisitor, CancellationToken cancellationToken);
 
-        (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash);
-
         ChainLevelInfo? FindLevel(ulong number);
 
         BlockInfo? FindCanonicalBlockInfo(ulong blockNumber);
@@ -182,6 +191,9 @@ namespace Nethermind.Blockchain
         IOwnedReadOnlyList<BlockHeader> FindHeaders(Hash256 hash, int numberOfBlocks, int skip, bool reverse);
 
         void DeleteInvalidBlock(Block invalidBlock);
+
+        void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot);
+
         /// <summary>
         /// Records <paramref name="badBlock"/> as invalid without altering the canonical chain.
         /// </summary>
@@ -274,7 +286,7 @@ namespace Nethermind.Blockchain
         /// for blocks before sync pivot.
         /// Before sync pivot, there is no guarantee that blocks and receipts are available or continuous.
         /// </summary>
-        (ulong BlockNumber, Hash256 BlockHash) SyncPivot { get; set; }
+        (ulong BlockNumber, Hash256? BlockHash) SyncPivot { get; set; }
 
         /// <summary>Publishes the served-history floor surfaced by <see cref="IBlockFinder.LowestServedBlock"/>.
         /// A no-op everywhere except the live tree - read-only and overlay trees never own the floor.</summary>
@@ -286,6 +298,5 @@ namespace Nethermind.Blockchain
             public ulong Safe => safe;
             public ulong Finalized => finalized;
         }
-        bool IsProcessingBlock { get; set; }
     }
 }

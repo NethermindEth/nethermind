@@ -16,6 +16,7 @@ using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Serialization.Rlp.Eip7928;
 using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
 
 namespace Nethermind.Merge.Plugin;
@@ -27,6 +28,7 @@ public partial class EngineRpcModule : IEngineRpcModule
     private readonly IForkchoiceUpdatedHandler _forkchoiceUpdatedV1Handler = forkchoiceUpdatedV1Handler;
     private readonly IHandler<TransitionConfigurationV1, TransitionConfigurationV1> _transitionConfigurationHandler = transitionConfigurationHandler;
     private readonly IEngineRequestsTracker _engineRequestsTracker = engineRequestsTracker;
+    private readonly PayloadTransactionCountGuard? _transactionCountGuard = transactionCountGuard;
     private readonly SemaphoreSlim _locker = new(1, 1);
     /// <summary>How long an engine API call waits for the lock another call holds.</summary>
     internal static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(8);
@@ -99,34 +101,62 @@ public partial class EngineRpcModule : IEngineRpcModule
 
         if (!executionPayload.ValidateForkOnNewPayload(_specProvider, version))
         {
+            // A payload that does not match the method's structure is invalid params before it is an unsupported fork.
+            if (executionPayload.HasUnboundField)
+            {
+                string unboundError = executionPayload.UnboundFieldError;
+                if (_logger.IsWarn) _logger.Warn(unboundError);
+                return ResultWrapper<PayloadStatusV1>.Fail(unboundError, ErrorCodes.InvalidParams);
+            }
+
             if (_logger.IsWarn) _logger.Warn($"The payload is not supported by the current fork");
             return ResultWrapper<PayloadStatusV1>.Fail(MergeErrorMessages.UnsupportedFork, version < EngineApiVersions.NewPayload.V2 ? ErrorCodes.InvalidParams : MergeErrorCodes.UnsupportedFork);
         }
 
         IReleaseSpec releaseSpec = _specProvider.GetSpec(executionPayload.BlockNumber, executionPayload.Timestamp);
+        // The converter reads "0x" as the EIP-7668 bloom; before the fork it is the zero bloom, as it always was.
+        if (executionPayload.LogsBloom is { IsZeroLength: true } && !releaseSpec.IsEip7668Enabled) executionPayload.LogsBloom = new Bloom();
 
-        ValidationResult validationResult = executionPayloadParams.ValidateParams(releaseSpec, version, out string? error);
-        if (validationResult != ValidationResult.Success)
+        ResultWrapper<PayloadStatusV1>? ValidateParams(ExecutionPayloadPreparation? preparation = null, Action? startRecovery = null)
         {
+            ValidationResult validationResult = preparation is null
+                ? executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error, out Hash256? latestValidHash)
+                : preparation.ValidateParams(executionPayloadParams, releaseSpec, version, _transactionCountGuard, startRecovery!, out error, out latestValidHash);
+            if (validationResult == ValidationResult.Success) return null;
             if (_logger.IsWarn) _logger.Warn(error!);
             return validationResult == ValidationResult.Fail
                 ? ResultWrapper<PayloadStatusV1>.Fail(error!, ErrorCodes.InvalidParams)
-                : ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Invalid(null, error));
+                : ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Invalid(latestValidHash, error));
         }
 
-        if (await _locker.WaitAsync(LockTimeout))
+        // Keep recovery serialized with the handler that owns it. A contended call still validates before waiting.
+        NewPayloadHandler? handler = _newPayloadV1Handler as NewPayloadHandler;
+        PayloadTransactions? committed = null;
+        if (handler is not null && executionPayload is ExecutionPayloadV4 amsterdam)
         {
-            long startTime = Stopwatch.GetTimestamp();
+            committed = handler.GetCommittedTransactions(executionPayload.BlockHash);
+            amsterdam.PreparedAccessList = committed?.AccessList;
+        }
+        bool prepareTogether = handler is not null && executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
+            && Environment.ProcessorCount > 1 && _locker.Wait(0);
+        if (!prepareTogether && ValidateParams() is { } invalid) return invalid;
+
+        if (prepareTogether || await _locker.WaitAsync(LockTimeout))
+        {
+            long? startTime = null;
             try
             {
-                // Start tx-root computation before asynchronous GC-region admission so it can
-                // overlap that work; keep it inside the lock so competing requests cannot run
-                // trie work concurrently.
-                _ = executionPayload.StartTxRootComputation();
+                using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, committed, deferRoot: true) : null;
+                if (preparation is not null &&
+                    ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, preparation.SenderRecoveryToken)) is { } rejected)
+                    return rejected;
+                startTime = Stopwatch.GetTimestamp();
                 IDisposable? region = _gcKeeper.TryStartNoGCRegion();
                 try
                 {
-                    ResultWrapper<PayloadStatusV1> result = await _newPayloadV1Handler.HandleAsync(executionPayload);
+                    ResultWrapper<PayloadStatusV1> result = preparation is null
+                        ? await _newPayloadV1Handler.HandleAsync(executionPayload)
+                        : await handler!.HandleAsync(executionPayload, preparation);
                     // The answer is out before the block is committed; the region stays for the commit's allocations
                     // and ends when the block leaves the queue, on the thread that sees it leave.
                     _ = EndNoGCRegionAfterCommitAsync(region, executionPayload.BlockHash);
@@ -150,7 +180,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             }
             finally
             {
-                Metrics.NewPayloadExecutionTime = (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds;
+                if (startTime is long started) Metrics.NewPayloadExecutionTime = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 _locker.Release();
             }
         }

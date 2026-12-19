@@ -20,6 +20,7 @@ using Nethermind.RocksDbBindings;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -35,19 +36,15 @@ public class SstIngestionTests
     private string _dbPath = null!;
     private ColumnsDb<FlatDbColumns> _db = null!;
     private ObservablePersistence _persistence = null!;
+    private HyperClockCacheWrapper _cache = null!;
 
     [SetUp]
     public void SetUp()
     {
         _dbPath = Path.Combine(Path.GetTempPath(), "flat-sst-ingest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_dbPath);
-        _db = new ColumnsDb<FlatDbColumns>(
-            _dbPath,
-            new DbSettings("State", _dbPath) { DeleteOnStart = true },
-            new DbConfig(),
-            new RocksDbConfigFactory(new DbConfig(), new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
-            LimboLogs.Instance,
-            Enum.GetValues<FlatDbColumns>());
+        _cache = new HyperClockCacheWrapper();
+        _db = OpenDb(deleteOnStart: true);
         _persistence = new ObservablePersistence(_db, LimboLogs.Instance, new FlatDbConfig { PersistViaSstIngestion = true });
     }
 
@@ -56,6 +53,7 @@ public class SstIngestionTests
     {
         _persistence.Dispose();
         _db.Dispose();
+        _cache.Dispose();
         try { Directory.Delete(_dbPath, true); }
         catch (Exception e) { TestContext.Out.WriteLine($"Failed to delete {_dbPath}: {e}"); }
     }
@@ -203,7 +201,7 @@ public class SstIngestionTests
 
         // The marker batch commits on Dispose and only then reports a failure, so the marker is durable even
         // though the persist threw: the rollback must clear it, not delete the files it still references.
-        WrapWithFaults().FailWriteBatchAfter(0, commitBeforeFailing: true);
+        WrapWithFaults().FailWriteBatchAfter(1, commitBeforeFailing: true);
 
         Assert.That(() =>
         {
@@ -241,7 +239,7 @@ public class SstIngestionTests
 
         // Every column goes live at s2 and only the pointer write fails. Releasing the gate there would publish a
         // base ahead of its pointer, so the commit must be rolled forward inline instead.
-        WrapWithFaults().FailWriteBatchAfter(1);
+        WrapWithFaults().FailWriteBatchAfter(0);
 
         using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(s1, s2, WriteFlags.None))
         {
@@ -277,7 +275,7 @@ public class SstIngestionTests
 
         // Nothing is ingested, so the rollback owns the marker - but its clearing batch fails too. The marker then
         // outlives the persist and every later one refuses to start, so the node must stop instead of stalling.
-        faulting.FailWriteBatchAfter(1);
+        faulting.FailWriteBatchAfter(2);
 
         Assert.That(() =>
         {
@@ -338,7 +336,7 @@ public class SstIngestionTests
 
     /// <summary>Observes the fatal-exit decision instead of taking it, which a test process cannot survive.</summary>
     private sealed class ObservablePersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, IFlatDbConfig config, IProcessExitSource? exitSource = null)
-        : RocksDbPersistence(db, logManager, config, exitSource)
+        : RocksDbPersistence(db, logManager, NullTrieNodeLog.Instance, config, exitSource)
     {
         public int FatalShutdownCount { get; private set; }
 
@@ -465,7 +463,6 @@ public class SstIngestionTests
             public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
             public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => inner.Set(key, value, flags);
             public string Name => inner.Name;
-            public KeyValuePair<byte[], byte[]?>[] this[byte[][] keys] => inner[keys];
             public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => inner.GetAll(ordered);
             public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => inner.GetAllKeys(ordered);
             public IEnumerable<byte[]> GetAllValues(bool ordered = false) => inner.GetAllValues(ordered);
@@ -499,17 +496,19 @@ public class SstIngestionTests
     private static UInt256 Slot(byte v) => v;
     private static StateId State(ulong number, byte seed) => new(number, ValueKeccak.Compute(new byte[] { seed }));
 
+    private ColumnsDb<FlatDbColumns> OpenDb(bool deleteOnStart, ObservableRocksDbFactory? factory = null) =>
+        (ColumnsDb<FlatDbColumns>)(factory ?? CreateFactory())
+            .CreateColumnsDb<FlatDbColumns>(new DbSettings("State", _dbPath) { DeleteOnStart = deleteOnStart });
+
+    private ObservableRocksDbFactory CreateFactory() => new(
+        new RocksDbConfigFactory(new DbConfig(), new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
+        new DbConfig(), _cache, new Testably.Abstractions.RealFileSystem(), LimboLogs.Instance, _dbPath);
+
     private void Reopen(bool persistViaSstIngestion = true)
     {
         _persistence.Dispose();
         _db.Dispose();
-        _db = new ColumnsDb<FlatDbColumns>(
-            _dbPath,
-            new DbSettings("State", _dbPath),
-            new DbConfig(),
-            new RocksDbConfigFactory(new DbConfig(), new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
-            LimboLogs.Instance,
-            Enum.GetValues<FlatDbColumns>());
+        _db = OpenDb(deleteOnStart: false);
         _persistence = new ObservablePersistence(_db, LimboLogs.Instance, new FlatDbConfig { PersistViaSstIngestion = persistViaSstIngestion });
     }
 
@@ -525,8 +524,11 @@ public class SstIngestionTests
     private static void AssertSlot(IPersistence.IPersistenceReader reader, in UInt256 slot, in UInt256 expected)
     {
         UInt256 read = default;
-        Assert.That(reader.TryGetSlot(Addr, slot, ref read), Is.True);
-        Assert.That(read, Is.EqualTo(expected));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetSlot(Addr, slot, ref read), Is.True);
+            Assert.That(read, Is.EqualTo(expected));
+        }
     }
 
     private static void AssertSlotAbsent(IPersistence.IPersistenceReader reader, in UInt256 slot)
@@ -559,9 +561,12 @@ public class SstIngestionTests
             batch.IngestStagedFiles();
         }
 
-        Assert.That(accountDb.Get(overwrittenKey), Is.EqualTo(new byte[] { 0x02 }));
-        Assert.That(accountDb.Get(deletedKey), Is.Null);
-        Assert.That(accountDb.Get(dedupedKey), Is.EqualTo(new byte[] { 0x0b }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accountDb.Get(overwrittenKey), Is.EqualTo(new byte[] { 0x02 }));
+            Assert.That(accountDb.Get(deletedKey), Is.Null);
+            Assert.That(accountDb.Get(dedupedKey), Is.EqualTo(new byte[] { 0x0b }));
+        }
     }
 
     private static void WriteMoreThanOneChunk(ISstIngestWriteBatch batch)
@@ -643,10 +648,13 @@ public class SstIngestionTests
         }
 
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
-        AssertSlot(reader, Slot1, v1);
-        AssertSlot(reader, Slot2, v2);
-        Assert.That(reader.GetAccount(Addr), Is.Not.Null);
-        Assert.That(reader.CurrentState, Is.EqualTo(s1));
+        using (Assert.EnterMultipleScope())
+        {
+            AssertSlot(reader, Slot1, v1);
+            AssertSlot(reader, Slot2, v2);
+            Assert.That(reader.GetAccount(Addr), Is.Not.Null);
+            Assert.That(reader.CurrentState, Is.EqualTo(s1));
+        }
     }
 
     [Test]
@@ -707,8 +715,11 @@ public class SstIngestionTests
             Assert.That(reader.CurrentState, Is.EqualTo(s1));
         }
 
-        Assert.That(StagedSstFiles(), Is.Empty);
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(StagedSstFiles(), Is.Empty);
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        }
     }
 
     [Test]
@@ -746,24 +757,30 @@ public class SstIngestionTests
         faulting.FailIngest(FlatDbColumns.Storage, null);
 
         (StateId To, (FlatDbColumns Column, string Name)[] Files)? marker = BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata));
-        Assert.That(marker, Is.Not.Null);
-        Assert.That(marker!.Value.To, Is.EqualTo(s2));
-        Assert.That(StagedSstFiles(), Is.Not.Empty);
-        Assert.That(_persistence.FatalShutdownCount, Is.EqualTo(1),
-            "an unrepairable torn base must stop the node rather than serve it to readers");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(marker, Is.Not.Null);
+            Assert.That(marker!.Value.To, Is.EqualTo(s2));
+            Assert.That(StagedSstFiles(), Is.Not.Empty);
+            Assert.That(_persistence.FatalShutdownCount, Is.EqualTo(1),
+                "an unrepairable torn base must stop the node rather than serve it to readers");
+        }
 
         Reopen();
 
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
-        Assert.That(reader.CurrentState, Is.EqualTo(s2));
-        Assert.That(reader.GetAccount(Addr)!.Balance, Is.EqualTo((UInt256)200));
-        AssertSlot(reader, Slot2, v2);
-        Assert.That(reader.TryLoadStateRlp(topPath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(reader.TryLoadStateRlp(deepPath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(reader.TryLoadStateRlp(fallbackPath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(reader.TryLoadStorageRlp(storageAccount, storagePath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
-        Assert.That(StagedSstFiles(), Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.CurrentState, Is.EqualTo(s2));
+            Assert.That(reader.GetAccount(Addr)!.Balance, Is.EqualTo((UInt256)200));
+            AssertSlot(reader, Slot2, v2);
+            Assert.That(reader.LoadStateRlp(topPath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(reader.LoadStateRlp(deepPath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(reader.LoadStateRlp(fallbackPath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(reader.LoadStorageRlp(storageAccount, storagePath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+            Assert.That(StagedSstFiles(), Is.Empty);
+        }
     }
 
     [Test]
@@ -804,18 +821,24 @@ public class SstIngestionTests
             batch.SetStorageTrieNode(storageAccount, storagePath, payload);
         }
 
-        Assert.That(storageIngestAttempts, Is.EqualTo(2), "the injected failure should have fired once and the inline roll-forward retried it");
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null, "the marker is cleared by the inline completion");
-        Assert.That(StagedSstFiles(), Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storageIngestAttempts, Is.EqualTo(2), "the injected failure should have fired once and the inline roll-forward retried it");
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null, "the marker is cleared by the inline completion");
+            Assert.That(StagedSstFiles(), Is.Empty);
+        }
 
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
-        Assert.That(reader.CurrentState, Is.EqualTo(s2));
-        Assert.That(reader.GetAccount(Addr)!.Balance, Is.EqualTo((UInt256)200));
-        AssertSlot(reader, Slot2, v2);
-        Assert.That(reader.TryLoadStateRlp(topPath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(reader.TryLoadStateRlp(deepPath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(reader.TryLoadStateRlp(fallbackPath, ReadFlags.None), Is.EqualTo(payload));
-        Assert.That(reader.TryLoadStorageRlp(storageAccount, storagePath, ReadFlags.None), Is.EqualTo(payload));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.CurrentState, Is.EqualTo(s2));
+            Assert.That(reader.GetAccount(Addr)!.Balance, Is.EqualTo((UInt256)200));
+            AssertSlot(reader, Slot2, v2);
+            Assert.That(reader.LoadStateRlp(topPath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(reader.LoadStateRlp(deepPath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(reader.LoadStateRlp(fallbackPath, ReadFlags.None), Is.EqualTo(payload));
+            Assert.That(reader.LoadStorageRlp(storageAccount, storagePath, ReadFlags.None), Is.EqualTo(payload));
+        }
     }
 
     [Test]
@@ -862,14 +885,20 @@ public class SstIngestionTests
 
         Reopen(persistViaSstIngestion);
 
-        Assert.That(_db.GetColumnDb(FlatDbColumns.Account).Get(accountKey), Is.EqualTo(new byte[] { 0xa2 }));
-        Assert.That(_db.GetColumnDb(FlatDbColumns.Storage).Get(storageKey), Is.EqualTo(new byte[] { 0xb2 }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_db.GetColumnDb(FlatDbColumns.Account).Get(accountKey), Is.EqualTo(new byte[] { 0xa2 }));
+            Assert.That(_db.GetColumnDb(FlatDbColumns.Storage).Get(storageKey), Is.EqualTo(new byte[] { 0xb2 }));
+        }
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         {
             Assert.That(reader.CurrentState, Is.EqualTo(s2));
         }
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
-        Assert.That(StagedSstFiles(), Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+            Assert.That(StagedSstFiles(), Is.Empty);
+        }
     }
 
     [Test]
@@ -909,8 +938,11 @@ public class SstIngestionTests
         {
             Assert.That(reader.CurrentState, Is.EqualTo(s2));
         }
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
-        Assert.That(StagedSstFiles(), Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+            Assert.That(StagedSstFiles(), Is.Empty);
+        }
     }
 
     [Test]
@@ -988,8 +1020,11 @@ public class SstIngestionTests
 
         Assert.That(StagedSstFiles(), Is.Empty);
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
-        Assert.That(reader.CurrentState, Is.EqualTo(s1));
-        Assert.That(reader.GetAccount(Addr), Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.CurrentState, Is.EqualTo(s1));
+            Assert.That(reader.GetAccount(Addr), Is.Not.Null);
+        }
     }
 
     [Test]
@@ -1035,13 +1070,16 @@ public class SstIngestionTests
                 Assert.That(account!.Nonce, Is.EqualTo(n), "Account column is torn relative to the pointer");
 
                 UInt256 slotValue = default;
-                Assert.That(reader.TryGetSlot(Addr, Slot1, ref slotValue), Is.True);
-                Assert.That(slotValue, Is.EqualTo(Slot((byte)n)), "Storage column is torn relative to the pointer");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(reader.TryGetSlot(Addr, Slot1, ref slotValue), Is.True);
+                    Assert.That(slotValue, Is.EqualTo(Slot((byte)n)), "Storage column is torn relative to the pointer");
 
-                Assert.That(reader.TryLoadStateRlp(topPath, ReadFlags.None), Is.EqualTo(expected), "StateTopNodes column is torn relative to the pointer");
-                Assert.That(reader.TryLoadStateRlp(deepPath, ReadFlags.None), Is.EqualTo(expected), "StateNodes column is torn relative to the pointer");
-                Assert.That(reader.TryLoadStateRlp(fallbackPath, ReadFlags.None), Is.EqualTo(expected), "FallbackNodes column is torn relative to the pointer");
-                Assert.That(reader.TryLoadStorageRlp(storageAccount, storagePath, ReadFlags.None), Is.EqualTo(expected), "StorageNodes column is torn relative to the pointer");
+                    Assert.That(reader.LoadStateRlp(topPath, ReadFlags.None), Is.EqualTo(expected), "StateTopNodes column is torn relative to the pointer");
+                    Assert.That(reader.LoadStateRlp(deepPath, ReadFlags.None), Is.EqualTo(expected), "StateNodes column is torn relative to the pointer");
+                    Assert.That(reader.LoadStateRlp(fallbackPath, ReadFlags.None), Is.EqualTo(expected), "FallbackNodes column is torn relative to the pointer");
+                    Assert.That(reader.LoadStorageRlp(storageAccount, storagePath, ReadFlags.None), Is.EqualTo(expected), "StorageNodes column is torn relative to the pointer");
+                }
             }
         }))];
 
@@ -1054,7 +1092,7 @@ public class SstIngestionTests
     public void PersistViaSstIngestion_on_MemDb_falls_back_and_round_trips()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> memDb = new();
-        RocksDbPersistence persistence = new(memDb, LimboLogs.Instance, new FlatDbConfig { PersistViaSstIngestion = true });
+        using RocksDbPersistence persistence = new(memDb, LimboLogs.Instance, NullTrieNodeLog.Instance, new FlatDbConfig { PersistViaSstIngestion = true });
         StateId s1 = State(1, 1);
         UInt256 v1 = Slot(0x11);
 
@@ -1082,15 +1120,21 @@ public class SstIngestionTests
         {
             batch.SetStorage(Addr, Slot1, Slot(0x11));
         }
-        Assert.That(StagedSstFiles(), Is.Empty);
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(StagedSstFiles(), Is.Empty);
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        }
 
         using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(s1, s2, WriteFlags.DisableWAL))
         {
             batch.SetStorage(Addr, Slot2, Slot(0x22));
         }
-        Assert.That(StagedSstFiles(), Is.Empty);
-        Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(StagedSstFiles(), Is.Empty);
+            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+        }
     }
 
     [Test]
@@ -1183,14 +1227,8 @@ public class SstIngestionTests
         [Values] bool corruptionNamesStagedFile)
     {
         _db.Dispose();
-        ObservableColumnsDb observable = new(
-            _dbPath,
-            new DbSettings("State", _dbPath) { DeleteOnStart = true },
-            new DbConfig(),
-            new RocksDbConfigFactory(new DbConfig(), new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
-            LimboLogs.Instance,
-            Enum.GetValues<FlatDbColumns>());
-        _db = observable;
+        ObservableRocksDbFactory observable = CreateFactory();
+        _db = OpenDb(deleteOnStart: true, observable);
         _persistence.Dispose();
         _persistence = new ObservablePersistence(_db, LimboLogs.Instance, new FlatDbConfig { PersistViaSstIngestion = true });
         _db.GetColumnDb(FlatDbColumns.Account).Set(ValueKeccak.Compute("db-generated"u8).ToByteArray(), [0x01]);
@@ -1232,14 +1270,15 @@ public class SstIngestionTests
         }
     }
 
-    private sealed class ObservableColumnsDb(
-        string basePath,
-        DbSettings settings,
-        IDbConfig dbConfig,
+    /// <summary>Counts the fatal shutdowns of the databases it opens instead of exiting the test process.</summary>
+    private sealed class ObservableRocksDbFactory(
         IRocksDbConfigFactory rocksDbConfigFactory,
+        IDbConfig dbConfig,
+        HyperClockCacheWrapper sharedCache,
+        System.IO.Abstractions.IFileSystem fileSystem,
         ILogManager logManager,
-        IReadOnlyList<FlatDbColumns> keys)
-        : ColumnsDb<FlatDbColumns>(basePath, settings, dbConfig, rocksDbConfigFactory, logManager, keys)
+        string basePath)
+        : RocksDbFactory(rocksDbConfigFactory, dbConfig, sharedCache, fileSystem, logManager, basePath)
     {
         public int FatalShutdownCount { get; private set; }
 

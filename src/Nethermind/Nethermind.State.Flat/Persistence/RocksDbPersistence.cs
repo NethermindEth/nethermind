@@ -6,10 +6,11 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 
 namespace Nethermind.State.Flat.Persistence;
 
-public class RocksDbPersistence : IPersistence, IDisposable
+public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, IProcessExitSource? exitSource = null) : IPersistence, IDisposable
 {
     private static readonly FlatDbColumns[] IngestColumns =
     [
@@ -21,49 +22,41 @@ public class RocksDbPersistence : IPersistence, IDisposable
         FlatDbColumns.FallbackNodes,
     ];
 
-    private readonly IColumnsDb<FlatDbColumns> _db;
-    private readonly bool _storeSupportsIngest;
-    private readonly WriteBufferAdjuster _adjuster;
-    private int _layoutPersisted;
-    private readonly bool _rlpWrapSlots;
-    private readonly bool _useSstIngestion;
-    private readonly ILogger _logger;
-    // Gates new reader snapshots out of the ingest commit window (per-CF ingests + pointer write), which is
-    // not a single RocksDB sequence number the way a normal WriteBatch commit is.
-    private readonly ReaderWriterLockSlim _ingestGate = new();
-    private readonly string? _stagingDir;
-    private readonly CancellationToken _exitToken;
-
     /// <summary>Total budget for the L0 backpressure wait across all ingest columns.</summary>
     /// <remarks>Bounded so a graceful shutdown is not held for minutes when compaction is behind.</remarks>
     private static readonly TimeSpan IngestBackpressureBudget = TimeSpan.FromSeconds(30);
 
-    public RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, IFlatDbConfig? config = null, IProcessExitSource? exitSource = null)
+    private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
+    private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
+    private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
+    private readonly PrefetchSampling _prefetchSampling = new();
+    private readonly ILogger _logger = logManager.GetClassLogger<RocksDbPersistence>();
+    private readonly CancellationToken _exitToken = exitSource?.Token ?? CancellationToken.None;
+
+    // A pending ingest marker means a previous run crashed between the first ingest and the pointer advance; it must
+    // be rolled forward (and any orphaned staging files swept) whenever the store supports ingestion, regardless of
+    // whether SST ingestion is enabled *now* - otherwise a restart with the flag back off leaves the ingested columns
+    // live while the pointer stays behind, i.e. a torn flat base. Recovery therefore runs unconditionally; the flag
+    // only gates whether new persists take the ingest write path.
+    private readonly string? _stagingDir = RecoverInterruptedIngest(db, logManager);
+    private readonly bool _useSstIngestion = ResolveSstIngestion(db, trieNodeLog, config, logManager);
+
+    // Gates new reader snapshots out of the ingest commit window (per-CF ingests + pointer write), which is
+    // not a single RocksDB sequence number the way a normal WriteBatch commit is.
+    private readonly ReaderWriterLockSlim _ingestGate = new();
+
+    public void Flush()
     {
-        _db = db;
-        _exitToken = exitSource?.Token ?? CancellationToken.None;
-        _logger = logManager.GetClassLogger<RocksDbPersistence>();
-        _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
-        _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
-        _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), _logger);
-        _useSstIngestion = config?.PersistViaSstIngestion ?? false;
-
-        // A pending ingest marker means a previous run crashed between the first ingest and the pointer advance;
-        // it must be rolled forward (and any orphaned staging files swept) whenever the store supports ingestion,
-        // regardless of whether SST ingestion is enabled *now* - otherwise a restart with the flag back off leaves
-        // the ingested columns live while the pointer stays behind, i.e. a torn flat base. Recovery therefore runs
-        // unconditionally; the flag only gates whether new persists take the ingest write path.
-        _storeSupportsIngest = RecoverInterruptedIngest(db, logManager);
-        _stagingDir = _storeSupportsIngest
-            ? ((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account)).IngestStagingDir
-            : null;
+        trieNodeLog.Drain();
+        db.Flush();
     }
-
-    public void Flush() => _db.Flush();
 
     public void Clear()
     {
-        BasePersistence.ClearAllColumns(_db);
+        // The wipe is on record before the log drops generations the database still counts on.
+        BasePersistence.MarkWipeStarted(db);
+        trieNodeLog.Clear();
+        BasePersistence.ClearAllColumns(db);
         if (_stagingDir is not null && Directory.Exists(_stagingDir))
         {
             try
@@ -79,50 +72,63 @@ public class RocksDbPersistence : IPersistence, IDisposable
 
     public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None)
     {
-        IColumnDbSnapshot<FlatDbColumns> snapshot = CreateGatedSnapshot(flags);
+        ITrieNodeLog.IView view = OpenGatedView(flags);
         try
         {
             BaseTriePersistence.Reader trieReader = new(
-                snapshot.GetColumn(FlatDbColumns.StateTopNodes),
-                snapshot.GetColumn(FlatDbColumns.StateNodes),
-                snapshot.GetColumn(FlatDbColumns.StorageNodes),
-                snapshot.GetColumn(FlatDbColumns.FallbackNodes)
+                view.GetColumn(FlatDbColumns.StateTopNodes),
+                view.GetColumn(FlatDbColumns.StateNodes),
+                view.GetColumn(FlatDbColumns.StorageNodes),
+                view.GetColumn(FlatDbColumns.FallbackNodes)
             );
 
-            StateId currentState = BasePersistence.ReadCurrentState(snapshot.GetColumn(FlatDbColumns.Metadata));
+            StateId currentState = BasePersistence.ReadCurrentState(view.Snapshot.GetColumn(FlatDbColumns.Metadata));
 
             return new BasePersistence.Reader<BasePersistence.ToHashedFlatReader<BaseFlatPersistence.Reader>, BaseTriePersistence.Reader>(
                 new BasePersistence.ToHashedFlatReader<BaseFlatPersistence.Reader>(
                     new BaseFlatPersistence.Reader(
-                        (ISortedKeyValueStore)snapshot.GetColumn(FlatDbColumns.Account),
-                        (ISortedKeyValueStore)snapshot.GetColumn(FlatDbColumns.Storage),
+                        (ISortedKeyValueStore)view.Snapshot.GetColumn(FlatDbColumns.Account),
+                        (ISortedKeyValueStore)view.Snapshot.GetColumn(FlatDbColumns.Storage),
                         isPreimageMode: false,
                         rlpWrapSlots: _rlpWrapSlots
-                    )
+                    ),
+                    sampling: _prefetchSampling
                 ),
                 trieReader,
                 currentState,
-                new Reactive.AnonymousDisposable(() =>
-                {
-                    snapshot.Dispose();
-                })
+                view
             );
         }
         catch
         {
-            snapshot.Dispose();
+            view.Dispose();
             throw;
         }
     }
 
-    private IColumnDbSnapshot<FlatDbColumns> CreateGatedSnapshot(ReaderFlags flags = ReaderFlags.None)
+    private ITrieNodeLog.IView OpenGatedView(ReaderFlags flags)
     {
-        if (!_useSstIngestion) return _db.CreateSnapshot(flags);
+        if (!_useSstIngestion) return trieNodeLog.OpenView(db, flags);
 
         _ingestGate.EnterReadLock();
         try
         {
-            return _db.CreateSnapshot(flags);
+            return trieNodeLog.OpenView(db, flags);
+        }
+        finally
+        {
+            _ingestGate.ExitReadLock();
+        }
+    }
+
+    private IColumnDbSnapshot<FlatDbColumns> CreateGatedSnapshot()
+    {
+        if (!_useSstIngestion) return db.CreateSnapshot();
+
+        _ingestGate.EnterReadLock();
+        try
+        {
+            return db.CreateSnapshot();
         }
         finally
         {
@@ -134,9 +140,12 @@ public class RocksDbPersistence : IPersistence, IDisposable
     {
         ISstIngestWriteBatch[] batches = new ISstIngestWriteBatch[IngestColumns.Length];
         for (int i = 0; i < IngestColumns.Length; i++)
-            batches[i] = ((ISstIngestible)_db.GetColumnDb(IngestColumns[i])).StartSstIngestBatch();
+            batches[i] = ((ISstIngestible)db.GetColumnDb(IngestColumns[i])).StartSstIngestBatch();
 
         ISstIngestWriteBatch BatchFor(FlatDbColumns column) => batches[Array.IndexOf(IngestColumns, column)];
+
+        // Carries the metadata writes made through the batch and, at commit, the pointer advance.
+        IColumnsWriteBatch<FlatDbColumns> pointerBatch = db.StartWriteBatch();
 
         BaseTriePersistence.WriteBatch trieWriteBatch = new(
             (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateTopNodes),
@@ -151,7 +160,9 @@ public class RocksDbPersistence : IPersistence, IDisposable
 
         StateId toCopy = to;
 
-        return new BasePersistence.WriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(
+        // Read by the disposer below, which runs only after the assignment.
+        BasePersistence.WriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch> writeBatch = null!;
+        writeBatch = new(
             new BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>(
                 new BaseFlatPersistence.WriteBatch(
                     (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),
@@ -163,11 +174,20 @@ public class RocksDbPersistence : IPersistence, IDisposable
                 )
             ),
             trieWriteBatch,
+            pointerBatch.GetColumnBatch(FlatDbColumns.Metadata),
             new Reactive.AnonymousDisposable(() =>
             {
                 try
                 {
-                    CommitIngest(batches, toCopy);
+                    if (writeBatch.IsAborted)
+                    {
+                        // Nothing is staged before the commit seals the batches, and disposing them deletes their runs.
+                        pointerBatch.Clear();
+                        pointerBatch.Dispose();
+                        return;
+                    }
+
+                    CommitIngest(batches, pointerBatch, toCopy);
                 }
                 finally
                 {
@@ -176,14 +196,16 @@ public class RocksDbPersistence : IPersistence, IDisposable
                 }
             })
         );
+        return writeBatch;
     }
 
-    private void CommitIngest(ISstIngestWriteBatch[] batches, in StateId to)
+    private void CommitIngest(ISstIngestWriteBatch[] batches, IColumnsWriteBatch<FlatDbColumns> pointerBatch, in StateId to)
     {
         WaitForIngestCompactionHeadroom(to);
 
         int columnsIngested = 0;
         bool markerWritten = false;
+        bool pointerWritten = false;
         bool committed = false;
         try
         {
@@ -191,7 +213,7 @@ public class RocksDbPersistence : IPersistence, IDisposable
             // persist may already have columns live at its own target; overwriting it orphans that commit's staged
             // files and strands those columns ahead of the pointer with nothing left to roll them forward. Refuse
             // rather than replace - the marker and its files stay durable, so a restart completes that commit intact.
-            if (BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)) is { } pendingMarker)
+            if (BasePersistence.ReadIngestMarker(db.GetColumnDb(FlatDbColumns.Metadata)) is { } pendingMarker)
             {
                 throw new InvalidOperationException(
                     $"Cannot persist {to}: the flat DB SST ingest to {pendingMarker.To} is still pending. Restart to roll it forward.");
@@ -220,14 +242,14 @@ public class RocksDbPersistence : IPersistence, IDisposable
             // Claimed before the batch commits: a throw inside the block below can still leave the marker durable,
             // and deleting staged files a durable marker references strands the pointer past missing data.
             markerWritten = true;
-            using (IColumnsWriteBatch<FlatDbColumns> markerBatch = _db.StartWriteBatch())
+            using (IColumnsWriteBatch<FlatDbColumns> markerBatch = db.StartWriteBatch())
             {
                 IWriteBatch metadata = markerBatch.GetColumnBatch(FlatDbColumns.Metadata);
                 BasePersistence.SetIngestMarker(metadata, to, stagedFiles);
                 if (_rlpWrapSlots)
                     BasePersistence.RecordLayoutOnFirstBatch(metadata, ref _layoutPersisted, FlatLayout.Flat);
             }
-            _db.SyncWal();
+            db.SyncWal();
 
             _ingestGate.EnterWriteLock();
             try
@@ -240,10 +262,11 @@ public class RocksDbPersistence : IPersistence, IDisposable
                         columnsIngested++;
                     }
 
-                    using IColumnsWriteBatch<FlatDbColumns> pointerBatch = _db.StartWriteBatch();
                     IWriteBatch metadata = pointerBatch.GetColumnBatch(FlatDbColumns.Metadata);
                     BasePersistence.SetCurrentState(metadata, to);
                     BasePersistence.ClearIngestMarker(metadata);
+                    pointerWritten = true;
+                    pointerBatch.Dispose();
                 }
                 catch (Exception commitFailure) when (columnsIngested > 0)
                 {
@@ -285,7 +308,7 @@ public class RocksDbPersistence : IPersistence, IDisposable
             // exclusive section. A crash before this fsync leaves the redo marker on disk (its clear was not yet
             // durable) and reopen rolls the commit forward to the same `to`.
             committed = true;
-            _db.Flush(onlyWal: true);
+            db.Flush(onlyWal: true);
         }
         catch (Exception e) when (!committed)
         {
@@ -301,6 +324,14 @@ public class RocksDbPersistence : IPersistence, IDisposable
                 _logger.Error($"Persist to {to} failed after {columnsIngested} of {batches.Length} column ingests; keeping the redo marker and staged files for roll-forward", e);
             }
             throw;
+        }
+        finally
+        {
+            if (!pointerWritten)
+            {
+                pointerBatch.Clear();
+                pointerBatch.Dispose();
+            }
         }
     }
 
@@ -319,7 +350,7 @@ public class RocksDbPersistence : IPersistence, IDisposable
             using CancellationTokenSource backpressure = CancellationTokenSource.CreateLinkedTokenSource(_exitToken);
             backpressure.CancelAfter(IngestBackpressureBudget);
             foreach (FlatDbColumns column in IngestColumns)
-                ((ISstIngestible)_db.GetColumnDb(column)).WaitForIngestCompactionHeadroom(backpressure.Token);
+                ((ISstIngestible)db.GetColumnDb(column)).WaitForIngestCompactionHeadroom(backpressure.Token);
         }
         catch (Exception e)
         {
@@ -336,10 +367,10 @@ public class RocksDbPersistence : IPersistence, IDisposable
     /// </remarks>
     private void CompleteTornCommit(in StateId to, int columnsIngested)
     {
-        IDb metadata = _db.GetColumnDb(FlatDbColumns.Metadata);
+        IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
         if (BasePersistence.ReadIngestMarker(metadata) is { } pending)
         {
-            RollForwardPendingIngest(_db, _stagingDir!, pending, _logger);
+            RollForwardPendingIngest(db, _stagingDir!, pending, _logger);
         }
         else if (BasePersistence.ReadCurrentState(metadata) != to)
         {
@@ -368,9 +399,9 @@ public class RocksDbPersistence : IPersistence, IDisposable
             // a marker surviving its files would roll the pointer forward past missing data on the next open.
             if (markerWritten)
             {
-                using (IColumnsWriteBatch<FlatDbColumns> batch = _db.StartWriteBatch())
+                using (IColumnsWriteBatch<FlatDbColumns> batch = db.StartWriteBatch())
                     BasePersistence.ClearIngestMarker(batch.GetColumnBatch(FlatDbColumns.Metadata));
-                _db.SyncWal();
+                db.SyncWal();
             }
         }
         catch (Exception e)
@@ -390,11 +421,11 @@ public class RocksDbPersistence : IPersistence, IDisposable
     /// Startup recovery for the SST-ingest persist path. A pending marker means the process died between the
     /// first ingest and the pointer advance: re-ingest the staged files that remain (move-ingest consumed the
     /// rest) and complete the pointer write. Without a marker, leftover staged files are orphans and are removed.
-    /// Returns whether the store supports SST ingestion at all.
     /// </summary>
-    private static bool RecoverInterruptedIngest(IColumnsDb<FlatDbColumns> db, ILogManager logManager)
+    /// <returns>The staging directory, or <see langword="null"/> when the store does not support SST ingestion.</returns>
+    private static string? RecoverInterruptedIngest(IColumnsDb<FlatDbColumns> db, ILogManager logManager)
     {
-        if (db.GetColumnDb(FlatDbColumns.Account) is not ISstIngestible ingestible) return false;
+        if (db.GetColumnDb(FlatDbColumns.Account) is not ISstIngestible ingestible) return null;
 
         ILogger logger = logManager.GetClassLogger<RocksDbPersistence>();
         string stagingDir = ingestible.IngestStagingDir;
@@ -422,7 +453,22 @@ public class RocksDbPersistence : IPersistence, IDisposable
                 logger.Info($"Deleted {deleted} orphaned SST staging file(s) from {stagingDir}");
         }
 
-        return true;
+        return stagingDir;
+    }
+
+    /// <summary>Whether new persists take the SST ingest write path.</summary>
+    /// <remarks>
+    /// Readers consult the trie node log before RocksDB and the log merges its generations later through ordinary writes,
+    /// so a node the log still holds would shadow, then overwrite, a newer ingested one; the two are therefore exclusive.
+    /// </remarks>
+    private static bool ResolveSstIngestion(IColumnsDb<FlatDbColumns> db, ITrieNodeLog trieNodeLog, IFlatDbConfig? config, ILogManager logManager)
+    {
+        if (config?.PersistViaSstIngestion != true || db.GetColumnDb(FlatDbColumns.Account) is not ISstIngestible) return false;
+        if (trieNodeLog is NullTrieNodeLog) return true;
+
+        ILogger logger = logManager.GetClassLogger<RocksDbPersistence>();
+        if (logger.IsWarn) logger.Warn($"{nameof(IFlatDbConfig.PersistViaSstIngestion)} is ignored while {nameof(IFlatDbConfig.TrieNodeLogEnabled)} is set; persisting through write batches.");
+        return false;
     }
 
     /// <summary>Completes a pending SST-ingest commit: re-ingests every column that is not live yet and advances the pointer.</summary>
@@ -494,8 +540,14 @@ public class RocksDbPersistence : IPersistence, IDisposable
         }
     }
 
+
     public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags)
     {
+        // Sync and import batches scan the trie columns for range deletes, so the log is merged into RocksDB before
+        // the snapshot they scan is taken, and they bypass it.
+        bool bypass = from == StateId.Sync || to == StateId.Sync || flags.HasFlag(WriteFlags.DisableWAL);
+        if (bypass) trieNodeLog.Drain();
+
         // Gated like a reader's: the batch decides its tombstones by scanning this snapshot, so one taken inside
         // an ingest window would delete against a base whose columns are at different states.
         IColumnDbSnapshot<FlatDbColumns> dbSnap = CreateGatedSnapshot();
@@ -506,19 +558,31 @@ public class RocksDbPersistence : IPersistence, IDisposable
             throw new InvalidOperationException($"Attempted to apply snapshot on top of wrong state. Snapshot from: {from}, Db state: {currentState}");
         }
 
-        if (_useSstIngestion && _storeSupportsIngest && from != StateId.Sync && to != StateId.Sync && from != to && !flags.HasFlag(WriteFlags.DisableWAL))
+        if (_useSstIngestion && !bypass && from != to)
         {
             return CreateIngestWriteBatch(dbSnap, to, flags);
         }
 
-        IColumnsWriteBatch<FlatDbColumns> batch = _db.StartWriteBatch();
+        IColumnsWriteBatch<FlatDbColumns> batch = db.StartWriteBatch();
+        ITrieNodeLog.IWriteBatch logBatch;
+        try
+        {
+            logBatch = trieNodeLog.StartWriteBatch(batch, bypass);
+        }
+        catch
+        {
+            batch.Clear();
+            batch.Dispose();
+            dbSnap.Dispose();
+            throw;
+        }
 
         IWriteBatch accountBatch = _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
         IWriteBatch storageBatch = _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
-        IWriteBatch stateTopNodesBatch = _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags);
-        IWriteBatch stateNodesBatch = _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags);
-        IWriteBatch storageNodesBatch = _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags);
-        IWriteBatch fallbackNodesBatch = _adjuster.Wrap(batch, FlatDbColumns.FallbackNodes, flags);
+        IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
+        IWriteBatch stateNodesBatch = logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
+        IWriteBatch storageNodesBatch = logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
+        IWriteBatch fallbackNodesBatch = logBatch.Wrap(FlatDbColumns.FallbackNodes, _adjuster.Wrap(batch, FlatDbColumns.FallbackNodes, flags));
 
         BaseTriePersistence.WriteBatch trieWriteBatch = new(
             (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateTopNodes),
@@ -534,7 +598,9 @@ public class RocksDbPersistence : IPersistence, IDisposable
         StateId fromCopy = from;
         StateId toCopy = to;
 
-        return new BasePersistence.WriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(
+        // Read by the disposer below, which runs only after the assignment.
+        BasePersistence.WriteBatch<BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch> writeBatch = null!;
+        writeBatch = new(
             new BasePersistence.ToHashedWriteBatch<BaseFlatPersistence.WriteBatch>(
                 new BaseFlatPersistence.WriteBatch(
                     (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.Account),
@@ -546,21 +612,49 @@ public class RocksDbPersistence : IPersistence, IDisposable
                 )
             ),
             trieWriteBatch,
+            batch.GetColumnBatch(FlatDbColumns.Metadata),
             new Reactive.AnonymousDisposable(() =>
             {
-                if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
-                    BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
-                if (_rlpWrapSlots)
-                    BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat);
-                batch.Dispose();
-                dbSnap.Dispose();
-                _adjuster.OnBatchDisposed();
-                if (!flags.HasFlag(WriteFlags.DisableWAL))
+                // The log is made durable and its version put into this batch's metadata before RocksDB commits, and
+                // confirmed to the log only once RocksDB has committed and flushed its WAL.
+                bool batchWritten = false;
+                try
                 {
-                    _db.Flush(onlyWal: true);
+                    // Before anything is committed or recorded: the finally clears the RocksDB batch, and the log batch,
+                    // disposed without a commit, truncates what it appended.
+                    if (writeBatch.IsAborted) return;
+
+                    logBatch.Commit();
+                    if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
+                        BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
+                    if (_rlpWrapSlots)
+                        BasePersistence.RecordLayoutOnFirstBatch(batch.GetColumnBatch(FlatDbColumns.Metadata), ref _layoutPersisted, FlatLayout.Flat);
+                    batchWritten = true;
+                    batch.Dispose();
+                    if (!flags.HasFlag(WriteFlags.DisableWAL))
+                    {
+                        // A log-backed batch needs the sync to throw, so a version RocksDB did not make durable is never confirmed;
+                        // without the log the WAL flush keeps its previous error handling.
+                        if (bypass || trieNodeLog is NullTrieNodeLog) db.Flush(onlyWal: true);
+                        else db.SyncWal();
+                    }
+                    logBatch.Confirm();
+                }
+                finally
+                {
+                    if (!batchWritten)
+                    {
+                        // Aborted, or the log side failed, so nothing of this batch may reach RocksDB.
+                        batch.Clear();
+                        batch.Dispose();
+                    }
+                    dbSnap.Dispose();
+                    _adjuster.OnBatchDisposed();
+                    logBatch.Dispose();
                 }
             })
         );
+        return writeBatch;
     }
 
 }

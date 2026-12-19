@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Linq;
+using System.Text;
 using Nethermind.Int256;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.JsonRpc.Test.Data;
@@ -19,7 +21,7 @@ namespace Nethermind.JsonRpc.Test.Modules.Trace
             ParityAccountStateChange result = new();
             result.Balance = new ParityStateChange<UInt256?>(1, 2);
             result.Nonce = new ParityStateChange<UInt256?>(0, 1);
-            result.Storage = new Dictionary<UInt256, ParityStateChange<byte[]>>
+            result.Storage = new Dictionary<UInt256, ParityStateChange<byte[]>?>
             {
                 [1] = new ParityStateChange<byte[]>(new byte[] { 1 }, new byte[] { 2 })
             };
@@ -52,7 +54,8 @@ namespace Nethermind.JsonRpc.Test.Modules.Trace
             {
                 Balance = new ParityStateChange<UInt256?>((UInt256)value, null),
                 Nonce = new ParityStateChange<UInt256?>((UInt256)value, null),
-                Code = new ParityStateChange<byte[]>(value == 0 ? [] : [0x60, 0x00], null)
+                Code = new ParityStateChange<byte[]>(value == 0 ? [] : [0x60, 0x00], null),
+                Storage = new Dictionary<UInt256, ParityStateChange<byte[]>?> { [0] = new([0x2a], [0]) }
             };
 
             string quantity = value == 0 ? "0x0" : "0x1";
@@ -60,6 +63,33 @@ namespace Nethermind.JsonRpc.Test.Modules.Trace
             TestToJson(result,
                 $$$"""{"balance":{"-":"{{{quantity}}}"},"code":{"-":"{{{code}}}"},"nonce":{"-":"{{{quantity}}}"},"storage":{}}""");
         }
+
+        [Test]
+        public void Serialize_WhenStorageKeysAreUnordered_WritesThemAscendingAsFullWidthHex()
+        {
+            UInt256[] keys = [UInt256.MaxValue, 1, UInt256.One << 255, 0, (UInt256)0xabcdef << 100];
+            ParityAccountStateChange result = new() { Storage = [] };
+            foreach (UInt256 key in keys)
+            {
+                result.Storage[key] = new ParityStateChange<byte[]>([1], [2]);
+            }
+
+            StringBuilder expected = new("{\"balance\":\"=\",\"code\":\"=\",\"nonce\":\"=\",\"storage\":{");
+            UInt256[] ascending = [.. keys.Order()];
+            for (int i = 0; i < ascending.Length; i++)
+            {
+                string hex = ascending[i].ToString("x64");
+                if (i > 0) expected.Append(',');
+                expected.Append("\"0x").Append(hex[^64..]).Append("\":{\"*\":{\"from\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"to\":\"0x0000000000000000000000000000000000000000000000000000000000000002\"}}");
+            }
+
+            expected.Append("}}");
+            TestToJson(result, expected.ToString());
+        }
+
+        [Test]
+        public void Serialize_WhenStorageIsEmpty_WritesAnEmptyObject() =>
+            TestToJson(new ParityAccountStateChange { Storage = [] }, "{\"balance\":\"=\",\"code\":\"=\",\"nonce\":\"=\",\"storage\":{}}");
 
         [Test]
         public void Can_serialize_nulls()

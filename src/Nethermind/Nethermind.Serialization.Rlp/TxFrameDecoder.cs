@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp;
 
@@ -21,85 +23,120 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     // decoding; this mirrors the base tx data cap to guard the allocation.
     private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
 
-    protected override TxFrame DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        => rlpBehaviors.IsTrustedInput()
+            ? Decode<OffFlag>(ref reader, Memory<byte>.Empty, rlpBehaviors)
+            : Decode<OnFlag>(ref reader, Memory<byte>.Empty, rlpBehaviors);
+
+    /// <param name="source">The memory that holds the bytes of <paramref name="reader"/>, so that the data refers to it; empty to copy it.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static TxFrame Decode<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+        where TCanonicalChecks : struct, IFlag
     {
-        int length = decoderContext.ReadSequenceLength();
-        int check = length + decoderContext.Position;
+        RlpReader fields = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
 
-        byte mode = decoderContext.DecodeByte();
-        byte flags = decoderContext.DecodeByte();
-        Address? target = decoderContext.DecodeAddressOrNull();
+        byte mode = fields.DecodeByte<TCanonicalChecks>();
+        byte flags = fields.DecodeByte<TCanonicalChecks>();
+        Address? target = fields.DecodeAddressOrNull();
 
-        int limitsLength = decoderContext.ReadSequenceLength();
-        int limitsCheck = limitsLength + decoderContext.Position;
-        ulong executionGasLimit = decoderContext.DecodeULong();
-        ulong stateGasLimit = decoderContext.DecodeULong();
-        decoderContext.Check(limitsCheck);
+        RlpReader limits = fields.EnterSequence<TCanonicalChecks>(out int limitsLength);
+        ulong executionGasLimit = limits.DecodeULong<TCanonicalChecks>();
+        ulong stateGasLimit = limits.DecodeULong<TCanonicalChecks>();
+        fields.ExitSequence(in limits, limitsLength);
 
-        UInt256 value = decoderContext.DecodeUInt256();
-        ReadOnlyMemory<byte> data = decoderContext.DecodeByteArrayMemory(_dataRlpLimit);
+        UInt256 value = fields.DecodeUInt256<TCanonicalChecks>();
+        ReadOnlyMemory<byte> data = fields.DecodeByteArrayMemory<TCanonicalChecks>(source, _dataRlpLimit);
 
-        if (!rlpBehaviors.HasFlag(RlpBehaviors.AllowExtraBytes))
-        {
-            decoderContext.Check(check);
-        }
+        reader.ExitSequence(in fields, itemLength, rlpBehaviors);
 
         // Unchecked on purpose: an out-of-range mode or a reserved flag bit from a peer is rejected by
         // FrameTxValidation.IsWellFormed, not here, so the decode stays a pure structural read.
         return new TxFrame((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
     }
 
-    public override void Encode<TWriter>(ref TWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
+        Encode(ref writer, item, elideProof: false);
+
+    /// <param name="elideProof">Writes a proof frame's data in the form EIP-8141 <c>compute_sig_hash</c> hashes:
+    /// <c>[claim, len(proof)]</c>.</param>
+    // A root of its own, so that the writes of each frame keep their inline budget.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void Encode(ref RlpWriter writer, TxFrame item, bool elideProof)
     {
-        writer.StartSequence(GetContentLength(item));
+        bool elide = elideProof && item.IsProof;
+        RlpSequence sequence = writer.StartSequence(GetContentLength(item, elide));
         writer.Encode((ulong)item.Mode);
         writer.Encode((ulong)item.Flags);
         writer.Encode(item.Target);
-        writer.StartSequence(GetLimitsContentLength(item));
+        RlpSequence limits = writer.StartSequence(GetLimitsContentLength(item));
         writer.Encode(item.ExecutionGasLimit);
         writer.Encode(item.StateGasLimit);
+        writer.EndSequence(limits);
         writer.Encode(item.Value);
-        writer.Encode(item.Data);
+        if (elide)
+        {
+            ReadOnlyMemory<byte> proof = item.Proof;
+            RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
+            writer.Encode(item.Data[..(item.Data.Length - proof.Length)]);
+            writer.Encode((ulong)proof.Length);
+            writer.EndSequence(elided);
+        }
+        else
+        {
+            writer.Encode(item.Data);
+        }
+
+        writer.EndSequence(sequence);
     }
 
-    public void EncodeArray<TWriter>(ref TWriter writer, TxFrame[]? items)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
+    /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
+    public void EncodeArray(ref RlpWriter writer, TxFrame[]? items, bool elideProof = false)
     {
         if (items is null)
         {
-            writer.WriteByte(Rlp.EmptyListByte);
+            writer.EncodeNullObject();
             return;
         }
 
-        writer.StartSequence(GetArrayContentLength(items));
+        RlpSequence sequence = writer.StartSequence(GetArrayContentLength(items, elideProof));
         for (int i = 0; i < items.Length; i++)
         {
-            Encode(ref writer, items[i]);
+            Encode(ref writer, items[i], elideProof);
         }
+
+        writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => item.EncodedLength;
 
-    public int GetArrayLength(TxFrame[]? items) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items));
+    /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
+    public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, elideProof));
 
-    private int GetArrayContentLength(TxFrame[] items)
+    private static int GetArrayContentLength(TxFrame[] items, bool elideProof)
     {
         int length = 0;
         for (int i = 0; i < items.Length; i++)
         {
-            length += GetLength(items[i], RlpBehaviors.None);
+            length += Rlp.LengthOfSequence(GetContentLength(items[i], elideProof && items[i].IsProof));
         }
 
         return length;
     }
 
-    private static int GetContentLength(TxFrame item) =>
+    private static int GetContentLength(TxFrame item, bool elideProof) =>
         Rlp.LengthOf((ulong)item.Mode)
         + Rlp.LengthOf((ulong)item.Flags)
         + Rlp.LengthOf(item.Target)
         + Rlp.LengthOfSequence(GetLimitsContentLength(item))
         + Rlp.LengthOf(item.Value)
-        + Rlp.LengthOf(item.Data);
+        + (elideProof ? Rlp.LengthOfSequence(GetElidedDataContentLength(item)) : Rlp.LengthOf(item.Data));
+
+    private static int GetElidedDataContentLength(TxFrame item)
+    {
+        int proofLength = item.Proof.Length;
+        return Rlp.LengthOf(item.Data.Span[..(item.Data.Length - proofLength)])
+            + Rlp.LengthOf((ulong)proofLength);
+    }
 
     private static int GetLimitsContentLength(TxFrame item) =>
         Rlp.LengthOf(item.ExecutionGasLimit) + Rlp.LengthOf(item.StateGasLimit);

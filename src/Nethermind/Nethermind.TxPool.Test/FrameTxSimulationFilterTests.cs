@@ -4,6 +4,7 @@
 #nullable enable
 
 using Nethermind.Specs.Forks;
+using System;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Test;
@@ -23,7 +24,7 @@ public class FrameTxSimulationFilterTests
     {
         TestReadOnlyStateProvider state = new();
         state.CreateAccount(TestItem.AddressA, 1 * Unit.Ether); // default-code sender ⇒ legible
-        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        MempoolTransaction tx = SelfVerifyTx(TestItem.AddressA);
         IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
 
         // The payer filter resolves the legible prefix natively, then the simulation filter runs.
@@ -60,9 +61,9 @@ public class FrameTxSimulationFilterTests
     public void Accept_OpaquePrefix_SimulatesAndRecordsResolvedPayer(bool signaturesVerified)
     {
         TestReadOnlyStateProvider state = DeployedCodeSenderState();
-        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        MempoolTransaction tx = SelfVerifyTx(TestItem.AddressA);
         IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
-        simulator.Simulate(tx, Arg.Any<bool>()).Returns(FrameTxSimulationResult.Accept(TestItem.AddressB));
+        simulator.Simulate(tx.Transaction, Arg.Any<bool>()).Returns(FrameTxSimulationResult.Accept(TestItem.AddressB));
 
         AcceptTxResult result = Accept(state, simulator, tx, signaturesVerified);
 
@@ -70,7 +71,7 @@ public class FrameTxSimulationFilterTests
         {
             Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
             Assert.That(tx.PayerAddress, Is.EqualTo(TestItem.AddressB));
-            simulator.Received(1).Simulate(tx, signaturesPreValidated: signaturesVerified);
+            simulator.Received(1).Simulate(tx.Transaction, proofsPreVerified: signaturesVerified);
         }
     }
 
@@ -78,9 +79,9 @@ public class FrameTxSimulationFilterTests
     public void Accept_OpaquePrefixFailsSimulation_Rejected()
     {
         TestReadOnlyStateProvider state = DeployedCodeSenderState();
-        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        MempoolTransaction tx = SelfVerifyTx(TestItem.AddressA);
         IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
-        simulator.Simulate(tx, Arg.Any<bool>()).Returns(FrameTxSimulationResult.Reject("banned opcode"));
+        simulator.Simulate(tx.Transaction, Arg.Any<bool>()).Returns(FrameTxSimulationResult.Reject("banned opcode"));
 
         AcceptTxResult result = Accept(state, simulator, tx);
 
@@ -97,9 +98,9 @@ public class FrameTxSimulationFilterTests
         // A node-side fault must not produce a non-accepting result, which the peer's flood counter
         // would charge and eventually disconnect over.
         TestReadOnlyStateProvider state = DeployedCodeSenderState();
-        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        MempoolTransaction tx = SelfVerifyTx(TestItem.AddressA);
         IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
-        simulator.Simulate(tx, Arg.Any<bool>()).Returns(FrameTxSimulationResult.Undecided("simulation unavailable"));
+        simulator.Simulate(tx.Transaction, Arg.Any<bool>()).Returns(FrameTxSimulationResult.Undecided("simulation unavailable"));
 
         AcceptTxResult result = Accept(state, simulator, tx);
 
@@ -114,7 +115,7 @@ public class FrameTxSimulationFilterTests
     public void Accept_OpaquePrefixWithoutSimulator_DefersLikePhase1()
     {
         TestReadOnlyStateProvider state = DeployedCodeSenderState();
-        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        MempoolTransaction tx = SelfVerifyTx(TestItem.AddressA);
 
         AcceptTxResult result = Accept(state, simulator: null, tx);
 
@@ -139,12 +140,12 @@ public class FrameTxSimulationFilterTests
     }
 
     private static Transaction SelfVerifyTx(Address sender) =>
-        FrameTx(sender, [Secp256k1Signature(sender)], SelfVerify(PrefixFrameGas));
+        FrameTx(sender, Secp256k1Proof(sender), SelfVerify(PrefixFrameGas));
 
-    private static void RunPayerFilter(TestReadOnlyStateProvider state, Transaction tx)
+    private static void RunPayerFilter(TestReadOnlyStateProvider state, MempoolTransaction tx)
     {
         FrameTxPayerFilter filter = new(LimboLogs.Instance.GetClassLogger<FrameTxSimulationFilterTests>());
-        TxFilteringState filteringState = new(tx, state, Eip8141Prototype.Instance);
+        TxFilteringState filteringState = new(tx.Transaction, state, Eip8141Prototype.Instance);
         filter.Accept(tx, ref filteringState, TxHandlingOptions.None);
     }
 
@@ -194,15 +195,82 @@ public class FrameTxSimulationFilterTests
         simulator.Received(1).Simulate(tx, Arg.Any<bool>(), local: expected, token: Arg.Any<CancellationToken>());
     }
 
+    [TestCase(false, TxHandlingOptions.None, true)]
+    [TestCase(false, TxHandlingOptions.PersistentBroadcast, false)]
+    [TestCase(true, TxHandlingOptions.None, true)]
+    [TestCase(true, TxHandlingOptions.PersistentBroadcast, false)]
+    public void Accept_WhileProcessingOrBuildingABlock_PreemptsOnlyGossipedSimulation(bool building, TxHandlingOptions options, bool deferred)
+    {
+        TestReadOnlyStateProvider state = DeployedCodeSenderState();
+        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        IChainHeadInfoProvider headInfo = Substitute.For<IChainHeadInfoProvider>();
+        headInfo.IsProcessingBlock.Returns(!building);
+        headInfo.IsBuildingBlock.Returns(building);
+        IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
+        simulator.Simulate(tx, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>?>())
+            .Returns(static call => call.ArgAt<Func<bool>?>(4)?.Invoke() == true
+                ? FrameTxSimulationResult.RejectIndeterminate("validation-prefix simulation preempted")
+                : FrameTxSimulationResult.Accept(TestItem.AddressB));
+
+        AcceptTxResult result = Accept(state, simulator, tx, options: options, headInfo: headInfo);
+
+        Assert.That(result, Is.EqualTo(deferred ? AcceptTxResult.FrameSimulationDeferred : AcceptTxResult.Accepted));
+    }
+
+    [Test]
+    public void Accept_WhileProcessingABlock_NeverPreemptsATxReAddedFromAReorg()
+    {
+        TestReadOnlyStateProvider state = DeployedCodeSenderState();
+        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        IChainHeadInfoProvider headInfo = Substitute.For<IChainHeadInfoProvider>();
+        headInfo.IsProcessingBlock.Returns(true);
+        headInfo.IsBuildingBlock.Returns(true);
+        IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
+        simulator.Simulate(tx, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>?>())
+            .Returns(FrameTxSimulationResult.Accept(TestItem.AddressB));
+        FrameTxSimulationFilter filter = new(simulator, LimboLogs.Instance.GetClassLogger<FrameTxSimulationFilterTests>(), headInfo);
+        TxFilteringState filteringState = new(tx, state, Eip8141Prototype.Instance) { ReAddedFromReorg = true };
+
+        Assert.That(filter.Accept(tx, ref filteringState, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        simulator.Received(1).Simulate(tx, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), null);
+    }
+
+    [TestCase(true, TxHandlingOptions.None, false, true)]
+    [TestCase(false, TxHandlingOptions.None, false, false)]
+    [TestCase(true, TxHandlingOptions.PersistentBroadcast, false, false)]
+    [TestCase(true, TxHandlingOptions.None, true, false)]
+    public void Accept_DeferredSimulation_MarksOnlyAYieldedGossipedBloblessTxForRefetch(bool yielded, TxHandlingOptions options, bool carriesBlobs, bool expected)
+    {
+        TestReadOnlyStateProvider state = DeployedCodeSenderState();
+        Transaction tx = SelfVerifyTx(TestItem.AddressA);
+        if (carriesBlobs) tx.BlobVersionedHashes = [TestItem.KeccakA.BytesToArray()];
+        IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
+        simulator.Simulate(tx, Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>?>())
+            .Returns(yielded
+                ? FrameTxSimulationResult.RejectYielded("validation-prefix simulator busy")
+                : FrameTxSimulationResult.RejectIndeterminate("budget exhausted"));
+        FrameTxSimulationFilter filter = new(simulator, LimboLogs.Instance.GetClassLogger<FrameTxSimulationFilterTests>());
+        TxFilteringState filteringState = new(tx, state, Eip8141Prototype.Instance);
+
+        AcceptTxResult result = filter.Accept(tx, ref filteringState, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
+            Assert.That(filteringState.FrameValidationYielded, Is.EqualTo(expected));
+        }
+    }
+
     private static AcceptTxResult Accept(
         TestReadOnlyStateProvider state,
         IFrameTxPrefixSimulator? simulator,
-        Transaction tx,
+        MempoolTransaction tx,
         bool signaturesVerified = false,
-        TxHandlingOptions options = TxHandlingOptions.None)
+        TxHandlingOptions options = TxHandlingOptions.None,
+        IChainHeadInfoProvider? headInfo = null)
     {
-        FrameTxSimulationFilter filter = new(simulator, LimboLogs.Instance.GetClassLogger<FrameTxSimulationFilterTests>());
-        TxFilteringState filteringState = new(tx, state, Eip8141Prototype.Instance) { FrameSignaturesVerified = signaturesVerified };
+        FrameTxSimulationFilter filter = new(simulator, LimboLogs.Instance.GetClassLogger<FrameTxSimulationFilterTests>(), headInfo);
+        TxFilteringState filteringState = new(tx.Transaction, state, Eip8141Prototype.Instance) { FrameProofsVerified = signaturesVerified };
         return filter.Accept(tx, ref filteringState, options);
     }
 }

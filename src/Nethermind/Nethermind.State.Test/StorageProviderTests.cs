@@ -5,11 +5,14 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Resettables;
@@ -31,9 +34,11 @@ namespace Nethermind.Store.Test;
 [TestFixture(false)]
 [TestFixture(true)]
 [Parallelizable(ParallelScope.All)]
-public class StorageProviderTests(bool useFlat)
+public partial class StorageProviderTests(bool useFlat)
 {
     private static readonly ILogManager LogManager = LimboLogs.Instance;
+
+    private bool UseFlat => useFlat;
 
     /// <summary>The test corpus is byte arrays; storage now takes words.</summary>
     private UInt256 Value(int index) => new(_values[index], isBigEndian: true);
@@ -97,6 +102,155 @@ public class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Commit_after_reverting_the_only_clear_drops_the_previous_rounds_slots()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        provider.Commit(Osaka.Instance);
+        provider.Get(cell, out _);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.Commit(Osaka.Instance);
+
+        Snapshot before = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        Snapshot after = provider.TakeSnapshot();
+
+        Assert.That(after.StorageSnapshot.PersistentStorageSnapshot,
+            Is.EqualTo(before.StorageSnapshot.PersistentStorageSnapshot + 1));
+    }
+
+    [Test]
+    public void Restoring_a_nested_clear_reenables_journalling_of_the_original_slot()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        provider.Commit(Osaka.Instance);
+        Snapshot start = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Get(cell, out _);
+        int before = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.ClearStorage(ctx.Address1);
+        Assert.That(provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(before + 1));
+        provider.Restore(start);
+        provider.Get(cell, out _);
+        before = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.ClearStorage(ctx.Address1);
+        Assert.That(provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(before + 2));
+    }
+
+    [Test]
+    public void Repeated_clear_of_zero_reads_journals_only_the_clear_marker()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+        for (uint i = 0; i < 128; i++) provider.Get(new StorageCell(ctx.Address1, i), out _);
+
+        Snapshot before = provider.TakeSnapshot();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            provider.ClearStorage(ctx.Address1);
+            Snapshot after = provider.TakeSnapshot();
+            Assert.That(after.StorageSnapshot.PersistentStorageSnapshot,
+                Is.EqualTo(before.StorageSnapshot.PersistentStorageSnapshot + 1));
+            provider.Restore(before);
+        }
+
+        provider.GetOriginal(new StorageCell(ctx.Address1, 1), out UInt256 original);
+        Assert.That(original, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
+    public void Restored_rewrite_of_the_last_written_cell_reads_the_value_before_it()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        StorageCell other = new(ctx.Address1, 2);
+        provider.Set(cell, 1);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.Set(cell, 2);
+        provider.Restore(snapshot);
+
+        provider.Get(cell, out UInt256 afterRestore);
+        provider.Set(other, 3);
+        provider.Set(cell, 4);
+        provider.Get(cell, out UInt256 rewritten);
+        Assert.That((afterRestore, rewritten), Is.EqualTo(((UInt256)1, (UInt256)4)));
+    }
+
+    [Test]
+    public void Original_of_the_last_written_cell_is_its_value_at_the_transaction_start([Values(0, 127, 128)] int otherSlots)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        for (int i = 0; i < otherSlots; i++) provider.Set(new StorageCell(ctx.Address2, (UInt256)(uint)i), 1);
+        StorageCell cell = new(ctx.Address1, 1);
+        // As an SSTORE does: the current value before the original, which the first read captures.
+        provider.Get(cell, out _);
+        provider.Set(cell, 1);
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Get(cell, out _);
+        provider.GetOriginal(cell, out UInt256 beforeWrite);
+        provider.Set(cell, 2);
+        provider.Set(cell, 3);
+
+        provider.Get(cell, out UInt256 current);
+        provider.GetOriginal(cell, out UInt256 afterWrites);
+        Assert.That((beforeWrite, afterWrites, current), Is.EqualTo(((UInt256)1, (UInt256)1, (UInt256)3)));
+    }
+
+    /// <summary>A read that found no journal entry must not hide one that a restore and a later write put back at the same journal length.</summary>
+    [Test]
+    public void Original_after_a_restore_and_rewrite_is_read_from_the_journal()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        Snapshot beforeWrites = provider.TakeSnapshot();
+        provider.Set(new StorageCell(ctx.Address1, 2), 1);
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Get(cell, out _);
+        provider.Restore(beforeWrites);
+        provider.Set(cell, 5);
+        provider.TakeSnapshot(newTransactionStart: true);
+
+        provider.GetOriginal(cell, out UInt256 original);
+        Assert.That(original, Is.EqualTo((UInt256)5));
+    }
+
+    /// <summary>The original after a clear journalled by an earlier transaction of the same journal is the cleared value.</summary>
+    /// <remarks>The clear journals the slot's zero without a filter mark, so the read takes the filter's fast path.</remarks>
+    [Test]
+    public void Original_after_a_journalled_clear_is_zero()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        provider.Set(cell, 7);
+        provider.Commit(Frontier.Instance);
+        provider.Get(cell, out _);
+        provider.ClearStorage(ctx.Address1);
+        provider.TakeSnapshot(newTransactionStart: true);
+
+        provider.Get(cell, out UInt256 current);
+        provider.GetOriginal(cell, out UInt256 original);
+        Assert.That((current, original), Is.EqualTo((UInt256.Zero, UInt256.Zero)));
+    }
+
+    [Test]
     public void Committed_clear_restores_a_slot_rewritten_to_its_original_value()
     {
         using Context ctx = new(useFlat);
@@ -146,6 +300,24 @@ public class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Cancelled_storage_reporting_does_not_leak_changes_into_the_next_commit()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cancelledCell = new(ctx.Address1, 1);
+        StorageCell nextCell = new(ctx.Address1, 2);
+        provider.Set(cancelledCell, 17);
+        ReadCollectingStorageTracer cancelled = new() { CancelOnChange = true };
+
+        Assert.Throws<OperationCanceledException>(() => provider.Commit(Frontier.Instance, cancelled));
+        provider.Set(nextCell, 19);
+        ReadCollectingStorageTracer next = new();
+        provider.Commit(Frontier.Instance, next);
+
+        Assert.That(next.Changes.ConvertAll(static change => change.Cell), Is.EqualTo(new[] { nextCell }));
+    }
+
+    [Test]
     public void Empty_commit_restore()
     {
         using Context ctx = new(useFlat, preBlockCaches: null);
@@ -191,6 +363,65 @@ public class StorageProviderTests(bool useFlat)
 
         provider.Get(in written, out UInt256 afterCommit);
         Assert.That(afterCommit, Is.EqualTo((UInt256)3), "after commit");
+    }
+
+    /// <summary>A write must stay visible while the contract goes on reading its other slots.</summary>
+    /// <remarks>The journal gate filters on the slot: 513 shares slot 1's filter bit, 2 and 65 do not.</remarks>
+    [Test]
+    public void Write_is_visible_between_reads_of_other_slots_of_the_contract([Values(2, 65, 513)] int otherSlot)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+
+        StorageCell written = new(ctx.Address1, (UInt256)1);
+        StorageCell other = new(ctx.Address1, (UInt256)otherSlot);
+
+        provider.Set(in written, (UInt256)1);
+        provider.Set(in other, (UInt256)4);
+        provider.Commit(Frontier.Instance);
+
+        provider.Set(in written, (UInt256)3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)4), "other slot before");
+            Assert.That(ReadSlot(provider, written), Is.EqualTo((UInt256)3), "written slot");
+            Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)4), "other slot after");
+        }
+    }
+
+    /// <summary>A clear must hide committed values from slots the journal filter never marked, until it is reverted.</summary>
+    /// <remarks><c>ClearSlot</c> journals zeros without a mark, so the cleared slot map, not the probe, answers slots 2 and 65; 513 shares slot 1's filter bit.</remarks>
+    [Test]
+    public void Clear_is_visible_to_reads_of_slots_outside_the_journal_filter([Values(2, 65, 513)] int otherSlot)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+
+        StorageCell written = new(ctx.Address1, (UInt256)1);
+        StorageCell other = new(ctx.Address1, (UInt256)otherSlot);
+
+        provider.Set(in other, (UInt256)4);
+        provider.Commit(Frontier.Instance);
+
+        Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)4), "precondition: committed value");
+        provider.Set(in written, (UInt256)3);
+        Snapshot beforeClear = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, other), Is.EqualTo(UInt256.Zero), "other slot after clear");
+            Assert.That(ReadSlot(provider, written), Is.EqualTo(UInt256.Zero), "written slot after clear");
+        }
+
+        provider.Restore(beforeClear);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)4), "other slot after revert");
+            Assert.That(ReadSlot(provider, written), Is.EqualTo((UInt256)3), "written slot after revert");
+        }
     }
 
     /// <summary>A contract that never wrote in this block must read its committed values even while another
@@ -340,7 +571,7 @@ public class StorageProviderTests(bool useFlat)
                 provider.GetOriginal(in probe, out UInt256 original);
                 Assert.That(original, Is.EqualTo((UInt256)7));
 
-                provider.Commit(Frontier.Instance);
+                provider.Commit(Frontier.Instance, new ReadCollectingStorageTracer());
                 capacities[round] = GetCollectionCapacity(GetPrivateField(provider._persistentStorageProvider, "_originalValues"));
             }
 
@@ -355,12 +586,323 @@ public class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Small_transactions_after_a_heavy_one_empty_the_round_caches_and_keep_insertion_order()
+    {
+        const int HeavyCount = 2_048;
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.CreateAccount(ctx.Address2, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        for (int i = 0; i < HeavyCount; i++)
+        {
+            provider.Set(new StorageCell(ctx.Address1, (UInt256)i), UInt256.One);
+            provider.CreateAccount(Address.FromNumber((UInt256)(i + 1)), UInt256.One);
+        }
+
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        ICollection accountCache = (ICollection)GetPrivateField(provider._stateProvider, "_intraTxCache");
+        IDictionary storageCache = (IDictionary)GetPrivateField(provider._persistentStorageProvider, "_intraBlockCache");
+        StorageCell[] cells =
+        [
+            new(ctx.Address1, (UInt256)HeavyCount),
+            new(ctx.Address1, UInt256.Zero),
+            new(ctx.Address1, (UInt256)(HeavyCount + 1)),
+        ];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(GetCollectionCapacity(accountCache), Is.GreaterThan(CoreCollectionExtensions.SparseClearCapacityDivisor * cells.Length * 2));
+            Assert.That(GetCollectionCapacity(storageCache), Is.GreaterThan(CoreCollectionExtensions.SparseClearCapacityDivisor * cells.Length * 2));
+        }
+
+        for (int tx = 0; tx < cells.Length; tx++)
+        {
+            StorageCell[] written = [.. cells[tx..], .. cells[..tx]];
+            provider.TakeSnapshot(newTransactionStart: true);
+            foreach (StorageCell cell in written) provider.Set(in cell, (UInt256)(tx + 2));
+            provider.AddToBalance(ctx.Address2, UInt256.One, Osaka.Instance);
+
+            Assert.That(storageCache.Keys.Cast<StorageCell>(), Is.EqualTo(written));
+
+            provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(accountCache.Count, Is.Zero);
+                Assert.That(storageCache.Count, Is.Zero);
+            }
+        }
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (StorageCell cell in cells)
+            {
+                provider.Get(in cell, out UInt256 value);
+                provider.GetOriginal(in cell, out UInt256 original);
+                Assert.That(value, Is.EqualTo((UInt256)(cells.Length + 1)));
+                Assert.That(original, Is.EqualTo((UInt256)(cells.Length + 1)));
+            }
+
+            Assert.That(provider.GetBalance(ctx.Address2), Is.EqualTo((UInt256)(cells.Length + 1)));
+        }
+    }
+
+    [Test]
+    public void Small_transaction_with_cleared_and_zeroed_cells_after_a_heavy_one_empties_the_round_caches()
+    {
+        const int HeavyCount = 2_048;
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        for (int i = 0; i < HeavyCount; i++)
+        {
+            provider.Set(new StorageCell(ctx.Address1, (UInt256)i), UInt256.One);
+            provider.CreateAccount(Address.FromNumber((UInt256)(i + 1)), UInt256.One);
+        }
+
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        ICollection accountCache = (ICollection)GetPrivateField(provider._stateProvider, "_intraTxCache");
+        IDictionary storageCache = (IDictionary)GetPrivateField(provider._persistentStorageProvider, "_intraBlockCache");
+        StorageCell zeroed = new(ctx.Address1, (UInt256)HeavyCount);
+        StorageCell read = new(ctx.Address1, UInt256.Zero);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Set(in zeroed, (UInt256)5);
+        provider.Set(in zeroed, UInt256.Zero);
+        provider.Get(in read, out _);
+        provider.ClearStorage(ctx.Address1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accountCache.Count, Is.Zero);
+            Assert.That(storageCache.Count, Is.Zero);
+        }
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, zeroed), Is.EqualTo(UInt256.Zero));
+            Assert.That(ReadSlot(provider, read), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Transient_clear_keeps_the_older_slot_after_rollback([Values] bool indexBeforeRollback)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        provider.SetTransientState(first, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(new StorageCell(ctx.Address1, 2), 2);
+        if (indexBeforeRollback) provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+
+        provider.ClearStorage(ctx.Address1);
+
+        provider.GetTransientState(first, out UInt256 value);
+        Assert.That(value, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
+    public void Reset_transient_drops_links_to_reused_journal_positions()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        provider.SetTransientState(new StorageCell(ctx.Address1, 1), 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        provider.ClearStorage(ctx.Address1);
+        provider.ResetTransient();
+        StorageCell other = new(ctx.Address2, 5);
+        provider.SetTransientState(other, 5);
+
+        provider.ClearStorage(ctx.Address1);
+        provider.ClearStorage(ctx.Address1); // Exercise the new index after reset.
+
+        provider.GetTransientState(other, out UInt256 value);
+        Assert.That(value, Is.EqualTo((UInt256)5));
+    }
+
+    [Test]
+    public void Transient_clear_tracks_addresses_after_a_reverted_slot_is_reused()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell kept = new(ctx.Address1, 1);
+        StorageCell reverted = new(ctx.Address2, 2);
+        StorageCell added = new(ctx.Address1, 3);
+        provider.SetTransientState(kept, 1);
+        provider.ClearStorage(ctx.Address2); // Trigger indexing on the next clear.
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(reverted, 2);
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.SetTransientState(added, 3);
+        provider.ClearStorage(ctx.Address2);
+        provider.GetTransientState(kept, out UInt256 first);
+        provider.GetTransientState(added, out UInt256 second);
+        provider.ClearStorage(ctx.Address1);
+        provider.GetTransientState(kept, out UInt256 clearedFirst);
+        provider.GetTransientState(added, out UInt256 clearedSecond);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(UInt256.One));
+            Assert.That(second, Is.EqualTo((UInt256)3));
+            Assert.That(clearedFirst, Is.EqualTo(UInt256.Zero));
+            Assert.That(clearedSecond, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Restored_call_that_grew_the_round_caches_past_the_trim_limit_leaves_them_trimmed()
+    {
+        const int Count = CoreCollectionExtensions.DefaultTrimAboveCapacity + 1_808;
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        Snapshot beforeCall = provider.TakeSnapshot();
+        for (int i = 0; i < Count; i++)
+        {
+            StorageCell cell = new(ctx.Address1, (UInt256)i);
+            provider.Set(in cell, UInt256.One);
+            provider.SetTransientState(in cell, UInt256.One);
+            provider.CreateAccount(Address.FromNumber((UInt256)(i + 1)), UInt256.One);
+        }
+
+        provider.Restore(beforeCall);
+        StorageCell kept = new(ctx.Address1, (UInt256)Count);
+        provider.Set(in kept, UInt256.One);
+        provider.SetTransientState(in kept, UInt256.One);
+        provider.AddToBalance(ctx.Address1, UInt256.One, Osaka.Instance);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        object transientStorage = GetPrivateField(provider, "_transientStorageProvider");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(GetCollectionCapacity(GetPrivateField(provider._stateProvider, "_intraTxCache")), Is.LessThanOrEqualTo(CoreCollectionExtensions.DefaultTrimAboveCapacity));
+            Assert.That(GetCollectionCapacity(GetPrivateField(provider._persistentStorageProvider, "_intraBlockCache")), Is.LessThanOrEqualTo(CoreCollectionExtensions.DefaultTrimAboveCapacity));
+            Assert.That(GetCollectionCapacity(GetPrivateField(transientStorage, "_intraBlockCache")), Is.LessThanOrEqualTo(CoreCollectionExtensions.DefaultTrimAboveCapacity));
+        }
+    }
+
+    [Test]
+    public void Restored_call_that_grew_the_round_caches_leaves_no_freed_entries_to_enumerate()
+    {
+        const int Count = 2_048;
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        Snapshot beforeCall = provider.TakeSnapshot();
+        for (int i = 0; i < Count; i++)
+        {
+            StorageCell cell = new(ctx.Address1, (UInt256)i);
+            provider.Set(in cell, UInt256.One);
+            provider.SetTransientState(in cell, UInt256.One);
+        }
+
+        provider.Restore(beforeCall);
+        StorageCell kept = new(ctx.Address1, (UInt256)Count);
+        provider.Set(in kept, UInt256.One);
+        provider.SetTransientState(in kept, UInt256.One);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+
+        object transientStorage = GetPrivateField(provider, "_transientStorageProvider");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(GetEntriesInUse(GetPrivateField(provider._persistentStorageProvider, "_intraBlockCache")), Is.Zero);
+            Assert.That(GetEntriesInUse(GetPrivateField(transientStorage, "_intraBlockCache")), Is.Zero);
+        }
+
+        provider.Get(in kept, out UInt256 value);
+        Assert.That(value, Is.EqualTo(UInt256.One));
+    }
+
+    [Test]
+    public void Large_map_pool_reuses_the_largest_nearby_map([Values] bool returnLargestFirst)
+    {
+        PersistentStorageProvider.LargeMapPool<UInt256, int> pool = new(UInt256Comparer.Instance, minRetainedCapacity: 1024);
+        OptimizedDictionary<UInt256, int> smaller = new(1024, UInt256Comparer.Instance);
+        OptimizedDictionary<UInt256, int> larger = new(2048, UInt256Comparer.Instance);
+        OptimizedDictionary<UInt256, int> oversized = new(65536, UInt256Comparer.Instance);
+        smaller.Add(UInt256.One, 7);
+        larger.Add(UInt256.One, 9);
+
+        pool.Return(returnLargestFirst ? larger : smaller);
+        pool.Return(returnLargestFirst ? smaller : larger);
+        pool.Return(oversized);
+
+        OptimizedDictionary<UInt256, int> rented = pool.Rent(1024);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rented, Is.SameAs(larger));
+            Assert.That(rented, Is.Empty);
+            Assert.That(rented.Capacity, Is.InRange(2048, 4096));
+        }
+
+        rented.Add(UInt256.One, 11);
+        pool.Return(rented);
+        Assert.That(pool.Rent(1024), Is.SameAs(larger).And.Empty);
+        Assert.That(pool.Rent(1024), Is.SameAs(smaller).And.Empty);
+        Assert.That(pool.Rent(1024), Is.SameAs(oversized));
+    }
+
+    [Test]
+    public void Large_map_pool_falls_back_to_best_fit_when_all_maps_are_oversized([Values] bool returnLargestFirst)
+    {
+        PersistentStorageProvider.LargeMapPool<UInt256, int> pool = new(UInt256Comparer.Instance, minRetainedCapacity: 1024);
+        OptimizedDictionary<UInt256, int> smaller = new(16384, UInt256Comparer.Instance);
+        OptimizedDictionary<UInt256, int> larger = new(65536, UInt256Comparer.Instance);
+        pool.Return(returnLargestFirst ? larger : smaller);
+        pool.Return(returnLargestFirst ? smaller : larger);
+
+        Assert.That(pool.Rent(1024), Is.SameAs(smaller));
+        Assert.That(pool.Rent(1024), Is.SameAs(larger));
+    }
+
+    [Test]
+    public void Large_map_pool_does_not_exceed_its_retained_capacity_budget()
+    {
+        PersistentStorageProvider.LargeMapPool<UInt256, int> pool = new(UInt256Comparer.Instance, minRetainedCapacity: 1024);
+        OptimizedDictionary<UInt256, int> first = new(65536, UInt256Comparer.Instance);
+        int retainedCount = PersistentStorageProvider.LargeMapPool<UInt256, int>.MaxRetainedEntries / first.Capacity;
+        OptimizedDictionary<UInt256, int>[] maps = new OptimizedDictionary<UInt256, int>[retainedCount + 1];
+        maps[0] = first;
+        for (int i = 1; i < maps.Length; i++) maps[i] = new(65536, UInt256Comparer.Instance);
+        foreach (OptimizedDictionary<UInt256, int> map in maps) pool.Return(map);
+
+        for (int i = 0; i < retainedCount; i++) Assert.That(pool.Rent(65536), Is.SameAs(maps[i]));
+        Assert.That(pool.Rent(65536), Is.Not.SameAs(maps[^1]));
+    }
+
+    [Test]
     public void Large_map_pool_keeps_only_maps_it_can_rent_again()
     {
         PersistentStorageProvider.LargeMapPool<UInt256, int> pool = new(UInt256Comparer.Instance, minRetainedCapacity: 1024);
-        Dictionary<UInt256, int> tooSmall = new(100, UInt256Comparer.Instance);
-        Dictionary<UInt256, int> otherComparer = new(2048);
-        Dictionary<UInt256, int> fitting = new(2048, UInt256Comparer.Instance);
+        OptimizedDictionary<UInt256, int> tooSmall = new(100, UInt256Comparer.Instance);
+        OptimizedDictionary<UInt256, int> otherComparer = [with(2048)];
+        OptimizedDictionary<UInt256, int> fitting = new(2048, UInt256Comparer.Instance);
 
         pool.Return(tooSmall);
         pool.Return(otherComparer);
@@ -369,7 +911,7 @@ public class StorageProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(pool.Rent(1), Is.SameAs(fitting));
-            Dictionary<UInt256, int> fresh = pool.Rent(1);
+            OptimizedDictionary<UInt256, int> fresh = pool.Rent(1);
             Assert.That(fresh, Is.Not.SameAs(tooSmall).And.Not.SameAs(otherComparer));
             Assert.That(fresh.Comparer, Is.SameAs(UInt256Comparer.Instance));
         }
@@ -470,6 +1012,19 @@ public class StorageProviderTests(bool useFlat)
             "_dictionary",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
         return dictionaryField.GetValue(collection)!;
+    }
+
+    private static int GetEntriesInUse(object dictionary)
+    {
+        Type type = dictionary.GetType();
+        FieldInfo countField = type.GetField("_count", BindingFlags.Instance | BindingFlags.NonPublic);
+        while (countField is null)
+        {
+            type = type.BaseType!;
+            countField = type.GetField("_count", BindingFlags.Instance | BindingFlags.NonPublic);
+        }
+
+        return (int)countField.GetValue(dictionary)!;
     }
 
     private static object GetPrivateField(object owner, string fieldName) =>
@@ -577,6 +1132,51 @@ public class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Reads_after_writes_in_later_transactions_see_the_journal([Values] bool discardSecondTransaction)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell slot1 = new(ctx.Address1, 1);
+        StorageCell slot2 = new(ctx.Address1, 2);
+        StorageCell other = new(ctx.Address2, 1);
+        provider.Set(slot1, (UInt256)1);
+        provider.Commit(Frontier.Instance);
+
+        Assert.That(ReadSlot(provider, slot1), Is.EqualTo((UInt256)1), "precondition: tx1 committed slot 1");
+        int beforeSlot2 = provider.TakeSnapshot().StorageSnapshot.PersistentStorageSnapshot;
+        provider.Set(slot2, (UInt256)5);
+        provider.Set(other, (UInt256)9);
+        Assert.That(ReadSlot(provider, slot2), Is.EqualTo((UInt256)5), "a write in the same transaction is read back");
+        provider.Restore(Snapshot.EmptyPosition, beforeSlot2, Snapshot.EmptyPosition);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, slot2), Is.EqualTo(UInt256.Zero), "the reverted write is gone");
+            Assert.That(ReadSlot(provider, slot1), Is.EqualTo((UInt256)1), "the committed slot is unaffected by the revert");
+        }
+        if (discardSecondTransaction) provider.Reset(resetBlockChanges: false);
+        else provider.Commit(Frontier.Instance);
+
+        Assert.That(ReadSlot(provider, slot1), Is.EqualTo((UInt256)1), "precondition: tx3 starts from the committed slot");
+        provider.Set(slot1, (UInt256)7);
+        Assert.That(ReadSlot(provider, slot1), Is.EqualTo((UInt256)7), "a later transaction's write must win over the committed value");
+        provider.Set(other, (UInt256)3);
+        Assert.That(ReadSlot(provider, slot1), Is.EqualTo((UInt256)7), "still the journalled value after touching another contract");
+        provider.Commit(Frontier.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, slot1), Is.EqualTo((UInt256)7), "the committed overwrite");
+            Assert.That(ReadSlot(provider, slot2), Is.EqualTo(UInt256.Zero), "the reverted write never lands");
+        }
+    }
+
+    private static UInt256 ReadSlot(WorldState provider, in StorageCell cell)
+    {
+        provider.Get(cell, out UInt256 value);
+        return value;
+    }
+
+    [Test]
     public void Original_value_tracks_transaction_start_across_stacked_writes()
     {
         using Context ctx = new(useFlat, preBlockCaches: null);
@@ -606,6 +1206,251 @@ public class StorageProviderTests(bool useFlat)
         provider.Restore(Snapshot.EmptyPosition, mid, Snapshot.EmptyPosition);
         provider.GetOriginal(in cell, out originalValue);
         Assert.That(originalValue, Is.EqualTo(new UInt256(_values[1], isBigEndian: true)));
+    }
+
+    [Test]
+    public void Storage_before_clear_is_the_value_at_the_start_of_the_stacked_transaction()
+    {
+        using Context ctx = new(useFlat, preBlockCaches: null);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell written = new(ctx.Address1, 1);
+        StorageCell untouched = new(ctx.Address1, 2);
+        provider.Set(written, (UInt256)5);
+        provider.Set(untouched, (UInt256)6);
+        provider.Commit(Frontier.Instance);
+        provider.CommitTree(0);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Set(written, (UInt256)7);
+        provider.ClearStorage(ctx.Address1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BeforeClear(provider, written), Is.EqualTo((true, (UInt256)5)), "tx0 wrote then cleared: its prestate");
+            Assert.That(BeforeClear(provider, untouched), Is.EqualTo((true, (UInt256)6)), "tx0 cleared an unwritten slot: its prestate");
+        }
+        provider.Set(written, (UInt256)8);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BeforeClear(provider, written), Is.EqualTo((false, UInt256.Zero)), "a clear by an earlier transaction is not this transaction's");
+            Assert.That(BeforeClear(provider, untouched), Is.EqualTo((false, UInt256.Zero)));
+        }
+        provider.Set(written, (UInt256)9);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        Snapshot beforeClears = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Set(written, (UInt256)10);
+        provider.ClearStorage(ctx.Address1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BeforeClear(provider, written), Is.EqualTo((true, (UInt256)9)), "tx2 clears twice a slot tx1 wrote: tx1's value");
+            Assert.That(BeforeClear(provider, untouched), Is.EqualTo((true, UInt256.Zero)), "tx0's clear is tx2's prestate");
+        }
+
+        provider.Restore(beforeClears);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BeforeClear(provider, written), Is.EqualTo((false, UInt256.Zero)), "a reverted clear is gone");
+            Assert.That(ReadSlot(provider, written), Is.EqualTo((UInt256)9));
+        }
+    }
+
+    [Test]
+    public void Restoring_an_inner_storage_clear_preserves_the_outer_accounts_originals()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        StorageCell second = new(ctx.Address1, 200);
+        StorageCell other = new(ctx.Address2, 1);
+        provider.Set(first, 7);
+        provider.Set(second, 8);
+        provider.Set(other, 9);
+        provider.Commit(Frontier.Instance);
+        provider.Get(first, out _);
+        provider.Get(second, out _);
+        provider.Get(other, out _);
+
+        Snapshot beforeOuter = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        Snapshot beforeInner = provider.TakeSnapshot();
+        for (int i = 0; i < 2; i++)
+        {
+            provider.ClearStorage(ctx.Address2);
+            provider.Restore(beforeInner);
+            provider.GetOriginal(other, out UInt256 original);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(original, Is.EqualTo((UInt256)9));
+                Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)9));
+                Assert.That(ReadSlot(provider, first), Is.EqualTo(UInt256.Zero));
+            }
+        }
+
+        provider.Restore(beforeOuter);
+        // An active clear makes GetOriginal consult the restored originals instead of the per-contract read cache.
+        provider.ClearStorage(ctx.Address2);
+        provider.GetOriginal(first, out UInt256 firstOriginal);
+        provider.GetOriginal(second, out UInt256 secondOriginal);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstOriginal, Is.EqualTo((UInt256)7));
+            Assert.That(secondOriginal, Is.EqualTo((UInt256)8));
+            Assert.That(ReadSlot(provider, first), Is.EqualTo((UInt256)7));
+            Assert.That(ReadSlot(provider, second), Is.EqualTo((UInt256)8));
+        }
+    }
+
+    [Test]
+    public void Restoring_empty_journals_reverses_nested_storage_clears_and_transient_writes()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        provider.Set(cell, 7);
+        provider.Commit(Frontier.Instance);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Set(cell, 11);
+        provider.ClearStorage(ctx.Address1);
+        provider.Set(cell, 13);
+        provider.SetTransientState(cell, 17);
+
+        provider.Restore(snapshot);
+        provider.GetTransientState(cell, out UInt256 transient);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, cell), Is.EqualTo((UInt256)7));
+            Assert.That(transient, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Cached_slots_follow_writes_clears_and_reverts()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 0);
+        StorageCell second = new(ctx.Address1, 15);
+        StorageCell collision = new(ctx.Address1, new UInt256(15, 0, 0, 1));
+        provider.Set(first, 7);
+        provider.Set(second, 11);
+        provider.Set(collision, 13);
+        provider.Commit(Frontier.Instance);
+
+        void AssertSlots(uint firstValue, uint secondValue, uint otherValue)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadSlot(provider, first), Is.EqualTo((UInt256)firstValue));
+                Assert.That(ReadSlot(provider, second), Is.EqualTo((UInt256)secondValue));
+                Assert.That(ReadSlot(provider, collision), Is.EqualTo((UInt256)otherValue));
+            }
+        }
+
+        for (int i = 0; i < 3; i++) AssertSlots(7, 11, 13);
+        provider.Set(second, 17);
+        provider.Commit(Frontier.Instance);
+        AssertSlots(7, 17, 13);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        AssertSlots(0, 0, 0);
+        provider.Restore(snapshot);
+        AssertSlots(7, 17, 13);
+        provider.GetOriginal(second, out UInt256 original);
+        Assert.That(original, Is.EqualTo((UInt256)17));
+    }
+
+    [Test]
+    public void Read_after_snapshot_sees_the_appended_large_journal_entry([Values] bool rememberByRead)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        for (int i = 0; i < 128; i++) provider.Set(new StorageCell(ctx.Address2, (UInt256)(uint)i), 1);
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        if (rememberByRead) provider.Get(cell, out _);
+        else provider.Set(cell, 8);
+
+        provider.TakeSnapshot();
+        provider.Set(cell, 9);
+        Assert.That(ReadSlot(provider, cell), Is.EqualTo((UInt256)9));
+    }
+
+    [Test]
+    public void Reused_journal_positions_preserve_parent_and_transaction_values([Values(0, 128)] int parentSlots, [Values(0, 128)] int childSlots)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 0);
+        StorageCell colliding = new(ctx.Address1, 16);
+        StorageCell other = new(ctx.Address2, 0);
+        for (int i = 0; i < parentSlots; i++) provider.Set(new StorageCell(ctx.Address2, (UInt256)(i + 32)), 41);
+        provider.Get(first, out _);
+        provider.Set(first, 5);
+        Snapshot parent = provider.TakeSnapshot(newTransactionStart: true);
+        provider.Set(first, 7);
+        provider.Set(colliding, 11);
+        for (int i = 0; i < childSlots; i++) provider.Set(new StorageCell(ctx.Address1, (UInt256)(i + 32)), 31);
+        provider.Set(first, 13);
+        provider.GetOriginal(first, out UInt256 original);
+        Assert.That(original, Is.EqualTo((UInt256)5));
+        provider.Restore(parent);
+        provider.Set(other, 17);
+        provider.Set(colliding, 19);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, first), Is.EqualTo((UInt256)5));
+            Assert.That(ReadSlot(provider, colliding), Is.EqualTo((UInt256)19));
+            Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)17));
+        }
+        provider.Set(first, 23);
+        provider.Restore(parent);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, first), Is.EqualTo((UInt256)5));
+            Assert.That(ReadSlot(provider, colliding), Is.EqualTo(UInt256.Zero));
+            Assert.That(ReadSlot(provider, other), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    private static (bool, UInt256) BeforeClear(WorldState provider, in StorageCell cell)
+    {
+        bool cleared = provider.TryGetStorageBeforeClear(in cell, out UInt256 value);
+        return (cleared, value);
+    }
+
+    [Test]
+    public void Original_value_after_transaction_snapshots_unwind_is_the_block_original()
+    {
+        // 1. Block original 1 is committed.
+        // 2. tx0 writes 2 without a transaction snapshot, tx1 stacks on it and writes 3: its original is 2.
+        // 3. Reverting to before tx0 drops every transaction snapshot; a new write must meter against 1.
+        using Context ctx = new(useFlat, preBlockCaches: null);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        provider.Set(cell, (UInt256)1);
+        provider.Commit(Frontier.Instance);
+
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Get(cell, out _);
+        provider.Set(cell, (UInt256)2);
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.GetOriginal(in cell, out UInt256 stackedOriginal);
+        Assert.That(stackedOriginal, Is.EqualTo((UInt256)2), "a stacked transaction starts from the value tx0 left");
+        provider.Set(cell, (UInt256)3);
+        provider.GetOriginal(in cell, out stackedOriginal);
+        Assert.That(stackedOriginal, Is.EqualTo((UInt256)2), "a same-transaction write keeps the transaction original");
+
+        provider.Restore(Snapshot.EmptyPosition, Snapshot.EmptyPosition, Snapshot.EmptyPosition);
+        provider.Get(cell, out UInt256 afterRevert);
+        Assert.That(afterRevert, Is.EqualTo((UInt256)1), "precondition: both writes are reverted");
+        provider.Set(cell, (UInt256)4);
+        provider.Set(cell, (UInt256)5);
+        provider.GetOriginal(in cell, out UInt256 blockOriginal);
+        Assert.That(blockOriginal, Is.EqualTo((UInt256)1), "without transaction snapshots the original is the block original");
     }
 
     [Test]
@@ -905,9 +1750,12 @@ public class StorageProviderTests(bool useFlat)
         provider.SetTransientState(new StorageCell(ctx.Address1, 1), new UInt256(_values[3], isBigEndian: true));
         snapshots[3] = provider.TakeSnapshot();
 
-        Assert.That(snapshot, Is.EqualTo(snapshots[snapshot + 1].StorageSnapshot.TransientStorageSnapshot));
-        // Persistent storage is unimpacted by transient storage
-        Assert.That(snapshots[snapshot + 1].StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(-1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshot, Is.EqualTo(snapshots[snapshot + 1].StorageSnapshot.TransientStorageSnapshot));
+            // Persistent storage is unimpacted by transient storage
+            Assert.That(snapshots[snapshot + 1].StorageSnapshot.PersistentStorageSnapshot, Is.EqualTo(-1));
+        }
 
         provider.Restore(snapshots[snapshot + 1]);
 
@@ -935,6 +1783,32 @@ public class StorageProviderTests(bool useFlat)
 
         provider.GetTransientState(cell, out UInt256 restored);
         Assert.That(restored, Is.EqualTo((UInt256)1));
+    }
+
+    /// <summary>A zero write to an absent cell journals nothing and must not cost a later revert.</summary>
+    [Test]
+    public void Transient_zero_write_to_absent_cell_journals_nothing()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell written = new(ctx.Address1, 1);
+        StorageCell absent = new(ctx.Address1, 2);
+
+        provider.SetTransientState(written, (UInt256)1);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(absent, UInt256.Zero);
+        Assert.That(provider.TakeSnapshot(), Is.EqualTo(snapshot), "a zero write to an absent cell adds no journal entry");
+
+        provider.SetTransientState(written, (UInt256)2);
+        provider.Restore(snapshot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            provider.GetTransientState(written, out UInt256 restored);
+            Assert.That(restored, Is.EqualTo((UInt256)1), "the later write is reverted");
+            provider.GetTransientState(absent, out UInt256 zero);
+            Assert.That(zero, Is.EqualTo(UInt256.Zero), "the absent cell still reads zero");
+        }
     }
 
     /// <summary>A rewrite of the value already there journals nothing, and must not cost a later revert.</summary>
@@ -1063,6 +1937,75 @@ public class StorageProviderTests(bool useFlat)
             for (int i = 0; i < iterations; i++)
             {
                 provider.SetTransientState(in cell, (i & 1) == 0 ? (UInt256)7 : (UInt256)9);
+            }
+        }
+    }
+
+    /// <summary>
+    /// World states whose scopes overlap, as the prewarmer's do, must not each allocate the list that captures the
+    /// originals of the slots they load: it is kept with the world state rather than handed back at every scope end.
+    /// </summary>
+    /// <remarks>
+    /// More scopes than the shared pool can serve at once, which tries two larger sizes before allocating. Reports the
+    /// cheapest of several rounds, as <see cref="Transient_write_does_not_allocate"/> does.
+    /// </remarks>
+    [Test]
+    [NonParallelizable]
+    public void Overlapping_scopes_reuse_their_original_value_lists()
+    {
+        const int Scopes = 4;
+        const int Rounds = 5;
+
+        StorageCell cell = new(TestItem.AddressA, 1);
+        Context[] contexts = new Context[Scopes];
+        BlockHeader[] bases = new BlockHeader[Scopes];
+        IDisposable[] scopes = new IDisposable[Scopes];
+        try
+        {
+            for (int i = 0; i < Scopes; i++)
+            {
+                contexts[i] = new Context(useFlat, setInitialState: false);
+                bases[i] = WriteSlot(contexts[i].StateProvider, in cell);
+            }
+
+            ReadOverlapping();
+            long allocated = long.MaxValue;
+            for (int round = 0; round < Rounds; round++)
+            {
+                allocated = Math.Min(allocated, ReadOverlapping());
+            }
+
+            Assert.That(allocated, Is.LessThan(PersistentStorageProvider.PooledDictionaryCapacity * 16));
+        }
+        finally
+        {
+            foreach (Context context in contexts) context?.Dispose();
+        }
+
+        long ReadOverlapping()
+        {
+            for (int i = 0; i < Scopes; i++) scopes[i] = contexts[i].StateProvider.BeginScope(bases[i]);
+            try
+            {
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < Scopes; i++) contexts[i].StateProvider.Get(in cell, out _);
+                return GC.GetAllocatedBytesForCurrentThread() - start;
+            }
+            finally
+            {
+                for (int i = 0; i < Scopes; i++) scopes[i].Dispose();
+            }
+        }
+
+        static BlockHeader WriteSlot(WorldState provider, in StorageCell cell)
+        {
+            using (provider.BeginScope(IWorldState.PreGenesis))
+            {
+                provider.CreateAccount(cell.Address, 1);
+                provider.Set(in cell, (UInt256)7);
+                provider.Commit(Frontier.Instance);
+                provider.CommitTree(0);
+                return Build.A.BlockHeader.WithStateRoot(provider.StateRoot).TestObject;
             }
         }
     }
@@ -1291,10 +2234,13 @@ public class StorageProviderTests(bool useFlat)
         {
             snapshot--;
         }
-        Assert.That(snapshots[0].StorageSnapshot, Is.EqualTo(Snapshot.Storage.Empty));
-        Assert.That(snapshots[1].StorageSnapshot, Is.EqualTo(new Snapshot.Storage(Snapshot.EmptyPosition, 0)));
-        Assert.That(snapshots[2].StorageSnapshot, Is.EqualTo(new Snapshot.Storage(0, 1)));
-        Assert.That(snapshots[3].StorageSnapshot, Is.EqualTo(new Snapshot.Storage(1, 1)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshots[0].StorageSnapshot, Is.EqualTo(Snapshot.Storage.Empty));
+            Assert.That(snapshots[1].StorageSnapshot, Is.EqualTo(new Snapshot.Storage(Snapshot.EmptyPosition, 0)));
+            Assert.That(snapshots[2].StorageSnapshot, Is.EqualTo(new Snapshot.Storage(0, 1)));
+            Assert.That(snapshots[3].StorageSnapshot, Is.EqualTo(new Snapshot.Storage(1, 1)));
+        }
 
         provider.GetTransientState(new StorageCell(ctx.Address1, 1), out UInt256 storageValue25);
         Assert.That(storageValue25, Is.EqualTo(new UInt256(_values[snapshot + 1], isBigEndian: true)));
@@ -1365,9 +2311,10 @@ public class StorageProviderTests(bool useFlat)
     /// <summary>The originals-probe memo must not answer across caching rounds.</summary>
     /// <remarks>tx1 memoizes (cell, v1) while writing v2; after commit the next transaction's original for
     /// the same cell is v2. A memo without the round in its key silently returns v1, which mis-meters every
-    /// EIP-2200 SSTORE of tx2 without failing anything.</remarks>
+    /// EIP-2200 SSTORE of tx2 without failing anything. Without root commits the cell stays in the block's
+    /// changes, which still hold the pre-block value as <c>Before</c>.</remarks>
     [Test]
-    public void Get_original_after_commit_is_the_new_rounds_original()
+    public void Get_original_after_commit_is_the_new_rounds_original([Values] bool commitRoots)
     {
         using Context ctx = new(useFlat, setInitialState: false);
         WorldState provider = BuildStorageProvider(ctx);
@@ -1390,7 +2337,7 @@ public class StorageProviderTests(bool useFlat)
             provider.GetOriginal(in cell, out UInt256 firstTxOriginal);
             Assert.That(firstTxOriginal, Is.EqualTo((UInt256)1), "tx1 original is the committed value");
 
-            provider.Commit(Frontier.Instance);
+            provider.Commit(Frontier.Instance, commitRoots: commitRoots);
 
             provider.Get(in cell, out _);
             provider.GetOriginal(in cell, out UInt256 secondTxOriginal);
@@ -1946,9 +2893,12 @@ public class StorageProviderTests(bool useFlat)
             baseBlock = Build.A.BlockHeader.WithParent(baseBlock).WithStateRoot(provider.StateRoot).TestObject;
         }
 
-        Assert.That(baseBlock.StateRoot, Is.Not.EqualTo(originalStateRoot));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseBlock.StateRoot, Is.Not.EqualTo(originalStateRoot));
 
-        Assert.That(ctx.WrittenData.SelfDestructed[TestItem.AddressA], Is.True);
+            Assert.That(ctx.WrittenData.SelfDestructed[TestItem.AddressA], Is.True);
+        }
         ctx.WrittenData.Clear();
 
         using (provider.BeginScope(baseBlock))
@@ -1964,9 +2914,12 @@ public class StorageProviderTests(bool useFlat)
             baseBlock = Build.A.BlockHeader.WithParent(baseBlock).WithStateRoot(provider.StateRoot).TestObject;
         }
 
-        Assert.That(baseBlock.StateRoot, Is.EqualTo(originalStateRoot));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseBlock.StateRoot, Is.EqualTo(originalStateRoot));
 
-        Assert.That(ctx.WrittenData.SelfDestructed[TestItem.AddressA], Is.True);
+            Assert.That(ctx.WrittenData.SelfDestructed[TestItem.AddressA], Is.True);
+        }
     }
 
     [Test]
@@ -2106,18 +3059,22 @@ public class StorageProviderTests(bool useFlat)
     }
 
     [Test]
-    public void Commit_ReadOnlyRound_ReportsStorageReadsToTracer()
+    public void Commit_ReadOnlyRound_ReportsStorageReadsToTracer([Values(1, 2048)] int slotCount)
     {
         using Context ctx = new(useFlat, preBlockCaches: null);
         WorldState provider = BuildStorageProvider(ctx);
-        StorageCell readCell = new(TestItem.AddressA, 1);
-
-        provider.Get(readCell, out _);
+        StorageCell[] readCells = new StorageCell[slotCount];
+        for (int i = 0; i < readCells.Length; i++)
+        {
+            readCells[i] = new StorageCell(TestItem.AddressA, (UInt256)(i + 1));
+            provider.Get(readCells[i], out _);
+        }
+        provider.Get(readCells[0], out _);
 
         ReadCollectingStorageTracer tracer = new();
         provider.Commit(Frontier.Instance, tracer);
 
-        Assert.That(tracer.Reads, Does.Contain(readCell));
+        Assert.That(tracer.Reads.OrderBy(cell => cell.Index), Is.EqualTo(readCells));
 
         // The round's read capture must be cleared by the read-only commit:
         // a subsequent commit without new reads reports nothing.
@@ -2125,6 +3082,134 @@ public class StorageProviderTests(bool useFlat)
         provider.Commit(Frontier.Instance, secondRoundTracer);
 
         Assert.That(secondRoundTracer.Reads, Is.Empty);
+    }
+
+    [Test]
+    public void GetOriginal_WriteAfterManyReads_PreservesOriginalValue([Values(2, 2048)] int slotCount)
+    {
+        using Context ctx = new(useFlat, preBlockCaches: null);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        provider.Set(first, (UInt256)17);
+        provider.Commit(Frontier.Instance);
+
+        for (int i = 1; i <= slotCount; i++)
+        {
+            provider.Get(new StorageCell(ctx.Address1, (UInt256)i), out _);
+        }
+
+        provider.Set(first, (UInt256)23);
+        provider.GetOriginal(first, out UInt256 original);
+        provider.Get(first, out UInt256 current);
+        provider.GetOriginal(first, out UInt256 repeatedOriginal);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(original, Is.EqualTo((UInt256)17));
+            Assert.That(current, Is.EqualTo((UInt256)23));
+            Assert.That(repeatedOriginal, Is.EqualTo(original));
+        }
+    }
+
+    [TestCase(false, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, false, true)]
+    public void GetOriginal_ClearAfterPendingReads_UsesTransactionStartValue(bool destroy, bool restore, bool nextTransaction)
+    {
+        using Context ctx = new(useFlat, preBlockCaches: null);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        provider.Set(first, (UInt256)17);
+        provider.Commit(Frontier.Instance);
+
+        for (int i = 1; i <= 2048; i++)
+        {
+            provider.Get(new StorageCell(ctx.Address1, (UInt256)i), out _);
+        }
+
+        Snapshot snapshot = provider.TakeSnapshot();
+        if (destroy) provider.MarkStorageDestroyed(ctx.Address1);
+        else provider.ClearStorage(ctx.Address1);
+
+        if (nextTransaction) provider.TakeSnapshot(newTransactionStart: true);
+        provider.Get(first, out UInt256 cleared);
+        provider.GetOriginal(first, out UInt256 original);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cleared, Is.EqualTo(UInt256.Zero));
+            Assert.That(original, Is.EqualTo(nextTransaction ? UInt256.Zero : (UInt256)17));
+        }
+
+        if (restore)
+        {
+            provider.Restore(snapshot);
+            provider.Get(first, out UInt256 restored);
+            provider.GetOriginal(first, out UInt256 restoredOriginal);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored, Is.EqualTo((UInt256)17));
+                Assert.That(restoredOriginal, Is.EqualTo((UInt256)17));
+            }
+        }
+    }
+
+    [Test]
+    public void Commit_WhenEmptyStorageSlotIsWrittenBackToItsOriginal_LeavesTheStorageRootAlone()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+
+        BlockHeader baseBlock;
+        using (provider.BeginScope(IWorldState.PreGenesis))
+        {
+            provider.CreateAccount(ctx.Address1, 1);
+            provider.Commit(Frontier.Instance);
+            provider.CommitTree(0);
+            baseBlock = Build.A.BlockHeader.WithStateRoot(provider.StateRoot).TestObject;
+        }
+
+        using (provider.BeginScope(baseBlock))
+        {
+            provider.Get(cell, out UInt256 original);
+            provider.Set(cell, (UInt256)1);
+            provider.Set(cell, UInt256.Zero);
+            provider.Commit(Frontier.Instance, NullStateTracer.Instance, commitRoots: false);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(original, Is.EqualTo(UInt256.Zero), "precondition: the contract's storage starts empty");
+                Assert.That(((ICollection)GetPrivateField(provider._persistentStorageProvider, "_toUpdateRoots")).Count, Is.Zero,
+                    "the first read of an empty-storage contract keeps its round stamp, so a slot written back to its original is not saved");
+            }
+        }
+    }
+
+    [TestCase(false, TestName = "Clear")]
+    [TestCase(true, TestName = "Destroy")]
+    public void GetOriginal_RereadUnderClearAfterMemoMoved_ReturnsPreClearValue(bool destroy)
+    {
+        using Context ctx = new(useFlat, preBlockCaches: null);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        StorageCell other = new(ctx.Address1, 2);
+        provider.Set(first, (UInt256)17);
+        provider.Commit(Frontier.Instance);
+
+        provider.Get(first, out _);
+        if (destroy) provider.MarkStorageDestroyed(ctx.Address1);
+        else provider.ClearStorage(ctx.Address1);
+
+        provider.Get(first, out UInt256 cleared);
+        provider.Get(other, out _);
+        provider.GetOriginal(first, out UInt256 original);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cleared, Is.EqualTo(UInt256.Zero), "the clear zeroes the slot for the rest of the round");
+            Assert.That(original, Is.EqualTo((UInt256)17), "the original is the value before the clear, even after another read moved the memo");
+        }
     }
 
     [TestCase(RoundBoundary.None)]
@@ -2355,12 +3440,121 @@ public class StorageProviderTests(bool useFlat)
 
         using Context ctx = new(useFlat, preBlockCaches: populator ? caches : null);
         caches.MainScope = null;
-        ctx.StateProvider.Set(new StorageCell(ctx.Address1, 42), new UInt256(_values[1], isBigEndian: true));
+        StorageCell first = new(ctx.Address1, 42);
+        ctx.StateProvider.Set(first, UInt256.One);
+        ctx.StateProvider.Set(new StorageCell(ctx.Address1, 43), UInt256.One);
+        ctx.StateProvider.Set(first, (UInt256)2);
 
         if (populator)
-            mainScope.Received(1).HintWarmSlot(new ValueAddress(ctx.Address1.Bytes), (UInt256)42);
+            mainScope.Received(2).HintWarmSlot(ctx.Address1, (UInt256)42);
         else
-            mainScope.DidNotReceiveWithAnyArgs().HintWarmSlot(default, default);
+            mainScope.DidNotReceiveWithAnyArgs().HintWarmSlot(null!, default);
+    }
+
+    [Test]
+    public void Recreated_removed_account_writes_its_slots_in_one_storage_batch_over_empty_storage()
+    {
+        using Context ctx = new(useFlat, setInitialState: false, trackWrittenData: true);
+        WorldState worldState = ctx.StateProvider;
+        Address address = ctx.Address1;
+        StorageCell stale = new(address, 1);
+        StorageCell written = new(address, 2);
+        BlockHeader parent;
+        using (worldState.BeginScope(IWorldState.PreGenesis))
+        {
+            worldState.CreateAccount(address, 0);
+            worldState.Set(stale, (UInt256)7);
+            worldState.Commit(Frontier.Instance);
+            worldState.CommitTree(1);
+            parent = Build.A.BlockHeader.WithNumber(1).WithStateRoot(worldState.StateRoot).TestObject;
+        }
+
+        IWorldState expectedState = TestWorldStateFactory.CreateForTest();
+        Hash256 expectedRoot;
+        using (expectedState.BeginScope(IWorldState.PreGenesis))
+        {
+            expectedState.CreateAccount(address, 1);
+            expectedState.Set(written, (UInt256)5);
+            expectedState.Commit(London.Instance);
+            expectedState.CommitTree(2);
+            expectedRoot = expectedState.StateRoot;
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(address, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+            worldState.AddToBalanceAndCreateIfNotExists(address, UInt256.One, London.Instance);
+            worldState.Set(written, (UInt256)5);
+            worldState.Commit(London.Instance, commitRoots: false);
+
+            ctx.WrittenData.Clear();
+            worldState.Commit(London.Instance);
+            worldState.CommitTree(2);
+            worldState.Get(stale, out UInt256 staleValue);
+            worldState.Get(written, out UInt256 writtenValue);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ctx.WrittenData.StorageBatchedTwice, Is.Empty);
+                Assert.That(staleValue, Is.EqualTo(UInt256.Zero));
+                Assert.That(writtenValue, Is.EqualTo((UInt256)5));
+                Assert.That(worldState.StateRoot, Is.EqualTo(expectedRoot));
+            }
+        }
+    }
+
+    [Test]
+    public void Removed_account_storage_reads_zero_and_its_recreation_stores_a_rewrite_of_the_old_value([Values] bool readAfterRemoval)
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState worldState = ctx.StateProvider;
+        Address address = ctx.Address1;
+        StorageCell cell = new(address, 1);
+        StorageCell untouched = new(address, 2);
+        BlockHeader parent;
+        using (worldState.BeginScope(IWorldState.PreGenesis))
+        {
+            worldState.CreateAccount(address, 0);
+            worldState.Set(cell, (UInt256)7);
+            worldState.Set(untouched, (UInt256)9);
+            worldState.Commit(Frontier.Instance);
+            worldState.CommitTree(1);
+            parent = Build.A.BlockHeader.WithNumber(1).WithStateRoot(worldState.StateRoot).TestObject;
+        }
+
+        IWorldState expectedState = TestWorldStateFactory.CreateForTest();
+        Hash256 expectedRoot;
+        using (expectedState.BeginScope(IWorldState.PreGenesis))
+        {
+            expectedState.CreateAccount(address, 1);
+            expectedState.Set(cell, (UInt256)7);
+            expectedState.Commit(London.Instance);
+            expectedState.CommitTree(2);
+            expectedRoot = expectedState.StateRoot;
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(address, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+            UInt256 valueAfterRemoval = UInt256.Zero;
+            if (readAfterRemoval) worldState.Get(cell, out valueAfterRemoval);
+            worldState.AddToBalanceAndCreateIfNotExists(address, UInt256.One, London.Instance);
+            worldState.Set(cell, (UInt256)7);
+            worldState.Commit(London.Instance);
+            worldState.CommitTree(2);
+            worldState.Get(cell, out UInt256 value);
+            worldState.Get(untouched, out UInt256 untouchedValue);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(valueAfterRemoval, Is.EqualTo(UInt256.Zero));
+                Assert.That(value, Is.EqualTo((UInt256)7));
+                Assert.That(untouchedValue, Is.EqualTo(UInt256.Zero));
+                Assert.That(worldState.StateRoot, Is.EqualTo(expectedRoot));
+            }
+        }
     }
 
     internal class Context : IDisposable
@@ -2368,6 +3562,7 @@ public class StorageProviderTests(bool useFlat)
         public WorldState StateProvider { get; }
         internal WrittenData WrittenData = null;
         private readonly IContainer _container;
+        private readonly IDisposable _initialScope;
 
         public readonly Address Address1 = new(Keccak.Compute("1"));
         public readonly Address Address2 = new(Keccak.Compute("2"));
@@ -2396,6 +3591,7 @@ public class StorageProviderTests(bool useFlat)
                 WrittenData = new WrittenData(
                     new ConcurrentDictionary<Address, Account>(),
                     new ConcurrentDictionary<StorageCell, byte[]>(),
+                    new ConcurrentDictionary<Address, bool>(),
                     new ConcurrentDictionary<Address, bool>()
                 );
                 scopeProvider = new WritesInterceptor(scopeProvider, WrittenData);
@@ -2404,26 +3600,38 @@ public class StorageProviderTests(bool useFlat)
             StateProvider = new WorldState(scopeProvider, LogManager);
             if (setInitialState)
             {
-                StateProvider.BeginScope(IWorldState.PreGenesis);
+                _initialScope = StateProvider.BeginScope(IWorldState.PreGenesis);
                 StateProvider.CreateAccount(Address1, 0);
                 StateProvider.CreateAccount(Address2, 0);
                 StateProvider.Commit(Frontier.Instance);
             }
         }
 
-        public void Dispose() => _container?.Dispose();
+        public void Dispose()
+        {
+            try
+            {
+                _initialScope?.Dispose();
+            }
+            finally
+            {
+                _container?.Dispose();
+            }
+        }
     }
 
     internal record WrittenData(
         ConcurrentDictionary<Address, Account> Accounts,
         ConcurrentDictionary<StorageCell, byte[]> Slots,
-        ConcurrentDictionary<Address, bool> SelfDestructed)
+        ConcurrentDictionary<Address, bool> SelfDestructed,
+        ConcurrentDictionary<Address, bool> StorageBatchedTwice)
     {
         public void Clear()
         {
             Accounts.Clear();
             Slots.Clear();
             SelfDestructed.Clear();
+            StorageBatchedTwice.Clear();
         }
     }
 
@@ -2467,6 +3675,9 @@ public class StorageProviderTests(bool useFlat)
             public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink sink = null)
                 => baseScope.HintBal(bal, sink);
 
+            public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken cancellationToken)
+                => baseScope.ApplyBal(bal, cancellationToken);
+
             public IWorldStateScopeProvider.ICodeDb CodeDb => baseScope.CodeDb;
 
             public IWorldStateScopeProvider.IStorageTree CreateStorageTree(Address address) => baseScope.CreateStorageTree(address);
@@ -2482,6 +3693,8 @@ public class StorageProviderTests(bool useFlat)
         )
             : IWorldStateScopeProvider.IWorldStateWriteBatch
         {
+            private readonly HashSet<Address> _storageBatches = [];
+
             public void Dispose() => writeBatch.Dispose();
 
             public event EventHandler<IWorldStateScopeProvider.AccountUpdated> OnAccountUpdated
@@ -2492,7 +3705,11 @@ public class StorageProviderTests(bool useFlat)
 
             public void Set(Address key, Account account) => writeBatch.Set(key, account);
 
-            public IWorldStateScopeProvider.IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries) => new StorageWriteBatchDecorator(writeBatch.CreateStorageWriteBatch(key, estimatedEntries), key, writtenData);
+            public IWorldStateScopeProvider.IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries)
+            {
+                if (!_storageBatches.Add(key)) writtenData.StorageBatchedTwice[key] = true;
+                return new StorageWriteBatchDecorator(writeBatch.CreateStorageWriteBatch(key, estimatedEntries), key, writtenData);
+            }
         }
 
         private class StorageWriteBatchDecorator(
@@ -2538,16 +3755,21 @@ public class StorageProviderTests(bool useFlat)
         public List<Address> Clears { get; } = [];
         public bool CancelOnClear { get; init; }
         public bool CancelOnRead { get; init; }
+        public bool CancelOnChange { get; init; }
         public List<(StorageCell Cell, byte[] Value)> Restores { get; } = [];
 
         public bool IsTracingState => false;
         public bool IsTracingStorage => true;
 
         public void ReportBalanceChange(Address address, UInt256? before, UInt256? after) { }
-        public void ReportCodeChange(Address address, byte[] before, byte[] after) { }
+        public void ReportCodeChange(Address address, ReadOnlyMemory<byte> before, ReadOnlyMemory<byte> after) { }
         public void ReportNonceChange(Address address, UInt256? before, UInt256? after) { }
         public void ReportAccountRead(Address address) { }
-        public void ReportStorageChange(in StorageCell storageCell, byte[] before, byte[] after) => Changes.Add((storageCell, before, after));
+        public void ReportStorageChange(in StorageCell storageCell, byte[] before, byte[] after)
+        {
+            if (CancelOnChange) throw new OperationCanceledException();
+            Changes.Add((storageCell, before, after));
+        }
         public void ReportStorageRead(in StorageCell storageCell)
         {
             if (CancelOnRead) throw new OperationCanceledException();

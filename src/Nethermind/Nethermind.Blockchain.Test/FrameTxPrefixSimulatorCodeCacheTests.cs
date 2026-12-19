@@ -48,6 +48,8 @@ public class FrameTxPrefixSimulatorCodeCacheTests
             // Isolated from StaticCodeCache.Instance, whose contents no test in this assembly controls;
             // a shared-cache simulator would still deposit into this instance.
             builder.AddSingleton<ICodeCache>(new StaticCodeCache(Evm.MemoryAllowance.CodeCacheSize));
+            // The first simulation runs cold and can overrun the default timeout on CI.
+            builder.AddSingleton<ITxPoolConfig>(new TxPoolConfig { FrameTxSimulationTimeoutMs = 0 });
             builder.AddScoped<IGenesisPostProcessor, IWorldState, ISpecProvider>((worldState, specProvider) =>
                 new FunctionalGenesisPostProcessor(_ =>
                 {
@@ -83,7 +85,6 @@ public class FrameTxPrefixSimulatorCodeCacheTests
             new TxFrame(FrameMode.Default, FrameFlags.None, Factory, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default),
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, default),
         ],
-        FrameSignatures = [],
         GasPrice = 1.GWei,
         DecodedMaxFeePerGas = 1.GWei,
     };

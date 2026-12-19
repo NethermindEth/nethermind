@@ -29,9 +29,9 @@
   },
   "Sync": {
     "FastSync": true,
-    "PivotNumber": 107430000,
-    "PivotHash": "0x8ad32073bea3697be8951e423e8769f85fcdd8de3e5dad9afd68c4502a487bed",
-    "PivotTotalDifficulty": "7451051484",
+    "PivotNumber": 110420000,
+    "PivotHash": "0xef4c2239a4340d5c1044bc44f601fa37748f0f6b0fbd99f6aede1f17e678ae35",
+    "PivotTotalDifficulty": "7454041484",
     "VerifyTrieOnStateSyncFinished": true,
     "AncientBodiesBarrier": 80368000,
     "AncientReceiptsBarrier": 80368000
