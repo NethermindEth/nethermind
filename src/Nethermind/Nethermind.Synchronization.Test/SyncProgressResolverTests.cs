@@ -138,6 +138,18 @@ namespace Nethermind.Synchronization.Test
             }
         }
 
+        [TestCase(null, false)]
+        [TestCase(2UL, false)]
+        [TestCase(1UL, true)]
+        public void Is_fast_block_headers_finished_once_the_lowest_inserted_header_reaches_block_one(ulong? lowestInsertedNumber, bool expected)
+        {
+            _blockTree.SyncPivot.Returns((1000UL, Hash256.Zero));
+            _blockTree.LowestInsertedHeader.Returns(lowestInsertedNumber is null ? null : Build.A.BlockHeader.WithNumber(lowestInsertedNumber.Value).TestObject);
+
+            SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { FastSync = true, PivotNumber = 1000 });
+            Assert.That(syncProgressResolver.IsFastBlocksHeadersFinished(), Is.EqualTo(expected));
+        }
+
         [Test]
         public void Is_fast_block_bodies_finished_returns_false_when_blocks_not_downloaded()
         {
@@ -184,7 +196,6 @@ namespace Nethermind.Synchronization.Test
                 _blockTree,
                 new FullStateFinder(_blockTree, _stateReader),
                 syncConfig,
-                Substitute.For<ISyncFeed<HeadersSyncBatch?>>(),
                 Substitute.For<ISyncFeed<BodiesSyncBatch?>>(),
                 receiptFeed,
                 Substitute.For<ISyncFeed<BlockAccessListsSyncBatch?>>()

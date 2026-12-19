@@ -164,7 +164,11 @@ public class BlockTreeTestDouble : IBlockTree
     public virtual (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => Inner?.SyncPivot ?? _syncPivot;
-        set => _syncPivot = value;
+        set
+        {
+            if (Inner is not null) Inner.SyncPivot = value;
+            _syncPivot = value;
+        }
     }
 
     public virtual AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>

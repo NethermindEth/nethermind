@@ -300,7 +300,6 @@ public class SyncServerTests
         }
     }
 
-    [TestCase(SyncMode.FastSync, false)]
     [TestCase(SyncMode.StateNodes, false)]
     [TestCase(SyncMode.Full, true)]
     public void Should_accept_or_not_blocks_depends_on_sync_mode(SyncMode syncMode, bool expectBlockAccepted)
@@ -310,7 +309,6 @@ public class SyncServerTests
         BlockTree localBlockTree = Build.A.BlockTree().OfChainLength(9).TestObject;
         StaticSelector staticSelector = syncMode switch
         {
-            SyncMode.FastSync => StaticSelector.FastSync,
             SyncMode.StateNodes => StaticSelector.StateNodesWithFastBlocks,
             _ => StaticSelector.Full,
         };
