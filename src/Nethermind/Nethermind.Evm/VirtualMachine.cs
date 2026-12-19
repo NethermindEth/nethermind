@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -1013,17 +1012,10 @@ public partial class VirtualMachine<TGasPolicy>(
             return;
         }
 
-        ReadOnlyMemory<byte> code = callResult.Output;
-        bool invalidCode;
-        if (SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pending) == true)
-        {
-            invalidCode = !code.IsEmpty;
-            code = pending.Code;
-        }
-        else
-        {
-            invalidCode = CodeDepositHandler.CodeIsInvalid(spec, code);
-        }
+        byte[]? pendingIndicator = SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pending) == true
+            ? pending.Code
+            : null;
+        ReadOnlyMemory<byte> code = CodeDepositHandler.SelectDepositCode(spec, callResult.Output, pendingIndicator, out bool invalidCode);
 
         if (!CodeDepositHandler.CalculateCost(spec, code.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
         {
@@ -1109,10 +1101,8 @@ public partial class VirtualMachine<TGasPolicy>(
         IReleaseSpec spec = BlockExecutionContext.Spec;
         Address callCodeOwner = previousState.Env.ExecutingAccount;
 
-        ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in previousState.Gas, stateDepositCost);
+        bool hasEnoughGas = CodeDepositHandler.HasGasForDeposit(in previousState.Gas, gasAvailableForCodeDeposit, executionDepositCost, stateDepositCost, out ulong stateSpill);
         ulong codeDepositGasCost = executionDepositCost + stateSpill;
-        bool hasEnoughGas = gasAvailableForCodeDeposit >= executionDepositCost
-            && gasAvailableForCodeDeposit - executionDepositCost >= stateSpill;
         bool chargedCodeDeposit = false;
 
         if (hasEnoughGas && !invalidCode)
@@ -1174,7 +1164,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 _txTracer.ReportActionRemainingGas(0);
                 if (!invalidCode)
                 {
-                    TraceCodeDepositError(_txTracer, spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
+                    CodeDepositHandler.TraceCodeDepositError(_txTracer, spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
                 }
                 _txTracer.ReportActionError(invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas);
             }
@@ -1703,28 +1693,6 @@ public partial class VirtualMachine<TGasPolicy>(
         else
         {
             _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
-        }
-    }
-
-    /// <summary>Reports Geth's error for a code deposit that fails its size limit or its deposit gas.</summary>
-    /// <remarks>
-    /// Before EIP-8037, Geth charges the deposit before it checks the EIP-170 size (go-ethereum #33601), so oversized
-    /// code the frame cannot pay for runs out of code storage gas; from EIP-8037 the size is checked first. Every order
-    /// fails the frame alike, so it changes only the reported error. The pre-EIP-8037 price repeats
-    /// <see cref="CodeDepositHandler.CalculateCost(IReleaseSpec, int)"/>, which prices no oversized code.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static void TraceCodeDepositError(ITxTracer txTracer, IReleaseSpec spec, int codeLength, ulong gasAvailable, bool hasEnoughGas)
-    {
-        if (spec.LimitCodeSize && codeLength > spec.MaxCodeSize
-            && (spec.IsEip8037Enabled || gasAvailable >= GasCostOf.CodeDeposit * (ulong)codeLength))
-        {
-            txTracer.ReportCodeDepositError(string.Create(CultureInfo.InvariantCulture,
-                $"max code size exceeded: code size {codeLength} limit {spec.MaxCodeSize}"));
-        }
-        else if (!hasEnoughGas)
-        {
-            txTracer.ReportCodeDepositError("contract creation code storage out of gas");
         }
     }
 
