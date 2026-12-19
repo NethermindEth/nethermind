@@ -781,7 +781,7 @@ public class FrameTxDecoderTests
 
         if (rejected)
         {
-            Assert.That(() => EncodeDecode(tx), Throws.InstanceOf<RlpLimitException>());
+            Assert.That(() => EncodeDecode(tx), Throws.InstanceOf<RlpLocalLimitException>());
         }
         else
         {
