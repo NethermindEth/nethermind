@@ -860,10 +860,8 @@ public class Eip8360Tests : VirtualMachineTestsBase
     [Test]
     public void Setselfdelegate_in_tcreate_initcode_halts_so_no_indicator_reaches_the_code_db([Values] bool buildUp)
     {
-        Address firstDelegate = Library;
-        Address secondDelegate = TestItem.AddressF;
-        InstallCode(Library, Prepare.EvmCode.SETSELFDELEGATE(secondDelegate).Done);
-        byte[] init = Prepare.EvmCode.SETSELFDELEGATE(firstDelegate).Done;
+        Address delegateAddress = TestItem.AddressF;
+        byte[] init = Prepare.EvmCode.SETSELFDELEGATE(delegateAddress).Done;
         Address tcreated = TCreateAddress(Sink, init);
         InstallCode(Sink, Prepare.EvmCode.TCreate(init, Salt, UInt256.Zero).PushData(0).Op(Instruction.SSTORE).STOP().Done);
         InstallCode(Factory, Prepare.EvmCode
@@ -879,8 +877,32 @@ public class Eip8360Tests : VirtualMachineTestsBase
         {
             Assert.That(Storage(Sink, 0), Is.EqualTo(UInt256.Zero), "a TCREATE account is not being created in the EIP-7851 sense");
             Assert.That(FactorySlot(1), Is.EqualTo(UInt256.One), "the call reaches an account with no code");
-            Assert.That(PersistedCode([0xef, 0x01, 0x01, .. firstDelegate.Bytes]), Is.Null);
-            Assert.That(PersistedCode([0xef, 0x01, 0x01, .. secondDelegate.Bytes]), Is.Null);
+            Assert.That(PersistedCode([0xef, 0x01, 0x01, .. delegateAddress.Bytes]), Is.Null);
+            Assert.That(TestState.GetCode(tcreated), Is.SequenceEqualTo(Array.Empty<byte>()));
+        }
+    }
+
+    [Test]
+    public void Setselfdelegate_in_a_library_delegatecalled_by_tcreate_initcode_deposits_no_indicator([Values] bool buildUp)
+    {
+        Address delegateAddress = TestItem.AddressF;
+        InstallCode(Library, Prepare.EvmCode.SETSELFDELEGATE(delegateAddress).Done);
+        byte[] init = Prepare.EvmCode.DelegateCall(Library, 100_000).STOP().Done;
+        Address tcreated = TCreateAddress(Sink, init);
+        InstallCode(Sink, Prepare.EvmCode.TCreate(init, Salt, UInt256.Zero).PushData(0).Op(Instruction.SSTORE).STOP().Done);
+        InstallCode(Factory, Prepare.EvmCode
+            .Call(Sink, CallGas)
+            .PushData(tcreated).Op(Instruction.EXTCODESIZE).PushData(1).Op(Instruction.SSTORE)
+            .STOP()
+            .Done, 100);
+
+        RunBlock(buildUp, SetSelfDelegateSpec, Factory);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Storage(Sink, 0), Is.EqualTo(ToWord(tcreated)), "only the library frame fails");
+            Assert.That(FactorySlot(1), Is.EqualTo(UInt256.Zero), "no indicator is deposited as transient code");
+            Assert.That(PersistedCode([0xef, 0x01, 0x01, .. delegateAddress.Bytes]), Is.Null);
             Assert.That(TestState.GetCode(tcreated), Is.SequenceEqualTo(Array.Empty<byte>()));
         }
     }
