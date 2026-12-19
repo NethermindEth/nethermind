@@ -1052,7 +1052,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
         public async Task Concurrent_identical_pongs_each_complete_a_pending_bond(CancellationToken token)
         {
             await _adapter.DisposeAsync();
-            _adapter = CreateAdapter(requestTimeoutMs: 1_000);
+            _adapter = CreateAdapter(FailsafeRequestTimeoutMs);
 
             ValueHash256 sharedMdc = TestItem.KeccakA.ValueHash256;
             IPEndPoint[] farAddresses = new IPEndPoint[2];
@@ -1084,8 +1084,16 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             Task<bool> secondPing = _adapter.Ping(_receiver, token);
             await bothSendsRegistered.Task.WaitAsync(token);
 
-            Task firstDispatch = Task.Run(() => _adapter.OnIncomingMsg(CreatePong(sharedMdc, farAddresses[0])), token);
-            Task secondDispatch = Task.Run(() => _adapter.OnIncomingMsg(CreatePong(sharedMdc, farAddresses[1])), token);
+            Task firstDispatch = Task.Factory.StartNew(
+                () => _adapter.OnIncomingMsg(CreatePong(sharedMdc, farAddresses[0])),
+                token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default).Unwrap();
+            Task secondDispatch = Task.Factory.StartNew(
+                () => _adapter.OnIncomingMsg(CreatePong(sharedMdc, farAddresses[1])),
+                token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default).Unwrap();
             try
             {
                 Assert.That(verdictsEntered.Wait(TimeSpan.FromSeconds(5), token), Is.True);
