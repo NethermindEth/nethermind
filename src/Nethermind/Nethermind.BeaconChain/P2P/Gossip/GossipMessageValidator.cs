@@ -5,6 +5,7 @@ using System.Diagnostics;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Metric;
@@ -38,6 +39,7 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
     private static readonly string[] ColumnTopicNames = CreateColumnTopicNames();
     private static readonly StringLabel[] ColumnTopicLabels = Array.ConvertAll(ColumnTopicNames, static name => new StringLabel(name));
     private static readonly StringLabel[] AttestationTopicLabels = Array.ConvertAll(GossipTopics.BeaconAttestationTopicNames, static name => new StringLabel(name));
+    private static readonly StringLabel[] SyncCommitteeTopicLabels = Array.ConvertAll(GossipTopics.SyncCommitteeTopicNames, static name => new StringLabel(name));
 
     private volatile DigestWindow? _window;
 
@@ -46,14 +48,15 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
 
     /// <summary>Whether a message on <paramref name="topic"/> is validated off the router's monitor: one on a topic this node handles under a digest in effect.</summary>
     /// <remarks>A message on any other topic is dropped by <see cref="Validate"/> without decoding, which may run under the monitor.</remarks>
-    internal bool IsDeferred(string topic) => Route(topic, out _, out _, out _, out _) is null;
+    internal bool IsDeferred(string topic) => Route(topic, out _, out _, out _) is null;
     /// <summary>Whether <paramref name="topic"/> is a <c>data_column_sidecar_{subnet_id}</c> topic.</summary>
     internal static bool IsColumn(string topic) => GossipTopics.TryParse(topic, out _, out string? name) && GossipTopics.TryParseDataColumnSidecarTopicName(name!, out _);
 
-    /// <summary>Whether <paramref name="topic"/> carries attestations, aggregates or payload attestations, small votes that come in their hundreds each slot.</summary>
+    /// <summary>Whether <paramref name="topic"/> carries attestations, aggregates, payload attestations or sync committee messages or contributions, small votes that come in their hundreds each slot.</summary>
     internal static bool IsVote(string topic) =>
         GossipTopics.TryParse(topic, out _, out string? name)
-        && (name is GossipTopics.BeaconAggregateAndProof or GossipTopics.PayloadAttestationMessage || GossipTopics.TryParseBeaconAttestationTopicName(name, out _));
+        && (name is GossipTopics.BeaconAggregateAndProof or GossipTopics.PayloadAttestationMessage or GossipTopics.SyncCommitteeContributionAndProof
+            || GossipTopics.TryParseBeaconAttestationTopicName(name, out _) || GossipTopics.TryParseSyncCommitteeTopicName(name, out _));
 
     /// <summary>Validates <paramref name="message"/> and consumes it when it passes.</summary>
     /// <param name="verdict">The message's pending verdict, which a consumer takes over when the checks continue in the import pipeline.</param>
@@ -79,6 +82,7 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
         if (!GossipTopics.TryParse(topic, out _, out string? name)) return StableStringLabel.Get(UnhandledTopicLabel);
         if (GossipTopics.TryParseBeaconAttestationTopicName(name!, out _)) return StableStringLabel.Get("beacon_attestation");
         if (GossipTopics.TryParseDataColumnSidecarTopicName(name!, out _)) return StableStringLabel.Get("data_column_sidecar");
+        if (GossipTopics.TryParseSyncCommitteeTopicName(name!, out _)) return StableStringLabel.Get("sync_committee");
         return StableStringLabel.Get(IsHandledName(name!) ? name! : UnhandledTopicLabel);
     }
 
@@ -100,40 +104,49 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
             label = GossipTopics.BeaconAttestationTopicNames[attestationSubnet];
             subnetLabel = AttestationTopicLabels[attestationSubnet];
         }
+        else if (parsed && GossipTopics.TryParseSyncCommitteeTopicName(name!, out ulong syncCommitteeSubnet)
+            && syncCommitteeSubnet < SyncCommitteeContribution.SubnetCount)
+        {
+            label = GossipTopics.SyncCommitteeTopicNames[syncCommitteeSubnet];
+            subnetLabel = SyncCommitteeTopicLabels[syncCommitteeSubnet];
+        }
         Metrics.BeaconChainGossipReceivedByTopic.Increment(subnetLabel ?? new StringLabel(label));
 
-        if (Route(message.Topic, out string? topicName, out bool gloas, out bool column, out ulong subnetId) is { } drop)
+        if (Route(message.Topic, out bool gloas, out bool column, out ulong subnetId) is { } drop)
         {
             return Drop(label, GossipDropReason.UnknownTopic, drop);
         }
 
         return column
             ? columns.Handle(subnetId, gloas, message.Data.Span, verdict, source)
-            : gossip.Handle(topicName!, gloas, message.Data.Span, verdict, source);
+            : gossip.Handle(label, gloas, message.Data.Span, verdict, source);
     }
 
     /// <summary>Finds the router and fork of a message on <paramref name="topic"/>.</summary>
     /// <returns><c>null</c> when this node handles the topic; otherwise the verdict for a message on it.</returns>
-    private MessageValidity? Route(string topic, out string? name, out bool gloas, out bool column, out ulong subnetId)
+    private MessageValidity? Route(string topic, out bool gloas, out bool column, out ulong subnetId)
     {
         gloas = false;
         column = false;
         subnetId = 0;
 
         // phase0 p2p: MUST reject messages with an unknown topic.
-        if (!GossipTopics.TryParse(topic, out ForkDigest digest, out name) || !GossipTopics.IsEth2TopicName(name!))
+        if (!GossipTopics.TryParse(topic, out ForkDigest digest, out string? name) || !GossipTopics.IsEth2TopicName(name!))
         {
             return MessageValidity.Rejected;
         }
 
         column = GossipTopics.TryParseDataColumnSidecarTopicName(name!, out subnetId);
         bool attestation = GossipTopics.TryParseBeaconAttestationTopicName(name!, out ulong attestationSubnet);
-        if ((column && subnetId >= Eip7594DasConstants.DataColumnSidecarSubnetCount) || (attestation && attestationSubnet >= GossipTopics.AttestationSubnetCount))
+        bool syncCommittee = GossipTopics.TryParseSyncCommitteeTopicName(name!, out ulong syncCommitteeSubnet);
+        if ((column && subnetId >= Eip7594DasConstants.DataColumnSidecarSubnetCount) || (attestation && attestationSubnet >= GossipTopics.AttestationSubnetCount)
+            || (syncCommittee && syncCommitteeSubnet >= SyncCommitteeContribution.SubnetCount))
         {
             return MessageValidity.Rejected;
         }
 
-        return TryGetFork(digest, out gloas) && (column || attestation || IsHandled(name!, gloas)) ? null : MessageValidity.Ignored;
+        return TryGetFork(digest, out gloas) && (column || attestation || syncCommittee || name is GossipTopics.SyncCommitteeContributionAndProof || IsHandled(name!, gloas))
+            ? null : MessageValidity.Ignored;
     }
 
     private static string[] CreateColumnTopicNames()
@@ -148,7 +161,8 @@ public sealed class GossipMessageValidator(IGossipRouter gossip, ColumnGossipRou
     }
 
     private static bool IsHandledName(string name) =>
-        Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0;
+        Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0
+        || name is GossipTopics.SyncCommitteeContributionAndProof;
 
     private static bool IsHandled(string name, bool gloas) =>
         Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || (gloas && Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0);

@@ -55,7 +55,8 @@ public sealed class BeaconSyncOrchestrator(
     HeadSnapshotHolder headSnapshots,
     ColumnBackfill columnBackfill,
     ForkChoiceSnapshotHolder forkChoiceSnapshots,
-    AttestationSubnets attestationSubnets)
+    AttestationSubnets attestationSubnets,
+    SyncCommitteeSubnets syncCommitteeSubnets)
 {
     private const int MaxBackfillDepth = 32;
 
@@ -3028,6 +3029,7 @@ public sealed class BeaconSyncOrchestrator(
             ReconcileGossipDigests(epoch);
             // After the digests are joined, so a subnet is advertised only once its topics are.
             attestationSubnets.Update(slot);
+            syncCommitteeSubnets.Update(epoch);
         }
 
         await DrainPendingRetriesAsync(token);

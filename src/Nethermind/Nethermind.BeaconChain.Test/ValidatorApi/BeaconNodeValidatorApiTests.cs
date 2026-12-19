@@ -125,6 +125,19 @@ public class BeaconNodeValidatorApiTests
             node => node.Attester.ProduceAttestationData(HeadSlot - 1, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Attestation data in a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
             node => node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Sync committee messages of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
+            node => node.SyncCommittee.SubmitSyncCommitteeMessages([new SyncCommitteeMessage { Slot = HeadSlot, BeaconBlockRoot = HeadRoot }], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Sync committee contribution of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
+            node => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Contributions of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
+            node => node.SyncCommittee.SubmitContributionAndProofs([new SignedContributionAndProof { Message = new ContributionAndProof { Contribution = new SyncCommitteeContribution { Slot = HeadSlot } } }],
+                CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
+        yield return Refused("Sync committee contribution of a subcommittee past the last", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            node => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, SyncCommitteeContribution.SubnetCount, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
+        yield return Refused("Sync committee contribution for an optimistic block", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            node => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, OptimisticRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
+        yield return Refused("Sync committee contribution of no message held", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            node => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None).AsTask(), BeaconNodeApiError.NotFound);
 
         static TestCaseData Refused(string name, ulong wallSlot, long millisecondsIntoSlot, ulong gloasForkEpoch, HeadKind head, Func<ValidatorNode, Task> call, BeaconNodeApiError expected) =>
             new TestCaseData(wallSlot, millisecondsIntoSlot, gloasForkEpoch, head, call, expected).SetName(name);
@@ -150,10 +163,6 @@ public class BeaconNodeValidatorApiTests
             () => node.Proposer.PrepareBeaconProposers([], CancellationToken.None).AsTask(),
             () => node.Proposer.ProduceBlock(HeadSlot, default, HeadRoot, CancellationToken.None).AsTask(),
             () => node.Proposer.PublishBlock(new SignedBlockContents(new SignedBeaconBlock(), [], []), CancellationToken.None).AsTask(),
-            () => node.SyncCommittee.SubscribeToSyncCommittees([], CancellationToken.None).AsTask(),
-            () => node.SyncCommittee.SubmitSyncCommitteeMessages([], CancellationToken.None).AsTask(),
-            () => node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None).AsTask(),
-            () => node.SyncCommittee.SubmitContributionAndProofs([], CancellationToken.None).AsTask(),
         ];
 
         BeaconNodeApiError?[] refusals = new BeaconNodeApiError?[calls.Length];

@@ -67,13 +67,13 @@ public enum GossipDropReason
     /// <summary>A payload attestation from a peer that sent a vote for its slot that fork choice rejected.</summary>
     PayloadAttestationPeerRejected,
 
-    /// <summary>An attestation whose signature does not verify.</summary>
+    /// <summary>A vote whose signature does not verify.</summary>
     InvalidSignature,
 
     /// <summary>A vote the published head cannot check, as before its state is captured or for an epoch outside its shuffling lookahead.</summary>
     Unverifiable,
 
-    /// <summary>An attestation on a subnet this node has not joined.</summary>
+    /// <summary>A message on a topic joined on demand that this node has not joined.</summary>
     UnjoinedSubnet,
 }
 
@@ -89,7 +89,8 @@ public enum GossipDropReason
 /// signatures need the head state and run in the import pipeline consuming these events.
 /// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
 /// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
-/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>.
+/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>. So is a
+/// message on a topic joined with an <see cref="IGossipTopicHandler{T}"/>, which consumes it, so it raises no event.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from.</param>
 /// <param name="status">Where the finalized checkpoint is read from.</param>
@@ -172,6 +173,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
     private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
+    private readonly LruKeyCache<ValueHash256> _seenHandledMessages = new(SeenCacheSize, "beacon gossip seen messages of topics with a handler");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
     private readonly Dictionary<ForkDigest, List<ITopic>> _subscriptions = [];
@@ -181,6 +183,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // The names of the topics to join on demand; written under _subscriptionLock, read on the network thread.
     private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
+
+    // What handles each topic joined with a handler, by name; written under _subscriptionLock, read on the network thread.
+    private readonly ConcurrentDictionary<string, TopicHandler> _topicHandlers = new();
+
+    private delegate MessageValidity TopicHandler(ReadOnlySpan<byte> message, GossipVerdict verdict);
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -194,7 +201,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // Written by the import worker once an aggregate verifies, its aggregator included; read on the network thread.
     private readonly LruKeyCache<(ulong TargetEpoch, ulong AggregatorIndex)> _seenAggregators = new(SeenAggregatorCacheSize, "beacon gossip aggregators");
     private readonly Lock _seenAggregateBitsLock = new();
-    private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), List<BitArray>> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
+    private readonly LruCache<(ValueHash256 DataRoot, int CommitteeIndex), SeenParticipants> _seenAggregateBits = new(SeenAggregateDataCacheSize, "beacon gossip aggregate bits");
 
     // Written once an attester slashing verifies; read on the network thread. An evicted index only makes a later slashing consumed again.
     private readonly LruKeyCache<ulong> _seenSlashedIndices = new(SeenSlashedIndexCacheSize, "beacon gossip slashed indices");
@@ -256,19 +263,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
         lock (_seenAggregateBitsLock)
         {
-            if (_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
-            {
-                foreach (BitArray prior in seen)
-                {
-                    if (IsNonStrictSuperset(prior, aggregationBits))
-                    {
-                        return true;
-                    }
-                }
-            }
+            return _seenAggregateBits.TryGet(key, out SeenParticipants? seen) && seen.Covers(aggregationBits);
         }
-
-        return false;
     }
 
     /// <inheritdoc/>
@@ -278,40 +274,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         (ValueHash256, int) key = AggregateDataKey(data, committeeBits);
         lock (_seenAggregateBitsLock)
         {
-            if (!_seenAggregateBits.TryGet(key, out List<BitArray>? seen))
+            if (!_seenAggregateBits.TryGet(key, out SeenParticipants? seen))
             {
-                seen = [];
+                seen = new SeenParticipants(SeenAggregateBitsPerData);
                 _seenAggregateBits.Set(key, seen);
             }
 
-            // p2p-interface.md is_non_strict_superset: a set the new one covers answers no additional lookup.
-            seen.RemoveAll(prior => IsNonStrictSuperset(aggregationBits, prior));
-            if (seen.Count == SeenAggregateBitsPerData)
-            {
-                seen.RemoveAt(0);
-            }
-
-            seen.Add(new BitArray(aggregationBits));
+            seen.Add(aggregationBits);
         }
-    }
-
-    // is_non_strict_superset (p2p-interface.md) compares bits of one committee; bits of another length cover nothing.
-    private static bool IsNonStrictSuperset(BitArray prior, BitArray bits)
-    {
-        if (prior.Length != bits.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < bits.Length; i++)
-        {
-            if (bits[i] && !prior[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     // p2p-interface.md beacon_aggregate_and_proof: aggregate_cache_key is (hash_tree_root(aggregate.data), committee index).
@@ -453,6 +423,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         {
             if (_subscriptions.ContainsKey(forkDigest))
             {
+                // Completes the joins of an earlier call that threw.
+                JoinKnownTopics(forkDigest);
                 return;
             }
 
@@ -469,12 +441,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             _subscriptions[forkDigest] = subscriptions;
             if (fork != BeaconFork.Gloas)
             {
-                Dictionary<string, ITopic> joinedTopics = [];
-                _joinedTopics[forkDigest] = joinedTopics;
-                foreach ((string name, _) in _joinedNames)
-                {
-                    JoinTopic(forkDigest, joinedTopics, name);
-                }
+                _joinedTopics[forkDigest] = [];
+                JoinKnownTopics(forkDigest);
             }
 
             if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{forkDigest}");
@@ -525,10 +493,30 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <inheritdoc/>
+    public void JoinTopic<T>(string name, IGossipTopicHandler<T> handler) where T : class
+    {
+        lock (_subscriptionLock)
+        {
+            // Before the topic is subscribed, so its first message finds the handler.
+            _topicHandlers[name] = (message, verdict) => Handle(name, message, verdict, handler.Decode,
+                value =>
+                {
+                    (MessageValidity validity, GossipDropReason reason) = handler.Check(value);
+                    return Checked(validity, reason);
+                },
+                static (_, _) => { },
+                handler.MaxSize,
+                _seenHandledMessages);
+            JoinTopic(name);
+        }
+    }
+
+    /// <inheritdoc/>
     public void LeaveTopic(string name)
     {
         lock (_subscriptionLock)
         {
+            _topicHandlers.TryRemove(name, out _);
             _joinedNames.TryRemove(name, out _);
             foreach (Dictionary<string, ITopic> topics in _joinedTopics.Values)
             {
@@ -537,6 +525,16 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 // After the unsubscribe, so the next call tries again when it threw.
                 topics.Remove(name);
             }
+        }
+    }
+
+    // Callers hold _subscriptionLock.
+    private void JoinKnownTopics(ForkDigest forkDigest)
+    {
+        if (!_joinedTopics.TryGetValue(forkDigest, out Dictionary<string, ITopic>? topics)) return;
+        foreach ((string name, _) in _joinedNames)
+        {
+            JoinTopic(forkDigest, topics, name);
         }
     }
 
@@ -565,7 +563,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
         _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
-        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
+        _ when !gloasTopic && _topicHandlers.TryGetValue(name, out TopicHandler? handler) => handler(message, verdict),
+        _ => Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored),
     };
 
     // phase0 p2p: MUST reject messages containing an incorrect type, so the topic's fork fixes the decoded shape.
@@ -661,17 +660,20 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             {
                 AttestationCheck check = attestations.Check(attestation, subnet, verifySignature: true);
                 vote = check.Vote;
-                return check.Validity switch
-                {
-                    MessageValidity.Accepted => Verdict.Settle(MessageValidity.Accepted),
-                    MessageValidity.Rejected => Verdict.Reject(check.Reason),
-                    _ => Verdict.Ignore(check.Reason),
-                };
+                return Checked(check.Validity, check.Reason);
             },
             (_, _) => AttestationReceived?.Invoke(vote!),
             SingleAttestationSize,
             _seenAttestationMessages);
     }
+
+    // The verdict of a message whose every rule ran on the network thread.
+    private static Verdict Checked(MessageValidity validity, GossipDropReason reason) => validity switch
+    {
+        MessageValidity.Accepted => Verdict.Settle(MessageValidity.Accepted),
+        MessageValidity.Rejected => Verdict.Reject(reason),
+        _ => Verdict.Ignore(reason),
+    };
 
     private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Action<T, GossipVerdict> raise,
         int maxSize = Eth2MessageId.MaxGossipSize, LruKeyCache<ValueHash256>? seenMessages = null, Action<T>? releaseClaim = null) where T : class
@@ -1203,17 +1205,23 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
     }
 
-    // altair p2p is_current_slot: start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY <= now <= start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY.
-    private Verdict? CheckCurrentSlot(ulong slot)
+    private Verdict? CheckCurrentSlot(ulong slot) => CurrentSlotRefusal(slotClock, slot) is { } reason ? Verdict.Ignore(reason) : null;
+
+    /// <summary>
+    /// Why <paramref name="slot"/> fails altair p2p <c>is_current_slot</c>, start(slot) - MAXIMUM_GOSSIP_CLOCK_DISPARITY &lt;= now &lt;=
+    /// start(slot + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY: <see cref="GossipDropReason.FutureSlot"/> or <see cref="GossipDropReason.StaleSlot"/>;
+    /// <c>null</c> when it is current.
+    /// </summary>
+    public static GossipDropReason? CurrentSlotRefusal(SlotClock slotClock, ulong slot)
     {
         long now = slotClock.UnixMilliseconds;
         // Checked before any slot-start time, which a wire slot near ulong.MaxValue would overflow.
         if (slot > slotClock.CurrentSlot + 1 || now + MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(slot))
         {
-            return Verdict.Ignore(GossipDropReason.FutureSlot);
+            return GossipDropReason.FutureSlot;
         }
 
-        return now > slotClock.SlotStartMilliseconds(slot + 1) + MaximumGossipClockDisparityMs ? Verdict.Ignore(GossipDropReason.StaleSlot) : null;
+        return now > slotClock.SlotStartMilliseconds(slot + 1) + MaximumGossipClockDisparityMs ? GossipDropReason.StaleSlot : null;
     }
 
     private EnvelopeBlockLookup ReadEnvelopeBlock(Hash256 blockRoot, ulong payloadSlot, out EnvelopeBlock? block)

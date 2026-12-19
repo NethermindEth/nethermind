@@ -105,6 +105,11 @@ public class GossipMessageValidatorTests
         yield return Case("attestation subnet past the last one", Topic(FuluDigest, "beacon_attestation_64"), validBlock, MessageValidity.Rejected, null, GossipDropReason.UnknownTopic);
         yield return Case("attestation on a subnet this node has not joined", Topic(FuluDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
         yield return Case("attestation on a Gloas digest", Topic(GloasDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
+
+        yield return Case("sync committee subnet past the last one", Topic(FuluDigest, "sync_committee_4"), validBlock, MessageValidity.Rejected, null, GossipDropReason.UnknownTopic);
+        yield return Case("sync committee message on a subnet this node has not joined", Topic(FuluDigest, GossipTopics.SyncCommitteeTopicNames[1]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
+        yield return Case("contribution while no sync committee subnet is joined", Topic(FuluDigest, GossipTopics.SyncCommitteeContributionAndProof), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
+        yield return Case("contribution on a Gloas digest", Topic(GloasDigest, GossipTopics.SyncCommitteeContributionAndProof), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
     }
 
     /// <summary>
@@ -140,7 +145,8 @@ public class GossipMessageValidatorTests
         (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
 
         string label = GossipTopics.TryParse(topic, out _, out string? name)
-            && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.BeaconAttestationTopicNames, name) >= 0)
+            && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.BeaconAttestationTopicNames, name) >= 0
+                || Array.IndexOf(GossipTopics.SyncCommitteeTopicNames, name) >= 0 || name == GossipTopics.SyncCommitteeContributionAndProof)
             ? name! : "unhandled";
         StringLabel key = new(label);
         long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(key);
@@ -158,13 +164,13 @@ public class GossipMessageValidatorTests
     }
 
     [Test]
-    public void Metrics_attestation_topic_labels_use_the_canonical_subnet([Values(5, 63)] int subnet, [Values("0", "000000")] string zeros, [Values] bool digestInEffect)
+    public void Metrics_subnet_topic_labels_use_the_canonical_subnet([Values("beacon_attestation_5", "beacon_attestation_63", "sync_committee_3")] string canonicalName, [Values("0", "000000")] string zeros, [Values] bool digestInEffect)
     {
         (GossipMessageValidator validator, _, _) = Create();
-        string name = "beacon_attestation_" + zeros + subnet;
-        StringLabel canonical = new(GossipTopics.BeaconAttestationTopicNames[subnet]);
+        string name = canonicalName.Insert(canonicalName.LastIndexOf('_') + 1, zeros);
+        StringLabel canonical = new(canonicalName);
         StringLabel supplied = new(name);
-        GossipRejectKey canonicalDrop = new(GossipTopics.BeaconAttestationTopicNames[subnet], GossipDropReason.UnknownTopic);
+        GossipRejectKey canonicalDrop = new(canonicalName, GossipDropReason.UnknownTopic);
         GossipRejectKey suppliedDrop = new(name, GossipDropReason.UnknownTopic);
         long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical);
         long suppliedBefore = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied);
