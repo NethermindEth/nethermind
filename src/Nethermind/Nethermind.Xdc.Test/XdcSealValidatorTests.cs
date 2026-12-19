@@ -253,6 +253,38 @@ internal class XdcSealValidatorTests
         Assert.That(validator.ValidateParams(parent, header), Is.EqualTo(expected));
     }
 
+    // XDPoSChain returns an error when the snapshot or epoch info is missing, so it must be a failed validation, not a throw.
+    [Test]
+    public void ValidateParams_SnapshotOrEpochInfoMissing_ReturnsFalse([Values] bool isEpochSwitch)
+    {
+        XdcBlockHeader parent = Build.A.XdcBlockHeader().TestObject;
+        XdcBlockHeaderBuilder headerBuilder = Build.A.XdcBlockHeader()
+            .WithExtraFieldsV2(new ExtraFieldsV2(901, new QuorumCertificate(new BlockRoundInfo(Hash256.Zero, 900, 1), [], 1)))
+            .WithValidators(Array.Empty<byte>());
+        headerBuilder.WithParent(parent);
+        XdcBlockHeader header = headerBuilder.TestObject;
+
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec releaseSpec = Substitute.For<IXdcReleaseSpec>();
+        releaseSpec.EpochLength.Returns(900UL);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+
+        IMasternodesCalculator masternodesCalculator = Substitute.For<IMasternodesCalculator>();
+        masternodesCalculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>())
+            .Returns(((Address[], Address[])?)null);
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>()).Returns(isEpochSwitch);
+        epochSwitchManager.GetEpochSwitchInfo(Arg.Any<XdcBlockHeader>()).Returns((EpochSwitchInfo?)null);
+
+        XdcSealValidator validator = new(masternodesCalculator, epochSwitchManager, specProvider);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validator.ValidateParams(parent, header, out string? error), Is.False);
+            Assert.That(error, Is.Not.Null);
+        }
+    }
+
     private static QuorumCertificate CreateQc(BlockRoundInfo roundInfo, PrivateKey[] keys, ulong gapNumber)
     {
         EthereumEcdsa ecdsa = new(0);

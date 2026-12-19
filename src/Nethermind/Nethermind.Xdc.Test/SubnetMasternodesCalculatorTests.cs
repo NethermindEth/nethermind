@@ -32,7 +32,8 @@ internal class SubnetMasternodesCalculatorTests
 
         SubnetMasternodesCalculator calculator = new(snapshotManager);
 
-        (Address[] masternodes, Address[] penalties) = calculator.CalculateNextEpochMasternodes(0, Hash256.Zero, spec);
+        (Address[] masternodes, Address[] penalties) = calculator.CalculateNextEpochMasternodes(0, Hash256.Zero, spec)
+            ?? throw new AssertionException("No snapshot found.");
 
         using (Assert.EnterMultipleScope())
         {

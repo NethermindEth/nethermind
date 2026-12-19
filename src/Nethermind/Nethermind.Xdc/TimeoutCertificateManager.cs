@@ -66,6 +66,9 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
     public Task HandleTimeoutVote(Timeout timeout)
     {
+        // XDPoSChain relays every verified timeout, including one for a round it then declines to pool.
+        BroadcastTimeout(timeout);
+
         if (timeout.Round != _consensusContext.CurrentRound)
         {
             // Not interested in processing timeout for round different from the current one
@@ -82,8 +85,6 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             // Failed to get epoch switch info, cannot process timeout
             return Task.CompletedTask;
         }
-
-        BroadcastTimeout(timeout);
 
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader, timeout.Round);
         double requiredTimeouts = epochSwitchInfo.Masternodes.Length * spec.CertificateThreshold;
@@ -132,6 +133,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.ToArray(), timeout.GapNumber);
 
         ProcessTimeoutCertificate(timeoutCertificate);
+        BroadcastSyncInfo();
     }
 
     /// <remarks>
@@ -246,18 +248,21 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             IXdcReleaseSpec spec = _specProvider.GetXdcSpec(xdcHeader!, currentRound);
 
             if (_consensusContext.TimeoutCounter % spec.TimeoutSyncThreshold == 0)
-            {
-                SyncInfo syncInfo = GetSyncInfo();
-                foreach (PeerInfo peerInfo in _syncPeerPool.AllPeers)
-                {
-                    if (peerInfo.SyncPeer is IXdcConsensusPeer xdcProtocolHandler)
-                        xdcProtocolHandler.SendSyncInfo(syncInfo);
-                }
-            }
+                BroadcastSyncInfo();
         }
         finally
         {
             ResetTimer();
+        }
+    }
+
+    private void BroadcastSyncInfo()
+    {
+        SyncInfo syncInfo = GetSyncInfo();
+        foreach (PeerInfo peerInfo in _syncPeerPool.AllPeers)
+        {
+            if (peerInfo.SyncPeer is IXdcConsensusPeer xdcProtocolHandler)
+                xdcProtocolHandler.SendSyncInfo(syncInfo);
         }
     }
 
