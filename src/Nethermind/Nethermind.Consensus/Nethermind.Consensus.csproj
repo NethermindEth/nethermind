@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Nullable>annotations</Nullable>
+    <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
     <!-- Loads the experimental read-only query modules (NMEVM0001) into the query environments, and hands a scope's
          frame code runner to the machines of block-level access list execution. -->

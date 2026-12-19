@@ -312,14 +312,23 @@ public class RecoverSignaturesTest
     private const int DrainTimeoutMs = 10_000;
     private const int PollMs = 5;
 
-    [Test]
-    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Range(0, 1)] int budget, [Values] bool shared)
+    private sealed class SignalWork(TaskCompletionSource signal) : IThreadPoolWorkItem
     {
+        public void Execute() => signal.SetResult();
+    }
+
+    [Test]
+    public void Recovery_shares_worker_budget_with_authorization_lists([Values] bool background, [Values(0, 1, 3, 4)] int budget, [Values] bool shared)
+    {
+        using ManualResetEventSlim recovering = new();
+        using ManualResetEventSlim release = new(!background || !shared || budget < 3);
         ConcurrentBag<int> observedBudgets = [];
         IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
         ecdsa.RecoverAddress(Arg.Any<Signature>(), Arg.Any<ValueHash256>()).Returns(_ =>
         {
             observedBudgets.Add(ParallelUnbalancedWork.WorkerScheduler.Current?.Concurrency ?? 0);
+            recovering.Set();
+            release.Wait(DrainTimeoutMs * 2);
             return TestItem.AddressA;
         });
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
@@ -346,7 +355,20 @@ public class RecoverSignaturesTest
         if (background)
         {
             recovery.StartRecovery(TestItem.KeccakA, txs, spec);
-            Assert.That(() => recovery.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+            try
+            {
+                if (!release.IsSet)
+                {
+                    TaskCompletionSource competing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Assert.That(recovering.Wait(DrainTimeoutMs), Is.True);
+                    group!.Queue(new SignalWork(competing));
+                    Assert.That(competing.Task.Wait(DrainTimeoutMs), Is.True);
+                }
+            }
+            finally
+            {
+                ReleaseAndDrain(release, recovery, txs);
+            }
             if (group?.Concurrency == 1) recovery.RecoverData(txs, spec);
         }
         else recovery.RecoverData(txs, spec);
@@ -355,6 +377,7 @@ public class RecoverSignaturesTest
         {
             Assert.That(observedBudgets.Count, Is.InRange(16, 20));
             int expectedBudget = group?.Concurrency ?? (background ? Math.Max(1, Environment.ProcessorCount / 2) : budget == 0 ? Environment.ProcessorCount : budget);
+            if (background && group is { Concurrency: > 2 }) expectedBudget -= 2;
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));
@@ -427,6 +450,72 @@ public class RecoverSignaturesTest
         {
             Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.Select(static tx => tx.IsHashCalculated), Is.All.True);
+        }
+    }
+
+    [Test]
+    public void Recovery_batches_hash_only_the_borrowed_bytes_and_cover_the_tail([Values] bool replace)
+    {
+        const int count = 513;
+        Transaction[] txs = SignedTransactions(count);
+        byte[][] encodings = Array.ConvertAll(txs, Encode);
+        for (int i = 0; i < count; i++) txs[i].SetPreHashMemoryNoLock(encodings[i]);
+        // A precomputed hash in a claim leaves both neighbouring runs eligible for batching.
+        for (int i = 5; i < count; i += 16) _ = txs[i].Hash;
+        byte[] original = encodings[0];
+        if (replace) encodings[0] = encodings[1];
+        RecoverSignatures sut = new(_ecdsa, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create(), encodings);
+        Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+
+        encodings[0] = original;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.IsHashCalculated), Is.All.True);
+            Assert.That(txs.Select(static tx => tx.Hash), Is.EqualTo(encodings.Select(static bytes => Keccak.Compute(bytes))));
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        }
+    }
+
+    /// <summary>
+    /// Workers hash a batch ahead of their claims when a batch kernel exists; a helper on the processing thread
+    /// hashes only the transactions it recovers, as its caller waits on one sender.
+    /// </summary>
+    [Test]
+    public void Recovery_hashes_ahead_only_on_its_workers()
+    {
+        int workers = Math.Max(1, Environment.ProcessorCount / 2);
+        // Past the furthest point the workers can hash ahead to from their first claims.
+        int helpedUntil = 2 * workers + 40;
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(helpedUntil + 32);
+        byte[][] encodings = Array.ConvertAll(txs, Encode);
+        for (int i = 0; i < txs.Length; i++) txs[i].SetPreHashMemoryNoLock(encodings[i]);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [.. txs.Select(static tx => tx.Signature!)], Environment.CurrentManagedThreadId);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create(), encodings);
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(workers).After(DrainTimeoutMs, PollMs), "each worker parks on its first claim");
+            int hashedByWorkers = txs.Count(static tx => tx.IsHashCalculated);
+            if (KeccakHash.MaxBatchWidth != 0) Assert.That(hashedByWorkers, Is.GreaterThan(workers), "the workers hash ahead of their claims");
+            else Assert.That(hashedByWorkers, Is.EqualTo(workers), "without a batch kernel only the claims are hashed");
+
+            progress.HelpUntilRecovered(txs[helpedUntil]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(txs[helpedUntil].SenderAddress, Is.EqualTo(TestItem.AddressA));
+                Assert.That(txs.Take(helpedUntil + 1).Select(static tx => tx.IsHashCalculated), Is.All.True);
+                Assert.That(txs.Skip(helpedUntil + 1).Select(static tx => tx.IsHashCalculated), Is.All.False, "the helper does not hash ahead");
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
         }
     }
 
