@@ -165,7 +165,7 @@ public class ClearColumnsTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(db.Events.Count(static e => e == WriteOrderSpyColumnsDb.CommitEvent), Is.GreaterThan(1));
-            Assert.That(db.Events.Count(static e => e == nameof(FlatDbColumns.Metadata)), Is.EqualTo(4), "the wipe marker and the snap checkpoint and migration cursor deletions, then the pointer reset");
+            Assert.That(db.Events.Count(static e => e == nameof(FlatDbColumns.Metadata)), Is.EqualTo(5), "the wipe marker and the snap checkpoint and migration cursor deletions, then the pointer reset and the ingest marker deletion");
             Assert.That(db.Events[0], Is.EqualTo(nameof(FlatDbColumns.Metadata)));
             Assert.That(db.Events.IndexOf(WriteOrderSpyColumnsDb.CommitEvent), Is.LessThan(db.Events.LastIndexOf(nameof(FlatDbColumns.Metadata))));
             Assert.That(db.Events.TakeLast(2), Is.EqualTo(new[] { nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent }));
@@ -205,7 +205,7 @@ public class ClearColumnsTests
             RangeRemovalSpyColumnsDb.SyncWalEvent,
             .. dataColumns.Select(static c => $"{nameof(IRangeRemovableKeyValueStore.ReclaimRange)} {c}"),
             .. dataColumns.Select(static c => c.ToString()),
-            nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent,
+            nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent,
         ];
         using (Assert.EnterMultipleScope())
         {

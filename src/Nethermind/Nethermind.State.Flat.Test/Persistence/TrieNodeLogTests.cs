@@ -57,6 +57,7 @@ public class TrieNodeLogTests
     [TearDown]
     public async Task TearDown()
     {
+        _persistence.Dispose();
         await _log.DisposeAsync();
         _db.Dispose();
         _directory.Dispose();

@@ -166,7 +166,8 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
     /// <summary>The database, and for a column also the column, as log messages name it.</summary>
     private string LogName => _columnFamily is null ? Name : $"{_instance.Name}.{Name}";
 
-    internal void HandleFatalDbError(RocksDbException rocksDbException) => _instance.HandleFatalDbError(rocksDbException);
+    /// <inheritdoc cref="RocksDbInstance.HandleFatalDbError(RocksDbException, bool)"/>
+    internal void HandleFatalDbError(RocksDbException rocksDbException, bool scheduleRepairMarker = true) => _instance.HandleFatalDbError(rocksDbException, scheduleRepairMarker);
 
     public void AcknowledgeRepair() => _instance.AcknowledgeRepair();
 
