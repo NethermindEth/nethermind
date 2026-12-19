@@ -63,7 +63,8 @@ namespace Nethermind.TxPool
 
         private readonly HashCache _hashCache;
         private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _poolHashByFullHash = new();
-        private readonly ClockCache<ValueHash256, ValueHash256> _deferredHashByFullHash;
+        private ClockCache<ValueHash256, ValueHash256>? _deferredHashByFullHash;
+        private readonly int _hashCacheSize;
         private readonly TxBroadcaster _broadcaster;
 
         private readonly TxDistinctSortedPool _transactions;
@@ -234,7 +235,7 @@ namespace Nethermind.TxPool
             // A pool larger than the sender cache would evict senders recovered on ingress before their block arrives.
             EthereumEcdsaExtensions.EnsureSenderCacheCapacity(txPoolConfig.Size);
             _hashCache = new(txPoolConfig.HashCacheSize);
-            _deferredHashByFullHash = new(txPoolConfig.HashCacheSize);
+            _hashCacheSize = txPoolConfig.HashCacheSize;
             _peerValidationShares = txPoolConfig.FrameTxPeerSimulationFairShare && txPoolConfig.FrameTxSimulationBudgetPerHeadMs > 0
                 ? new PeerValidationShares(txPoolConfig.FrameTxSimulationBudgetPerHeadMs * Stopwatch.Frequency / 1000)
                 : null;
@@ -2014,7 +2015,9 @@ namespace Nethermind.TxPool
                         // The hash does not cover the sidecar, so another copy of the transaction may still be valid.
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }
-                    else if (accepted == AcceptTxResult.Invalid && tx.Type == TxType.FrameTx && !state.FrameProofsVerified && tx.Hash is not null)
+                    else if (tx.Type == TxType.FrameTx && tx.Hash is not null
+                        && (accepted == AcceptTxResult.Invalid && state.FrameProofsRejected
+                            || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]))
                     {
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }
@@ -2059,7 +2062,7 @@ namespace Nethermind.TxPool
             ValueHash256 announcedHash = tx.Hash is null ? default : FrameTxHash.GetFullHash(tx).ValueHash256;
             if (tx.Type == TxType.FrameTx && accepted == AcceptTxResult.FrameSimulationDeferred)
             {
-                _deferredHashByFullHash.Set(announcedHash, tx.Hash!.ValueHash256);
+                LazyInitializer.EnsureInitialized(ref _deferredHashByFullHash, () => new(_hashCacheSize)).Set(announcedHash, tx.Hash!.ValueHash256);
             }
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
@@ -3327,14 +3330,15 @@ namespace Nethermind.TxPool
         /// <summary>The hash of the pooled transaction that a p2p announcement hash names: the hash itself unless it is the
         /// full hash of a frame transaction the pool has seen (EIPs#12974).</summary>
         private ValueHash256 ResolveFullHash(in ValueHash256 hash) =>
-            _poolHashByFullHash.TryGetValue(hash, out ValueHash256 poolHash) || _deferredHashByFullHash.TryGet(hash, out poolHash) ? poolHash : hash;
+            _poolHashByFullHash.TryGetValue(hash, out ValueHash256 poolHash) || _deferredHashByFullHash?.TryGet(hash, out poolHash) == true ? poolHash : hash;
 
         public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             transaction = null;
             return _poolHashByFullHash.TryGetValue(fullHash, out ValueHash256 poolHash)
                 && TryGetPendingTransactionByHash(in poolHash, out transaction)
-                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash;
+                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash
+                || _broadcaster.TryGetPersistentTxByFullHash(in fullHash, out transaction);
         }
 
         public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>

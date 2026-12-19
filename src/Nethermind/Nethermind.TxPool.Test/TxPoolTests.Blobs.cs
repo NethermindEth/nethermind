@@ -4133,6 +4133,27 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void should_not_request_an_announced_full_hash_of_a_pooled_frame_tx_but_request_its_proof_swapped_twin()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction pooled = FrameTxWithProof(0x11);
+            MempoolTransaction twin = FrameTxWithProof(0x22);
+            IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
+
+            AcceptTxResult added = _txPool.SubmitTx(pooled, TxHandlingOptions.None);
+            AnnounceResult pooledAnnounced = _txPool.NotifyAboutTx(FrameTxHash.GetFullHash(pooled.Transaction).ValueHash256, peer);
+            AnnounceResult twinAnnounced = _txPool.NotifyAboutTx(FrameTxHash.GetFullHash(twin.Transaction).ValueHash256, peer);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(pooledAnnounced, Is.EqualTo(AnnounceResult.Delayed));
+                Assert.That(twinAnnounced, Is.EqualTo(AnnounceResult.RequestRequired));
+            }
+        }
+
+        [Test]
         public void should_map_the_full_hash_of_a_pooled_frame_tx_only_while_it_is_pooled()
         {
             _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
@@ -4150,6 +4171,53 @@ namespace Nethermind.TxPool.Test
                 Assert.That(added, Is.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(servedWhilePooled, Is.True);
                 Assert.That(servedAfterRemoval, Is.False);
+            }
+        }
+
+        [Test]
+        public void should_serve_a_frame_tx_kept_only_by_the_broadcaster_by_full_hash()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory, Size = 1 }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            MempoolTransaction better = BuildBlobFrameTx(nonce: 0, blobCount: 0, maxFee: UInt256.MaxValue, sender: TestItem.PrivateKeyB);
+            better.DecodedMaxFeePerGas = 100.GWei;
+            better.GasPrice = 100.GWei;
+            better.Hash = better.Transaction.CalculateHash();
+            MempoolTransaction local = FrameTxWithProof(0x11);
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(local.Transaction).ValueHash256;
+
+            AcceptTxResult localResult = _txPool.SubmitTx(local, TxHandlingOptions.PersistentBroadcast);
+            AcceptTxResult betterResult = _txPool.SubmitTx(better, TxHandlingOptions.None);
+            bool pooled = _txPool.GetPendingTransactions().Any(tx => tx.Hash == local.Hash);
+            bool served = _txPool.TryGetPendingTransactionByFullHash(fullHash, out MempoolTransaction found);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(betterResult, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(localResult, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(pooled, Is.False);
+                Assert.That(served, Is.True);
+                Assert.That(found.Hash, Is.EqualTo(local.Hash));
+            }
+        }
+
+        [Test]
+        public void should_keep_a_frame_tx_rejected_before_proof_verification_known()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction tx = FrameTxWithProof(0x11);
+            tx.Transaction.ChainId = 999;
+            tx.Transaction.Hash = tx.Transaction.CalculateHash();
+
+            AcceptTxResult first = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+            AcceptTxResult second = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(second, Is.EqualTo(AcceptTxResult.AlreadyKnown));
             }
         }
 

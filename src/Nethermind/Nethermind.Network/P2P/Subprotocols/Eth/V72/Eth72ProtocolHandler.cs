@@ -580,14 +580,13 @@ public class Eth72ProtocolHandler(
         int requestedIndex = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
-            Hash256? hash = transactions[i].Hash;
-            if (hash is null)
+            if (transactions[i].Hash is null)
             {
                 return false;
             }
 
-            while (requestedIndex < requestedHashes.Length
-                && requestedHashes[requestedIndex] != FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256)
+            ValueHash256 fullHash = FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256;
+            while (requestedIndex < requestedHashes.Length && requestedHashes[requestedIndex] != fullHash)
             {
                 requestedIndex++;
             }

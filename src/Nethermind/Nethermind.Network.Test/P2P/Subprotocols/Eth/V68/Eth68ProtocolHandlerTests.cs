@@ -587,7 +587,8 @@ public class Eth68ProtocolHandlerTests
     {
         MempoolTransaction tx = new(BuildHashedFrameTx(), null);
         ValueHash256 fullHash = FrameTxHash.GetFullHash(tx.Transaction).ValueHash256;
-        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransaction(fullHash, out Arg.Any<MempoolTransaction>()).Returns(false);
+        _transactionPool.TryGetPendingTransactionByFullHash(fullHash, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;

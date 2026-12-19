@@ -7978,13 +7978,13 @@ public class Eth72ProtocolHandlerTests
 
         // The pooled response has to match that announcement, so a type-6 is served whole rather than from
         // the sidecar-free record a type-3 response is elided to.
-        _transactionPool.TryGetPendingTransactionWithoutBlobs(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!, out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = BuildElidedBlobTransaction(tx);
                 return true;
             });
-        _transactionPool.TryGetPendingTransaction(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction>())
+        _transactionPool.TryGetPendingTransactionByFullHash(FrameTxHash.GetFullHash(tx.Transaction), out Arg.Any<MempoolTransaction>())
             .Returns(x =>
             {
                 x[1] = tx;

@@ -11,6 +11,7 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
@@ -1156,6 +1157,26 @@ public class TxBroadcasterTests
             Assert.That(_broadcaster.ContainsTx(frameTx.Hash!), Is.EqualTo(!shouldBeDropped));
             Assert.That(_broadcaster.ContainsTx(regularTx.Hash!), Is.True,
                 "a transaction without a frame expiry deadline must never be swept");
+        }
+    }
+
+    [Test]
+    public void should_serve_a_persistent_frame_tx_by_full_hash_only_while_it_is_broadcast()
+    {
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction frameTx = FrameTxWithDeadline(ulong.MaxValue);
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(frameTx).ValueHash256;
+
+        _broadcaster.Broadcast(frameTx, true);
+        bool servedWhileBroadcast = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out MempoolTransaction served);
+        _broadcaster.StopBroadcast(frameTx.Hash!);
+        bool servedAfterStop = _broadcaster.TryGetPersistentTxByFullHash(fullHash, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(servedWhileBroadcast, Is.True);
+            Assert.That(served.Hash, Is.EqualTo(frameTx.Hash));
+            Assert.That(servedAfterStop, Is.False);
         }
     }
 
