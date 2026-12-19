@@ -1,121 +1,236 @@
 name: CI change guard
 
-# pull_request_target runs this file from the base branch, so a PR cannot weaken the check that reviews it.
-# Never check out or execute PR code here: the token has write access to the PR.
+# workflow_run runs this file from the default branch, so a PR cannot weaken the check that reviews it.
+# Never check out or execute PR code here: the token can set commit statuses.
 on:
-  # pull_request_review runs the PR's copy of this file, so withdrawing an approval needs a re-run or a 'ci-change-reviewed' label toggle.
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  workflow_run:
+    workflows: [CI change guard trigger]
+    types: [completed]
 
-# A skipped run would satisfy a required check, so every event runs the full evaluation instead of filtering with `if:`.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+permissions: {}
 
 jobs:
-  guard:
-    name: CI change guard
+  plan:
+    name: Plan CI change guard
     runs-on: ubuntu-latest
     permissions:
+      pull-requests: read
+    outputs:
+      commits: ${{ steps.commits.outputs.commits }}
+    steps:
+      - name: List commits to evaluate
+        id: commits
+        uses: actions/github-script@v8
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          TRIGGER_TITLE: ${{ github.event.workflow_run.display_title }}
+        with:
+          script: |
+            // The previous head comes from the PR-controlled trigger, which is harmless: only open PRs whose live head matches it are evaluated.
+            const previousSha = /([0-9a-f]{40})$/.exec(process.env.TRIGGER_TITLE ?? '')?.[1];
+            const shas = new Set([process.env.HEAD_SHA, previousSha].filter(Boolean));
+            const openPrs = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
+            // Only skips commits; a PR that moves onto a skipped commit later triggers its own run for it.
+            const commits = [...shas].filter(sha => openPrs.some(p => p.head.sha === sha));
+            core.info(JSON.stringify(commits));
+            core.setOutput('commits', JSON.stringify(commits));
+
+  guard:
+    name: Evaluate CI change guard
+    needs: plan
+    if: needs.plan.outputs.commits != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: ${{ fromJSON(needs.plan.outputs.commits) }}
+    # Each run evaluates the live PR state, so serializing per evaluated commit lets the latest evaluation set its final status.
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.sha }}
+    permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
+      statuses: write
     steps:
       - name: Require CI owner approval for CI definition changes
         uses: actions/github-script@v8
+        env:
+          SHA: ${{ matrix.sha }}
         with:
           script: |
-            const retriggerLabel = 'ci-change-reviewed';
+            const statusContext = 'CI change guard';
             const guardedPrefixes = ['.github/', 'scripts/', '.agents/'];
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
-            const issue_number = pr.number;
+            const defaultBranch = context.payload.repository.default_branch;
+            const target_url = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
 
-            const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: issue_number, per_page: 100 });
-            // The files API stops at 3000 entries; an incomplete list cannot prove the PR leaves CI definitions alone.
-            if (files.length < pr.changed_files) {
-              core.setFailed(`Only ${files.length} of ${pr.changed_files} changed files could be listed; split the PR.`);
-              return;
-            }
-
-            const guarded = files
-              .flatMap(f => [f.filename, f.previous_filename].filter(Boolean))
-              .filter(name => guardedPrefixes.some(prefix => name.startsWith(prefix)));
-
-            if (guarded.length === 0) {
-              core.info('No CI definition changes');
-              return;
-            }
-
-            core.info(`CI definition changes:\n${[...new Set(guarded)].join('\n')}`);
-
-            // The label only re-runs this check after an approval, so clear it for the next one.
-            if (context.payload.action === 'synchronize' && pr.labels.some(l => l.name === retriggerLabel)) {
-              try {
-                await github.rest.issues.removeLabel({ owner, repo, issue_number, name: retriggerLabel });
-              } catch (e) {
-                if (e.status !== 404) throw e;
-              }
-            }
-
-            const { data: codeowners } = await github.rest.repos.getContent({
-              owner, repo, path: '.github/CODEOWNERS', ref: pr.base.sha,
+            const setStatus = (sha, state, description) => github.rest.repos.createCommitStatus({
+              owner, repo, sha, state, context: statusContext, target_url,
+              description: description.slice(0, 140),
             });
-            const ciOwners = new Set(
-              Buffer.from(codeowners.content, 'base64').toString('utf8')
-                .split('\n')
-                .map(line => line.trim().split(/\s+/))
-                .filter(([pattern]) => pattern === '/.github' || pattern === '/.github/')
-                .flatMap(([, ...owners]) => owners)
-                .filter(o => o.startsWith('@') && !o.includes('/'))
-                .map(o => o.slice(1).toLowerCase())
-            );
 
-            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: issue_number, per_page: 100 });
-            // The commits API stops at 250 entries; unlisted committers could otherwise approve their own changes.
-            if (commits.length < pr.commits) {
-              core.setFailed(`Only ${commits.length} of ${pr.commits} commits could be listed; squash or split the PR.`);
-              return;
+            const headMoved = Symbol('headMoved');
+            const reviewsKey = reviews => reviews.map(r => `${r.id}:${r.state}:${r.commit_id}`).join();
+            const listReviews = pull_number => github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
+            // Review lists that approved a PR, so the verdict can be confirmed against the reviews right before it is written.
+            const approvedOn = new Map();
+
+            async function evaluate(issue_number, headSha) {
+              const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number });
+              // The file, commit and review lists describe the live head, so they only prove anything about headSha while it is still the head.
+              // A move after this read is caught by the caller's final membership check, or by the run the move triggers.
+              if (pr.state !== 'open' || pr.head.sha !== headSha) return headMoved;
+
+              const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: issue_number, per_page: 100 });
+              // The files API stops at 3000 entries; an incomplete list cannot prove the PR leaves CI definitions alone.
+              if (files.length < pr.changed_files) {
+                return `#${issue_number}: only ${files.length} of ${pr.changed_files} changed files could be listed; split the PR.`;
+              }
+
+              const changed = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+              let comparisonTruncated = false;
+              // A PR into another branch can carry CI changes its base already holds, which would otherwise pass the shared commit status.
+              if (pr.base.ref !== defaultBranch) {
+                const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+                  owner, repo, basehead: `${defaultBranch}...${headSha}`, per_page: 1,
+                });
+                // The compare API lists at most 300 files, so a longer list cannot prove the commit leaves CI definitions alone.
+                const compared = comparison.files ?? [];
+                comparisonTruncated = compared.length >= 300;
+                changed.push(...compared.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
+              }
+
+              const guarded = changed.filter(name => guardedPrefixes.some(prefix => name.startsWith(prefix)));
+
+              if (comparisonTruncated) {
+                core.info(`#${issue_number}: at least 300 files differ from ${defaultBranch}, so CI definition changes cannot be ruled out`);
+              } else if (guarded.length === 0) {
+                core.info(`#${issue_number}: no CI definition changes`);
+                return null;
+              }
+
+              core.info(`#${issue_number}: CI definition changes:\n${[...new Set(guarded)].join('\n')}`);
+
+              const { data: codeowners } = await github.rest.repos.getContent({
+                owner, repo, path: '.github/CODEOWNERS', ref: pr.base.sha,
+              });
+              const ciOwners = new Set(
+                Buffer.from(codeowners.content, 'base64').toString('utf8')
+                  .split('\n')
+                  .map(line => line.trim().split(/\s+/))
+                  .filter(([pattern]) => pattern === '/.github' || pattern === '/.github/')
+                  .flatMap(([, ...owners]) => owners)
+                  .filter(o => o.startsWith('@') && !o.includes('/'))
+                  .map(o => o.slice(1).toLowerCase())
+              );
+
+              const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: issue_number, per_page: 100 });
+              // The commits API stops at 250 entries; unlisted committers could otherwise approve their own changes.
+              if (commits.length < pr.commits) {
+                return `#${issue_number}: only ${commits.length} of ${pr.commits} commits could be listed; squash or split the PR.`;
+              }
+              // An email not linked to an account hides who wrote the commit, so its author could approve it.
+              const unlinked = commits.filter(c => !c.author || !c.committer).map(c => c.sha.slice(0, 7));
+              if (unlinked.length > 0) {
+                return `#${issue_number}: commits ${unlinked.join(', ')} have an author or committer email that isn't linked to a GitHub account, ` +
+                  `so their contributors can't be excluded from approving. Link the email to the account or re-author the commits.`;
+              }
+              const contributors = new Set(
+                [pr.user.login, ...commits.flatMap(c => [c.author?.login, c.committer?.login])]
+                  .filter(login => login && login !== 'web-flow')
+                  .map(login => login.toLowerCase())
+              );
+
+              const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, { owner, repo, issue_number, per_page: 100 });
+              const lastBaseChange = Math.max(0, ...timeline
+                .filter(e => e.event === 'base_ref_changed')
+                .map(e => Date.parse(e.created_at)));
+
+              // A review's commit_id pins the approval to the exact head it covered, so new pushes cannot inherit it.
+              const reviews = await listReviews(issue_number);
+              const latestReviewByUser = new Map();
+              for (const review of reviews) {
+                if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) || !review.user) continue;
+                latestReviewByUser.set(review.user.login.toLowerCase(), review);
+              }
+              const approvers = [...latestReviewByUser]
+                .filter(([login, review]) =>
+                  review.state === 'APPROVED' &&
+                  review.commit_id === headSha &&
+                  Date.parse(review.submitted_at) > lastBaseChange &&
+                  ciOwners.has(login) &&
+                  !contributors.has(login))
+                .map(([login]) => login);
+
+              if (approvers.length === 0) {
+                core.info(`#${issue_number}: eligible approvers are ${[...ciOwners].filter(o => !contributors.has(o)).join(', ')}`);
+                return `#${issue_number} changes CI definitions and needs an approval of ${headSha.slice(0, 7)} from a /.github code owner who did not contribute to it.`;
+              }
+
+              core.info(`#${issue_number}: CI definition changes approved by ${approvers.join(', ')}`);
+              approvedOn.set(issue_number, reviewsKey(reviews));
+              return null;
             }
-            // An email not linked to an account hides who wrote the commit, so its author could approve it.
-            const unlinked = commits.filter(c => !c.author || !c.committer).map(c => c.sha.slice(0, 7));
-            if (unlinked.length > 0) {
-              core.setFailed(
-                `Commits ${unlinked.join(', ')} have an author or committer email that isn't linked to a GitHub account, ` +
-                `so their contributors can't be excluded from approving. Link the email to the account or re-author the commits.`);
-              return;
+
+            const openPrsAt = async sha =>
+              (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 }))
+                .filter(p => p.head.sha === sha).sort((a, b) => a.number - b.number);
+            const membershipKey = prs => prs.map(p => `${p.number}:${p.base.ref}`).join();
+
+            // The status belongs to the commit, so every open PR whose head is that commit must pass, whatever branch it comes from.
+            // Every input is read inside this commit's concurrency slot, and every event that changes one queues another run here,
+            // so the last run sees the final state; only a change racing the last reads can briefly leave a stale success.
+            async function checkCommit(sha) {
+              // A run that dies before its verdict must not leave an older success in place.
+              await setStatus(sha, 'pending', 'Checking CI owner approval');
+              let prs = await openPrsAt(sha);
+              for (let attempt = 1; attempt <= 3; attempt++) {
+                if (prs.length === 0) {
+                  core.info(`No open PR with head ${sha}; nothing to check.`);
+                  return;
+                }
+
+                const failures = [];
+                let skipped = false;
+                approvedOn.clear();
+                for (const { number } of prs) {
+                  const failure = await evaluate(number, sha);
+                  if (failure === headMoved) {
+                    core.info(`#${number} moved past ${sha} or closed during the check.`);
+                    skipped = true;
+                  } else if (failure) {
+                    failures.push(failure);
+                  }
+                }
+                if (failures.length > 0) {
+                  await setStatus(sha, 'failure', failures.length === 1
+                    ? failures[0]
+                    : `${failures.length} PRs on this commit lack a valid CI change approval; see the run log`);
+                  core.setFailed(failures.join('\n'));
+                  return;
+                }
+
+                // Statuses cannot be written conditionally, so re-read every input that can revoke success just before writing it:
+                // the reviews behind each approval, then the PRs on the commit and their bases.
+                let changed = skipped;
+                for (const [number, key] of approvedOn) {
+                  if (!changed && reviewsKey(await listReviews(number)) !== key) changed = true;
+                }
+                const current = await openPrsAt(sha);
+                if (!changed && membershipKey(current) === membershipKey(prs)) {
+                  await setStatus(sha, 'success', 'No unapproved CI definition changes');
+                  return;
+                }
+                core.info(`PRs or reviews on ${sha} changed during the check; re-evaluating.`);
+                prs = current;
+              }
+              core.info(`PRs on ${sha} kept changing; leaving its status pending.`);
             }
-            const contributors = new Set(
-              [pr.user.login, ...commits.flatMap(c => [c.author?.login, c.committer?.login])]
-                .filter(login => login && login !== 'web-flow')
-                .map(login => login.toLowerCase())
-            );
 
-            const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, { owner, repo, issue_number, per_page: 100 });
-            const lastBaseChange = Math.max(0, ...timeline
-              .filter(e => e.event === 'base_ref_changed')
-              .map(e => Date.parse(e.created_at)));
-
-            // A review's commit_id pins the approval to the exact head it covered, so new pushes cannot inherit it.
-            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: issue_number, per_page: 100 });
-            const latestReviewByUser = new Map();
-            for (const review of reviews) {
-              if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) || !review.user) continue;
-              latestReviewByUser.set(review.user.login.toLowerCase(), review);
+            const sha = process.env.SHA;
+            try {
+              await checkCommit(sha);
+            } catch (e) {
+              await setStatus(sha, 'error', `Check errored: ${e.message}`);
+              throw e;
             }
-            const approvers = [...latestReviewByUser]
-              .filter(([login, review]) =>
-                review.state === 'APPROVED' &&
-                review.commit_id === pr.head.sha &&
-                Date.parse(review.submitted_at) > lastBaseChange &&
-                ciOwners.has(login) &&
-                !contributors.has(login))
-              .map(([login]) => login);
-
-            if (approvers.length === 0) {
-              core.setFailed(
-                `This PR changes CI definitions and needs an approving review of ${pr.head.sha.slice(0, 7)} from a /.github code owner ` +
-                `who did not author or commit to it (${[...ciOwners].join(', ')}). ` +
-                `After approving, re-run this check or apply the '${retriggerLabel}' label.`);
-              return;
-            }
-
-            core.info(`CI definition changes approved by ${approvers.join(', ')}`);
