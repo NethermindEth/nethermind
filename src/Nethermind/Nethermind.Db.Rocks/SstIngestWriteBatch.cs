@@ -14,10 +14,11 @@ using Nethermind.RocksDbBindings.Native;
 
 namespace Nethermind.Db.Rocks;
 
-/// <summary>Buffers writes in memory and writes them sorted, the latest write of each key only, to one staged SST file.</summary>
+/// <summary>Buffers writes in memory and writes them sorted, the latest write of each key only, to staged SST files of disjoint key ranges.</summary>
 /// <param name="indexed">Whether to keep a hash index of the keys, for <see cref="TryGetBuffered"/>.</param>
+/// <param name="split">How the batch is cut into files at owner boundaries.</param>
 /// <remarks>An indexed batch sorts a copy of its entries, so the index stays valid for lookups while the file is written.</remarks>
-internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false) : ISstIngestWriteBatch
+internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false, SstFileSplit split = default) : ISstIngestWriteBatch
 {
     private const int SlabSize = 1 << 20;
     private const int InitialIndexSize = 1 << 16;
@@ -36,7 +37,9 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
     private int _slabIndex = -1;
     private int _slabOffset;
     private bool _isSealed;
-    private string? _stagedFile;
+    private readonly List<string> _stagedFiles = [];
+    private readonly List<long> _stagedFileBytes = [];
+    private readonly List<long> _ingestedFileBytes = [];
 
     private struct Entry
     {
@@ -219,21 +222,21 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
     private readonly struct EntryComparer(List<byte[]> slabs) : IComparer<Entry>
     {
-        private ReadOnlySpan<byte> KeySpan(in Entry e) => slabs[e.Slab].AsSpan(e.Offset, e.KeyLen);
+        public ReadOnlySpan<byte> KeyOf(in Entry e) => slabs[e.Slab].AsSpan(e.Offset, e.KeyLen);
 
         public bool IsSameKey(in Entry x, in Entry y) =>
-            x.KeyPrefix == y.KeyPrefix && x.KeyLen == y.KeyLen && KeySpan(in x).SequenceEqual(KeySpan(in y));
+            x.KeyPrefix == y.KeyPrefix && x.KeyLen == y.KeyLen && KeyOf(in x).SequenceEqual(KeyOf(in y));
 
         public int Compare(Entry x, Entry y)
         {
             int c = x.KeyPrefix.CompareTo(y.KeyPrefix);
             if (c != 0) return c;
-            c = KeySpan(in x).SequenceCompareTo(KeySpan(in y));
+            c = KeyOf(in x).SequenceCompareTo(KeyOf(in y));
             return c != 0 ? c : x.Seq.CompareTo(y.Seq);
         }
     }
 
-    public SstSealStats Seal()
+    public SstSealStats Seal(ReadOnlySpan<byte> splitAfter = default)
     {
         if (_isSealed) throw new InvalidOperationException("An SST ingest batch is sealed once");
         _isSealed = true;
@@ -251,15 +254,15 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         sorted.AsSpan(0, _count).Sort(comparer);
 
         Directory.CreateDirectory(columnDb.IngestStagingDir);
-        string file = Path.Combine(columnDb.IngestStagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
-        (long Entries, long Deletes) written;
+        long written = 0;
+        long deletes = 0;
         try
         {
-            written = WriteSorted(file, comparer, sorted);
+            WriteFiles(comparer, sorted, FirstAbove(comparer, sorted, splitAfter), ref written, ref deletes);
         }
         catch
         {
-            TryDelete(file);
+            DeleteStagedFiles();
             throw;
         }
         finally
@@ -267,28 +270,102 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
             if (sorted != _index) _entryPool.Return(sorted);
         }
 
-        _stagedFile = file;
-        return new SstSealStats(written.Entries, written.Deletes, new FileInfo(file).Length);
+        long fileBytes = 0;
+        foreach (long bytes in _stagedFileBytes) fileBytes += bytes;
+        return new SstSealStats(written, deletes, fileBytes, _stagedFiles.Count);
     }
 
-    /// <summary>Writes the sorted entries to <paramref name="file"/>, the latest write of each key only.</summary>
+    /// <returns>The position of the first sorted entry above <paramref name="splitAfter"/>; 0 when it is empty.</returns>
+    private int FirstAbove(EntryComparer comparer, Entry[] sorted, ReadOnlySpan<byte> splitAfter)
+    {
+        if (splitAfter.IsEmpty) return 0;
+
+        int low = 0;
+        int high = _count;
+        while (low < high)
+        {
+            int middle = (low + high) >>> 1;
+            if (comparer.KeyOf(in sorted[middle]).SequenceCompareTo(splitAfter) <= 0) low = middle + 1;
+            else high = middle;
+        }
+
+        return low;
+    }
+
+    private ulong OwnerOf(in Entry e) => split.OwnerPrefixLength == 0 ? 0 : e.KeyPrefix >> (64 - 8 * split.OwnerPrefixLength);
+
+    /// <summary>
+    /// Writes the sorted entries to files cut at <paramref name="firstAbove"/> and, with an owner prefix, at owner
+    /// boundaries as <see cref="SstFileSplit"/> describes.
+    /// </summary>
+    /// <remarks>Writes of one key share an owner and a side of the cut, so they never land in different files.</remarks>
+    private void WriteFiles(EntryComparer comparer, Entry[] sorted, int firstAbove, ref long written, ref long deletes)
+    {
+        bool byOwner = split.OwnerPrefixLength > 0;
+        int fileStart = 0;
+        long fileBytes = 0;
+        for (int runStart = 0; runStart < _count;)
+        {
+            // A run is one owner's entries on one side of the cut.
+            ulong owner = OwnerOf(in sorted[runStart]);
+            int runLimit = runStart < firstAbove ? firstAbove : _count;
+            int runEnd = runStart;
+            long runBytes = 0;
+            for (; runEnd < runLimit && OwnerOf(in sorted[runEnd]) == owner; runEnd++)
+                runBytes += sorted[runEnd].KeyLen + Math.Max(sorted[runEnd].ValLen, 0);
+
+            bool ownFile = byOwner && runBytes >= split.OwnFileBytes;
+            bool cut = runStart == firstAbove || ownFile || (byOwner && fileBytes >= split.GroupFileBytes);
+            if (cut && runStart > fileStart)
+            {
+                WriteFile(comparer, sorted, fileStart, runStart, ref written, ref deletes);
+                fileStart = runStart;
+                fileBytes = 0;
+            }
+
+            fileBytes += runBytes;
+            if (ownFile)
+            {
+                WriteFile(comparer, sorted, fileStart, runEnd, ref written, ref deletes);
+                fileStart = runEnd;
+                fileBytes = 0;
+            }
+
+            runStart = runEnd;
+        }
+
+        if (fileStart < _count) WriteFile(comparer, sorted, fileStart, _count, ref written, ref deletes);
+    }
+
+    private void WriteFile(EntryComparer comparer, Entry[] sorted, int from, int to, ref long written, ref long deletes)
+    {
+        string file = Path.Combine(columnDb.IngestStagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
+        // Staged before writing, so a failure deletes it with the rest.
+        _stagedFiles.Add(file);
+        (long Entries, long Deletes) fileWritten = WriteSorted(file, comparer, sorted, from, to);
+        written += fileWritten.Entries;
+        deletes += fileWritten.Deletes;
+        _stagedFileBytes.Add(new FileInfo(file).Length);
+    }
+
+    /// <summary>Writes the sorted entries <paramref name="from"/> to <paramref name="to"/> to <paramref name="file"/>, the latest write of each key only.</summary>
     /// <returns>The number of keys written, and of those written as deletes.</returns>
     /// <remarks>
     /// Safety: an entry's key, and value for a put, are <c>KeyLen</c> (+ <c>ValLen</c>) contiguous bytes at <c>Offset</c>
     /// inside its pinned slab, so the native put and delete never read past the slab.
     /// </remarks>
-    private unsafe (long Entries, long Deletes) WriteSorted(string file, EntryComparer comparer, Entry[] sorted)
+    private unsafe (long Entries, long Deletes) WriteSorted(string file, EntryComparer comparer, Entry[] sorted, int from, int to)
     {
         using SstFileWriter writer = new(_envOptions, columnDb.WriterOptions());
         rocksdb_sstfilewriter_t* writerHandle = (rocksdb_sstfilewriter_t*)writer.Handle;
         writer.Open(file);
         long written = 0;
         long deletes = 0;
-        for (int i = 0; i < _count; i++)
+        for (int i = from; i < to; i++)
         {
             ref Entry e = ref sorted[i];
             // Equal keys sort by ascending Seq, so the last of each run is the latest write.
-            if (i + 1 < _count && comparer.IsSameKey(in e, in sorted[i + 1])) continue;
+            if (i + 1 < to && comparer.IsSameKey(in e, in sorted[i + 1])) continue;
             fixed (byte* slabPtr = &MemoryMarshal.GetArrayDataReference(_slabs[e.Slab]))
             {
                 byte* data = slabPtr + e.Offset;
@@ -311,16 +388,21 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
     public void Ingest()
     {
-        if (_stagedFile is null) return;
+        if (_stagedFiles.Count == 0) return;
 
-        columnDb.IngestFile(_stagedFile);
-        _stagedFile = null;
+        columnDb.IngestFiles(_stagedFiles);
+        _stagedFiles.Clear();
+        _ingestedFileBytes.AddRange(_stagedFileBytes);
+        _stagedFileBytes.Clear();
     }
 
-    public void DeleteStagedFile()
+    public IReadOnlyList<int> FindIngestedLevels() => columnDb.FindLevels(_ingestedFileBytes);
+
+    public void DeleteStagedFiles()
     {
-        if (_stagedFile is not null) TryDelete(_stagedFile);
-        _stagedFile = null;
+        foreach (string file in _stagedFiles) TryDelete(file);
+        _stagedFiles.Clear();
+        _stagedFileBytes.Clear();
     }
 
     private void TryDelete(string file)

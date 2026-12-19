@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Core;
 
 namespace Nethermind.Db;
@@ -10,28 +11,35 @@ namespace Nethermind.Db;
 public interface ISstIngestible
 {
     /// <param name="indexed">Whether the batch keeps a key index, so <see cref="ISstIngestWriteBatch.TryGetBuffered"/> can find what it holds.</param>
-    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false);
+    /// <param name="split">How the batch is cut into files at owner boundaries; the default writes one file.</param>
+    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, SstFileSplit split = default);
 
     /// <summary>The directory staged files are written to, on the same file system as the store so ingestion can move them.</summary>
     string IngestStagingDir { get; }
 }
 
 /// <summary>
-/// Write batch that buffers in memory and is written to one staged SST file; nothing becomes visible in the store
-/// until <see cref="Ingest"/>. Of writes to the same key, the last one wins.
+/// Write batch that buffers in memory and is written to staged SST files of disjoint key ranges; nothing becomes
+/// visible in the store until <see cref="Ingest"/>. Of writes to the same key, the last one wins.
 /// </summary>
 /// <remarks>Dispose releases buffers only: a staged file that was neither ingested nor deleted stays on disk.</remarks>
 public interface ISstIngestWriteBatch : IWriteBatch
 {
-    /// <summary>Writes the buffered writes to the staged SST file; the batch takes no writes after.</summary>
+    /// <summary>Writes the buffered writes to staged SST files; the batch takes no writes after.</summary>
+    /// <param name="splitAfter">
+    /// A key no file spans: keys up to it and keys above it go to different files. Empty for none.
+    /// </param>
     /// <remarks>The buffered writes stay readable through <see cref="TryGetBuffered"/> until the batch is disposed.</remarks>
-    SstSealStats Seal();
+    SstSealStats Seal(ReadOnlySpan<byte> splitAfter = default);
 
-    /// <summary>Ingests the staged file into the store, moving it into the database.</summary>
+    /// <summary>Ingests the staged files into the store in one atomic call, moving them into the database.</summary>
     void Ingest();
 
-    /// <summary>Deletes the staged file if it was never ingested (failure cleanup).</summary>
-    void DeleteStagedFile();
+    /// <summary>The level each ingested file is in now, or -1 for one not found; lists every live file of the store.</summary>
+    IReadOnlyList<int> FindIngestedLevels();
+
+    /// <summary>Deletes the staged files that were never ingested (failure cleanup).</summary>
+    void DeleteStagedFiles();
 
     /// <summary>Finds the latest buffered write of <paramref name="key"/>, in a batch started with an index.</summary>
     /// <param name="key">The key to look for.</param>
@@ -40,7 +48,19 @@ public interface ISstIngestWriteBatch : IWriteBatch
     bool TryGetBuffered(ReadOnlySpan<byte> key, out bool isDelete, out ReadOnlySpan<byte> value);
 }
 
-/// <param name="Entries">The keys written to the file, the latest write of each.</param>
+/// <summary>How an SST ingest batch is cut into files of disjoint key ranges at owner boundaries.</summary>
+/// <param name="OwnerPrefixLength">The length, at most 8, of the key prefix naming an owner, such as an account; 0 for no cuts.</param>
+/// <param name="OwnFileBytes">The bytes from which an owner's writes get a file of their own.</param>
+/// <param name="GroupFileBytes">The bytes after which a run of smaller owners is cut into another file.</param>
+/// <remarks>
+/// RocksDB places an ingested file in the lowest level whose files its key range does not overlap. One file of a whole
+/// batch spans every owner the batch wrote, so a later batch writing any owner in between overlaps it; narrow files
+/// keep the overlap to the owners actually written again.
+/// </remarks>
+public readonly record struct SstFileSplit(int OwnerPrefixLength, long OwnFileBytes, long GroupFileBytes);
+
+/// <param name="Entries">The keys written to the files, the latest write of each.</param>
 /// <param name="Deletes">The keys of <paramref name="Entries"/> written as deletes.</param>
-/// <param name="FileBytes">The size of the file.</param>
-public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes);
+/// <param name="FileBytes">The size of the files.</param>
+/// <param name="Files">The number of files.</param>
+public readonly record struct SstSealStats(long Entries, long Deletes, long FileBytes, int Files);

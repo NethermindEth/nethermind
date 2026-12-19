@@ -99,7 +99,8 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
 
             // Sync components
             .AddSingleton<FlatSnapTrieFactory>()
-            .AddSingleton<SnapSstIngestion>()
+            .AddSingleton<SnapSstIngestion, IColumnsDb<FlatDbColumns>, IFlatDbConfig, ILogManager, IMetricsConfig>((db, config, logManager, metricsConfig) =>
+                new SnapSstIngestion(db, config, logManager, sampleLevels: metricsConfig.EnableDetailedMetric))
             .AddSingleton<TrieReassembler>()
             .AddSingleton<FlatBalHealing>()
             .AddSingleton<IFlatStateRootIndex>((ctx) => new FlatStateRootIndex(
