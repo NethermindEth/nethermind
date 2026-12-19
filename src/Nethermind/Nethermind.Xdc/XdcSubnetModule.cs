@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.RLP;
+using Nethermind.Xdc.RPC;
 using Nethermind.Xdc.Spec;
 
 namespace Nethermind.Xdc;
@@ -30,7 +31,8 @@ public class XdcSubnetModule : XdcModule
             .Bind<IMasternodesCalculator, ISubnetMasternodesCalculator>()
             .AddSingleton<ISealValidator, XdcSubnetSealValidator>()
             .Bind<ISnapshotManager, ISubnetSnapshotManager>()
-            .AddSingleton<IPenaltyHandler, SubnetPenaltyHandler>();
+            .AddSingleton<IPenaltyHandler, SubnetPenaltyHandler>()
+            .AddSingleton<IMasternodeRpcEpochs, SubnetMasternodeRpcEpochs>();
 
         builder.RegisterType<SubnetSnapshotManager>().As<ISubnetSnapshotManager>().WithAttributeFiltering().SingleInstance();
     }
