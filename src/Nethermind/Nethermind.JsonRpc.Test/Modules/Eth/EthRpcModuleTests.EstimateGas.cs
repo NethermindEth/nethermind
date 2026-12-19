@@ -691,12 +691,45 @@ public partial class EthRpcModuleTests
                     Assert.That(frame["executionGasUsed"]!.Value<string>(), Does.StartWith("0x"));
                     Assert.That(frame["stateGasUsed"]!.Value<string>(), Is.EqualTo("0x0"));
                     Assert.That((JArray)frame["logs"]!, Is.Empty);
+                    Assert.That(frame["error"], Is.Null);
                 }
+                Assert.That(call["payer"]!.Value<string>(), Is.EqualTo(TestItem.AddressC.ToString()));
             }
         }
         if (method == "eth_fillTransaction")
         {
             Assert.That((JArray)parsed["result"]!["tx"]!["frames"]!, Has.Count.EqualTo(3));
+        }
+    }
+
+    [TestCase("0x60aa5f526001601ffd", ErrorCodes.ExecutionReverted, "execution reverted", "0xaa")]
+    [TestCase("0xfe", ErrorCodes.VMError, "invalid instruction", null)]
+    public async Task FrameRpc_Simulate_ReportsFailedFrameErrorAndPayer(string code, int errorCode, string message, string? data)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc transaction = UnsignedFrameRequest();
+        object payload = new
+        {
+            blockStateCalls = new[] { new { calls = new[] { transaction }, stateOverrides = FrameTargetCode(transaction, code) } },
+            validation = false
+        };
+
+        string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
+
+        JToken call = JToken.Parse(response)["result"]![0]!["calls"]![0]!;
+        JArray frames = (JArray)call["frameResults"]!;
+        JToken? frameError = frames[2]["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call["status"]!.Value<string>(), Is.EqualTo("0x0"), response);
+            Assert.That(call["payer"]!.Value<string>(), Is.EqualTo(TestItem.AddressC.ToString()), response);
+            Assert.That(frames[0]["error"], Is.Null, response);
+            Assert.That(frames[1]["error"], Is.Null, response);
+            Assert.That(frames[2]["status"]!.Value<string>(), Is.EqualTo("0x0"), response);
+            Assert.That(frameError?["code"]?.Value<int>(), Is.EqualTo(errorCode), response);
+            Assert.That(frameError?["message"]?.Value<string>(), Is.EqualTo(message), response);
+            Assert.That(frameError?["data"]?.Value<string>(), Is.EqualTo(data), response);
+            Assert.That(frames[2]["returnData"]!.Value<string>(), Is.EqualTo(data ?? "0x"), response);
         }
     }
 

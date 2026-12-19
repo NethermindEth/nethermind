@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Nethermind.Facade.Proxy.Models.Simulate;
 
@@ -14,4 +15,8 @@ public class FrameResult
     public ulong StateGasUsed { get; set; }
     public ICollection<Log> Logs { get; set; } = [];
     public byte[] ReturnData { get; set; } = [];
+
+    /// <summary>Why the frame failed: a revert with its data, or another VM error; absent for succeeded and skipped frames.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Error? Error { get; set; }
 }

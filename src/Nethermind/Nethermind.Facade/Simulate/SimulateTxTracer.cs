@@ -27,6 +27,8 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
     private readonly bool _isTracingTransfers;
     private List<Log>? _frameTxLogs;
     private FrameResult[]? _frameResults;
+    private EvmExceptionType?[]? _frameErrors;
+    private Address? _payer;
     private byte[]?[]? _frameOutputs;
     private int[]? _frameLogCounts;
     private byte[]? _frameOutput;
@@ -101,6 +103,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         // The validation-prefix simulation reports an empty set, which pins no frame's outcome.
         if (frameReceipts.Length == 0) return;
 
+        _payer = payer;
         // Built once so the call's logs and each frame's slice share instances that ReapplyBlockHash updates.
         _frameTxLogs = BuildLogs();
         int logOffset = 0;
@@ -109,6 +112,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         {
             TxFrameReceipt receipt = frameReceipts[i];
             int logCount = _frameLogCounts?[i] ?? 0;
+            byte[] output = _frameOutputs?[i] ?? [];
             _frameResults[i] = new FrameResult
             {
                 Status = receipt.Status,
@@ -116,7 +120,8 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
                 ExecutionGasUsed = receipt.ExecutionGasUsed,
                 StateGasUsed = receipt.StateGasUsed,
                 Logs = _frameTxLogs.GetRange(logOffset, logCount),
-                ReturnData = _frameOutputs?[i] ?? []
+                ReturnData = output,
+                Error = receipt.Status == TxFrameReceipt.StatusFailure ? FrameError(_frameErrors?[i] ?? EvmExceptionType.Revert, output) : null
             };
             logOffset += logCount;
         }
@@ -136,8 +141,10 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
 
         if (error is not null)
         {
+            EvmExceptionType frameError = error == EvmExceptionType.None ? EvmExceptionType.Revert : error.Value;
+            (_frameErrors ??= new EvmExceptionType?[_frameLogStarts.Length])[frameIndex] = frameError;
             // The first failed frame is the one the aggregate status fails on.
-            _frameError ??= error == EvmExceptionType.None ? EvmExceptionType.Revert : error;
+            _frameError ??= frameError;
 
             TruncateLogs(_frameLogStarts[frameIndex]);
         }
@@ -174,6 +181,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
             MaxUsedGas = gasSpent.EffectiveMaxUsedGas,
             ReturnData = _frameResults is { Length: > 0 } ? _frameResults[^1].ReturnData : output,
             FrameResults = _frameResults,
+            Payer = _payer,
             Status = StatusCode.Success,
             Logs = _frameTxLogs ?? BuildLogs()
         };
@@ -196,6 +204,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
             },
             ReturnData = failedFrameOutput,
             FrameResults = _frameResults,
+            Payer = _payer,
             Status = StatusCode.Failure,
             // A failed frame transaction keeps the logs of the frames that committed, as its receipt does.
             Logs = _frameTxLogs ?? []
@@ -205,6 +214,21 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
     private string FailureMessage(string? error) => _frameError is { } frameError && frameError != EvmExceptionType.Revert
         ? frameError.GetEvmExceptionDescription() ?? frameError.ToString()
         : error is TransactionSubstate.Revert ? "execution reverted" : "execution reverted: " + error;
+
+    /// <summary>The error of a failed frame: a revert with its message and data, or another VM error's description.</summary>
+    /// <remarks>Its code is assigned with the call's own error, by the RPC that maps exceptions to error codes.</remarks>
+    private static Error FrameError(EvmExceptionType exception, byte[] output) => exception == EvmExceptionType.Revert
+        ? new Error
+        {
+            Message = TransactionSubstate.BuildRevertMessage(output, TransactionSubstate.GetErrorMessage(output)),
+            EvmException = exception,
+            Data = output
+        }
+        : new Error
+        {
+            Message = exception.GetEvmExceptionDescription() ?? exception.ToString(),
+            EvmException = exception
+        };
 
     /// <summary>The exception that failed the top-level call, read from the failure the processor reports.</summary>
     /// <remarks>
