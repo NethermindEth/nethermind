@@ -1831,6 +1831,30 @@ public partial class FrameTxProcessorTests
         AssertObserverStored(tx, expected);
     }
 
+    /// <summary>A 32-byte zero <c>msg</c> stands for the signature hash memoized with the transaction hash, not one computed again.</summary>
+    [Test]
+    public void Execute_HasClaim_SigHashClaim_ReadsTheMemoizedSigHash()
+    {
+        Address verifier = TestItem.AddressD;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, new byte[Hash256.Size], [], 50_000),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Default, target: Observer));
+        FrameTxHash.SetHashes(tx);
+        Hash256 memo = tx.FrameSigHash!;
+        tx.GasPrice += 1;
+        Assert.That(FrameTxSigHash.ComputeValue(tx), Is.Not.EqualTo(memo.ValueHash256));
+        byte[] claim = FrameTxTestFrames.ProofData(Sender.Bytes, memo.BytesToArray(), []);
+        DeployContract(Observer, Prepare.EvmCode.StoreDataInMemory(0, claim)
+            .PushData(claim.Length).PushData(0).PushData(AddressAsWord(verifier)).Op(Instruction.HASCLAIM)
+            .PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+
+        AssertObserverStored(tx, 1);
+    }
+
     /// <summary>A zero <c>msg</c> stands for the signature hash only in a slice that is exactly the claim it declares and only
     /// at 32 or 40 bytes; a zero <c>msg</c> of any other length is literal.</summary>
     [TestCase(32, 66, 1, TestName = "Execute_HasClaim_ZeroMsg_ExactSlice_MatchesTheSigHashClaim")]
