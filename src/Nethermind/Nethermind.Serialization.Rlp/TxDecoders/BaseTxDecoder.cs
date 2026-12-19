@@ -188,15 +188,12 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
     private static ReadOnlySpan<byte> DecodeSignatureScalar<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
     {
         ReadOnlySpan<byte> value = reader.ReadBytes<TCanonicalChecks>();
-        if (value.Length > Hash256.Size) ThrowOverFixedWidth(value.Length, reader.Remaining);
+        if (value.Length > Hash256.Size) RlpReaderExtensions.ThrowOverL32(value.Length, reader.Remaining);
         return value;
     }
 
     [DoesNotReturn, StackTraceHidden, MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowOverLimit(int length, int remaining, RlpLimit limit) => Rlp.ThrowCountOverLimit((uint)length, remaining + length, limit);
-
-    [DoesNotReturn, StackTraceHidden, MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowOverFixedWidth(int length, int remaining) => Rlp.ThrowCountOverLimit((uint)length, remaining + length, RlpLimit.L32, fixedWidth: true);
 
     /// <summary>Decodes the trailing <c>[y_parity, r, s]</c> of a typed transaction, keeping its current signature when they hold none.</summary>
     protected static void DecodeTypedSignature<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, RlpBehaviors rlpBehaviors)
