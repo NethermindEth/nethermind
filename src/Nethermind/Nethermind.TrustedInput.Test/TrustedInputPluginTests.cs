@@ -369,6 +369,7 @@ public class TrustedInputPluginTests
         TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
+            Assert.That(() => processor.TryScheduleCapture(static () => null), Is.True.After(10_000, 10));
             Assert.Throws<InvalidOperationException>(() => processor.TryScheduleCapture(() => throw new InvalidOperationException()));
             Assert.That(processor.TryScheduleCapture(() => () => { started.SetResult(); release.Wait(); }), Is.True);
             await started.Task;
