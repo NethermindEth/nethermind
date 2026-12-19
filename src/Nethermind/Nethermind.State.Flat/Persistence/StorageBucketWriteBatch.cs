@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -24,9 +25,9 @@ namespace Nethermind.State.Flat.Persistence;
 /// embedded children. Each count is recorded. A leaf flat cannot reproduce counts past the bucket size, so it keeps every node
 /// above it.
 /// <para>
-/// A node with a child of unknown count, whose known slots are within the bucket size, is decided from the pre-batch trie and the
-/// slots the batch writes under its path. A node stored before the batch had more slots than a bucket, or a leaf flat cannot
-/// reproduce, so with no slot deleted it is stored. A node not stored before was in a bucket, as one that did not exist needs a
+/// A node with a child of unknown count is stored when its slots, counting that child as one, are past the bucket size. Else it
+/// is decided from the pre-batch trie and the slots the batch writes under its path. A node stored before the batch had more
+/// slots than a bucket, or a leaf flat cannot reproduce, so with no slot deleted it is stored. A node not stored before was in a bucket, as one that did not exist needs a
 /// slot inserted, so with no slot inserted it is left out. Any other node is stored, and once the batch commits it is queued for
 /// <see cref="StorageBucketCleanup"/>, which deletes it later when it is a bucket.
 /// </para>
@@ -38,7 +39,10 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
     private enum Unknown { Store, LeaveOut, StoreAndQueue }
 
     private readonly Dictionary<ValueHash256, AccountChanges> _changes = [];
-    private readonly List<(ValueHash256 Address, TreePath Path, byte[] Rlp)> _nodes = [];
+    // The held nodes' RLP, back to back in one pooled buffer.
+    private readonly List<(ValueHash256 Address, TreePath Path, int Offset, int Length)> _nodes = [];
+    private byte[] _held = ArrayPool<byte>.Shared.Rent(1 << 16);
+    private int _heldLength;
     private readonly List<StorageBucketCleanup.Entry> _queued = [];
     private bool _disabled;
     private bool _aborted;
@@ -124,7 +128,17 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
             return;
         }
 
-        _nodes.Add((address, path, rlp.ToArray()));
+        if (_heldLength + rlp.Length > _held.Length)
+        {
+            byte[] larger = ArrayPool<byte>.Shared.Rent(Math.Max(_held.Length * 2, _heldLength + rlp.Length));
+            _held.AsSpan(0, _heldLength).CopyTo(larger);
+            ArrayPool<byte>.Shared.Return(_held);
+            _held = larger;
+        }
+
+        rlp.CopyTo(_held.AsSpan(_heldLength));
+        _nodes.Add((address, path, _heldLength, rlp.Length));
+        _heldLength += rlp.Length;
     }
 
     public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue)
@@ -172,6 +186,8 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
     public void Dispose()
     {
         if (!_aborted) Decide();
+        ArrayPool<byte>.Shared.Return(_held);
+        _held = [];
         inner.Dispose();
         if (_aborted || cleanup is null) return;
         foreach (StorageBucketCleanup.Entry entry in _queued) cleanup.Enqueue(entry);
@@ -182,7 +198,7 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
     {
         if (_disabled) return;
         _disabled = true;
-        foreach ((ValueHash256 address, TreePath path, byte[] rlp) in _nodes) inner.SetStorageTrieNode(address, path, rlp);
+        foreach ((ValueHash256 address, TreePath path, int offset, int length) in _nodes) inner.SetStorageTrieNode(address, path, _held.AsSpan(offset, length));
         _nodes.Clear();
     }
 
@@ -193,7 +209,8 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         foreach (AccountChanges changes in _changes.Values) changes.Sort();
         for (int i = _nodes.Count - 1; i >= 0; i--)
         {
-            (ValueHash256 address, TreePath path, byte[] rlp) = _nodes[i];
+            (ValueHash256 address, TreePath path, int offset, int length) = _nodes[i];
+            ReadOnlySpan<byte> rlp = _held.AsSpan(offset, length);
             KnownChildren children = new(counts);
             int slots = Math.Min(StorageTrieBuckets.CountSlots(rlp, path, bucketSlots, ref children), bucketSlots + 1);
             if (!children.AnyUnknown || slots > bucketSlots)
@@ -214,7 +231,7 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
                     break;
                 default:
                     inner.SetStorageTrieNode(address, path, rlp);
-                    _queued.Add(new StorageBucketCleanup.Entry(address, path, rlp));
+                    _queued.Add(new StorageBucketCleanup.Entry(address, path, rlp.ToArray()));
                     break;
             }
         }
@@ -252,6 +269,7 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
     }
 
     /// <summary>Counts a child by hash from the recorded counts, noting when one is unknown.</summary>
+    /// <remarks>An unknown child counts as one slot, the fewest a node referenced by hash holds, so the total is a lower bound.</remarks>
     private struct KnownChildren(StorageBucketCounts counts) : StorageTrieBuckets.IHashedChildSlots
     {
         public bool AnyUnknown;
@@ -260,7 +278,7 @@ internal sealed class StorageBucketWriteBatch(IPersistence.IWriteBatch inner, Ba
         {
             if (counts.TryGet(child.Data, out int slots)) return slots;
             AnyUnknown = true;
-            return 0;
+            return 1;
         }
     }
 }
