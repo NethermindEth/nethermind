@@ -80,6 +80,9 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
             throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} is not a readable consensus config.yaml: {e.Message}", ExitCodes.ForbiddenOptionValue);
         }
 
+        // An empty DEPOSIT_CONTRACT_ADDRESS names no contract, so it falls back to the execution chainspec's as an absent one does.
+        if (values.TryGetValue("DEPOSIT_CONTRACT_ADDRESS", out string? depositContract) && depositContract?.Length == 0) values.Remove("DEPOSIT_CONTRACT_ADDRESS");
+
         // Every beacon state begins with genesis_time (uint64) and genesis_validators_root (Bytes32), whatever its fork.
         string genesisFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, GenesisStateFileName);
         byte[] genesis = new byte[sizeof(ulong) + Hash256.Size];

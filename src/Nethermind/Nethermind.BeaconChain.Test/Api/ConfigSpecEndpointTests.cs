@@ -190,19 +190,19 @@ public class ConfigSpecEndpointTests
     }
 
     [Test]
-    public async Task A_network_config_file_without_a_deposit_contract_serves_its_chain_id_and_the_execution_deposit_contract()
+    public async Task A_network_config_file_without_a_deposit_contract_serves_its_chain_id_and_the_execution_deposit_contract([Values("", "DEPOSIT_CONTRACT_ADDRESS:\n")] string depositContractLine)
     {
         string config = BeaconChainSpecTests.DevnetConfig
             .Replace("DEPOSIT_CHAIN_ID: 3151908\n", "")
             .Replace("DEPOSIT_NETWORK_ID: 3151908\n", "")
-            .Replace("DEPOSIT_CONTRACT_ADDRESS: 0x00000000219ab540356cBB839Cbe05303d7705Fa\n", "");
+            .Replace("DEPOSIT_CONTRACT_ADDRESS: 0x00000000219ab540356cBB839Cbe05303d7705Fa\n", depositContractLine);
         (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null);
         await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(spec, configSpecOverrides: overrides);
         JsonElement served = JsonDocument.Parse(await BeaconApiTestHost.ReadSuccessfulBodyAsync(await host.GetAsync("/eth/v1/config/spec", "application/json"))).RootElement.GetProperty("data");
         JsonElement depositContract = JsonDocument.Parse(await BeaconApiTestHost.ReadSuccessfulBodyAsync(await host.GetAsync("/eth/v1/config/deposit_contract", "application/json"))).RootElement.GetProperty("data");
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(config, Does.Not.Contain("\nDEPOSIT_"));
+        Assert.That(config, Does.Not.Contain("\nDEPOSIT_CHAIN_ID").And.Not.Contain("\nDEPOSIT_NETWORK_ID").And.Not.Contain("0x00000000219ab540356cBB839Cbe05303d7705Fa"));
         Assert.That(served.GetProperty("DEPOSIT_CHAIN_ID").GetString(), Is.EqualTo("3151908"));
         Assert.That(served.GetProperty("DEPOSIT_NETWORK_ID").GetString(), Is.EqualTo("3151908"));
         Assert.That(served.GetProperty("DEPOSIT_CONTRACT_ADDRESS").GetString(), Is.EqualTo("0x00000000219ab540356cBB839Cbe05303d7705Fa").IgnoreCase);
