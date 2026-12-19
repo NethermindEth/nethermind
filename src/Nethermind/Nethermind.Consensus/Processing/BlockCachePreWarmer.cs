@@ -171,7 +171,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         _nodeStorageCache = nodeStorageCache;
         _warmupQueue = new WarmupQueue(this);
         // A consumer scope and a speculative pass never overlap: the session is stopped the moment a consumer opens.
-        if (_preBlockCaches is not null) _preBlockCaches.ConsumerScopeOpened += StopSpeculative;
+        _preBlockCaches.ConsumerScopeOpened += StopSpeculative;
     }
 
     public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default)
