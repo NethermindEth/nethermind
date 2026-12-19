@@ -30,6 +30,7 @@ public class XdcSubnetModule : XdcModule
             .Bind<IMasternodesCalculator, ISubnetMasternodesCalculator>()
             .AddSingleton<ISealValidator, XdcSubnetSealValidator>()
             .Bind<ISnapshotManager, ISubnetSnapshotManager>()
+            .AddDecorator<IXdcStateSyncSnapshotManager, SubnetStateSyncSnapshotManager>()
             .AddSingleton<IPenaltyHandler, SubnetPenaltyHandler>();
 
         builder.RegisterType<SubnetSnapshotManager>().As<ISubnetSnapshotManager>().WithAttributeFiltering().SingleInstance();
