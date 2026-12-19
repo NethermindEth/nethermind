@@ -8,6 +8,11 @@ set -euo pipefail
 LAST="${1:-100}"
 STEP="${2:-10}"
 
+if [[ ! "$LAST" =~ ^[1-9][0-9]{0,17}$ || ! "$STEP" =~ ^[1-9][0-9]{0,17}$ ]]; then
+  echo "last and step must be positive decimal integers without a sign or leading zeros (up to 18 digits)." >&2
+  exit 2
+fi
+
 echo "=== Retrospective Image Preview ==="
 echo "last=${LAST} (Docker images from Docker Hub), step=${STEP}"
 echo ""
