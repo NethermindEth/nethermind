@@ -14,6 +14,8 @@ public class ReceiptConfig : IReceiptConfig
     public bool StoreTxHashes { get; set; } = true;
     public bool CompactTxIndex { get; set; } = true;
     public ulong? TxLookupLimit { get; set; } = 2350000ul;
+    public int ReceiptsCacheSize { get; set; } = 128;
+    public int TxLookupCacheSize { get; set; } = 65536;
     public bool DeferredPersistence { get; set; } = true;
     public int MaxDeferredWrites { get; set; } = 128;
     public int MaxBlockDepth { get; set; } = 10_000;
