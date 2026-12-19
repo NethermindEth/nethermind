@@ -7102,7 +7102,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
 #pragma warning restore NUnit2045
-            Assert.That(_txPool.IsKnown(tx.Hash), Is.EqualTo(!announced));
+            Assert.That(_txPool.IsKnown(FrameTxHash.GetFullHash(tx)), Is.EqualTo(!announced));
             for (int resend = 0; resend < 3; resend++)
             {
                 _txPool.SubmitTx(tx, TxHandlingOptions.None);
@@ -7112,9 +7112,40 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(Metrics.FrameTxProofVerificationsPreempted - before, Is.EqualTo(expectedYields));
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
-                Assert.That(_txPool.IsKnown(tx.Hash), Is.True);
+                Assert.That(_txPool.IsKnown(FrameTxHash.GetFullHash(tx)), Is.True);
                 // A yielded push waits for its first announcement to refetch it; an announced one spent its retry.
                 Assert.That(_txPool.NotifyAboutTx(FrameTxHash.GetFullHash(tx), peer), Is.EqualTo(announced ? AnnounceResult.Delayed : AnnounceResult.RequestRequired));
+            }
+        }
+
+        internal void AssertValidCopyAfterAYieldedBadProofTwinIsAccepted()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            Transaction valid = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            Transaction badTwin = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            TxFrame validProof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyD, 3);
+            byte[] digest = new byte[Hash256.Size];
+            digest[31] = 3;
+            TxFrame badProof = FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.PrivateKeyD.Address.Bytes, digest,
+                new byte[validProof.Proof.Length], FrameTxTestFrames.Secp256k1ProofGas);
+            TxFrame[] head = [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2)];
+            valid.Frames = [.. head, validProof, .. valid.Frames!];
+            badTwin.Frames = [.. head, badProof, .. badTwin.Frames!];
+            valid.Hash = valid.CalculateHash();
+            badTwin.Hash = badTwin.CalculateHash();
+            _blockProcessing.IsProcessingBlock = true;
+
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
+            Assert.That(_txPool.SubmitTx(badTwin, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
+#pragma warning restore NUnit2045
+            _blockProcessing.IsProcessingBlock = false;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(badTwin.Hash, Is.EqualTo(valid.Hash));
+                Assert.That(_txPool.IsKnown(FrameTxHash.GetFullHash(badTwin)), Is.True);
+                Assert.That(_txPool.SubmitTx(valid, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             }
         }
 
@@ -9901,6 +9932,10 @@ namespace Nethermind.TxPool.Test
         [TestCase(false, 1)]
         public Task Gossiped_frame_tx_whose_signature_verification_yielded_is_refetchable_once_per_request(bool announced, int expectedYields) =>
             Run(fixture => fixture.AssertGossipedFrameTxWhoseSignatureVerificationYieldedIsRefetchableOncePerRequest(announced, expectedYields));
+
+        [Test]
+        public Task Valid_copy_after_a_yielded_bad_proof_twin_is_accepted() =>
+            Run(fixture => fixture.AssertValidCopyAfterAYieldedBadProofTwinIsAccepted());
 
         [Test]
         public Task Frame_tx_readded_from_a_reorg_during_block_work_is_not_deferred() =>

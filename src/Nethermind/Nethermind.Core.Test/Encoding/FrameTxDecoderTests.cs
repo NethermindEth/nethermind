@@ -221,7 +221,8 @@ public class FrameTxDecoderTests
             Assert.That(digests, Is.EqualTo(proofDigests.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(static digest => new Hash256(digest))));
             Assert.That(tx.FrameSigHash, Is.EqualTo(new Hash256(sigHash)));
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(sigHash)));
-            Assert.That(tx.FullHash, Is.Null);
+            Assert.That(tx.FullHash, Is.EqualTo(new Hash256(fullHash)));
+            Assert.That(TxDecoder.Instance.Decode(Rlp.Encode(Bytes.FromHexString(raw)))!.FullHash, Is.EqualTo(new Hash256(fullHash)));
             Assert.That(FrameTxHash.GetFullHash(tx), Is.EqualTo(new Hash256(fullHash)));
             Assert.That(FrameTxHash.ComputeFullHash(tx), Is.EqualTo(new Hash256(fullHash)));
             Assert.That(Keccak.Compute(Bytes.FromHexString(raw)), Is.EqualTo(new Hash256(fullHash)));

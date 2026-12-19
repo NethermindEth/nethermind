@@ -2019,7 +2019,7 @@ namespace Nethermind.TxPool
                     else if (tx.Type == TxType.FrameTx && tx.Hash is not null
                         && (accepted == AcceptTxResult.Invalid && state.FrameProofsRejected
                             || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
-                            || accepted == AcceptTxResult.FrameSimulationDeferred && !state.FrameValidationYielded && tx.Frames is [{ IsProof: true }, ..]))
+                            || accepted == AcceptTxResult.FrameSimulationDeferred && (!state.FrameValidationYielded || !state.FrameProofsVerified) && tx.Frames is [{ IsProof: true }, ..]))
                     {
                         // Another copy with other proof bytes shares the signature hash, so only these exact bytes stay known.
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
@@ -2080,7 +2080,8 @@ namespace Nethermind.TxPool
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
             {
-                _hashCache.DeleteFromCurrentBlock(tx.Hash!);
+                if (frameSigHashReleased) _hashCache.DeleteFromCurrentBlock(in announcedHash);
+                else _hashCache.DeleteFromCurrentBlock(tx.Hash!);
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(in announcedHash))
