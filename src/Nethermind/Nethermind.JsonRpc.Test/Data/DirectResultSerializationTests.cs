@@ -340,27 +340,21 @@ public class DirectResultSerializationTests
         Block block = Build.A.Block.WithNumber(1).TestObject;
         TestSpecProvider nonMerge = new(Amsterdam.Instance) { ChainId = ChainId };
         IBlockFinder knownFinder = BlockFinderWithKnownTotalDifficulty(block);
-        using (DirectBlockResult known = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(knownFinder, NullBlockTimestampMsProvider.Instance)))
-        {
-            knownFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
-            Assert.That(Write(known), Does.Contain("\"totalDifficulty\":\"0x11\""));
-            knownFinder.Received(1).GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)));
-        }
+        using DirectBlockResult known = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(knownFinder, NullBlockTimestampMsProvider.Instance));
+        knownFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
+        Assert.That(Write(known), Does.Contain("\"totalDifficulty\":\"0x11\""));
+        knownFinder.Received(1).GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)));
 
         IBlockFinder absentFinder = Substitute.For<IBlockFinder>();
-        using (DirectBlockResult absent = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(absentFinder, NullBlockTimestampMsProvider.Instance)))
-        {
-            Assert.That(Write(absent), Does.Not.Contain("\"totalDifficulty\""));
-        }
+        using DirectBlockResult absent = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(absentFinder, NullBlockTimestampMsProvider.Instance));
+        Assert.That(Write(absent), Does.Not.Contain("\"totalDifficulty\""));
 
         TestSpecProvider merge = new(Prague.Instance) { ChainId = ChainId, TerminalTotalDifficulty = 0 };
         IBlockFinder mergeFinder = Substitute.For<IBlockFinder>();
         mergeFinder.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns((UInt256?)17);
-        using (DirectBlockResult merged = DirectBlockResult.Create(block, false, merge, new BlockForRpcFactory(mergeFinder, NullBlockTimestampMsProvider.Instance)))
-        {
-            Assert.That(Write(merged), Does.Not.Contain("\"totalDifficulty\""));
-            mergeFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
-        }
+        using DirectBlockResult merged = DirectBlockResult.Create(block, false, merge, new BlockForRpcFactory(mergeFinder, NullBlockTimestampMsProvider.Instance));
+        Assert.That(Write(merged), Does.Not.Contain("\"totalDifficulty\""));
+        mergeFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
     }
 
     [Test]
