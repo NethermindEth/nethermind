@@ -4,7 +4,6 @@
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Xdc.Spec;
-using Nethermind.Xdc.Types;
 using System;
 using System.Linq;
 
