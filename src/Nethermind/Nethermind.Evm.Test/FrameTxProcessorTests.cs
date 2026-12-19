@@ -1260,23 +1260,334 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_CodelessSenderSetsDelegateToDefaultAccount_CannotApproveWithItsEcdsaKeyAfterwards()
+    public void Execute_SetDelegateToDefaultAccount_Reverts([Values] bool delegatedToDefaultAccount)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: false);
+        SetUpSender(delegatedToDefaultAccount);
+        byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
+        FrameReceiptTracer tracer = new();
 
-        TransactionResult bootstrap = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, data: SetDelegateData(Eip8141Constants.DefaultAccountAddress))));
-        byte[] codeAfterBootstrap = _stateProvider.GetCode(Sender).ToArray();
-        TransactionResult transfer = Process(SelfSignedFrameTx(nonce: 1, Frame(FrameMode.Sender, target: Recipient, value: 5)));
+        TransactionResult result = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, data: SetDelegateData(Eip8141Constants.DefaultAccountAddress))), tracer: tracer);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(bootstrap.TransactionExecuted, Is.True, bootstrap.ErrorDescription);
-            Assert.That(codeAfterBootstrap, Is.EqualTo(DefaultAccountDelegation(ecdsaDisabled: true)), "sender code");
-            Assert.That(transfer.TransactionExecuted, Is.False);
-            Assert.That(transfer.ErrorDescription, Does.Contain("VERIFY frame reverted"));
-            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(UInt256.Zero));
-            Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![2].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(codeBefore), "sender code");
+        }
+    }
+
+    private static readonly Address KeyVerifier = TestItem.AddressD;
+
+    private static byte[] AccountKey(int length, byte fill = 0x5a)
+    {
+        byte[] key = new byte[length];
+        key.AsSpan().Fill(fill);
+        key[^1] = (byte)length;
+        return key;
+    }
+
+    private static byte[] SetKeyData(Address verifier, ReadOnlySpan<byte> key)
+    {
+        byte[] selector = new byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32BigEndian(selector, Eip8141Constants.SetKeySelector);
+        return [.. selector, .. verifier.Bytes, .. key];
+    }
+
+    private static TxFrame KeyProof(byte[] key, int msgLength = 32) =>
+        FrameTxTestFrames.Proof(KeyVerifier, key, new byte[msgLength], [1], 50_000);
+
+    private static UInt256[] KeyWords(Address verifier, byte[] key)
+    {
+        byte[] record = new byte[(key.Length > Eip8141Constants.MaxTwoWordAccountKeyLength ? 3 : 2) * 32];
+        verifier.Bytes.CopyTo(record.AsSpan());
+        record[Address.Size] = (byte)key.Length;
+        key.CopyTo(record, Address.Size + 1);
+        return [.. Enumerable.Range(0, record.Length / 32).Select(i => new UInt256(record.AsSpan(i * 32, 32), isBigEndian: true))];
+    }
+
+    private UInt256 KeyWordAt(Address account, int index) =>
+        StorageAt(new StorageCell(account, Eip8141Constants.KeySlot + (UInt256)(ulong)index));
+
+    private void SetUpKeyedSender(byte[] key, Address? verifier = null)
+    {
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: true), 1.Ether);
+        UInt256[] words = KeyWords(verifier ?? KeyVerifier, key);
+        for (int i = 0; i < words.Length; i++) _stateProvider.Set(new StorageCell(Sender, Eip8141Constants.KeySlot + (UInt256)(ulong)i), words[i]);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+    }
+
+    [TestCase(32, 32)]
+    [TestCase(32, 40)]
+    [TestCase(40, 40)]
+    [TestCase(43, 32)]
+    [TestCase(44, 40)]
+    [TestCase(64, 32)]
+    public void Execute_KeyedAccount_ApprovesOnAProofOfItsStoredKey(int keyLength, int msgLength)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        byte[] key = AccountKey(keyLength);
+        SetUpKeyedSender(key);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key, msgLength), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient, value: 5)), tracer: tracer);
+
+        int words = keyLength > Eip8141Constants.MaxTwoWordAccountKeyLength ? 3 : 2;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
+            Assert.That(tracer.FrameReceipts![1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + (ulong)words * Eip8038Constants.ColdStorageAccess), "verify frame gas");
+        }
+    }
+
+    public enum KeyedAccountRefusal
+    {
+        OtherKey,
+        OtherVerifier,
+        EcdsaProof,
+        KeyTooShort,
+        KeyTooLong,
+        NoKey,
+    }
+
+    [Test]
+    public void Execute_KeyedAccount_IsNotApprovedWithoutAProofOfItsStoredKey([Values] KeyedAccountRefusal refusal)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        byte[] key = AccountKey(40);
+        Address otherVerifier = TestItem.AddressE;
+        DeployContract(otherVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        SetUpKeyedSender(refusal switch
+        {
+            KeyedAccountRefusal.KeyTooShort => key[..31],
+            KeyedAccountRefusal.KeyTooLong => [.. key, .. AccountKey(25)],
+            _ => key,
+        }, refusal == KeyedAccountRefusal.OtherVerifier ? otherVerifier : null);
+        if (refusal == KeyedAccountRefusal.NoKey)
+        {
+            _stateProvider.Set(new StorageCell(Sender, Eip8141Constants.KeySlot), UInt256.Zero);
+            _stateProvider.Set(new StorageCell(Sender, Eip8141Constants.KeySlot + 1), UInt256.Zero);
+            _stateProvider.Commit(Spec);
+            _stateProvider.CommitTree(0);
+        }
+
+        Transaction tx = refusal switch
+        {
+            KeyedAccountRefusal.OtherKey => FrameTx(nonce: 0, KeyProof(AccountKey(40, fill: 0x5b)), SelfVerifyFrame()),
+            KeyedAccountRefusal.EcdsaProof => SelfSignedFrameTx(nonce: 0),
+            KeyedAccountRefusal.KeyTooShort => FrameTx(nonce: 0, KeyProof(key[..31]), SelfVerifyFrame()),
+            KeyedAccountRefusal.KeyTooLong => FrameTx(nonce: 0, KeyProof([.. key, .. AccountKey(25)]), SelfVerifyFrame()),
+            _ => FrameTx(nonce: 0, KeyProof(key), SelfVerifyFrame()),
+        };
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
+            Assert.That(_stateProvider.GetNonce(Sender), Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Execute_KeyedAccountVerifyFrameShortOfTheKeyReads_InvalidatesTheTransaction()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        byte[] key = AccountKey(44);
+        SetUpKeyedSender(key);
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
+            gasLimit: Eip8038Constants.WarmAccess + 3 * Eip8038Constants.ColdStorageAccess - 1, UInt256.Zero, default);
+
+        TransactionResult result = Process(FrameTx(nonce: 0, KeyProof(key), verify));
+
+        Assert.That(result.TransactionExecuted, Is.False);
+    }
+
+    [TestCase(false, 32)]
+    [TestCase(false, 44)]
+    [TestCase(true, 40)]
+    [TestCase(true, 64)]
+    public void Execute_SetKeyFromAnAccountWithItsEcdsaKey_MakesItAKeyedAccount(bool delegatedToDefaultAccount, int keyLength)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount);
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] key = AccountKey(keyLength);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult setKey = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key, msgLength: 40), SelfVerifyFrame(),
+            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, key))), tracer: tracer);
+        byte[] codeAfterSetKey = _stateProvider.GetCode(Sender).ToArray();
+        UInt256[] expectedWords = KeyWords(KeyVerifier, key);
+        TransactionResult ecdsa = Process(SelfSignedFrameTx(nonce: 1, Frame(FrameMode.Sender, target: Recipient, value: 5)));
+        TransactionResult keyed = Process(FrameTx(nonce: 1, KeyProof(key), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient, value: 5)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setKey.TransactionExecuted, Is.True, setKey.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[3].StateGasUsed, delegatedToDefaultAccount ? Is.GreaterThan(0L) & Is.LessThan(tracer.FrameReceipts[3].StateGasUsed + 1) : Is.GreaterThan(0L));
+            Assert.That(codeAfterSetKey, Is.EqualTo(DefaultAccountDelegation(ecdsaDisabled: true)), "sender code");
+            for (int i = 0; i < expectedWords.Length; i++) Assert.That(KeyWordAt(Sender, i), Is.EqualTo(expectedWords[i]), $"key word {i}");
+            if (expectedWords.Length == 2) Assert.That(KeyWordAt(Sender, 2), Is.EqualTo(UInt256.Zero), "unused third word");
+            Assert.That(ecdsa.TransactionExecuted, Is.False, "the ECDSA key is off");
+            Assert.That(keyed.TransactionExecuted, Is.True, keyed.ErrorDescription);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
+        }
+    }
+
+    [Test]
+    public void Execute_SetKeyOnAnAccountWithoutCode_ChargesTheSetDelegateWriteBeforeTheStores([Values] bool delegatedToDefaultAccount)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount);
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] key = AccountKey(32);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key), SelfVerifyFrame(),
+            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, key))), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[3].ExecutionGasUsed, Is.GreaterThan(Eip7851Constants.SetSelfDelegateWriteGas + 2 * Eip8038Constants.ColdStorageAccess));
+        }
+
+        if (!delegatedToDefaultAccount) Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.Positive);
+    }
+
+    [Test]
+    public void Execute_SetKeyOnAKeyedAccount_ReplacesTheKeyAndLeavesAnUnusedThirdWord()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        byte[] oldKey = AccountKey(64);
+        byte[] newKey = AccountKey(32, fill: 0x77);
+        SetUpKeyedSender(oldKey);
+        UInt256 oldThirdWord = KeyWordAt(Sender, 2);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult setKey = Process(FrameTx(nonce: 0, KeyProof(oldKey), KeyProof(newKey, msgLength: 40), SelfVerifyFrame(),
+            Frame(FrameMode.Sender, data: SetKeyData(KeyVerifier, newKey))), tracer: tracer);
+        UInt256[] expectedWords = KeyWords(KeyVerifier, newKey);
+        TransactionResult withOldKey = Process(FrameTx(nonce: 1, KeyProof(oldKey), SelfVerifyFrame()));
+        TransactionResult withNewKey = Process(FrameTx(nonce: 1, KeyProof(newKey), SelfVerifyFrame()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setKey.TransactionExecuted, Is.True, setKey.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.Zero, "no new indicator, no new slot");
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(DefaultAccountDelegation(ecdsaDisabled: true)));
+            Assert.That(KeyWordAt(Sender, 0), Is.EqualTo(expectedWords[0]));
+            Assert.That(KeyWordAt(Sender, 1), Is.EqualTo(expectedWords[1]));
+            Assert.That(KeyWordAt(Sender, 2), Is.EqualTo(oldThirdWord), "third word neither read nor cleared");
+            Assert.That(withOldKey.TransactionExecuted, Is.False);
+            Assert.That(withNewKey.TransactionExecuted, Is.True, withNewKey.ErrorDescription);
+        }
+    }
+
+    public enum SetKeyRefusal
+    {
+        MistypedNewKey,
+        NewKeyNotProven,
+        DataTooShort,
+        DataTooLong,
+        CurrentKeyNotProven,
+    }
+
+    [Test]
+    public void Execute_SetKeyRefused_RevertsAndLeavesTheAccount([Values] SetKeyRefusal refusal)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount: false);
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] key = AccountKey(40);
+        byte[] mistyped = (byte[])key.Clone();
+        mistyped[7] ^= 1;
+        byte[] data = refusal switch
+        {
+            SetKeyRefusal.MistypedNewKey => SetKeyData(KeyVerifier, mistyped),
+            SetKeyRefusal.DataTooShort => SetKeyData(KeyVerifier, key[..31]),
+            SetKeyRefusal.DataTooLong => SetKeyData(KeyVerifier, [.. key, .. AccountKey(25)]),
+            _ => SetKeyData(KeyVerifier, key),
+        };
+        TxFrame[] proofs = refusal switch
+        {
+            SetKeyRefusal.NewKeyNotProven => [],
+            SetKeyRefusal.DataTooShort => [KeyProof(key[..31])],
+            SetKeyRefusal.DataTooLong => [KeyProof([.. key, .. AccountKey(25)])],
+            _ => [KeyProof(key)],
+        };
+        Address sponsor = TestItem.PrivateKeyC.Address;
+        _stateProvider.CreateAccount(sponsor, 1.Ether);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+        Transaction tx = refusal == SetKeyRefusal.CurrentKeyNotProven
+            ? FrameTx(nonce: 0, [FrameTxTestFrames.Secp256k1Proof(sponsor), .. proofs, DefaultCodeVerifyFrame(FrameFlags.ApproveExecution), DefaultCodeVerifyFrame(FrameFlags.ApprovePayment, sponsor), Frame(FrameMode.Sender, data: data)])
+            : ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, [.. proofs, SelfVerifyFrame(), Frame(FrameMode.Sender, data: data)]);
+        if (refusal == SetKeyRefusal.CurrentKeyNotProven) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyC);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        if (refusal == SetKeyRefusal.CurrentKeyNotProven)
+        {
+            Assert.That(result.TransactionExecuted, Is.False, "an account without code cannot approve execution without its key");
+            return;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
+            Assert.That(KeyWordAt(Sender, 0), Is.EqualTo(UInt256.Zero), "key slot");
+        }
+    }
+
+    [Test]
+    public void Execute_SetKeyRevertedWithItsBatch_UndoesTheIndicatorAndTheKey()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount: false);
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(Observer, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        byte[] key = AccountKey(44);
+        TxFrame setKey = new(FrameMode.Sender, FrameFlags.AtomicBatch, target: null, executionGasLimit: 200_000, DefaultFrameStateGasLimit, UInt256.Zero, SetKeyData(KeyVerifier, key));
+
+        TransactionResult result = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key), SelfVerifyFrame(), setKey, Frame(FrameMode.Sender, target: Observer)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
+            for (int i = 0; i < 3; i++) Assert.That(KeyWordAt(Sender, i), Is.EqualTo(UInt256.Zero), $"key word {i}");
+        }
+    }
+
+    [Test]
+    public void Execute_KeyedAccountSetDelegate_RequiresItsStoredKey([Values] bool provesStoredKey)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
+        FrameReceiptTracer tracer = new();
+        TxFrame[] proofs = provesStoredKey ? [KeyProof(key)] : [KeyProof(key), FrameTxTestFrames.Secp256k1Proof(Sender)];
+
+        TransactionResult result = Process(FrameTx(nonce: 0, [.. proofs, SelfVerifyFrame(), Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget))]), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![^1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(SetDelegateTarget)));
+            Assert.That(KeyWordAt(Sender, 0), Is.EqualTo(KeyWords(KeyVerifier, key)[0]), "set-delegate does not clear the key");
         }
     }
 
