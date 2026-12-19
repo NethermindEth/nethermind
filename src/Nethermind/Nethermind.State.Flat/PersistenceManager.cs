@@ -814,6 +814,7 @@ public class PersistenceManager(
         }
 
         Metrics.FlatPersistenceTime.Observe(Stopwatch.GetTimestamp() - sw);
+        if (_logger.IsInfo) _logger.Info($"CleanupProbe persistMs={Stopwatch.GetElapsedTime(sw).TotalMilliseconds:F0} to={snapshot.To.BlockNumber} queued={Metrics.FlatBucketCleanupQueued} processed={Metrics.FlatBucketCleanupProcessed} deleted={Metrics.FlatBucketCleanupDeleted} dropped={Metrics.FlatBucketCleanupDropped} pausedMs={Metrics.FlatBucketCleanupPausedMs}");
     }
 
     internal void PersistPersistedSnapshot(PersistedSnapshot snapshot)
