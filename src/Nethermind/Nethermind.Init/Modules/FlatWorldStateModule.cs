@@ -112,6 +112,19 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
 
             // Persistences
             .AddColumnDatabase<FlatDbColumns>(DbNames.Flat, static settings => settings.PersistRepairMarkerUntilAcknowledged = true)
+            .AddDecorator<IColumnsDb<FlatDbColumns>>(static (ctx, main) =>
+            {
+                if (!ctx.Resolve<IFlatDbConfig>().SplitStorageInstance)
+                {
+                    if (SplitColumnsDb<FlatDbColumns>.IsSplit(main, FlatDbColumns.Metadata))
+                        throw new InvalidOperationException($"The flat DB keeps its storage columns in a second instance; enable FlatDb.{nameof(IFlatDbConfig.SplitStorageInstance)}.");
+                    return main;
+                }
+
+                IColumnsDb<FlatDbColumns> heavy = ctx.Resolve<IDbFactory>().CreateColumnsDb<FlatDbColumns>(
+                    new DbSettings(ContainerBuilderExtensions.GetTitleDbName(DbNames.Flat), DbNames.Flat + "_storage") { PersistRepairMarkerUntilAcknowledged = true });
+                return SplitColumnsDb<FlatDbColumns>.Open(main, heavy, [FlatDbColumns.Storage, FlatDbColumns.StorageNodes], FlatDbColumns.Metadata);
+            })
             .AddKeyedSingleton<IDb>(DbNames.PersistedSnapshotCatalog, ctx => ctx
                 .Resolve<IDbFactory>()
                 .CreateDb(new DbSettings(

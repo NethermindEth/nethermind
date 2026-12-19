@@ -131,6 +131,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideStorageLeaves and ElideStateLeaves when they elide more than the DB does. The pass deletes storage leaves, replaces state leaves with stubs, compacts the changed columns and records the new layout before block processing and JSON-RPC start; on mainnet it saves about 115 GB and takes about 20 minutes. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
     bool ConvertTrieLayout { get; set; }
 
+    [ConfigItem(Description = "Keep the Storage and StorageNodes columns of the `Flat` layout DB in a second RocksDB instance, so their writes do not share the write queue of the other columns. Only a new DB can be split, and a split DB needs it enabled.", DefaultValue = "false")]
+    bool SplitStorageInstance { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 
