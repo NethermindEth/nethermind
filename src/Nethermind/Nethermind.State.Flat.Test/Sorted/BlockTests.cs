@@ -180,6 +180,32 @@ public class BlockTests
         return true;
     }
 
+    private ref struct MutableReader : IByteReader<NoOpPin>
+    {
+        private readonly SpanByteReader _reader;
+        private int _readCount;
+
+        internal MutableReader(ReadOnlySpan<byte> data)
+        {
+            _reader = new SpanByteReader(data);
+            _readCount = 0;
+        }
+
+        internal int ReadCount => _readCount;
+
+        public long Length => _reader.Length;
+
+        public bool TryRead(long offset, scoped Span<byte> output)
+        {
+            if (_readCount == 0 && offset != 0) return false;
+            bool read = _reader.TryRead(offset, output);
+            if (read) _readCount++;
+            return read;
+        }
+
+        public NoOpPin PinBuffer(Bound bound) => _reader.PinBuffer(bound);
+    }
+
     // Index values, little-endian changed-prefix coded: 12 ascending offsets over 3 restart runs. Keys
     // share a leading 0x01 byte so only the forced restarts (every 4 records, heads at index 0, 4, 8) have
     // cp == 0 and reset the value against 0; the in-between records keep the unchanged high bytes from the
@@ -231,6 +257,36 @@ public class BlockTests
             Assert.That(crossVal, Is.EqualTo(1_000_000));
 
             Assert.That(SeekCeilingIndex(block, Bytes.FromHexString("0119"), out _, out _), Is.False);
+        }
+    }
+
+    [Test]
+    public void Index_block_seek_reuses_mutable_reader_copy_without_mutating_caller()
+    {
+        byte[] block = BuildIndexBlock(4,
+        [
+            (Bytes.FromHexString("0102"), 0),
+            (Bytes.FromHexString("0104"), 4096),
+            (Bytes.FromHexString("0106"), 8192),
+            (Bytes.FromHexString("0108"), 12288),
+        ]);
+        MutableReader reader = new(block);
+        Span<byte> keyBuf = stackalloc byte[256];
+
+        foreach ((byte[] key, long expectedOffset) in new (byte[], long)[]
+        {
+            (Bytes.FromHexString("0104"), 4096),
+            (Bytes.FromHexString("0108"), 12288),
+        })
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(IndexBlockReader.SeekCeiling<MutableReader, NoOpPin>(
+                    in reader, 0, key, keyBuf, out int keyLen, out long byteOffset, out _), Is.True);
+                Assert.That(keyBuf[..keyLen].ToArray(), Is.EqualTo(key));
+                Assert.That(byteOffset, Is.EqualTo(expectedOffset));
+                Assert.That(reader.ReadCount, Is.EqualTo(0));
+            }
         }
     }
 }
