@@ -7,6 +7,7 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.TxPool;
 
@@ -25,6 +26,7 @@ public class LightTransaction : Transaction
         // Preserve the real type, or the delivered tx fails the announced-type check on the peer.
         Type = fullTx.Type;
         Hash = fullTx.Hash;
+        if (fullTx.Type == TxType.FrameTx) FullHash = FrameTxHash.GetFullHash(fullTx);
         SenderAddress = fullTx.SenderAddress;
         Nonce = fullTx.Nonce;
         Value = fullTx.Value;
@@ -80,10 +82,11 @@ public class LightTransaction : Transaction
         ulong? expiryDeadline = null,
         UInt256[]? nonceKeys = null,
         Address? paymaster = null,
-        UInt256 maxFee = default)
+        UInt256 maxFee = default,
+        Hash256? fullHash = null)
         : this(sender, nonce, hash, value, gasLimit, gasPrice, maxFeePerGas, maxFeePerBlobGas,
             blobVersionHashes, size, proofVersion, blobCellMask, sparseBlobNetworkSize, 0,
-            type, expiryDeadline, nonceKeys, paymaster, maxFee)
+            type, expiryDeadline, nonceKeys, paymaster, maxFee, fullHash)
     {
     }
 
@@ -106,10 +109,12 @@ public class LightTransaction : Transaction
         ulong? expiryDeadline,
         UInt256[]? nonceKeys,
         Address? paymaster,
-        UInt256 maxFee)
+        UInt256 maxFee,
+        Hash256? fullHash = null)
     {
         Type = type;
         Hash = hash;
+        FullHash = fullHash;
         SenderAddress = sender;
         Nonce = nonce;
         Value = value;

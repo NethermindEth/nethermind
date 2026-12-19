@@ -3,6 +3,7 @@
 
 using Nethermind.Core;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.TxPool.Filters
 {
@@ -21,7 +22,7 @@ namespace Nethermind.TxPool.Filters
 
         public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
-            if (_hashCache.Get(tx.Hash!))
+            if (_hashCache.Get(tx.Hash!) || tx.Transaction.Type == TxType.FrameTx && _hashCache.Get(FrameTxHash.GetFullHash(tx.Transaction)))
             {
                 if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx.Transaction.Hash}, Tx: {tx.Transaction}");
                 Metrics.PendingTransactionsKnown++;

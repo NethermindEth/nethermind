@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using Nethermind.Core;
@@ -9,6 +10,7 @@ using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.LightClient.Rpc;
 using Nethermind.Network.Contract.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.LightClient;
@@ -18,6 +20,8 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
 {
     private readonly MemoryCache _transactions = new(new MemoryCacheOptions { SizeLimit = 32 * 1024 * 1024 });
     private readonly Lock _admission = new();
+    private readonly ConcurrentDictionary<ValueHash256, Hash256> _hashByFullHash = new();
+    private const int FullHashIndexPruneThreshold = 4096;
 
     internal bool AddVerified(MempoolTransaction transaction)
     {
@@ -37,6 +41,7 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
             _transactions.Set(hash, entry, new MemoryCacheEntryOptions { Size = size, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10) });
             if (!_transactions.TryGetValue(hash, out _))
                 throw new RpcException(-32005, "The bounded transaction relay is full.");
+            if (transaction.Type == TxType.FrameTx) IndexFullHash(entry!.Transaction.Transaction, hash);
             return added;
         }
     }
@@ -76,6 +81,33 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
     public bool ContainsTx(Hash256 hash, TxType txType) => TryGetPendingTransaction(hash, out MempoolTransaction? transaction) && transaction.Type == txType;
     public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
         TryGetTransaction(hash.ToCommitment(), out transaction);
+
+    public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+    {
+        if (_hashByFullHash.TryGetValue(fullHash, out Hash256? hash))
+        {
+            if (TryGetTransaction(hash, out transaction) && transaction.Type == TxType.FrameTx
+                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash)
+                return true;
+            _hashByFullHash.TryRemove(fullHash, out _);
+        }
+        transaction = null;
+        return false;
+    }
+
+    private void IndexFullHash(Transaction transaction, Hash256 hash)
+    {
+        if (_hashByFullHash.Count >= Math.Max(FullHashIndexPruneThreshold, 2 * _transactions.Count))
+        {
+            foreach (KeyValuePair<ValueHash256, Hash256> indexed in _hashByFullHash)
+            {
+                if (!TryGetTransaction(indexed.Value, out MempoolTransaction? retained)
+                    || FrameTxHash.GetFullHash(retained.Transaction).ValueHash256 != indexed.Key)
+                    _hashByFullHash.TryRemove(indexed.Key, out _);
+            }
+        }
+        _hashByFullHash[FrameTxHash.GetFullHash(transaction).ValueHash256] = hash;
+    }
 
     private bool TryGetTransaction(object hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
     {
