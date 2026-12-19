@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -18,6 +19,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync.Snap;
+using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
@@ -30,13 +32,15 @@ public class SnapLeafIngestionTests
     // Small enough that a few hundred accounts fill several files per bucket.
     private const long SmallBucketBytes = 4096;
     private const int AccountCount = 600;
+    // Small enough that as many nodes fill a few files per bucket.
+    private const long SmallNodeBucketBytes = 1024;
 
     [Test]
     public void Leaves_are_ingested_and_the_latest_write_wins()
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapLeafIngestion ingestion = new(db, enabled: true, SmallBucketBytes, LimboLogs.Instance);
+        SnapLeafIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SmallBucketBytes, LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapLeafIngestion: ingestion);
 
         ingestion.Begin();
@@ -64,7 +68,7 @@ public class SnapLeafIngestionTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapLeafIngestion ingestion = new(db, enabled: true, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
+        SnapLeafIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapLeafIngestion: ingestion);
 
         ingestion.Begin();
@@ -84,7 +88,7 @@ public class SnapLeafIngestionTests
         string stagingDir;
         using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
         {
-            SnapLeafIngestion ingestion = new(db, enabled: true, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
+            SnapLeafIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
             RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapLeafIngestion: ingestion);
             ingestion.Begin();
             WriteAccounts(persistence, 0, 1, nonce: 1);
@@ -100,7 +104,7 @@ public class SnapLeafIngestionTests
 
         using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
         {
-            SnapLeafIngestion ingestion = new(db, enabled: true, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
+            SnapLeafIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
             RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapLeafIngestion: ingestion);
             ingestion.Begin();
 
@@ -119,7 +123,7 @@ public class SnapLeafIngestionTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapLeafIngestion ingestion = new(db, enabled: true, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
+        SnapLeafIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapLeafIngestion.BucketBytes, LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapLeafIngestion: ingestion);
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.EnableSnapDoubleWriteCheck.Returns(doubleWriteCheck);
@@ -137,6 +141,206 @@ public class SnapLeafIngestionTests
             Assert.That(ingestion.IsActive, Is.False);
             Assert.That(Nonce(reader, 0), Is.EqualTo((UInt256)1));
         }
+    }
+
+    [Test]
+    public void Trie_nodes_are_ingested_readable_while_buffered_and_the_latest_write_wins()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        (SnapLeafIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SmallNodeBucketBytes);
+
+        ingestion.Begin();
+        WriteNodes(persistence, 0, AccountCount, version: 1);
+        WriteNodes(persistence, 0, 1, version: 2);
+        AssertNodes(persistence, AccountCount, latestOfFirst: 2);
+        ingestion.End();
+
+        AssertNodes(persistence, AccountCount, latestOfFirst: 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ingestion.IngestedFiles, Is.GreaterThan(2 * SnapLeafIngestion.BucketCount));
+            Assert.That(Directory.GetFiles(((ISstIngestible)db.GetColumnDb(FlatDbColumns.StateNodes)).IngestStagingDir), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void A_delete_after_a_buffered_put_wins([Values] bool putIngestedFirst)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        (SnapLeafIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SnapLeafIngestion.BucketBytes);
+
+        ingestion.Begin();
+        WriteNodes(persistence, 0, 2, version: 1);
+        if (putIngestedFirst) ingestion.Drain();
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            // A null span deletes the node.
+            batch.SetStateTrieNode(StatePath(0), default);
+            batch.SetStorageTrieNode(Path(0), StoragePath(0), default);
+        }
+
+        AssertDeletedFirstNode(persistence);
+        ingestion.End();
+        AssertDeletedFirstNode(persistence);
+
+        static void AssertDeletedFirstNode(IPersistence persistence)
+        {
+            using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(StateNode(reader, 0), Is.Null);
+                Assert.That(StorageNode(reader, 0), Is.Null);
+                Assert.That(StateNode(reader, 1), Is.EqualTo(Node(1, 1)));
+                Assert.That(StorageNode(reader, 1), Is.EqualTo(Node(1, 1)));
+            }
+        }
+    }
+
+    [Test]
+    public void Restart_keeps_ingested_trie_nodes_and_drops_buffered_ones()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
+        {
+            (SnapLeafIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SnapLeafIngestion.BucketBytes);
+            ingestion.Begin();
+            WriteNodes(persistence, 0, 1, version: 1);
+            ingestion.Drain();
+            WriteNodes(persistence, 1, 1, version: 1);
+            // No End: the process dies with the second node still buffered.
+        }
+
+        using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
+        {
+            (SnapLeafIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SnapLeafIngestion.BucketBytes);
+            ingestion.Begin();
+            WriteNodes(persistence, 2, 1, version: 1);
+
+            using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(StateNode(reader, 0), Is.EqualTo(Node(0, 1)));
+                Assert.That(StorageNode(reader, 0), Is.EqualTo(Node(0, 1)));
+                Assert.That(StateNode(reader, 1), Is.Null);
+                Assert.That(StorageNode(reader, 1), Is.Null);
+                Assert.That(StateNode(reader, 2), Is.EqualTo(Node(2, 1)));
+            }
+
+            ingestion.End();
+        }
+    }
+
+    [Test]
+    public void Range_deletes_of_ingested_trie_node_columns_throw()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        (SnapLeafIngestion ingestion, RocksDbPersistence persistence) = CreateNodeIngestion(db, SnapLeafIngestion.BucketBytes);
+
+        ingestion.Begin();
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+            Assert.Throws<InvalidOperationException>(() => batch.DeleteStorageTrieNodeRange(Path(0), ValueKeccak.Zero, ValueKeccak.MaxValue));
+        ingestion.End();
+    }
+
+    [Test]
+    public void Ascending_writes_skip_the_sort([Values] bool ascending, [Values] bool indexed)
+    {
+        const int count = 100;
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        IDb column = db.GetColumnDb(FlatDbColumns.StorageNodes);
+
+        using (ISstIngestWriteBatch batch = ((ISstIngestible)column).StartSstIngestBatch(indexed))
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int index = ascending ? i : count - 1 - i;
+                batch.PutSpan(Key(index), [(byte)index]);
+            }
+
+            // Out of order, a rewrite of an earlier key; the latest write wins.
+            if (!ascending) batch.PutSpan(Key(0), [byte.MaxValue]);
+
+            batch.SealToStagedFiles();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(batch.SealStats.WasPresorted, Is.EqualTo(ascending));
+                Assert.That(batch.SealStats.Entries, Is.EqualTo(count));
+            }
+
+            Assert.That(batch.IngestStagedFiles(), Is.InRange(0, 6), "the level the file landed in");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(column.Get(Key(0)), Is.EqualTo(new[] { ascending ? (byte)0 : byte.MaxValue }));
+            Assert.That(column.Get(Key(count - 1)), Is.EqualTo(new[] { (byte)(count - 1) }));
+        }
+
+        static byte[] Key(int index)
+        {
+            byte[] key = new byte[28];
+            BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(8), index);
+            return key;
+        }
+    }
+
+    private static (SnapLeafIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes)
+    {
+        SnapLeafIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, LimboLogs.Instance);
+        return (ingestion, new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapLeafIngestion: ingestion));
+    }
+
+    // Paths of 8 nibbles are stored in the StateNodes and StorageNodes columns.
+    private static TreePath StatePath(int index) => new(Path(index), 8);
+
+    private static TreePath StoragePath(int index) => new(Path(index + 1), 8);
+
+    private static byte[] Node(int index, byte version) => [version, .. BitConverter.GetBytes(index)];
+
+    private static void WriteNodes(IPersistence persistence, int first, int count, byte version)
+    {
+        for (int start = first; start < first + count; start += 50)
+        {
+            using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+            for (int i = start; i < Math.Min(start + 50, first + count); i++)
+            {
+                batch.SetStateTrieNode(StatePath(i), Node(i, version));
+                batch.SetStorageTrieNode(Path(i), StoragePath(i), Node(i, version));
+            }
+        }
+    }
+
+    private static void AssertNodes(IPersistence persistence, int count, byte latestOfFirst)
+    {
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(StateNode(reader, 0), Is.EqualTo(Node(0, latestOfFirst)));
+            Assert.That(StorageNode(reader, 0), Is.EqualTo(Node(0, latestOfFirst)));
+            for (int i = 1; i < count; i++)
+            {
+                Assert.That(StateNode(reader, i), Is.EqualTo(Node(i, 1)));
+                Assert.That(StorageNode(reader, i), Is.EqualTo(Node(i, 1)));
+            }
+        }
+    }
+
+    private static byte[]? StateNode(IPersistence.IPersistenceReader reader, int index)
+    {
+        byte[]? rlp = null;
+        reader.TryLoadStateRlp(StatePath(index), ReadFlags.None, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+        return rlp;
+    }
+
+    private static byte[]? StorageNode(IPersistence.IPersistenceReader reader, int index)
+    {
+        byte[]? rlp = null;
+        reader.TryLoadStorageRlp(Path(index).ToCommitment(), StoragePath(index), ReadFlags.None, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+        return rlp;
     }
 
     private static IColumnsDb<FlatDbColumns> Open(string path)
