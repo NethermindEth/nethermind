@@ -198,7 +198,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
 
             foreach (Transaction tx in signingTxs)
             {
-                Hash256 blockHash = ExtractBlockHashFromSigningTxData(tx.Data);
+                Hash256 blockHash = tx.GetSignedBlockHash();
                 tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
                 ref HashSet<Address>? signingAddresses = ref CollectionsMarshal.GetValueRefOrAddDefault(hashToSigningAddress, blockHash, out _);
                 (signingAddresses ??= []).Add(tx.SenderAddress);
@@ -247,17 +247,6 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
             rewardLog.Sign++;
         else
             rewardLog = new XdcRewardLog { Sign = 1 };
-    }
-
-    private Hash256 ExtractBlockHashFromSigningTxData(ReadOnlyMemory<byte> data)
-    {
-        ReadOnlySpan<byte> span = data.Span;
-        if (span.Length != XdcConstants.SignTransactionDataLength)
-            throw new ArgumentException($"Signing tx calldata must be exactly {XdcConstants.SignTransactionDataLength} bytes.", nameof(data));
-
-        // 36..67: bytes32 blockHash
-        ReadOnlySpan<byte> hashBytes = span.Slice(36, 32);
-        return new Hash256(hashBytes);
     }
 
     private Dictionary<Address, UInt256> CalculateRewardForSigners(UInt256 totalReward,
