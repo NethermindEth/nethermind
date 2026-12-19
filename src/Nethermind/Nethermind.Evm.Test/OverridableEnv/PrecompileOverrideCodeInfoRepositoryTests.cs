@@ -308,6 +308,70 @@ public class PrecompileOverrideCodeInfoRepositoryTests
     }
 
     /// <summary>
+    /// After <see cref="IOverridableCodeInfoRepository.ResetPrecompileOverrides"/>, an EIP-7702 delegation to a restored
+    /// fork precompile runs empty code even when an earlier override left bytecode in the state (#16464).
+    /// </summary>
+    [Test]
+    public void GetDelegatedCodeInfo_of_restored_precompile_is_empty_despite_stale_state_code(
+        [Values] bool movedRepository)
+    {
+        IReleaseSpec spec = Prague.Instance;
+        Address address = IdentityPrecompile.Address;
+        byte[] staleCode = [(byte)Instruction.STOP];
+        IWorldState worldState = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = worldState.BeginScope(IWorldState.PreGenesis);
+        EthereumCodeInfoRepository inner = new(worldState);
+        CodeOverrideStore overrides = new();
+        OverridableCodeInfoRepository repository = new(inner, worldState, overrides);
+        worldState.ApplyStateOverridesNoCommit(repository, new() { [address] = new() { Code = staleCode } }, spec);
+        Assert.That(repository.GetDelegatedCodeInfo(address, spec).CodeSpan, Is.SequenceEqualTo(staleCode));
+
+        repository.ResetPrecompileOverrides(spec);
+        ICodeInfoRepository reader = movedRepository ? new MovedPrecompileCodeInfoRepository(inner, worldState, overrides) : repository;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(worldState.GetCode(address).Span, Is.SequenceEqualTo(staleCode), "stale override bytecode stays in state");
+            Assert.That(reader.GetCachedCodeInfo(address, spec).IsPrecompile, Is.True);
+            Assert.That(reader.GetDelegatedCodeInfo(address, spec).CodeSpan.IsEmpty, Is.True);
+        }
+    }
+
+    /// <summary>
+    /// A top-level call that follows an authorization-set designator must also hit the restored-precompile empty path.
+    /// Routing followDelegation through the inner repository used to skip that check (#16464).
+    /// </summary>
+    [Test]
+    public void GetCachedCodeInfo_follow_delegation_to_restored_precompile_is_empty(
+        [Values] bool movedRepository)
+    {
+        IReleaseSpec spec = Prague.Instance;
+        Address precompile = IdentityPrecompile.Address;
+        Address delegator = TestItem.AddressB;
+        byte[] staleCode = [(byte)Instruction.STOP];
+        byte[] designator = [.. Eip7702Constants.DelegationHeader, .. precompile.Bytes];
+        IWorldState worldState = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = worldState.BeginScope(IWorldState.PreGenesis);
+        EthereumCodeInfoRepository inner = new(worldState);
+        CodeOverrideStore overrides = new();
+        OverridableCodeInfoRepository repository = new(inner, worldState, overrides);
+        worldState.ApplyStateOverridesNoCommit(repository, new() { [precompile] = new() { Code = staleCode } }, spec);
+        repository.ResetPrecompileOverrides(spec);
+        worldState.CreateAccount(delegator, 0);
+        worldState.InsertCode(delegator, designator, spec);
+        ICodeInfoRepository reader = movedRepository ? new MovedPrecompileCodeInfoRepository(inner, worldState, overrides) : repository;
+
+        CodeInfo followed = reader.GetCachedCodeInfo(delegator, followDelegation: true, spec, out Address? delegated);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(delegated, Is.EqualTo(precompile));
+            Assert.That(followed.CodeSpan.IsEmpty, Is.True);
+            Assert.That(worldState.GetCode(precompile).Span, Is.SequenceEqualTo(staleCode), "stale override bytecode stays in state");
+        }
+    }
+
+    /// <summary>
     /// A simulated block that crosses into a fork adding a precompile must dispatch it, even at an address whose code
     /// an earlier block overrode.
     /// </summary>
