@@ -57,6 +57,7 @@ public class GethGenesisParityTests
         nameof(Eip7906Prototype),
         nameof(Eip4758Prototype),
         nameof(Eip8483Prototype),
+        nameof(Eip7805Prototype),
         nameof(BogotaDevnet2),
     ];
 
@@ -74,13 +75,11 @@ public class GethGenesisParityTests
         [nameof(ChainSpecParamsJson.Eip5920TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7668TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7709TransitionTimestamp)] = StandaloneEip,
-        [nameof(ChainSpecParamsJson.Eip7851TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip7979TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8116TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8131TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8279TransitionTimestamp)] = StandaloneEip,
         [nameof(ChainSpecParamsJson.Eip8360TransitionTimestamp)] = StandaloneEip,
-        [nameof(ChainSpecParamsJson.Eip8565TransitionTimestamp)] = StandaloneEip,
     };
 
     private const string StandaloneEip = "standalone EIP, not in a named fork";
@@ -192,7 +191,7 @@ public class GethGenesisParityTests
     [Test]
     public void Bogota_blob_schedule_wins_over_bpo5_at_the_same_timestamp()
     {
-        JsonNode genesis = JsonNode.Parse(BuildGethGenesis(Eip7805Prototype.Instance, ("bogota", 7, 11, 222)))!;
+        JsonNode genesis = JsonNode.Parse(BuildGethGenesis(Bogota.Instance, ("bogota", 7, 11, 222)))!;
         genesis["config"]!["bpo5Time"] = ForkTime;
         genesis["config"]!["blobSchedule"]!["bpo5"] = JsonNode.Parse("""{ "target": 3, "max": 6, "baseFeeUpdateFraction": 111 }""");
         IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadGeth(genesis.ToJsonString())).GetSpec(new ForkActivation(1, ForkTime));
