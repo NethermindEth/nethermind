@@ -256,21 +256,33 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             Penalty = penalties
         };
 
-        // The standby pool is stake-descending, so the reward tiers are its leading slices, as in the reward calculation.
-        if (spec.IsTipUpgradeRewardEnabled)
+        if (!spec.IsTipUpgradeRewardEnabled)
         {
-            int protectorEnd = Math.Min(spec.MaxProtectorNodes, standbynodes.Length);
-            int observerEnd = (int)Math.Min((long)protectorEnd + spec.MaxObserverNodes, standbynodes.Length);
-
-            info.Protectornodes = standbynodes[..protectorEnd];
-            info.ProtectorLen = info.Protectornodes.Length;
-            info.Observernodes = standbynodes[protectorEnd..observerEnd];
-            info.ObserverLen = info.Observernodes.Length;
-            standbynodes = standbynodes[observerEnd..];
+            info.Standbynodes = standbynodes;
+            info.StandbynodesLen = standbynodes.Length;
+            return ResultWrapper<MasternodesStatus>.Success(info);
         }
 
-        info.Standbynodes = standbynodes;
-        info.StandbynodesLen = standbynodes.Length;
+        // As in XDPoSChain, the fork flag and caps come from the requested block, not from the block that pays its
+        // epoch, so around a fork or a cap change these tiers can differ from the ones paid. Empty tiers are omitted.
+        StandbyRewardTiers tiers = StandbyRewardTiers.Split(standbynodes, spec);
+        if (tiers.Protectors.Count > 0)
+        {
+            info.Protectornodes = tiers.Protectors.ToArray();
+            info.ProtectorLen = tiers.Protectors.Count;
+        }
+
+        if (tiers.Observers.Count > 0)
+        {
+            info.Observernodes = tiers.Observers.ToArray();
+            info.ObserverLen = tiers.Observers.Count;
+        }
+
+        if (tiers.Standby.Count > 0)
+        {
+            info.Standbynodes = tiers.Standby.ToArray();
+            info.StandbynodesLen = tiers.Standby.Count;
+        }
 
         return ResultWrapper<MasternodesStatus>.Success(info);
     }

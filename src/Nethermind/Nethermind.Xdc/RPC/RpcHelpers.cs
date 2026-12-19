@@ -72,7 +72,7 @@ internal static class RpcHelpers
     {
         Number = (ulong)snapshot.BlockNumber,
         Hash = snapshot.HeaderHash,
-        Signers = snapshot.NextEpochCandidates.ToDictionary(static signer => signer, static _ => PublicApiSnapshot.Empty.Instance),
+        Signers = snapshot.NextEpochCandidates.Distinct().ToDictionary(static signer => signer, static _ => PublicApiSnapshot.Empty.Instance),
     };
 
     public static PublicApiMissedRoundsMetadata CalculateMissingRounds(

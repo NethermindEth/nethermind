@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -674,10 +675,17 @@ public class RpcModuleTests
 
     /// <remarks>
     /// Once the per-role reward tiers are active the stake-descending standby pool splits into protectors, observers
-    /// and the remaining standby nodes; before that the protector and observer fields are absent.
+    /// and the remaining standby nodes, with the caps of the block's round, and each empty tier is omitted as in
+    /// XDPoSChain's <c>omitempty</c>. Before that the protector and observer fields are absent and the standby
+    /// fields are always present.
     /// </remarks>
-    [Test]
-    public void GetMasternodesByNumber_ShouldSplitStandbyPool_OnlyWhenRewardTiersAreActive([Values] bool tiersActive)
+    [TestCase(false, 4, 0, 0, 4)]
+    [TestCase(false, 0, 0, 0, 0)]
+    [TestCase(true, 4, 2, 1, 1)]
+    [TestCase(true, 2, 2, 0, 0)]
+    [TestCase(true, 0, 0, 0, 0)]
+    public void GetMasternodesByNumber_ShouldSplitStandbyPool_OnlyWhenRewardTiersAreActive(
+        bool tiersActive, int poolSize, int protectorCount, int observerCount, int standbyCount)
     {
         XdcBlockHeader header = Build.A.XdcBlockHeader()
             .WithNumber(100)
@@ -686,37 +694,38 @@ public class RpcModuleTests
         _blockTree.Head.Returns(Build.A.Block.WithHeader(header).TestObject);
 
         IXdcReleaseSpec spec = XdcTestHelper.CreateXdcReleaseSpec(switchEpoch: 5, epochLength: 10);
-        spec.V2Configs = [new V2ConfigParams { SwitchRound = 0, MaxMasternodes = 108, MaxProtectorNodes = 2, MaxObserverNodes = 1 }];
+        spec.V2Configs =
+        [
+            new V2ConfigParams { SwitchRound = 0, MaxMasternodes = 108, MaxProtectorNodes = 1, MaxObserverNodes = 0 },
+            new V2ConfigParams { SwitchRound = 40, MaxMasternodes = 108, MaxProtectorNodes = 2, MaxObserverNodes = 1 },
+        ];
         spec.IsTipUpgradeRewardEnabled = tiersActive;
         _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
 
-        Address[] standbyPool = [TestItem.AddressC, TestItem.AddressD, TestItem.AddressE, TestItem.AddressF];
+        Address[] standbyPool = new[] { TestItem.AddressC, TestItem.AddressD, TestItem.AddressE, TestItem.AddressF }[..poolSize];
         _epochSwitchManager.GetEpochSwitchInfo(header).Returns(new EpochSwitchInfo(
             [TestItem.AddressA], standbyPool, [TestItem.AddressB], new BlockRoundInfo(header.Hash!, 50, 100)));
 
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Latest);
 
         using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(result.Data));
-        using (Assert.EnterMultipleScope())
-        {
-            if (tiersActive)
-            {
-                Assert.That(result.Data!.Protectornodes, Is.EqualTo(new[] { TestItem.AddressC, TestItem.AddressD }));
-                Assert.That(result.Data.ProtectorLen, Is.EqualTo(2));
-                Assert.That(result.Data.Observernodes, Is.EqualTo(new[] { TestItem.AddressE }));
-                Assert.That(result.Data.ObserverLen, Is.EqualTo(1));
-                Assert.That(result.Data.Standbynodes, Is.EqualTo(new[] { TestItem.AddressF }));
-                Assert.That(result.Data.StandbynodesLen, Is.EqualTo(1));
-            }
-            else
-            {
-                Assert.That(result.Data!.Standbynodes, Is.EqualTo(standbyPool));
-                Assert.That(result.Data.StandbynodesLen, Is.EqualTo(standbyPool.Length));
-            }
+        AssertTier(json.RootElement, "protectorLen", "protectornodes", standbyPool[..protectorCount], protectorCount > 0);
+        AssertTier(json.RootElement, "observerLen", "observernodes",
+            standbyPool[protectorCount..(protectorCount + observerCount)], observerCount > 0);
+        AssertTier(json.RootElement, "standbynodesLen", "standbynodes",
+            standbyPool[(protectorCount + observerCount)..], !tiersActive || standbyCount > 0);
 
-            foreach (string tierField in new[] { "protectorLen", "protectornodes", "observerLen", "observernodes" })
+        static void AssertTier(JsonElement root, string lengthKey, string nodesKey, Address[] expected, bool present)
+        {
+            using (Assert.EnterMultipleScope())
             {
-                Assert.That(json.RootElement.TryGetProperty(tierField, out _), Is.EqualTo(tiersActive), tierField);
+                Assert.That(root.TryGetProperty(lengthKey, out JsonElement length), Is.EqualTo(present), lengthKey);
+                Assert.That(root.TryGetProperty(nodesKey, out JsonElement nodes), Is.EqualTo(present), nodesKey);
+                if (present)
+                {
+                    Assert.That(length.GetInt32(), Is.EqualTo(expected.Length), lengthKey);
+                    Assert.That(nodes.EnumerateArray().Select(static node => node.GetString()), Is.EqualTo(expected.Select(static address => address.ToString())), nodesKey);
+                }
             }
         }
     }
@@ -909,7 +918,9 @@ public class RpcModuleTests
     [Test]
     public void GetV2BlockByNumber_ShouldReportMinerAsLeftPaddedHash()
     {
-        Address miner = ArrangeChainWithFinalizedTip()[HeadBlockNumber].Beneficiary!;
+        XdcBlockHeader head = ArrangeChainWithFinalizedTip()[HeadBlockNumber];
+        Address miner = TestItem.AddressA;
+        head.Beneficiary = miner;
 
         ResultWrapper<V2BlockInfo> result = _rpcModule.XDPoS_getV2BlockByNumber(BlockParameter.Latest);
 
@@ -936,6 +947,24 @@ public class RpcModuleTests
             Assert.That(info.XDCXListingAddress, Is.EqualTo(new Address(xdcxListingAddress)));
             Assert.That(info.RelayerRegistrationAddress, Is.EqualTo(new Address(relayerRegistrationAddress)));
             Assert.That(info.LendingAddress, Is.EqualTo(new Address(lendingAddress)));
+        }
+    }
+
+    [Test]
+    public void NetworkInformation_ShouldReportZeroAddress_ForUnsetRegistrationContracts()
+    {
+        IXdcReleaseSpec spec = XdcTestHelper.CreateXdcReleaseSpec();
+        spec.TRC21IssuerSMC = TestItem.AddressA;
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+
+        NetworkInformation info = _rpcModule.XDPoS_networkInformation().Data;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.XDCZAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(info.XDCXListingAddress, Is.EqualTo(Address.Zero));
+            Assert.That(info.RelayerRegistrationAddress, Is.EqualTo(Address.Zero));
+            Assert.That(info.LendingAddress, Is.EqualTo(Address.Zero));
         }
     }
 
