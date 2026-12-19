@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using System.IO;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
@@ -73,16 +75,24 @@ public class ForkTests
         }
     }
 
-    [Test]
-    public void Eip4758Prototype_enables_only_sendall_on_top_of_Amsterdam()
+    private static IEnumerable<TestCaseData> AmsterdamPrototypes()
+    {
+        yield return new TestCaseData(Eip4758Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip4758Enabled))
+        { TestName = "Eip4758Prototype_enables_only_sendall_on_top_of_Amsterdam" };
+        yield return new TestCaseData(Eip8483Prototype.Instance, (Func<IReleaseSpec, bool>)(static spec => spec.IsEip8483Enabled))
+        { TestName = "Eip8483Prototype_enables_only_pq_registration_requests_on_top_of_Amsterdam" };
+    }
+
+    [TestCaseSource(nameof(AmsterdamPrototypes))]
+    public void Prototype_enables_only_its_eip_on_top_of_Amsterdam(NamedReleaseSpec prototype, Func<IReleaseSpec, bool> isEipEnabled)
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Eip4758Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
-            Assert.That(Eip4758Prototype.Instance.IsEip4758Enabled, Is.True);
-            Assert.That(Eip4758Prototype.Instance.IsEip7805Enabled, Is.False);
-            Assert.That(SpecNameParser.Parse("Eip4758Prototype"), Is.SameAs(Eip4758Prototype.Instance));
-            Assert.That(Bogota.Instance.IsEip4758Enabled, Is.False);
+            Assert.That(prototype.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(isEipEnabled(prototype), Is.True);
+            Assert.That(prototype.IsEip7805Enabled, Is.False);
+            Assert.That(SpecNameParser.Parse(prototype.Name), Is.SameAs(prototype));
+            Assert.That(isEipEnabled(Bogota.Instance), Is.False);
         }
     }
 

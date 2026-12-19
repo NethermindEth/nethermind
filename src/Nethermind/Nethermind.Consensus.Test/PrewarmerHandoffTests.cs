@@ -622,10 +622,13 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         group.Add((0, txs[0]));
         group.Add((1, txs[1]));
 
+        // No mempool runs are recorded, so only the stored footprint covers a position.
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        MempoolFootprints.SeededRuns seeded = new(new MempoolFootprints(header), footprints, header, Osaka.Instance, TestItem.AddressF);
         BlockCachePreWarmer.WarmupJob job = new(group, 0);
-        Assert.That(job.IsSeeded(footprints, PreWarmer), Is.False);
+        Assert.That(job.IsSeeded(seeded, PreWarmer), Is.False);
         PreWarmer.OnBeforeTxExecution();
-        Assert.That(job.IsSeeded(footprints, PreWarmer), Is.True);
+        Assert.That(job.IsSeeded(seeded, PreWarmer), Is.True);
     }
 
     [Test]
@@ -2545,6 +2548,7 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         using (Assert.EnterMultipleScope())
         {
             Assert.That(late.SenderAddress, Is.EqualTo(TestItem.AddressB), "precondition: the sender landed while the block was warmed");
+            Assert.That(preWarmer.LastTransactionJobCount, Is.Zero, "late grouping must also skip covered transactions");
             Assert.That(taken, Is.All.True);
             Assert.That(run.Results, Is.EqualTo(executed.Results));
             Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
@@ -2625,6 +2629,81 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
             Assert.That(run.Results, Is.EqualTo(executed.Results));
             Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
             Assert.That(run.Tally.Replayed, Is.EqualTo(3));
+        }
+    }
+
+    /// <summary>Workers leave covered transactions to seeding even when it starts after the workers return.</summary>
+    [Test]
+    public void A_transaction_the_seeding_has_not_reached_yet_is_left_to_its_run([Values] bool allCovered)
+    {
+        Transaction recorded = Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 1.Wei);
+        Block block = BuildBlock(Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei), recorded, Unrelated());
+        Run executed = Process(block, adapter: null);
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(allCovered ? block : BuildBlock(recorded), null), () => PreWarmer.SpeculativeMarkerPublished);
+
+        using ManualResetEventSlim workersReturned = new(initialState: false);
+        bool seededAfterWorkers = false;
+        TransactionFootprint? beforeSeeding = null;
+        PreWarmer.BeforeSeeding = () => seededAfterWorkers = workersReturned.Wait(TimeSpan.FromSeconds(10));
+        PreWarmer.BeforeSeedingJoin = () =>
+        {
+            beforeSeeding = PreWarmer.Footprints?.Get(1);
+            workersReturned.Set();
+        };
+        try
+        {
+            RunPreWarmCaches(PreWarmer, block);
+        }
+        finally
+        {
+            PreWarmer.BeforeSeeding = null;
+            PreWarmer.BeforeSeedingJoin = null;
+        }
+
+        TransactionFootprint? taken = PreWarmer.Footprints?.Get(1);
+        Run run = Process(block, ProductionAdapter);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PreWarmer.LastTransactionJobCount, Is.EqualTo(allCovered ? 0 : 2));
+            Assert.That(seededAfterWorkers, Is.True, "seeding did not wait for the transaction workers");
+            Assert.That(beforeSeeding, Is.Null, "a worker warmed a transaction the seeding stores a run for");
+            Assert.That(taken?.FromMempool, Is.True);
+            Assert.That(run.Results, Is.EqualTo(executed.Results));
+            Assert.That(run.StateRoot, Is.EqualTo(executed.StateRoot));
+            Assert.That(run.Tally.Replayed, Is.EqualTo(3));
+        }
+    }
+
+    /// <summary>
+    /// With no recovery in flight, a sender that lands after grouping is still warmed when every sender known at grouping
+    /// was left to its mempool run.
+    /// </summary>
+    [Test]
+    public void A_sender_that_lands_after_every_known_sender_was_left_to_its_run_is_warmed()
+    {
+        Transaction late = Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei);
+        Block block = BuildBlock(Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 1.Wei), late, Unrelated());
+        // The mempool pass never saw the late transaction.
+        PreWarmer.RunSpeculativePreWarm(Parent, Spec, Predicted(BuildBlock(block.Transactions[0], block.Transactions[2]), null),
+            () => PreWarmer.SpeculativeMarkerPublished);
+        late.SenderAddress = null;
+
+        PreWarmer.AfterTransactionGrouping = () => late.SenderAddress = TestItem.AddressB;
+        try
+        {
+            RunPreWarmCaches(PreWarmer, block);
+        }
+        finally
+        {
+            PreWarmer.AfterTransactionGrouping = null;
+        }
+
+        TransactionFootprint? warmed = PreWarmer.Footprints?.Get(1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PreWarmer.SenderRecovery?.GetInFlight(block.Transactions), Is.Null, "precondition: no recovery in flight");
+            Assert.That(PreWarmer.LastTransactionJobCount, Is.EqualTo(1), "only the late sender is grouped into a job");
+            Assert.That(warmed?.FromMempool, Is.False, "the late sender was not warmed");
         }
     }
 
@@ -2870,8 +2949,11 @@ public class MempoolFootprintsTests
         }
 
         recorded.Record(footprint, predicted, Osaka.Instance);
+        IReleaseSpec spec = difference == Difference.Spec ? Prague.Instance : Osaka.Instance;
+        bool seeds = recorded.ForSeeding(new BlockFootprints(block), block.Header, spec)?.Covers(0, tx) == true;
+
         BlockFootprints footprints = new(block);
-        int seeded = recorded.SeedWhereEmpty(block, difference == Difference.Spec ? Prague.Instance : Osaka.Instance, footprints, Started.None, CancellationToken.None);
+        int seeded = recorded.SeedWhereEmpty(block, spec, footprints, Started.None, CancellationToken.None);
 
         bool holds = difference is Difference.None or Difference.TimestampUnread or Difference.GasLimitUnread or Difference.RecordedAgainWhenFull;
         TransactionFootprint? stored = footprints.Get(0);
@@ -2879,6 +2961,7 @@ public class MempoolFootprintsTests
         {
             Assert.That(stored is not null, Is.EqualTo(holds));
             Assert.That(seeded, Is.EqualTo(holds ? 1 : 0));
+            Assert.That(seeds, Is.EqualTo(holds), "a worker leaves a transaction to the seeding only where it stores a run");
         }
 
         if (stored is null) return;
