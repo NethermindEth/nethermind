@@ -129,6 +129,48 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         }
     }
 
+    public enum InMemoryReceiptRemoval { ByBlock, ByHash, ByRange }
+
+    [Test]
+    public void InMemoryReceiptStorage_RemovingReceipts_DropsOnlyTransactionIndexEntriesOfThatBlock([Values] InMemoryReceiptRemoval removal)
+    {
+        InMemoryReceiptStorage storage = new();
+        Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
+        Block orphan = InsertBlockWithTransaction(1);
+        Block canonical = InsertBlockWithTransaction(2);
+
+        Remove(orphan);
+        Assert.That(storage.FindBlockHash(transaction.Hash!), Is.EqualTo(canonical.Hash), "the canonical block owns the entry");
+
+        // Replaces the receipt objects without indexing them.
+        storage.Insert(canonical, [Build.A.Receipt.WithTransactionHash(transaction.Hash).TestObject], ensureCanonical: false);
+        Remove(canonical);
+        Assert.That(storage.FindBlockHash(transaction.Hash!), Is.Null);
+
+        Block InsertBlockWithTransaction(ulong number)
+        {
+            Block block = Build.A.Block.WithNumber(number).WithTransactions(transaction).TestObject;
+            storage.Insert(block, [Build.A.Receipt.WithTransactionHash(transaction.Hash).TestObject]);
+            return block;
+        }
+
+        void Remove(Block block)
+        {
+            switch (removal)
+            {
+                case InMemoryReceiptRemoval.ByBlock:
+                    storage.RemoveReceipts(block);
+                    break;
+                case InMemoryReceiptRemoval.ByHash:
+                    storage.RemoveReceipts(block.Number, block.Hash!);
+                    break;
+                case InMemoryReceiptRemoval.ByRange:
+                    storage.RemoveReceiptsRange(block.Number, block.Number + 1);
+                    break;
+            }
+        }
+    }
+
     [Test]
     public void RemoveReceiptsRanges_TakesEveryRangeAndKeepsTheHeightsBetween()
     {
