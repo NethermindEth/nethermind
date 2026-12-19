@@ -2021,7 +2021,6 @@ namespace Nethermind.TxPool
                             || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
                             || accepted == AcceptTxResult.FrameSimulationDeferred && (!state.FrameValidationYielded || !state.FrameProofsVerified) && tx.Frames is [{ IsProof: true }, ..]))
                     {
-                        // Another copy with other proof bytes shares the signature hash, so only these exact bytes stay known.
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
                         frameSigHashReleased = true;
                     }
