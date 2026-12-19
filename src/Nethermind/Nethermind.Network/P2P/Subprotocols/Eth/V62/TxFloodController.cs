@@ -5,6 +5,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Stats.Model;
 using Nethermind.TxPool;
 using System;
@@ -163,11 +164,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             using ArrayPoolListRef<ulong> fingerprints = new(transactionCount);
             for (int i = 0; i < transactionCount; i++)
             {
-                Hash256? hash = transactions[i].Hash;
-                if (hash is not null)
+                if (transactions[i].Hash is not null)
                 {
                     fingerprints.Add(GetPooledTransactionFingerprint(
-                        hash.ValueHash256,
+                        FrameTxHash.GetFullHash(transactions[i].Transaction).ValueHash256,
                         _pooledTransactionFingerprintKey));
                 }
             }

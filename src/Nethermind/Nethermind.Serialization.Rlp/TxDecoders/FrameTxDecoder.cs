@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -29,15 +30,27 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     {
         try
         {
-            // The hash is not that of the encoding (EIP-8141 § Transaction Hash), so it is computed here instead.
+            // The hash is not that of the encoding (EIP-8141 § Transaction Hash, EIPs#12974), so it is computed here instead.
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!);
-            else transaction!.FrameSigHash = null;
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxHash.SetHashes(transaction!, TypedEncodingHash(transactionSequence));
+            else
+            {
+                transaction!.FrameSigHash = null;
+                transaction.FullHash = null;
+            }
         }
         catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)
         {
             throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
         }
+    }
+
+    /// <summary>The full hash over the typed encoding just decoded, or <see langword="null"/> when the bytes are not that encoding alone.</summary>
+    private static Hash256? TypedEncodingHash(ReadOnlySpan<byte> transactionSequence)
+    {
+        if (transactionSequence.Length < 2 || transactionSequence[0] != (byte)TxType.FrameTx) return null;
+        RlpReader payload = new(transactionSequence[1..]);
+        return Keccak.Compute(transactionSequence[..(1 + payload.ReadEncodedItem<OffFlag>().Length)]);
     }
 
     [DoesNotReturn, StackTraceHidden]

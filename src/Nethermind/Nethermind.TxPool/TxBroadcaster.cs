@@ -16,6 +16,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool.Collections;
 using Nethermind.TxPool.Comparison;
 using ITimer = Nethermind.Core.Timers.ITimer;
@@ -45,6 +46,7 @@ namespace Nethermind.TxPool
         /// Transactions published locally (initiated by this node users).
         /// </summary>
         private readonly TxDistinctSortedPool _persistentTxs;
+        private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _persistentHashByFullHash = new();
 
         /// <summary>
         /// Transactions added by external peers between timer elapses.
@@ -212,11 +214,14 @@ namespace Nethermind.TxPool
 
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
-            if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
+            Transaction insertedTx = args.Value.Transaction;
+            if (insertedTx.Type == TxType.FrameTx) _persistentHashByFullHash[FrameTxHash.GetFullHash(insertedTx).ValueHash256] = insertedTx.Hash!.ValueHash256;
+            if (HasExpiryDeadline(insertedTx)) Interlocked.Increment(ref _expiringFrameTxCount);
         }
 
         private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
         {
+            if (args.Value.Transaction.Type == TxType.FrameTx) _persistentHashByFullHash.TryRemove(FrameTxHash.GetFullHash(args.Value.Transaction).ValueHash256, out _);
             if (HasExpiryDeadline(args.Value.Transaction))
             {
                 int remaining = Interlocked.Decrement(ref _expiringFrameTxCount);
@@ -501,6 +506,14 @@ namespace Nethermind.TxPool
 
             transaction = null;
             return false;
+        }
+
+        public bool TryGetPersistentTxByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+        {
+            transaction = null;
+            return _persistentHashByFullHash.TryGetValue(fullHash, out ValueHash256 hash)
+                && TryGetPersistentTx(in hash, out transaction)
+                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash;
         }
 
         public bool ContainsTx(Hash256 hash) => _persistentTxs.ContainsKey(hash);
