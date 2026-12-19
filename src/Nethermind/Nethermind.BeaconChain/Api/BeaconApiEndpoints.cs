@@ -36,7 +36,7 @@ internal static class BeaconApiEndpoints
 
     /// <summary>Registers endpoint dependencies and the head view captured for each request.</summary>
     public static void AddServices(IServiceCollection services,
-        BeaconChainSpec spec, IBeaconChainStatusSource statusSource, SlotClock slotClock,
+        BeaconChainSpec spec, ConfigSpecOverrides configSpecOverrides, IBeaconChainStatusSource statusSource, SlotClock slotClock,
         BeaconChainStore store, LocalMetadataSource metadataSource, IEngineDriver engine,
         ILogManager logManager, IAttesterApi attesterApi, IAggregatorApi aggregatorApi, IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, BeaconPeerManager? peerManager = null,
         BeaconDiscovery? discovery = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
@@ -45,6 +45,7 @@ internal static class BeaconApiEndpoints
         Func<BeaconApiHead> captureHead = () => BeaconApiHead.Capture(statusSource, headSnapshots, forkChoiceSnapshots);
         services.ConfigureHttpJsonOptions(static options => options.SerializerOptions.PropertyNameCaseInsensitive = false);
         services.AddSingleton(spec);
+        services.AddSingleton(configSpecOverrides);
         services.AddSingleton(slotClock);
         services.AddSingleton(store);
         services.AddSingleton(metadataSource);
