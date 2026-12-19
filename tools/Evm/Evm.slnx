@@ -50,7 +50,6 @@
     <Project Path="../../src/Nethermind/Nethermind.State/Nethermind.State.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Trie/Nethermind.Trie.csproj" />
-    <Project Path="../../src/Nethermind/Nethermind.Trie.PruningTrieStore/Nethermind.Trie.PruningTrieStore.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.TxPool/Nethermind.TxPool.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Wallet/Nethermind.Wallet.csproj" />
   </Folder>

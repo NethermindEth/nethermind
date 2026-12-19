@@ -36,7 +36,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
     private bool IsPreimage => layout is FlatLayout.PreimageFlatV1 or FlatLayout.PreimageFlat;
 
     private static readonly AccountDecoder SlimAccountDecoder = AccountDecoder.Slim;
-    private MemDb _trieDb = null!;
+    private MemoryNodeStorage _trieDb = null!;
     private RawScopedTrieStore _trieStore = null!;
     private StateTree _stateTree = null!;
     private ILogManager _logManager = null!;
@@ -46,7 +46,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
     [SetUp]
     public void SetUp()
     {
-        _trieDb = new MemDb();
+        _trieDb = new MemoryNodeStorage();
         _trieStore = new RawScopedTrieStore(_trieDb);
         _stateTree = new StateTree(_trieStore, LimboLogs.Instance);
         _logManager = LimboLogs.Instance;
@@ -77,11 +77,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
     }
 
     [TearDown]
-    public void TearDown()
-    {
-        _trieDb.Dispose();
-        _columnsDb.Dispose();
-    }
+    public void TearDown() => _columnsDb.Dispose();
 
     private StateId GetCurrentState()
     {
@@ -508,7 +504,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
 
         // Store an edited root's RLP under the original root hash and make flat agree with the edit,
         // so only the hash check can tell the node is stale.
-        NodeStorage nodeStorage = new(_trieDb);
+        INodeStorage nodeStorage = _trieDb;
         if (inStorageTrie)
         {
             storageTree.Set((UInt256)1, [0x22]);
@@ -1097,8 +1093,6 @@ public class FlatTrieVerifierTests(FlatLayout layout)
             storageAddress is null
                 ? this
                 : new StaleNodeTrieStore((IScopedTrieStore)inner.GetStorageTrieNodeResolver(storageAddress), storageAddress, staleAddress, stalePath, staleRlp, servedFromCache);
-
-        public INodeStorage.KeyScheme Scheme => inner.Scheme;
 
         public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => inner.BeginCommit(root, writeFlags);
     }

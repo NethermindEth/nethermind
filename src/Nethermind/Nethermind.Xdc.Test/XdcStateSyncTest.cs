@@ -30,6 +30,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
 using Nethermind.Synchronization.Test.FastSync;
+using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -41,8 +42,6 @@ namespace Nethermind.Xdc.Test;
 [TestFixture]
 public class XdcStateSyncTest : StateSyncFeedTestsBase
 {
-    public enum Backend { PatriciaFast, PatriciaSnap, FlatSnap }
-
     [Test]
     public void Intermediate_flat_state_reads_are_registered_only_for_Xdc([Values] bool xdc)
     {
@@ -63,21 +62,19 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
     [Test]
     public async Task RunStateSyncRounds_WithMultiTargetPivot_SyncsAllTargetsBeforeFinalizing(
-        [Values] Backend backend,
+        [Values] bool snapSync,
         [Values(0, 2)] int gapBlockCount,
         [Values] bool verifyTrieOnStateSyncFinished) =>
-        await AssertMultiTargetSync(backend, gapBlockCount, verifyTrieOnStateSyncFinished, pivotIsGap: false);
+        await AssertMultiTargetSync(snapSync, gapBlockCount, verifyTrieOnStateSyncFinished, pivotIsGap: false);
 
     [Test]
     public async Task Stores_snapshot_when_the_final_pivot_is_a_gap(
-        [Values(Backend.PatriciaSnap, Backend.FlatSnap)] Backend backend,
+        [Values] bool snapSync,
         [Values] bool verifyTrieOnStateSyncFinished) =>
-        await AssertMultiTargetSync(backend, 2, verifyTrieOnStateSyncFinished, pivotIsGap: true);
+        await AssertMultiTargetSync(snapSync, 2, verifyTrieOnStateSyncFinished, pivotIsGap: true);
 
-    private async Task AssertMultiTargetSync(Backend backend, int gapBlockCount, bool verifyTrieOnStateSyncFinished, bool pivotIsGap)
+    private async Task AssertMultiTargetSync(bool snapSync, int gapBlockCount, bool verifyTrieOnStateSyncFinished, bool pivotIsGap)
     {
-        bool useFlatDb = backend == Backend.FlatSnap;
-        bool snapSync = backend != Backend.PatriciaFast;
         RemoteDbContext remote = new(_logManager);
         byte[] code = [0x60, 0x00, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
         remote.CodeDb[Keccak.Compute(code).Bytes] = code;
@@ -150,9 +147,10 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
                 return new XdcStateSyncPivot(blockTree, syncConfig, snapshotManager, _logManager);
             });
-        }, useFlatDb: useFlatDb);
+        });
 
         SafeContext ctx = container.Resolve<SafeContext>();
+        ITreeSyncStore treeSyncStore = container.Resolve<ITreeSyncStore>();
         IStateReader stateReader = container.Resolve<IStateReader>();
         IStateBoundary stateBoundary = container.Resolve<IStateBoundary>();
         List<ulong> storedGapBlockNumbers = [];
@@ -169,6 +167,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             scope.TransactionProcessor.CallAndRestore(call, gapBlock, tracer);
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(treeSyncStore.NodeExists(null, TreePath.Empty, gapBlock.StateRoot!.ValueHash256), Is.True,
+                    $"gap block {gapBlock.Number} state must be synced before its snapshot is stored");
                 Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
                 Assert.That(new UInt256(tracer.ReturnValue, isBigEndian: true), Is.EqualTo((UInt256)(gapBlock.Number / 25)),
                     "the gap contract must execute against its fully downloaded storage and code");
@@ -183,7 +183,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             }
         });
 
-        await ActivateAndWait(ctx, includeSnap: snapSync);
+        Func<CancellationToken, Task> runFeed = snapSync ? ctx.RunSync : ctx.RunFinalizingFeed;
+        await ActivateAndWait(ctx, runFeed: runFeed);
 
         Assert.That(
             storedGapBlockNumbers,
@@ -195,7 +196,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             Assert.That(syncedStates, Is.EqualTo(new[] { xdcFinalPivot.Number }), "only the final pivot may change sync mode");
             foreach (XdcBlockHeader gapBlock in gapBlocks)
             {
-                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.EqualTo(!useFlatDb || gapBlock == xdcFinalPivot), $"gap block {gapBlock.Number} state retention");
+                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.EqualTo(gapBlock == xdcFinalPivot), $"gap block {gapBlock.Number} state retention");
             }
 
             if (snapSync)
@@ -204,7 +205,6 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 Assert.That(ctx.SyncPeerMocks.Sum(peer => peer.StorageRangeRequests), Is.Positive);
                 Assert.That(ctx.SyncPeerMocks.Sum(peer => peer.CodeRequests), Is.Positive);
             }
-
             Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
             Assert.That(
                 stateBoundary.OldestStateBlock,
@@ -358,7 +358,9 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             .AddDecorator<ISimpleSyncFeed<StateSyncBatch>>((_, inner) => new ReorgFeed<StateSyncBatch>(inner, Reorg, RestoreCanonicality))
             .AddDecorator<ISimpleSyncFeed<SnapSyncBatch>>((_, inner) => new ReorgFeed<SnapSyncBatch>(inner, Reorg, RestoreCanonicality)));
 
-        await Assert.ThatAsync(() => ActivateAndWait(container.Resolve<SafeContext>(), timeout: 5000, includeSnap: snapSync),
+        SafeContext context = container.Resolve<SafeContext>();
+        Func<CancellationToken, Task> runFeed = snapSync ? context.RunSync : context.RunFinalizingFeed;
+        await Assert.ThatAsync(() => ActivateAndWait(context, timeout: 5000, runFeed: runFeed),
             Throws.TypeOf<InvalidOperationException>().With.Message.Contains($"{orphan.Number} ({orphan.Hash})")
                 .And.Message.Contains("Restart with a canonical sync pivot"));
         using (Assert.EnterMultipleScope())

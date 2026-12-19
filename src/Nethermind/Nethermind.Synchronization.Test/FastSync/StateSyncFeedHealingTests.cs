@@ -181,7 +181,7 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         }
 
         SafeContext ctx = container.Resolve<SafeContext>();
-        await ActivateAndWait(ctx, timeout: 20000);
+        await ActivateAndWait(ctx);
 
         DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
 
@@ -198,8 +198,9 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(1).TestObject);
         remote.StateTree.Commit();
 
+        AppearingNodeStats stats = new();
         await using IContainer container = BuildTestContainerBuilder(remote)
-            .AddDecorator<ITreeSyncStore>((_, inner) => new AppearingNodeTreeSyncStore(inner))
+            .AddDecorator<ITreeSyncStore>((_, inner) => new AppearingNodeTreeSyncStore(inner, stats))
             .Build();
         IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
         local.SetAccountsAndCommit((TestItem.KeccakB, Build.An.Account.WithBalance(2).TestObject));
@@ -210,14 +211,12 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
 
         using StateSyncBatch? request = await ctx.TreeFeed.PrepareRequest();
         DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
-        AppearingNodeTreeSyncStore store = container.Resolve<ITreeSyncStore>() as AppearingNodeTreeSyncStore
-            ?? throw new InvalidOperationException("The test store decorator was not applied.");
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(request, Is.Null);
-            Assert.That(store.ProtectedRechecks, Is.EqualTo(1));
-            Assert.That(store.Removals, Is.Zero);
+            Assert.That(stats.ProtectedRechecks, Is.EqualTo(1));
+            Assert.That(stats.Removals, Is.Zero);
             Assert.That(data.RequestedNodesCount, Is.Zero);
             Assert.That(data.CheckWasCached, Is.Zero);
             Assert.That(data.StateWasThere, Is.EqualTo(1));
@@ -239,7 +238,6 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         remote.StateTree.Set(new Hash256("0x1000000000000000000000000000000000000000000000000000000000000001"), Build.An.Account.WithBalance(2).TestObject);
         remote.StateTree.Set(new Hash256("0x1100000000000000000000000000000000000000000000000000000000000001"), Build.An.Account.WithBalance(3).TestObject);
         remote.StateTree.Commit();
-        NodeStorage remoteNodes = new(remote.StateDb);
 
         WriteGate gate = new();
         // Snap mode, as healing runs in: plain fast sync caps batches near the root to a single node.
@@ -302,7 +300,7 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
             ArrayPoolList<byte[]> responses = new(items.Count, items.Count);
             for (int i = 0; i < items.Count; i++)
             {
-                responses[i] = answered(items[i]) ? remoteNodes.Get(items[i].Address, items[i].Path, items[i].Hash)! : [];
+                responses[i] = answered(items[i]) ? remote.TrieStore.GetTrieStore(items[i].Address).LoadRlp(items[i].Path, items[i].Hash)! : [];
             }
 
             batch.Responses = new ByteArrayListAdapter(responses);
@@ -354,11 +352,14 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
     }
 
-    private sealed class AppearingNodeTreeSyncStore(ITreeSyncStore inner) : ITreeSyncStore
+    private sealed class AppearingNodeStats
     {
-        public int ProtectedRechecks { get; private set; }
-        public int Removals { get; private set; }
+        public int ProtectedRechecks { get; set; }
+        public int Removals { get; set; }
+    }
 
+    private sealed class AppearingNodeTreeSyncStore(ITreeSyncStore inner, AppearingNodeStats stats) : ITreeSyncStore
+    {
         public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) =>
             inner.NodeExists(address, in path, in hash);
 
@@ -373,7 +374,7 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         {
             if (address is null && path == TreePath.Empty)
             {
-                ProtectedRechecks++;
+                stats.ProtectedRechecks++;
                 return true;
             }
 
@@ -385,7 +386,7 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
 
         public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
         {
-            Removals++;
+            stats.Removals++;
             inner.RemoveMismatchedNode(address, in path, in hash);
         }
 
