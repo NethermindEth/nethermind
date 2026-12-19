@@ -25,7 +25,7 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
     /// <exception cref="NotSupportedException">Always thrown; clearing a single column family is not supported.</exception>
     public override void Clear() => throw new NotSupportedException();
 
-    public ISstIngestWriteBatch StartSstIngestBatch() => new SstIngestWriteBatch(this);
+    public ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false) => new SstIngestWriteBatch(this, indexed);
 
     public string IngestStagingDir => Path.Combine(_instance.FullPath, "sst_ingest");
 
@@ -36,9 +36,12 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
             ?? throw new InvalidOperationException($"No column family options registered for column {Name}");
 
     /// <summary>Ingests <paramref name="files"/> into the column family in one atomic call, moving them into the database.</summary>
-    internal void IngestFiles(IReadOnlyList<string> files)
+    /// <param name="files">The files to ingest.</param>
+    /// <param name="fileBytes">The size of the last file, to find the level it landed in.</param>
+    /// <returns>The level the last file landed in, or -1 when it is not found, as when a compaction already moved it.</returns>
+    internal int IngestFiles(IReadOnlyList<string> files, long fileBytes)
     {
-        if (files.Count == 0) return;
+        if (files.Count == 0) return -1;
         try
         {
             _db.IngestExternalFiles([.. files], IngestOptions, _columnFamily);
@@ -48,5 +51,24 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
             HandleFatalDbError(e);
             throw;
         }
+
+        return FindLevel(fileBytes);
+    }
+
+    /// <remarks>
+    /// An ingested file is moved as it is, so its size identifies it among the live files well enough for statistics;
+    /// reading only the file metadata keeps the listing cheap.
+    /// </remarks>
+    private int FindLevel(long fileBytes)
+    {
+        List<LiveFileMetadata>? liveFiles = _db.GetLiveFilesMetadata(populateFileMetadataOnly: true);
+        if (liveFiles is null) return -1;
+
+        foreach (LiveFileMetadata file in liveFiles)
+        {
+            if ((long)file.FileMetadata.FileSize == fileBytes) return file.FileMetadata.FileLevel;
+        }
+
+        return -1;
     }
 }

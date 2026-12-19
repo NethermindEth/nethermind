@@ -138,6 +138,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "During the snap sync state ranges, write flat accounts and storage slots to sorted SST files and ingest them into the `Flat` layout DB, bypassing the memtable, the write queue and most compaction.", DefaultValue = "false")]
     bool SnapIngestLeaves { get; set; }
 
+    [ConfigItem(Description = "During the snap sync state ranges, write the `StateNodes` and `StorageNodes` trie nodes of the `Flat` layout DB to sorted SST files and ingest them, as SnapIngestLeaves does for the flat leaves.", DefaultValue = "false")]
+    bool SnapIngestTrieNodes { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 

@@ -11,7 +11,7 @@ namespace Nethermind.State.Flat.Persistence;
 
 /// <param name="trieLayout">The trie nodes this DB leaves out of its trie columns; every node is stored when null.</param>
 /// <param name="disposeStack">Stops the storage bucket cleanup before the DB is disposed; without it the cleanup thread is left running.</param>
-/// <param name="snapLeafIngestion">Takes the flat leaves of snap sync batches while it is active.</param>
+/// <param name="snapLeafIngestion">Takes the flat leaves, and optionally the trie nodes, of snap sync batches while it is active.</param>
 public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logManager, ITrieNodeLog trieNodeLog, IFlatDbConfig? config = null, FlatTrieLayout? trieLayout = null,
     IDisposableStack? disposeStack = null, SnapLeafIngestion? snapLeafIngestion = null) : IPersistence
 {
@@ -63,10 +63,13 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         ITrieNodeLog.IView view = trieNodeLog.OpenView(db, flags);
         try
         {
+            // While snap sync ingests the trie node columns, reads of them see the nodes buffered for ingestion. Sync
+            // batches bypass the trie node log and drain it, so the log holds nothing those reads would miss.
+            SnapLeafIngestion? ingestion = snapLeafIngestion is { IsActive: true } ? snapLeafIngestion : null;
             BaseTriePersistence.Reader trieReader = new(
                 view.GetColumn(FlatDbColumns.StateTopNodes),
-                view.GetColumn(FlatDbColumns.StateNodes),
-                view.GetColumn(FlatDbColumns.StorageNodes),
+                ingestion?.BufferedReadsOf(FlatDbColumns.StateNodes) ?? view.GetColumn(FlatDbColumns.StateNodes),
+                ingestion?.BufferedReadsOf(FlatDbColumns.StorageNodes) ?? view.GetColumn(FlatDbColumns.StorageNodes),
                 view.GetColumn(FlatDbColumns.FallbackNodes)
             );
 
@@ -128,18 +131,18 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
             throw;
         }
 
-        bool ingestLeaves = from == StateId.Sync && to == StateId.Sync && snapLeafIngestion is { IsActive: true };
-        IWriteBatch accountBatch = ingestLeaves ? snapLeafIngestion!.AccountWriter : _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
-        IWriteBatch storageBatch = ingestLeaves ? snapLeafIngestion!.StorageWriter : _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
+        SnapLeafIngestion? ingestion = from == StateId.Sync && to == StateId.Sync && snapLeafIngestion is { IsActive: true } ? snapLeafIngestion : null;
+        IWriteBatch accountBatch = ingestion?.WriterOf(FlatDbColumns.Account) ?? _adjuster.Wrap(batch, FlatDbColumns.Account, flags);
+        IWriteBatch storageBatch = ingestion?.WriterOf(FlatDbColumns.Storage) ?? _adjuster.Wrap(batch, FlatDbColumns.Storage, flags);
         IWriteBatch stateTopNodesBatch = logBatch.Wrap(FlatDbColumns.StateTopNodes, _adjuster.Wrap(batch, FlatDbColumns.StateTopNodes, flags));
-        IWriteBatch stateNodesBatch = logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
-        IWriteBatch storageNodesBatch = logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
+        IWriteBatch stateNodesBatch = ingestion?.WriterOf(FlatDbColumns.StateNodes) ?? logBatch.Wrap(FlatDbColumns.StateNodes, _adjuster.Wrap(batch, FlatDbColumns.StateNodes, flags));
+        IWriteBatch storageNodesBatch = ingestion?.WriterOf(FlatDbColumns.StorageNodes) ?? logBatch.Wrap(FlatDbColumns.StorageNodes, _adjuster.Wrap(batch, FlatDbColumns.StorageNodes, flags));
         IWriteBatch fallbackNodesBatch = logBatch.Wrap(FlatDbColumns.FallbackNodes, _adjuster.Wrap(batch, FlatDbColumns.FallbackNodes, flags));
 
         BaseTriePersistence.WriteBatch trieWriteBatch = new(
             (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateTopNodes),
-            (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateNodes),
-            (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StorageNodes),
+            ingestion?.BufferedReadsOf(FlatDbColumns.StateNodes) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StateNodes),
+            ingestion?.BufferedReadsOf(FlatDbColumns.StorageNodes) ?? (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.StorageNodes),
             (ISortedKeyValueStore)dbSnap.GetColumn(FlatDbColumns.FallbackNodes),
             stateTopNodesBatch,
             stateNodesBatch,

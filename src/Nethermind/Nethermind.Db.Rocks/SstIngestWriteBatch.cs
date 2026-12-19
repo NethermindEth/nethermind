@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -15,9 +16,15 @@ using Nethermind.RocksDbBindings.Native;
 namespace Nethermind.Db.Rocks;
 
 /// <summary>Buffers writes in memory and writes them sorted, the latest write of each key only, to one staged SST file.</summary>
-internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBatch
+/// <param name="indexed">Whether to keep a hash index of the keys, for <see cref="TryGetBuffered"/>.</param>
+/// <remarks>
+/// Writes that arrive in strictly ascending key order are written as they are, without a sort. Otherwise an indexed batch
+/// sorts a copy of its entries, so the index stays valid for lookups while the file is written.
+/// </remarks>
+internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false) : ISstIngestWriteBatch
 {
     private const int SlabSize = 1 << 20;
+    private const int InitialIndexSize = 1 << 16;
 
     private static long _fileSeq;
     private static readonly ArrayPool<byte> _slabPool = ArrayPool<byte>.Create(SlabSize, 1024);
@@ -26,10 +33,17 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
 
     private readonly List<byte[]> _slabs = [];
     private readonly List<string> _stagedFiles = [];
-    private Entry[] _index = _entryPool.Rent(1 << 16);
+    private Entry[] _index = _entryPool.Rent(InitialIndexSize);
+    // Position + 1 of the latest entry of each key, by key hash, with linear probing; 0 is an empty slot.
+    private int[]? _hashIndex = indexed ? RentHashIndex(2 * InitialIndexSize) : null;
+    private int _hashIndexCount;
     private int _count;
     private int _slabIndex = -1;
     private int _slabOffset;
+    private bool _isAscending = true;
+    private bool _isSealed;
+
+    public SstSealStats SealStats { get; private set; }
 
     private struct Entry
     {
@@ -55,23 +69,36 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
 
     private void Append(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
     {
+        if (_isSealed) throw new InvalidOperationException("An SST ingest batch takes no writes once sealed");
+
         int length = key.Length + (isDelete ? 0 : value.Length);
         Span<byte> destination = Reserve(length, out int slab, out int offset);
         key.CopyTo(destination);
         if (!isDelete) value.CopyTo(destination[key.Length..]);
 
         if (_count == _index.Length) GrowIndex();
+        ulong prefix = ReadPrefix(key);
+        if (_isAscending && _count > 0 && !IsAbove(key, prefix, in _index[_count - 1])) _isAscending = false;
         _index[_count] = new Entry
         {
-            KeyPrefix = ReadPrefix(key),
+            KeyPrefix = prefix,
             Slab = slab,
             Offset = offset,
             KeyLen = key.Length,
             ValLen = isDelete ? -1 : value.Length,
             Seq = _count,
         };
+        if (_hashIndex is not null) AddToHashIndex(_count, key, prefix);
         _count++;
     }
+
+    private bool IsAbove(ReadOnlySpan<byte> key, ulong prefix, in Entry previous) =>
+        prefix != previous.KeyPrefix ? prefix > previous.KeyPrefix : key.SequenceCompareTo(KeySpan(in previous)) > 0;
+
+    private ReadOnlySpan<byte> KeySpan(in Entry e) => _slabs[e.Slab].AsSpan(e.Offset, e.KeyLen);
+
+    private bool IsKey(in Entry e, ReadOnlySpan<byte> key, ulong prefix) =>
+        e.KeyPrefix == prefix && e.KeyLen == key.Length && KeySpan(in e).SequenceEqual(key);
 
     private static ulong ReadPrefix(ReadOnlySpan<byte> key)
     {
@@ -80,6 +107,85 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
         padded.Clear();
         key.CopyTo(padded);
         return BinaryPrimitives.ReadUInt64BigEndian(padded);
+    }
+
+    private static int Hash(ReadOnlySpan<byte> key)
+    {
+        HashCode hash = default;
+        hash.AddBytes(key);
+        return hash.ToHashCode();
+    }
+
+    private static int[] RentHashIndex(int length)
+    {
+        // The shared pool hands out powers of two, so the length works as a mask.
+        int[] table = ArrayPool<int>.Shared.Rent(length);
+        table.AsSpan().Clear();
+        return table;
+    }
+
+    private void AddToHashIndex(int position, ReadOnlySpan<byte> key, ulong prefix)
+    {
+        if (2 * (_hashIndexCount + 1) > _hashIndex!.Length) GrowHashIndex();
+
+        int[] table = _hashIndex!;
+        int mask = table.Length - 1;
+        for (int slot = Hash(key) & mask; ; slot = (slot + 1) & mask)
+        {
+            int stored = table[slot];
+            if (stored == 0)
+            {
+                table[slot] = position + 1;
+                _hashIndexCount++;
+                return;
+            }
+
+            if (IsKey(in _index[stored - 1], key, prefix))
+            {
+                table[slot] = position + 1;
+                return;
+            }
+        }
+    }
+
+    private void GrowHashIndex()
+    {
+        int[] old = _hashIndex!;
+        int[] grown = RentHashIndex(old.Length * 2);
+        int mask = grown.Length - 1;
+        foreach (int stored in old)
+        {
+            if (stored == 0) continue;
+            int slot = Hash(KeySpan(in _index[stored - 1])) & mask;
+            while (grown[slot] != 0) slot = (slot + 1) & mask;
+            grown[slot] = stored;
+        }
+
+        ArrayPool<int>.Shared.Return(old);
+        _hashIndex = grown;
+    }
+
+    public bool TryGetBuffered(ReadOnlySpan<byte> key, out bool isDelete, out ReadOnlySpan<byte> value)
+    {
+        int[] table = _hashIndex ?? throw new InvalidOperationException("The batch was started without an index");
+        ulong prefix = ReadPrefix(key);
+        int mask = table.Length - 1;
+        for (int slot = Hash(key) & mask; ; slot = (slot + 1) & mask)
+        {
+            int stored = table[slot];
+            if (stored == 0) break;
+
+            ref Entry e = ref _index[stored - 1];
+            if (!IsKey(in e, key, prefix)) continue;
+
+            isDelete = e.ValLen < 0;
+            value = isDelete ? default : _slabs[e.Slab].AsSpan(e.Offset + e.KeyLen, e.ValLen);
+            return true;
+        }
+
+        isDelete = false;
+        value = default;
+        return false;
     }
 
     private Span<byte> Reserve(int length, out int slab, out int offset)
@@ -128,6 +234,10 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
         _count = 0;
         _slabIndex = -1;
         _slabOffset = 0;
+        _isAscending = true;
+        _isSealed = false;
+        _hashIndex?.AsSpan().Clear();
+        _hashIndexCount = 0;
     }
 
     private readonly struct EntryComparer(List<byte[]> slabs) : IComparer<Entry>
@@ -148,16 +258,36 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
 
     public IReadOnlyList<string> SealToStagedFiles()
     {
-        if (_count == 0) return _stagedFiles;
+        if (_isSealed || _count == 0)
+        {
+            _isSealed = true;
+            return _stagedFiles;
+        }
 
+        _isSealed = true;
         EntryComparer comparer = new(_slabs);
-        _index.AsSpan(0, _count).Sort(comparer);
+        long start = Stopwatch.GetTimestamp();
+        Entry[] sorted = _index;
+        if (!_isAscending)
+        {
+            // The hash index points into _index, so an indexed batch sorts a copy.
+            if (_hashIndex is not null)
+            {
+                sorted = _entryPool.Rent(_count);
+                Array.Copy(_index, sorted, _count);
+            }
+
+            sorted.AsSpan(0, _count).Sort(comparer);
+        }
+
+        long sortTicks = Stopwatch.GetTimestamp() - start;
 
         Directory.CreateDirectory(columnDb.IngestStagingDir);
         string file = Path.Combine(columnDb.IngestStagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
+        (long Entries, long Deletes) written;
         try
         {
-            WriteSorted(file, comparer);
+            written = WriteSorted(file, comparer, sorted);
         }
         catch
         {
@@ -165,42 +295,56 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
             throw;
         }
 
+        if (sorted != _index) _entryPool.Return(sorted);
+
+        SealStats = new SstSealStats(written.Entries, written.Deletes, new FileInfo(file).Length, _isAscending, sortTicks, Stopwatch.GetTimestamp() - start - sortTicks);
         _stagedFiles.Add(file);
-        Clear();
         return _stagedFiles;
     }
 
     /// <summary>Writes the sorted entries to <paramref name="file"/>, the latest write of each key only.</summary>
+    /// <returns>The number of keys written, and of those written as deletes.</returns>
     /// <remarks>
     /// Safety: an entry's key, and value for a put, are <c>KeyLen</c> (+ <c>ValLen</c>) contiguous bytes at <c>Offset</c>
     /// inside its pinned slab, so the native put and delete never read past the slab.
     /// </remarks>
-    private unsafe void WriteSorted(string file, EntryComparer comparer)
+    private unsafe (long Entries, long Deletes) WriteSorted(string file, EntryComparer comparer, Entry[] sorted)
     {
         using SstFileWriter writer = new(_envOptions, columnDb.WriterOptions());
         rocksdb_sstfilewriter_t* writerHandle = (rocksdb_sstfilewriter_t*)writer.Handle;
         writer.Open(file);
+        long written = 0;
+        long deletes = 0;
         for (int i = 0; i < _count; i++)
         {
-            ref Entry e = ref _index[i];
-            // Equal keys sort by ascending Seq, so the last of each run is the latest write.
-            if (i + 1 < _count && comparer.IsSameKey(in e, in _index[i + 1])) continue;
+            ref Entry e = ref sorted[i];
+            // Equal keys sort by ascending Seq, so the last of each run is the latest write; strictly ascending writes have none.
+            if (!_isAscending && i + 1 < _count && comparer.IsSameKey(in e, in sorted[i + 1])) continue;
             fixed (byte* slabPtr = &MemoryMarshal.GetArrayDataReference(_slabs[e.Slab]))
             {
                 byte* data = slabPtr + e.Offset;
                 sbyte* err = null;
-                if (e.ValLen < 0) RocksDbNative.rocksdb_sstfilewriter_delete(writerHandle, (sbyte*)data, (UIntPtr)e.KeyLen, &err);
+                if (e.ValLen < 0)
+                {
+                    RocksDbNative.rocksdb_sstfilewriter_delete(writerHandle, (sbyte*)data, (UIntPtr)e.KeyLen, &err);
+                    deletes++;
+                }
                 else RocksDbNative.rocksdb_sstfilewriter_put(writerHandle, (sbyte*)data, (UIntPtr)e.KeyLen, (sbyte*)(data + e.KeyLen), (UIntPtr)e.ValLen, &err);
                 if (err is not null) throw new RocksDbNativeException((IntPtr)err);
             }
+
+            written++;
         }
+
         writer.Finish();
+        return (written, deletes);
     }
 
-    public void IngestStagedFiles()
+    public int IngestStagedFiles()
     {
-        columnDb.IngestFiles(_stagedFiles);
+        int level = columnDb.IngestFiles(_stagedFiles, SealStats.FileBytes);
         _stagedFiles.Clear();
+        return level;
     }
 
     public void DeleteStagedFiles()
@@ -227,7 +371,10 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb) : ISstIngestWriteBa
         {
             if (slab.Length == SlabSize) _slabPool.Return(slab);
         }
+        _slabs.Clear();
         _entryPool.Return(_index);
         _index = [];
+        if (_hashIndex is not null) ArrayPool<int>.Shared.Return(_hashIndex);
+        _hashIndex = null;
     }
 }
