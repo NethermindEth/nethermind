@@ -19,6 +19,7 @@ using Nethermind.Db.Rocks.Config;
 using Nethermind.RocksDbBindings;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.Trie;
@@ -1116,24 +1117,60 @@ public class SstIngestionTests
             batch.SetAccount(Addr, new Account(100));
         }
 
+        // A successful ingest consumes its staged files and clears its marker, so only the ingest calls show the path.
+        FaultingColumnsDb faulting = WrapWithFaults();
         using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(s1, s1, WriteFlags.None))
         {
             batch.SetStorage(Addr, Slot1, Slot(0x11));
-        }
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(StagedSstFiles(), Is.Empty);
-            Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
         }
 
         using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(s1, s2, WriteFlags.DisableWAL))
         {
             batch.SetStorage(Addr, Slot2, Slot(0x22));
         }
+
+        Assert.That(faulting.IngestCalls, Is.Empty);
+    }
+
+    [Test]
+    public void Trie_node_log_keeps_persists_on_the_write_batch_path()
+    {
+        FaultingColumnsDb faulting = new(_db);
+        using RocksDbPersistence persistence = new(faulting, LimboLogs.Instance, Substitute.For<ITrieNodeLog>(), new FlatDbConfig { PersistViaSstIngestion = true });
+
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, State(1, 1), WriteFlags.None))
+        {
+            batch.SetAccount(Addr, new Account(100));
+        }
+
+        Assert.That(faulting.IngestCalls, Is.Empty);
+    }
+
+    [Test]
+    public void Ingest_batch_commits_its_migration_cursor_with_the_pointer_and_nothing_when_aborted([Values] bool aborted)
+    {
+        StateId s1 = State(1, 1);
+        StateId s2 = State(2, 2);
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.PreGenesis, s1, WriteFlags.None))
+        {
+            batch.SetAccount(Addr, new Account(100));
+        }
+
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(s1, s2, WriteFlags.None))
+        {
+            batch.SetAccount(Addr, new Account(200));
+            batch.SetMigrationCursor(MigrationCursor.Start);
+            if (aborted) batch.Abort();
+        }
+
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(StagedSstFiles(), Is.Empty);
+            Assert.That(reader.CurrentState, Is.EqualTo(aborted ? s1 : s2));
+            Assert.That(reader.GetAccount(Addr)!.Balance, Is.EqualTo((UInt256)(aborted ? 100 : 200)));
+            Assert.That(BasePersistence.ReadMigrationCursor(_db.GetColumnDb(FlatDbColumns.Metadata)), aborted ? Is.Null : Is.EqualTo(MigrationCursor.Start));
             Assert.That(BasePersistence.ReadIngestMarker(_db.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
+            Assert.That(StagedSstFiles(), Is.Empty);
         }
     }
 
