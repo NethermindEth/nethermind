@@ -51,7 +51,8 @@ internal sealed class StorageBucketCleanup(
         }
 
         Metrics.RecordFlatBucketCleanupQueued();
-        if (!Manual && _worker is null) StartWorker();
+        // Experiment: no worker.
+        if (false && !Manual && _worker is null) StartWorker();
     }
 
     private void StartWorker()
