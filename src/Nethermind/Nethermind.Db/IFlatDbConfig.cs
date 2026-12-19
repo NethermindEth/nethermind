@@ -135,6 +135,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "At startup, rewrite the trie columns of an existing `Flat` layout DB to the configured ElideStorageLeaves, ElideStateLeaves and StorageTrieBucketSize when they elide more than the DB does. The pass deletes storage leaves and, with StorageTrieBucketSize, storage bucket nodes, replaces state leaves with stubs, compacts the changed columns and records the new layout before block processing and JSON-RPC start; on mainnet it saves about 115 GB and takes about 20 minutes, or about 175 GB and 29 minutes with a bucket size of 16. It needs the trie node log off and no state migration running.", DefaultValue = "false")]
     bool ConvertTrieLayout { get; set; }
 
+    [ConfigItem(Description = "During the snap sync state ranges, write flat accounts and storage slots to sorted SST files and ingest them into the `Flat` layout DB, bypassing the memtable, the write queue and most compaction.", DefaultValue = "false")]
+    bool SnapIngestLeaves { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 
