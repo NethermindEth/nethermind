@@ -274,6 +274,7 @@ public class FrameTxBlockProductionTests
 
     /// <summary>EIP-8141 § Test Cases <c>mixed-signatures</c>: a SECP256K1 claim and a leanSPHINCS claim over the 40-byte signature hash.</summary>
     [Test]
+    [Ignore("The vector signs the signature hash from before EIP-8141 elided proofs with ELIDED_FLAG; regenerate it from the EIP once its mixed-signatures vector is updated.")]
     public void Mixed_signatures_vector_claims_are_verified_by_the_native_verifiers([Values] bool tampered)
     {
         byte[] raw = Bytes.FromHexString(MixedSignaturesVector);
