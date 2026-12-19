@@ -63,8 +63,12 @@ namespace Nethermind.Merge.Plugin.Synchronization
         private readonly bool _executionUsesAccessLists = BlockAccessListRecoveryStep.ExecutionUsesAccessLists(blocksConfig);
         private readonly BlockAccessListServingWindow _balServingWindow = balServingWindow;
 
-        protected override void OnInvalidBlock(BlockHeader header) =>
-            invalidChainTracker.OnInvalidBlock(header.Hash!, header.ParentHash);
+        protected override void OnInvalidBlock(BlockHeader header)
+        {
+            if (header.Hash is not { } hash || header.ParentHash is not { } parentHash) return;
+            if (!_blockTree.WasProcessed(header.Number - 1, parentHash)) return;
+            invalidChainTracker.OnInvalidBlock(hash, parentHash);
+        }
 
         /// <inheritdoc/>
         /// <remarks>

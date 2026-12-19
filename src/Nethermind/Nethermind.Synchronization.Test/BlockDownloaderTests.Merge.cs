@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -26,10 +27,13 @@ using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Merge.Plugin.Test;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.State.Proofs;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
@@ -540,6 +544,30 @@ public partial class BlockDownloaderTests
 
         SyncPeerMock syncPeer = new(blockTrees.SyncedTree, true, Response.AllCorrect | Response.WithTransactions, 0);
         ctx.FullSyncUntilNoRequest(new PeerInfo(syncPeer));
+    }
+
+    [Test]
+    public async Task Undecodable_body_records_its_block_as_invalid_only_when_the_parent_was_processed([Values] bool parentProcessed)
+    {
+        IInvalidChainTracker invalidChainTracker = Substitute.For<IInvalidChainTracker>();
+        await using CatchUp catchUp = CreateCatchUp(2, reconstruct: false, configurer: builder => builder.AddSingleton(invalidChainTracker));
+
+        byte[] encodedTx = [0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] undecodableBody = EncodeList([(byte)(0xc0 + encodedTx.Length), .. encodedTx, 0xc0]);
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(undecodableBody.Length);
+        undecodableBody.CopyTo(memory.Memory);
+
+        BlocksRequest request = (await catchUp.Downloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None))!;
+        request.OwnedBodies = new OwnedBlockBodies(memory, [new Range(0, undecodableBody.Length)], BlockBodyDecoder.Instance);
+        BlockHeader header = request.BodiesRequests[parentProcessed ? 0 : 1];
+        header.TxRoot = TxTrie.CalculateRoot([encodedTx]);
+        header.UnclesHash = Keccak.OfAnEmptySequenceRlp;
+        header.WithdrawalsRoot = null;
+
+        catchUp.Downloader.HandleResponse(request, catchUp.Peer);
+
+        invalidChainTracker.Received(parentProcessed ? 1 : 0).OnInvalidBlock(header.Hash!, header.ParentHash);
+        invalidChainTracker.ReceivedWithAnyArgs(parentProcessed ? 1 : 0).OnInvalidBlock(default!, default);
     }
 
     private IContainer CreateMergeNode(Action<ContainerBuilder>? configurer = null, params IConfig[] configs)
