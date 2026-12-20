@@ -486,7 +486,11 @@ public partial class DebugRpcModuleTests
             });
 
         JToken json = JToken.Parse(response);
-        Assert.That(json["error"], Is.Null, response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That(json["result"]!["failed"]?.Value<bool>(), Is.False, response);
+        }
     }
 
     [Test]

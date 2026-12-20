@@ -488,7 +488,8 @@ public partial class GethStyleTracer(
             block.Header.BaseFeePerGas = UInt256.Zero;
         }
 
-        if (options.BlockOverrides is not null && specProvider.GetSpec(block.Header).IsEip4844Enabled)
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        if (options.BlockOverrides is not null && spec.IsEip4844Enabled)
         {
             block.Header.ExcessBlobGas ??= 0;
         }
@@ -509,7 +510,6 @@ public partial class GethStyleTracer(
 
         options = options with { ExecutionCancellationToken = cancellationToken };
         GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : txHash };
-        IReleaseSpec spec = specProvider.GetSpec(block.Header);
         long destroyRefund = (long)spec.GasCosts.DestroyRefund;
         IBlockTracer<GethLikeTxTrace> tracer = writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(

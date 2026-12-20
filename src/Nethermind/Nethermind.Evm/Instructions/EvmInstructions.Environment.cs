@@ -452,9 +452,14 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
+        ref readonly BlockExecutionContext context = ref vm.BlockExecutionContext;
+        if (!context.Header.ExcessBlobGas.HasValue) goto BadInstruction;
+
         // Charge the base gas cost for this opcode.
         if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        return stack.Push32Bytes<TTracingInst, OnFlag>(in vm.BlockExecutionContext.BlobBaseFee);
+        return stack.Push32Bytes<TTracingInst, OnFlag>(in context.BlobBaseFee);
+    BadInstruction:
+        return EvmExceptionType.BadInstruction;
     }
 
     /// <summary>
