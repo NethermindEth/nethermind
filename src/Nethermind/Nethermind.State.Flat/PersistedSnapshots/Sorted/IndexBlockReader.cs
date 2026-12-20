@@ -106,13 +106,64 @@ internal static class IndexBlockReader
         if (!reader.TryRead(restartTableStart + (long)scanRestart * sizeof(uint), MemoryMarshal.AsBytes(new Span<uint>(ref scanOffset)))) return false;
         long pos = blockStart + CheckRestartOffset(scanOffset, recordsStart, recordsEnd);
 
+        // The selected restart bounds the scan, so a short pinned window covers the usual run without
+        // touching every record's header, key suffix and changed value separately. Readers whose pin
+        // materialises a copy stay on the original path; copying a large index run would cost more than
+        // the individual reads. A partial window falls back to the same scan body over the original
+        // reader, preserving the existing behaviour for long restart intervals and records crossing
+        // its boundary.
+        if (typeof(TPin) == typeof(NoOpPin) &&
+            TryScanWindow<TReader, TPin>(in reader, pos, end, target, keyBuf, out keyLen, out byteOffset,
+                out ceilingRecordEnd)) return true;
+
+        return TryScan<TReader, TPin>(in reader, pos, end, 0, target, keyBuf, out keyLen, out byteOffset,
+            out ceilingRecordEnd);
+    }
+
+    private static bool TryScanWindow<TReader, TPin>(scoped in TReader reader, long scanStart, long end,
+        scoped ReadOnlySpan<byte> target, scoped Span<byte> keyBuf, out int keyLen, out long byteOffset,
+        out long ceilingRecordEnd)
+        where TPin : struct, IBufferPin, allows ref struct
+        where TReader : IByteReader<TPin>, allows ref struct
+    {
+        keyLen = 0;
+        byteOffset = 0;
+        ceilingRecordEnd = 0;
+
+        long scanRemaining = end > scanStart ? end - scanStart : 0;
+        if (scanRemaining == 0 || scanStart < 0 || scanStart >= reader.Length) return false;
+
+        long readerRemaining = reader.Length - scanStart;
+        long pageRemaining = PageLayout.PageSize - (scanStart & PageLayout.PageMask);
+        long windowLength = Math.Min(scanRemaining, Math.Min(readerRemaining, pageRemaining));
+        if (windowLength <= 0) return false;
+
+        using TPin windowPin = reader.PinBuffer(new Bound(scanStart, windowLength));
+        SpanByteReader windowReader = new(windowPin.Buffer);
+        bool found = TryScan<SpanByteReader, NoOpPin>(in windowReader, 0, windowLength, scanStart, target, keyBuf,
+            out keyLen, out byteOffset, out long localRecordEnd);
+        if (found) ceilingRecordEnd = scanStart + localRecordEnd;
+        return found;
+    }
+
+    private static bool TryScan<TReader, TPin>(scoped in TReader reader, long scanStart, long end, long errorBase,
+        scoped ReadOnlySpan<byte> target, scoped Span<byte> keyBuf, out int keyLen, out long byteOffset,
+        out long ceilingRecordEnd)
+        where TPin : struct, IBufferPin, allows ref struct
+        where TReader : IByteReader<TPin>, allows ref struct
+    {
+        keyLen = 0;
+        byteOffset = 0;
+        ceilingRecordEnd = 0;
+
+        // Scan forward across restart boundaries (cp = 0 self-corrects) for the first key >= target.
+        Block.IndexRecordHeader rec = default;
         // The value (a u48 byte offset) is stored little-endian as only the low bytes that changed from the
         // previous record; a restart (cp == 0) drops the previous high bytes by resetting to 0. Each record
         // overwrites the running value's low valChangedLen bytes in place — a direct copy, no decode.
         long runningValue = 0;
-
-        // Scan forward across restart boundaries (cp = 0 self-corrects) for the first key >= target.
         int prevKeyLen = 0;
+        long pos = scanStart;
         while (pos < end)
         {
             if (!reader.TryRead(pos, MemoryMarshal.AsBytes(new Span<Block.IndexRecordHeader>(ref rec)))) return false;
@@ -120,13 +171,13 @@ internal static class IndexBlockReader
             int suffixLen = rec.SuffixLength;
             int valChangedLen = rec.ValueChangedLength;
             if (valChangedLen > 6)
-                SortedTable.ThrowCorrupt($"index record at byte {pos} declares value-changed length {valChangedLen} exceeding the u48 maximum of 6");
+                SortedTable.ThrowCorrupt($"index record at byte {errorBase + pos} declares value-changed length {valChangedLen} exceeding the u48 maximum of 6");
             // Front-coding keeps keyBuf[0..cp) from the previous record; reject a cp beyond the previous key
             // length (would rebuild the key from stale bytes). A restart (cp == 0) always passes.
             if (cp > prevKeyLen)
-                SortedTable.ThrowCorrupt($"index record at byte {pos} declares common-prefix {cp} exceeding the previous key length {prevKeyLen}");
+                SortedTable.ThrowCorrupt($"index record at byte {errorBase + pos} declares common-prefix {cp} exceeding the previous key length {prevKeyLen}");
             if (cp + suffixLen > keyBuf.Length)
-                SortedTable.ThrowCorrupt($"index record at byte {pos} declares key length {cp}+{suffixLen} exceeding the {keyBuf.Length}-byte reader buffer");
+                SortedTable.ThrowCorrupt($"index record at byte {errorBase + pos} declares key length {cp}+{suffixLen} exceeding the {keyBuf.Length}-byte reader buffer");
 
             long keyStart = pos + Unsafe.SizeOf<Block.IndexRecordHeader>();
             if (!reader.TryRead(keyStart, keyBuf.Slice(cp, suffixLen))) return false; // keep [0..cp) from prev
