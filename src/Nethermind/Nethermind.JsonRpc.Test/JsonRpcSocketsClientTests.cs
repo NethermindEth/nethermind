@@ -124,7 +124,7 @@ public class JsonRpcSocketsClientTests
         if (failNextItem)
         {
             using JsonRpcSuccessResponse failed = new() { Result = new FlushingStreamable(0, new InvalidOperationException("failed item")) };
-            Assert.CatchAsync(async () => await socket.Sink.WriteBatchItemAsync(failed, default, CancellationToken.None));
+            await Assert.CatchAsync(async () => await socket.Sink.WriteBatchItemAsync(failed, default, CancellationToken.None));
         }
         socket.Sink.Dispose();
         await pending.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -187,7 +187,7 @@ public class JsonRpcSocketsClientTests
         JsonRpcContext context = new(RpcEndpoint.Ws);
         using SocketJsonRpcResponseSink<FailingMessageStream> sink = new(stream, new NullJsonRpcLocalStats(), null, sendLock, context);
         using PendingChainFixture pending = new(_ => Task.CompletedTask);
-        Assert.CatchAsync(async () => await sink.WriteSingleAsync(pending.Response, default, CancellationToken.None));
+        await Assert.CatchAsync(async () => await sink.WriteSingleAsync(pending.Response, default, CancellationToken.None));
         pending.Response.Dispose();
         await pending.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.That(pending.Started.Task.IsCompleted, Is.False);

@@ -51,7 +51,7 @@ public class GethStyleTracerTests
         };
         using GethLikeBlockMuxTracer mux = new(options, _ => child);
         mux.StartNewBlockTrace(Build.A.Block.TestObject);
-        foreach (Transaction? transaction in new Transaction?[] { null, Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject,
+        foreach (Transaction transaction in new Transaction[] { null, Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject,
             Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject, null })
         {
             using ITxTracer tracer = mux.StartNewTxTrace(transaction);

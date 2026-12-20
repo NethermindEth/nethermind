@@ -26,14 +26,13 @@ internal sealed class TraceChainBlockExecutor(
         GethTraceDeadlineScope cancellation = new() { External = token };
         GethTraceOptions tracerOptions = options.ToTraceOptions() with
         {
-            ExecutionCancellationToken = token,
             DeadlineScope = cancellation,
             CollectCompletedTransactions = true
         };
         IBlockTracer<GethLikeTxTrace> inner;
         try
         {
-            inner = GethStyleTracer.CreateOptionsTracer(block.Header, tracerOptions, scope.Component.WorldState, specProvider, (_, _) => logIndex);
+            inner = GethStyleTracer.CreateOptionsTracer(block.Header, tracerOptions, scope.Component.WorldState, specProvider, (_, _) => logIndex, token);
         }
         catch (Exception exception) when (!token.IsCancellationRequested)
         {

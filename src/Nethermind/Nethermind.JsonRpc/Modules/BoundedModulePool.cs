@@ -119,7 +119,7 @@ namespace Nethermind.JsonRpc.Modules
         async ValueTask<IRpcModule> IExclusiveRpcModulePool.RentExclusive(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return _semaphore.Wait(0) ? await TakeExclusive() : await SlowPath(cancellationToken, Timeout.Infinite);
+            return _semaphore.Wait(0, cancellationToken) ? await TakeExclusive() : await SlowPath(cancellationToken, Timeout.Infinite);
         }
 
         private async Task<T> SlowPath(CancellationToken cancellationToken, int timeout)
