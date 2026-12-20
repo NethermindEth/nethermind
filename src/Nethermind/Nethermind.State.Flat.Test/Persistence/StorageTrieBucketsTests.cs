@@ -20,7 +20,6 @@ using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.State.Snap;
 using NSubstitute;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
 using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test.Persistence;
