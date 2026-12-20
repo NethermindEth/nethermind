@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Logging;
 using Nethermind.Synchronization.ParallelSync;
@@ -474,7 +477,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeer peer = Substitute.For<ISyncPeer>();
             peer.HeadHash.Returns(Scenario.ChainHead.Hash);
             peer.HeadNumber.Returns(Scenario.ChainHead.Number);
-            peer.TotalDifficulty.Returns(Scenario.ChainHead.TotalDifficulty);
+            peer.TotalDifficulty.Returns(Scenario.TotalDifficultyOf(Scenario.ChainHead));
             peer.IsInitialized.Returns(true);
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(peer)]);
@@ -496,6 +499,23 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 Assert.That(changed, Is.Zero);
             }
             resolver.Received(1).RecalculateProgressPointers();
+        }
+
+        [Test]
+        public async Task Update_rechecks_mode_waiters_when_the_mode_stays_the_same()
+        {
+            MultiSyncModeSelector selector = new(Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPeerPool>(), new TestSyncConfig { SynchronizationEnabled = false },
+                No.BeaconSync, new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance), LimboLogs.Instance);
+            selector.Update();
+            SyncMode before = selector.Current;
+            bool conditionMet = false;
+            Task wait = ((ISyncModeSelector)selector).WaitUntilMode(_ => conditionMet, CancellationToken.None);
+
+            conditionMet = true;
+            selector.Update();
+
+            await wait.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(selector.Current, Is.EqualTo(before));
         }
     }
 }

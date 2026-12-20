@@ -51,10 +51,10 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
 
         public new static TrackingExecutionPayload Create(Block block) => Create<TrackingExecutionPayload>(block);
 
-        public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+        public override Result<Block> TryGetBlock()
         {
             OnDecoding?.Invoke(ParallelUnbalancedWork.GetCurrentGroup());
-            return base.TryGetBlock(totalDifficulty);
+            return base.TryGetBlock();
         }
     }
 
@@ -1481,7 +1481,6 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             .WithNumber(block.Number - 1)
             .WithDifficulty(UInt256.Zero)
             .TestObject;
-        parent.TotalDifficulty = UInt256.Zero;
 
         Block head = Build.A.Block.WithHeader(parent).TestObject;
         // The block builder recomputes its header's hash; the parent keeps the one the block names.

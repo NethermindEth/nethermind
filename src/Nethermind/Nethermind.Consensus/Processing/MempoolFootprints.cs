@@ -125,12 +125,32 @@ internal sealed class MempoolFootprints(BlockHeader head)
             && (coinbase = header.GasBeneficiary) is not null;
     }
 
+    /// <summary>The mempool runs eligible to replace warm jobs when the caches carried over.</summary>
+    public SeededRuns? ForSeeding(BlockFootprints footprints, BlockHeader header, IReleaseSpec spec) =>
+        HoldsFor(header, out Address? coinbase) ? new(this, footprints, header, spec, coinbase) : null;
+
+    internal sealed class SeededRuns(MempoolFootprints recorded, BlockFootprints footprints, BlockHeader header, IReleaseSpec spec, Address coinbase)
+    {
+        /// <summary>Whether the worker can leave this position to an existing or eligible mempool run.</summary>
+        /// <remarks>A concurrent replacement or the block gas budget can still prevent seeding. A miss only costs a warm-up.</remarks>
+        public bool Covers(int index, Transaction tx) =>
+            footprints.Get(index) is not null || (tx.Hash is { } hash && recorded._entries.TryGetValue(hash, out Entry entry)
+                && recorded.FeeIndexForBlock(in entry, header, spec, coinbase, forBal: false, out _) >= 0);
+    }
+
     private TransactionFootprint? ForBlock(in Entry entry, Transaction tx, BlockHeader header, IReleaseSpec spec, Address coinbase,
         bool forBal, out EffectKind? unsupported)
     {
+        int feeIndex = FeeIndexForBlock(in entry, header, spec, coinbase, forBal, out unsupported);
+        return feeIndex < 0 ? null : entry.Footprint.For(tx, feeIndex, coinbase);
+    }
+
+    /// <returns>The fee to redirect, or -1 if this run cannot be used in the block.</returns>
+    private int FeeIndexForBlock(in Entry entry, BlockHeader header, IReleaseSpec spec, Address coinbase, bool forBal, out EffectKind? unsupported)
+    {
         unsupported = null;
         TransactionFootprint footprint = entry.Footprint;
-        if (!RanOnBlockContext(in entry, header, spec) || DependsOnCoinbase(footprint, coinbase)) return null;
+        if (!RanOnBlockContext(in entry, header, spec) || DependsOnCoinbase(footprint, coinbase)) return -1;
 
         // Only a single fee credit may touch the predicted coinbase. Check before copying the effects.
         int feeIndex = -1;
@@ -140,17 +160,17 @@ internal sealed class MempoolFootprints(BlockHeader head)
             if (forBal && !BalFootprints.IsReplayable(in effect))
             {
                 unsupported = effect.Kind;
-                return null;
+                return -1;
             }
 
             Address address = effect.Address;
-            if (address == coinbase) return null;
+            if (address == coinbase) return -1;
             if (address != Coinbase) continue;
-            if (feeIndex >= 0 || effect.Kind != EffectKind.AddToBalanceAndCreateIfNotExists) return null;
+            if (feeIndex >= 0 || effect.Kind != EffectKind.AddToBalanceAndCreateIfNotExists) return -1;
             feeIndex = i;
         }
 
-        return feeIndex < 0 ? null : footprint.For(tx, feeIndex, coinbase);
+        return feeIndex;
     }
 
     /// <summary>Whether the run ran on <paramref name="spec"/> and every block context field it depends on is the same in <paramref name="header"/>.</summary>

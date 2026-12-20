@@ -210,7 +210,8 @@ public partial class BlockProcessor
                                     if (state.IsBlockRejected) return state;
                                     state.BalManager.WaitForBalWarmup();
                                     if (state.IsBlockRejected) return state;
-                                    ReadOnlyBlockAccessList bal = state.Block.BlockAccessList;
+                                    ReadOnlyBlockAccessList bal = state.Block.BlockAccessList
+                                        ?? throw new InvalidOperationException("Parallel execution requires a block access list.");
                                     // The world state never sees the BAL's writes, so its account changes would miss them.
                                     if (state.IsBlockProcessingThread) state.Block.AccountChanges = bal.GetStateChangedAddresses();
                                     // Pre-block writes on the shared state (e.g. AuRa's system accounts) are only committed to
