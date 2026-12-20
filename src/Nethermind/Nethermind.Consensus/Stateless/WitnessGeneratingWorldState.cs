@@ -191,7 +191,8 @@ public class WitnessGeneratingWorldState(
         // Storage tries often share subtrees, so look up first rather than copy a node that is already held.
         public void Add(in TreePath path, TrieNode node)
         {
-            if (!Nodes.ContainsKey(node.Keccak!)) Nodes.TryAdd(node.Keccak!, node.FullRlp.ToArray());
+            if (!Nodes.ContainsKey(node.Keccak!))
+                Nodes.TryAdd(node.Keccak!, node.FullRlp.ToArray() ?? throw new InvalidOperationException($"Witness node {node.Keccak} has no RLP."));
         }
     }
 

@@ -5,6 +5,7 @@ using System.Linq;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using NSubstitute;
@@ -167,9 +168,24 @@ public class UnclesValidatorTests
     {
         Block falseUncle = Build.A.Block.WithParent(Build.A.Block.WithDifficulty(123).TestObject).TestObject;
         Block toValidate = Build.A.Block.WithParent(_parent).WithUncles(falseUncle).TestObject;
-        SetupHeaderValidator(toValidate.Uncles);
         UnclesValidator unclesValidator = new(_blockTree, _headerValidator, LimboLogs.Instance);
-        Assert.That(unclesValidator.Validate(toValidate.Header, toValidate.Uncles), Is.False);
-        AssertHeaderValidatorReceivedProperCalls(toValidate.Uncles);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unclesValidator.Validate(toValidate.Header, toValidate.Uncles), Is.False);
+            Assert.That(_headerValidator.ReceivedCalls(), Is.Empty);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Uncle_beside_genesis_returns_false()
+    {
+        BlockHeader uncle = Build.A.BlockHeader.WithNumber(0).WithDifficulty(123).TestObject;
+        uncle.ParentHash = _greatGrandparent.ParentHash;
+        _headerValidator.Validate(default!, default!, default, out _).ReturnsForAnyArgs(true);
+
+        UnclesValidator unclesValidator = new(_blockTree, _headerValidator, LimboLogs.Instance);
+        bool isValid = unclesValidator.Validate(_grandparent.Header, [uncle], out string? error);
+
+        Assert.That((isValid, error), Is.EqualTo((false, BlockErrorMessages.InvalidAncestor)));
     }
 }

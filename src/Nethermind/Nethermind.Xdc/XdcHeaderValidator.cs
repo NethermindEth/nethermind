@@ -5,6 +5,7 @@ using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
@@ -20,8 +21,11 @@ public class XdcHeaderValidator(
     IQuorumCertificateManager quorumCertificateManager,
     ISealValidator sealValidator,
     ISpecProvider specProvider,
+    ITimestamper timestamper,
     ILogManager? logManager = null) : HeaderValidator(blockTree, sealValidator, specProvider, logManager)
 {
+    private const ulong AllowedFutureBlockTimeSeconds = 15;
+
     protected override bool Validate<TOrphaned>(BlockHeader header, BlockHeader parent, bool isUncle, out string? error, bool validateHash)
     {
         ArgumentNullException.ThrowIfNull(parent);
@@ -147,22 +151,29 @@ public class XdcHeaderValidator(
         return base.Validate1559(header, parent, spec, ref error);
     }
 
-    protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
+    protected override bool ValidateDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
     {
         if (header.Difficulty != 1)
         {
             error = "Difficulty must be 1.";
             return false;
         }
-        return base.ValidateTotalDifficulty(header, parent, ref error);
+        return base.ValidateDifficulty(header, parent, ref error);
     }
 
     protected override bool ValidateTimestamp(BlockHeader header, BlockHeader parent, ref string? error)
     {
         IXdcReleaseSpec xdcSpec = _specProvider.GetXdcSpec((XdcBlockHeader)header); // will throw if no spec found
 
+        ulong now = timestamper.UnixTime.Seconds;
+        if (header.Timestamp > now && header.Timestamp - now > AllowedFutureBlockTimeSeconds)
+        {
+            error = BlockErrorMessages.FutureSealParameters;
+            return false;
+        }
+
         //TODO check if V2 header
-        if (parent.Timestamp + xdcSpec.MinePeriod > header.Timestamp)
+        if (header.Timestamp < parent.Timestamp || header.Timestamp - parent.Timestamp < xdcSpec.MinePeriod)
         {
             error = "Timestamp in header cannot be lower than ancestor plus slot time.";
             return false;
@@ -173,7 +184,7 @@ public class XdcHeaderValidator(
 
     protected override bool ValidateBlobGasFields(BlockHeader header, IReleaseSpec spec, ref string? error) => true;
 
-    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error) => true;
+    protected override bool ValidateExcessBlobGas(BlockHeader header, BlockHeader? parent, IReleaseSpec spec, ref string? error) => true;
 
     // XDC headers omit withdrawals and beacon roots even when the spec enables EIP-4895/4788.
     protected override bool ValidateWithdrawalsRoot(BlockHeader header, IReleaseSpec spec, ref string? error) => true;

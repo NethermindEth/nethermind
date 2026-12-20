@@ -26,9 +26,13 @@ public record GethTraceOptions
 
     public bool EnableReturnData { get; init; }
 
+    internal bool IsTraceCall { get; init; }
+
     internal bool CaptureJavaScriptErrors { get; init; }
 
     internal bool EnforceExecutionDeadline { get; init; }
+
+    internal bool RefuseInlineTracer { get; init; }
 
     internal bool DeferTimeoutValidation { get; init; }
 
@@ -56,6 +60,10 @@ public record GethTraceOptions
     /// <summary>Zero uses the full heap budget. A mux sets the number of runtimes sharing it across the tree.</summary>
     internal int JavaScriptRuntimeCount { get; init; }
 
+    internal int JavaScriptMaxCollectionLength { get; init; } = Custom.JavaScript.Engine.DefaultMaxCollectionLength;
+
+    internal int JavaScriptMaxJsonParseLength { get; init; } = Custom.JavaScript.Engine.DefaultMaxJsonParseLength;
+
     internal long OpcodeStepLimit { get; init; }
 
     internal Custom.JavaScript.TracerRuntime.Batch? JavaScriptBatch { get; init; }
@@ -73,7 +81,7 @@ public record GethTraceOptions
         ? ParsedTimeout.Value
         : throw new TraceDurationFormatException(ParsedTimeout.Error);
 
-    public string Tracer { get; init; }
+    public string? Tracer { get; init; }
 
     public Hash256? TxHash { get; init; }
 

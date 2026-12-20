@@ -227,7 +227,8 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             }
         }
         ct.ThrowIfCancellationRequested();
-        Checkpoint checkpoint = new(_config.AddressIndexFromBlock, (int)next, _blocks.GenesisHash, block.Hash!, _rewardsIndexed);
+        if (_blocks.GenesisHash is not { } genesisHash) return Pause("Genesis unavailable");
+        Checkpoint checkpoint = new(_config.AddressIndexFromBlock, (int)next, genesisHash, block.Hash!, _rewardsIndexed);
         if (!IsCanonical(checkpoint)) return Pause("Canonical chain changed before index write");
         try
         {
