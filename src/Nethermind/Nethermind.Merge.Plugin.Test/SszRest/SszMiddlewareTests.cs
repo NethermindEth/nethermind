@@ -10,6 +10,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -904,12 +905,12 @@ public class SszMiddlewareTests
     [Test]
     public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log(
         [Values] bool aborted,
-        [Values(StatusCodes.Status400BadRequest, StatusCodes.Status413PayloadTooLarge)] int kestrelStatus)
+        [ValueSource(nameof(BodyReadErrors))] Exception readError)
     {
         TestErrorLogManager logManager = new();
         SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
         DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
-        ctx.Request.Body = new UnreadableBodyStream(kestrelStatus);
+        ctx.Request.Body = new UnreadableBodyStream(readError);
         using CancellationTokenSource cts = new();
         if (aborted) cts.Cancel();
         ctx.RequestAborted = cts.Token;
@@ -921,19 +922,25 @@ public class SszMiddlewareTests
         {
             Assert.That(logManager.Errors, Is.Empty);
             Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors));
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(aborted ? StatusCodes.Status200OK : kestrelStatus));
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(!aborted && readError is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status200OK));
         }
         await _engineModule.DidNotReceive().engine_newPayloadV1(Arg.Any<ExecutionPayload>());
     }
 
-    /// <summary>A request body that Kestrel cannot read, e.g. one that ends early (400) or is over its size limit (413).</summary>
-    private sealed class UnreadableBodyStream(int statusCode) : MemoryStream
+    private static IEnumerable<Exception> BodyReadErrors() =>
+    [
+        new BadHttpRequestException("Unexpected end of request content.", StatusCodes.Status400BadRequest),
+        new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge),
+        new ConnectionResetException("An existing connection was forcibly closed by the remote host.")
+    ];
+
+    /// <summary>A request body that Kestrel cannot read, e.g. one that ends early (400), is over its size limit (413) or whose connection was reset.</summary>
+    private sealed class UnreadableBodyStream(Exception readError) : MemoryStream
     {
-        public override int Read(byte[] buffer, int offset, int count) =>
-            throw new BadHttpRequestException("Request body could not be read.", statusCode);
+        public override int Read(byte[] buffer, int offset, int count) => throw readError;
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            ValueTask.FromException<int>(new BadHttpRequestException("Request body could not be read.", statusCode));
+            ValueTask.FromException<int>(readError);
     }
 
     [Test]
