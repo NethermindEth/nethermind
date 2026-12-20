@@ -203,11 +203,10 @@ public static partial class EvmInstructions
 
             // Validate the jump destination and update the program counter if valid.
             // With lazy analysis it was validated before fusing.
-            nint jumpTarget = EvmStack.AnalyzesJumpDestinationsLazily ? destination : JumpDestination((int)destination, ref stack);
-            if (jumpTarget < 0)
+            if (!EvmStack.AnalyzesJumpDestinationsLazily && !stack.IsJumpDestination(destination))
                 goto InvalidJumpDestination;
             // Skip the JUMPDEST byte we just validated, charging its gas and count here.
-            programCounter = jumpTarget + 1;
+            programCounter = destination + 1;
             IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
             if (!ChargeFixedGas<TGasPolicy, JumpDestGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
 
