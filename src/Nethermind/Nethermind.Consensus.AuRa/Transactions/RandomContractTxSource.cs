@@ -5,7 +5,7 @@ extern alias BouncyCastle;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using Nethermind.Abi;
+using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Transactions;
@@ -40,7 +40,7 @@ namespace Nethermind.Consensus.AuRa.Transactions
 
         public bool SupportsBlobs => false;
 
-        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttribute, bool filterSources)
+        public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttribute, bool filterSources)
         {
             if (_contracts.TryGetForBlock(parent.Number + 1, out IRandomContract contract))
             {
@@ -125,7 +125,7 @@ namespace Nethermind.Consensus.AuRa.Transactions
             {
                 if (_logger.IsError) _logger.Error($"RANDAO Failed on block {parent.ToString(BlockHeader.Format.FullHashAndNumber)} {new StackTrace()}", e);
             }
-            catch (AbiException e)
+            catch (ContractException e)
             {
                 if (_logger.IsError) _logger.Error($"RANDAO Failed on block {parent.ToString(BlockHeader.Format.FullHashAndNumber)} {new StackTrace()}", e);
             }

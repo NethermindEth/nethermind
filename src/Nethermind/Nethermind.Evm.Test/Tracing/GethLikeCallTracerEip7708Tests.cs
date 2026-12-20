@@ -45,14 +45,14 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
             Prepare.EvmCode.Create(Prepare.EvmCode.STOP().Done, InnerValue).STOP().Done;
     }
 
-    private static NativeCallTracerLogEntry ExpectedTransferLog(Address from, Address to, byte value, ulong position) => new(
+    private static NativeCallTracerLogEntry ExpectedTransferLog(Address from, Address to, byte value, ulong index, ulong position) => new(
         TransferLog.Sender, data: Hash256.FromBytesWithPadding([value]).BytesToArray(),
-        topics: [TransferLog.TransferSignature, new(from.ToHash()), new(to.ToHash())], position
+        topics: [TransferLog.TransferSignature, new(from.ToHash()), new(to.ToHash())], index, position
     );
 
-    private static NativeCallTracerLogEntry ExpectedSelfDestructLog(Address account, byte value, ulong position) => new(
+    private static NativeCallTracerLogEntry ExpectedSelfDestructLog(Address account, byte value, ulong index, ulong position) => new(
         TransferLog.Sender, data: Hash256.FromBytesWithPadding([value]).BytesToArray(),
-        topics: [TransferLog.SelfDestructSignature, new(account.ToHash())], position
+        topics: [TransferLog.SelfDestructSignature, new(account.ToHash())], index, position
     );
 
     public sealed record TransferLogScenario(byte[]? RecipientCode, bool ExpectsChildFrame, string? Config = WithLog);
@@ -63,7 +63,7 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
         using GethLikeTxTrace trace = TraceValueTransfer(scenario.RecipientCode, scenario.Config);
         NativeCallTracerCallFrame topFrame = (NativeCallTracerCallFrame)trace.CustomTracerResult!.Value!;
 
-        NativeCallTracerLogEntry expectedTop = ExpectedTransferLog(Sender, Recipient, TopValue, 0UL);
+        NativeCallTracerLogEntry expectedTop = ExpectedTransferLog(Sender, Recipient, TopValue, 0UL, 0UL);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(topFrame.Logs, Is.EqualTo([expectedTop]).UsingPropertiesComparer());
@@ -73,9 +73,8 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
         if (scenario.ExpectsChildFrame)
         {
             NativeCallTracerCallFrame childFrame = topFrame.Calls[0];
-            NativeCallTracerLogEntry expectedInner = ExpectedTransferLog(Recipient, childFrame.To!, InnerValue, 0UL);
-            Eip7708SelfDestructScenario.AssertLogs(childFrame.Logs!, [expectedInner], firstIndex: 1);
-            Assert.That(childFrame.Logs[0].Index, Is.EqualTo(1));
+            NativeCallTracerLogEntry expectedInner = ExpectedTransferLog(Recipient, childFrame.To!, InnerValue, 1UL, 0UL);
+            Assert.That(childFrame.Logs, Is.EqualTo([expectedInner]).UsingPropertiesComparer());
         }
     }
 
@@ -90,7 +89,7 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
 
         NativeCallTracerCallFrame childFrame = topFrame.Calls.AssertSingle();
 
-        NativeCallTracerLogEntry expectedTop = ExpectedTransferLog(Sender, Recipient, TopValue, 0UL);
+        NativeCallTracerLogEntry expectedTop = ExpectedTransferLog(Sender, Recipient, TopValue, 0UL, 0UL);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(topFrame.Logs, Is.EqualTo([expectedTop]).UsingPropertiesComparer(), "successful parent frame must keep its log");
@@ -112,7 +111,7 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
         NativeCallTracerCallFrame childFrame = topFrame.Calls.AssertSingle();
         NativeCallTracerCallFrame grandchildFrame = childFrame.Calls.AssertSingle();
 
-        NativeCallTracerLogEntry expectedTop = ExpectedTransferLog(Sender, Recipient, TopValue, 0UL);
+        NativeCallTracerLogEntry expectedTop = ExpectedTransferLog(Sender, Recipient, TopValue, 0UL, 0UL);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(topFrame.Logs, Is.EqualTo([expectedTop]).UsingPropertiesComparer(), "successful top frame must keep its log");
@@ -151,10 +150,10 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(topFrame.Calls, Has.Count.EqualTo(3), "factory must create then call twice");
-            Eip7708SelfDestructScenario.AssertLogs(topFrame.Calls[0].Logs!, [ExpectedTransferLog(Recipient, contractA, initBalance, 0UL)], firstIndex: 0);
-            Eip7708SelfDestructScenario.AssertLogs(topFrame.Calls[1].Logs!, [ExpectedTransferLog(contractA, inheritor, initBalance, 1UL)], firstIndex: 1);
-            Eip7708SelfDestructScenario.AssertLogs(topFrame.Calls[2].Logs!, [ExpectedTransferLog(Recipient, contractA, fundedAfter, 0UL)], firstIndex: 2);
-            Eip7708SelfDestructScenario.AssertLogs(topFrame.Logs!, [ExpectedSelfDestructLog(contractA, fundedAfter, 3UL)], firstIndex: 3);
+            Assert.That(topFrame.Calls[0].Logs, Is.EqualTo([ExpectedTransferLog(Recipient, contractA, initBalance, 0UL, 0UL)]).UsingPropertiesComparer(), "CREATE endowment log on create frame");
+            Assert.That(topFrame.Calls[1].Logs, Is.EqualTo([ExpectedTransferLog(contractA, inheritor, initBalance, 1UL, 0UL)]).UsingPropertiesComparer(), "SELFDESTRUCT transfer log on call frame, positioned before its SELFDESTRUCT child frame as in geth");
+            Assert.That(topFrame.Calls[2].Logs, Is.EqualTo([ExpectedTransferLog(Recipient, contractA, fundedAfter, 2UL, 0UL)]).UsingPropertiesComparer(), "post-destruct funding log on call frame");
+            Assert.That(topFrame.Logs, Is.EqualTo([ExpectedSelfDestructLog(contractA, fundedAfter, 3UL, 3UL)]).UsingPropertiesComparer(), "finalization log must be reported to log tracers on the top frame");
         }
     }
 
@@ -173,11 +172,10 @@ public class GethLikeCallTracerEip7708Tests : VirtualMachineTestsBase
         using GethLikeTxTrace trace = tracer.BuildResult();
         NativeCallTracerCallFrame topFrame = (NativeCallTracerCallFrame)trace.CustomTracerResult!.Value!;
 
-        NativeCallTracerLogEntry[] expected = Array.ConvertAll(scenario.InDestroyOrder, static destroyed =>
-            ExpectedSelfDestructLog(destroyed.Account, destroyed.Funds, MultiDestroyFinalizationPosition));
+        NativeCallTracerLogEntry[] expected = scenario.InDestroyOrder.Select(static (destroyed, i) =>
+            ExpectedSelfDestructLog(destroyed.Account, destroyed.Funds, MultiDestroyFinalizationPosition + (ulong)i, MultiDestroyFinalizationPosition)).ToArray();
 
-        // Each of the three contracts emits endowment, self-destruct transfer and subsequent funding before finalization.
-        Eip7708SelfDestructScenario.AssertLogs(topFrame.Logs!, expected, firstIndex: 9);
+        Assert.That(topFrame.Logs, Is.EqualTo(expected).UsingPropertiesComparer(), "finalization logs must be reported in destroy order");
     }
 
     [Test(Description = "The receipt logs, not just the tracer stream, must carry finalization logs in destroy order")]
@@ -226,9 +224,9 @@ public class GethLikeCallTracerEip7708DeferredTests : VirtualMachineTestsBase
     // with residual balance emit Burn logs after PayFees (rather than inline SelfDestruct logs).
     protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Prague.Instance) { IsEip7708Enabled = true, IsEip8037Enabled = true });
 
-    private static NativeCallTracerLogEntry ExpectedBurnLog(Address account, byte value, ulong position) => new(
+    private static NativeCallTracerLogEntry ExpectedBurnLog(Address account, byte value, ulong index, ulong position) => new(
         TransferLog.Sender, data: Hash256.FromBytesWithPadding([value]).BytesToArray(),
-        topics: [TransferLog.BurnSignature, new(account.ToHash())], position
+        topics: [TransferLog.BurnSignature, new(account.ToHash())], index, position
     );
 
     [Test(Description = "Deferred Burn finalization log must reach log tracers, not just receipts")]
@@ -247,7 +245,7 @@ public class GethLikeCallTracerEip7708DeferredTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(topFrame.Calls, Has.Count.EqualTo(3), "factory must create then call twice");
-            Eip7708SelfDestructScenario.AssertLogs(topFrame.Logs!, [ExpectedBurnLog(contractA, Eip7708SelfDestructScenario.FundedAfter, 3UL)], firstIndex: 3);
+            Assert.That(topFrame.Logs, Is.EqualTo([ExpectedBurnLog(contractA, Eip7708SelfDestructScenario.FundedAfter, 3UL, 3UL)]).UsingPropertiesComparer(), "deferred Burn log must be reported to log tracers on the top frame");
         }
     }
 
@@ -265,23 +263,6 @@ public class GethLikeCallTracerEip7708DeferredTests : VirtualMachineTestsBase
 
 file static class Eip7708SelfDestructScenario
 {
-    internal static void AssertLogs(IEnumerable<NativeCallTracerLogEntry> logs, NativeCallTracerLogEntry[] expected, ulong firstIndex)
-    {
-        NativeCallTracerLogEntry[] actual = logs.ToArray();
-        Assert.That(actual, Has.Length.EqualTo(expected.Length));
-        for (int i = 0; i < expected.Length; i++)
-        {
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(actual[i].Address, Is.EqualTo(expected[i].Address));
-                Assert.That(actual[i].Data, Is.EqualTo(expected[i].Data));
-                Assert.That(actual[i].Topics, Is.EqualTo(expected[i].Topics));
-                Assert.That(actual[i].Position, Is.EqualTo(expected[i].Position));
-                Assert.That(actual[i].Index, Is.EqualTo(firstIndex + (ulong)i));
-            }
-        }
-    }
-
     public const byte InitBalance = 5;
     public const byte FundedAfter = 7;
 
@@ -357,8 +338,7 @@ file static class Eip7708SelfDestructScenario
     /// <summary>Asserts that the receipt's finalization logs carrying <paramref name="signature"/> follow destroy order.</summary>
     public static void AssertReceiptFinalizationOrder(TxReceipt receipt, Hash256 signature, MultiDestroy scenario)
     {
-        Assert.That(receipt.Logs, Has.Length.EqualTo(12));
-        LogEntry[] finalizationLogs = receipt.Logs![9..];
+        LogEntry[] finalizationLogs = Array.FindAll(receipt.Logs!, log => log.Topics[0] == signature);
         LogEntry[] expected = Array.ConvertAll(scenario.InDestroyOrder, destroyed => new LogEntry(
             TransferLog.Sender, Hash256.FromBytesWithPadding([destroyed.Funds]).BytesToArray(),
             [signature, destroyed.Account.ToHash().ToHash256()]));

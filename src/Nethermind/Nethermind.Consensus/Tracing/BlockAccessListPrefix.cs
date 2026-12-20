@@ -36,7 +36,7 @@ internal sealed class BlockAccessListPrefix
         TransactionCount = transactionCount;
         _accessList = accessList;
         ReadOnlySpan<ReadOnlyAccountChanges> accounts = accessList.AccountChanges.AsSpan();
-        _firstStorageWrites = new Dictionary<AddressAsKey, uint>(accounts.Length);
+        _firstStorageWrites = [with(accounts.Length)];
         _deployedCode = [];
         foreach (ReadOnlyAccountChanges changes in accounts)
         {
@@ -97,6 +97,16 @@ internal sealed class BlockAccessListPrefix
         return true;
     }
 
+    public void ApplyStorage(IWorldState state, Address address, uint transactionIndex)
+    {
+        if (_accessList.GetAccountChanges(address) is not { } changes) return;
+        foreach (ReadOnlySlotChanges slot in changes.StorageChanges)
+        {
+            if (slot.TryGetLastBefore(transactionIndex + FirstTransactionIndex, out StorageChange change) && change.Index >= FirstTransactionIndex)
+                state.Set(new StorageCell(address, slot.Key), change.Value);
+        }
+    }
+
     /// <summary>Whether a transaction before <paramref name="transactionIndex"/> wrote any slot of the account.</summary>
     public bool HasStorageWrites(Address address, uint transactionIndex) =>
         _firstStorageWrites.TryGetValue(address, out uint first) && first <= transactionIndex;
@@ -133,7 +143,8 @@ internal sealed class BlockAccessListPrefix
     {
         foreach (CodeChange change in changes)
         {
-            if (change.Index < FirstTransactionIndex) continue;
+            // EIP-8298: an adoption declares no bytecode.
+            if (change.Index < FirstTransactionIndex || change.IsAdopted) continue;
 
             ValueHash256 hash = change.CodeHash;
             if (_deployedCode.ContainsKey(hash)) continue;
@@ -143,7 +154,7 @@ internal sealed class BlockAccessListPrefix
         }
     }
 
-    /// <summary>Code changes only on creation and delegation, so an account carries very few of them.</summary>
+    /// <summary>Code changes only on creation, delegation and adoption, so an account carries very few of them.</summary>
     private Hash256? LastCodeHash(CodeChange[] changes, uint transactionIndex)
     {
         for (int i = changes.Length - 1; i >= 0; i--)
@@ -152,7 +163,8 @@ internal sealed class BlockAccessListPrefix
             if (index > transactionIndex) continue;
             if (index < FirstTransactionIndex) return null;
 
-            return _deployedCode[changes[i].CodeHash].Hash;
+            ValueHash256 hash = changes[i].CodeHash;
+            return _deployedCode.TryGetValue(hash, out DeployedCode deployed) ? deployed.Hash : new Hash256(in hash);
         }
 
         return null;

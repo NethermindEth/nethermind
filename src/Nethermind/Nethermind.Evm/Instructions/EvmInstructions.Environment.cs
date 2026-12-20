@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using static Nethermind.Evm.VirtualMachineStatics;
@@ -384,7 +385,10 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
         public static ulong Operation(VirtualMachine<TGasPolicy> vm)
-            => vm.BlockExecutionContext.Header.Timestamp;
+        {
+            vm.BlockContextReads |= BlockContextReads.Timestamp;
+            return vm.BlockExecutionContext.Header.Timestamp;
+        }
     }
 
     /// <summary>
@@ -404,7 +408,10 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
         public static ulong Operation(VirtualMachine<TGasPolicy> vm)
-            => vm.BlockExecutionContext.GasLimit;
+        {
+            vm.BlockContextReads |= BlockContextReads.GasLimit;
+            return vm.BlockExecutionContext.GasLimit;
+        }
     }
 
     /// <summary>
@@ -425,7 +432,10 @@ public static partial class EvmInstructions
     {
 
         public static ref readonly UInt256 Operation(VirtualMachine<TGasPolicy> vm)
-            => ref vm.BlockExecutionContext.Header.BaseFeePerGas;
+        {
+            ref readonly BlockExecutionContext context = ref vm.BlockExecutionContext;
+            return ref context.HasBaseFeeOverride ? ref context.BaseFeeOverride : ref context.Header.BaseFeePerGas;
+        }
     }
 
     /// <summary>
@@ -514,7 +524,10 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
         public static Address Operation(VirtualMachine<TGasPolicy> vm)
-            => vm.BlockExecutionContext.Coinbase;
+        {
+            vm.BlockContextReads |= BlockContextReads.Coinbase;
+            return vm.BlockExecutionContext.Coinbase;
+        }
     }
 
     /// <summary>
@@ -555,11 +568,14 @@ public static partial class EvmInstructions
         if (address is null) goto StackUnderflow;
 
         // Charge gas for account access. If insufficient gas remains, abort.
-        ulong traceGasCost = TTracingInst.IsActive ? vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.BalanceCost) : 0;
-        bool gasAvailable = TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vm.VmState.AccessTracker, vm.IsTracingAccess, address);
+        ulong traceGasCost = TTracingInst.IsActive && vm.IsTracingOperationStart ? vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.BalanceCost) : 0;
+        bool gasAvailable = TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vm.VmState.AccessTracker, address);
         if (TTracingInst.IsActive)
             vm.TraceOperationReady(traceGasCost, gasAvailable ? null : "out of gas");
         if (!gasAvailable) goto OutOfGas;
+
+        // EIP-8279: the account enters the block access list on the transaction's first touch, metered after its charge.
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(address)) goto OutOfGas;
 
         ref readonly UInt256 result = ref vm.WorldState.GetBalance(address);
         return PushBalance<TTracingInst, OnFlag>(ref stack, in result);
@@ -629,11 +645,13 @@ public static partial class EvmInstructions
         Address? address = stack.PopAddress(vm.AddressCache);
         if (address is null) goto StackUnderflow;
         // Check if enough gas for account access and charge accordingly.
-        ulong traceGasCost = TTracingInst.IsActive ? vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.ExtCodeHashCost) : 0;
-        bool gasAvailable = TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vm.VmState.AccessTracker, vm.IsTracingAccess, address);
+        ulong traceGasCost = TTracingInst.IsActive && vm.IsTracingOperationStart ? vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.ExtCodeHashCost) : 0;
+        bool gasAvailable = TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vm.VmState.AccessTracker, address);
         if (TTracingInst.IsActive)
             vm.TraceOperationReady(traceGasCost, gasAvailable ? null : "out of gas");
         if (!gasAvailable) goto OutOfGas;
+        // EIP-8279: the account enters the block access list on the transaction's first touch, metered after its charge.
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(address)) goto OutOfGas;
 
         IWorldState state = vm.WorldState;
 
@@ -658,6 +676,161 @@ public static partial class EvmInstructions
     }
 
     /// <summary>
+    /// Implements the SETCODEFROM opcode (EIP-8298): adopts the code hash of a deployed source account.
+    /// </summary>
+    /// <remarks>
+    /// Valid source pushes 1 and updates the executing account's code hash; invalid source pushes 0 with no
+    /// state change. Static context halts exceptionally. The running frame keeps its loaded code; in initcode
+    /// the adopted code replaces the return data when the creation completes.
+    /// </remarks>
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionSetCodeFrom<TGasPolicy, TTracingInst, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+        where TSpec : struct, IAccessSpec
+    {
+        VmState<TGasPolicy> vmState = vm.VmState;
+        if (vmState.IsStatic) goto StaticCallViolation;
+
+        IReleaseSpec spec = vm.Spec;
+        if (IsSystemContract(spec, vmState.Env.ExecutingAccount)) goto BadInstruction;
+        // SETCODEFROM_SOURCE_GAS: the source account access plus a fixed source code validation charge.
+        if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess)) goto OutOfGas;
+
+        Address? source = stack.PopAddress(vm.AddressCache);
+        if (source is null) goto StackUnderflow;
+        if (!TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vmState.AccessTracker, source)) goto OutOfGas;
+        // EIP-8279: the source enters the block access list on the transaction's first touch, metered after its charge.
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(source)) goto OutOfGas;
+
+        // Valid source: not created in this transaction, exists, has code, and that code is regular deployed code
+        // (not 0xEF-prefixed per EIP-3541/7702). A missing account reads as the empty code hash, so the code check
+        // also covers existence. The creation set is the one EIP-6780 SELFDESTRUCT consults.
+        if (vmState.AccessTracker.CreateList.Contains(source)) goto InvalidSource;
+        IWorldState state = vm.WorldState;
+        ValueHash256 codeHash = state.GetCodeHash(source);
+        if (codeHash == ValueKeccak.OfAnEmptyString) goto InvalidSource;
+        // The repository resolves a precompile address, including one moved there by an override, to the precompile
+        // rather than to the code held in state.
+        CodeInfo? sourceCode = spec.IsPrecompile(source) ? null : vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(source, spec);
+        ReadOnlyMemory<byte> code = sourceCode is null || sourceCode.IsPrecompile
+            ? CodeInfoRepository.GetCodeInfo(state, source, in codeHash).Code
+            : sourceCode.Code;
+        if (CodeDepositHandler.CodeIsInvalid(spec, code)) goto InvalidSource;
+
+        // The current account access is charged before the hash comparison, ACCOUNT_WRITE before the write.
+        if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess)) goto OutOfGas;
+        Address executingAccount = vmState.Env.ExecutingAccount;
+        if (state.GetCodeHash(executingAccount) != codeHash)
+        {
+            if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.AccountWrite)) goto OutOfGas;
+            // EIP-8279: the executing account's code change enters the block access list as the adopted code hash
+            // (EIP-8298), never as bytecode; an adopted creation never reaches the deposit, so this is its only metering.
+            if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.AdoptedCodeHashBytes)) goto OutOfGas;
+            // Install by the known hash, passing the code so the adopted hash always resolves.
+            state.AdoptCode(executingAccount, in codeHash, code, spec);
+        }
+
+        return stack.PushOne<TTracingInst>();
+        // Jump forward to be unpredicted by the branch predictor.
+    InvalidSource:
+        return stack.PushZero<TTracingInst, OnFlag>();
+    OutOfGas:
+        return EvmExceptionType.OutOfGas;
+    StackUnderflow:
+        return EvmExceptionType.StackUnderflow;
+    StaticCallViolation:
+        return EvmExceptionType.StaticCallViolation;
+    BadInstruction:
+        return EvmExceptionType.BadInstruction;
+    }
+
+    /// <summary>
+    /// Implements the SETSELFDELEGATE instruction (EIP-7851): records <c>0xef0101 || delegate</c> as the executing
+    /// account's pending code, permanently disabling its ECDSA authority once written, then ends the frame like an
+    /// empty <c>RETURN</c>.
+    /// </summary>
+    /// <remarks>
+    /// Halts exceptionally in a static context, on a zero delegate, or when the executing account's raw code is not a
+    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator, unless the executing account is being created by
+    /// <c>CREATE</c>, <c>CREATE2</c> or a contract-creation transaction; an EIP-8360 <c>TCREATE</c> account is not, since
+    /// its code never reaches the code database while a later indicator write would put it there. Charges
+    /// <c>SETSELFDELEGATE_ACCESS_GAS</c> on every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the indicator
+    /// differs from the pending one, or from the code if none is pending, and the account is not being
+    /// created: its creation deposits the indicator and charges the deposit. A creation's indicator is visible as soon
+    /// as its code is deposited. A later indicator stays pending, reverts with its frame and is written when the
+    /// top-level frame ends successfully, so until then every observer sees the code the account held. It replaces one
+    /// indicator with another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than
+    /// being specialized on them, which a rare opcode does not need.
+    /// </remarks>
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        VmState<TGasPolicy> vmState = vm.VmState;
+        if (vmState.IsStatic) goto StaticCallViolation;
+        if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateAccessGas)) goto OutOfGas;
+
+        // The delegate is only ever handled as bytes, so it stays a view of its popped stack slot.
+        if (!stack.PopWord256(out Span<byte> word)) goto StackUnderflow;
+        ReadOnlySpan<byte> delegateAddress = word[^Address.Size..];
+
+        // Raw code, not the delegate the frame runs: through the repository so a state override counts.
+        Address authority = vmState.Env.ExecutingAccount;
+        ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
+        bool isUnderConstruction = code.IsEmpty && vmState.AccessTracker.CreateList.Contains(authority)
+            && !(vm.Spec.IsEip8360Enabled && vmState.IsTransientCreateContext);
+        if (!(isUnderConstruction || Eip7851Constants.IsAnyDelegatedCode(code)) || !delegateAddress.ContainsAnyExcept((byte)0))
+            goto BadInstruction;
+
+        if (isUnderConstruction)
+        {
+            vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
+            return EvmExceptionType.Stop;
+        }
+
+        ReadOnlySpan<byte> current = vmState.AccessTracker.PendingDelegations?.TryGetLatest(authority, out PendingDelegation? pending) == true
+            ? pending.Code
+            : code;
+        if (!Eip7851Constants.IsEcdsaDisabledDelegationTo(current, delegateAddress))
+        {
+            if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateWriteGas)) goto OutOfGas;
+            // EIP-8279: the block access list holds one code change per account, so, as for SSTORE, the indicator is
+            // metered only when the pending code leaves the code the account held, and never for an account created in
+            // this transaction, whose code deposit metered it; the static per-auth term covers only authorization-list
+            // delegations.
+            if (vm.Spec.IsEip8279Enabled && current.SequenceEqual(code) && !vmState.AccessTracker.CreateList.Contains(authority)
+                && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
+                goto OutOfGas;
+
+            vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
+        }
+
+        return EvmExceptionType.Stop;
+        // Jump forward to be unpredicted by the branch predictor.
+    OutOfGas:
+        return EvmExceptionType.OutOfGas;
+    StackUnderflow:
+        return EvmExceptionType.StackUnderflow;
+    StaticCallViolation:
+        return EvmExceptionType.StaticCallViolation;
+    BadInstruction:
+        return EvmExceptionType.BadInstruction;
+    }
+
+    /// <summary>EIP-8298: an account the protocol calls from <c>SYSTEM_ADDRESS</c> during block processing; the EIP-6110 deposit contract is not one.</summary>
+    private static bool IsSystemContract(IReleaseSpec spec, Address address)
+        => address == spec.Eip4788ContractAddress
+        || address == spec.Eip2935ContractAddress
+        || address == spec.Eip7002ContractAddress
+        || address == spec.Eip7251ContractAddress
+        || address == spec.Eip8483ValidatorContractAddress
+        || address == spec.Eip8483BuilderContractAddress
+        || (spec.IsEip8282Enabled
+            && (address == Eip8282Constants.BuilderDepositRequestPredeployAddress
+                || address == Eip8282Constants.BuilderExitRequestPredeployAddress));
+
+    /// <summary>
     /// Implements the PREVRANDAO opcode.
     /// Pushes the previous random value (post-merge) or block difficulty (pre-merge) onto the stack.
     /// </summary>
@@ -675,6 +848,7 @@ public static partial class EvmInstructions
     {
         // Charge the base gas cost for this opcode.
         if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+        vm.BlockContextReads |= BlockContextReads.PrevRandao;
         return stack.Push32Bytes<TTracingInst, OnFlag>(in vm.BlockExecutionContext.PrevRandao);
     }
 
@@ -771,6 +945,7 @@ public static partial class EvmInstructions
 
         // Pop the block number from the stack.
         if (!stack.PopUInt256(out UInt256 a)) goto StackUnderflow;
+        if (TTracingInst.IsActive) vm.TraceOperationReady(GasCostOf.BlockHash);
 
         // Current block, future block, or unrepresentable block number all resolve to no hash.
         BlockHeader header = vm.BlockExecutionContext.Header;
@@ -788,9 +963,8 @@ public static partial class EvmInstructions
             return tracedPush;
         }
 
-        // Push the bytes the provider already holds: for storage-backed BLOCKHASH (EIP-7709) the hash comes
-        // from state, and materialising a Hash256 for it allocates once per call for a value the next
-        // instruction discards.
+        // Push the bytes the provider already holds rather than materialising a Hash256 for a value the next
+        // instruction discards. EIP-7709 is served by InstructionBlockHashFromState instead.
         ReadOnlySpan<byte> blockHashBytes = default;
         bool found = !outOfRange && vm.BlockHashProvider.TryGetBlockhash(header, a.u0, vm.Spec, out blockHashBytes);
 
@@ -801,32 +975,85 @@ public static partial class EvmInstructions
     }
 
     /// <summary>
+    /// Implements <c>BLOCKHASH</c> under EIP-7709, serving the hash from the EIP-2935 history contract's storage.
+    /// </summary>
+    /// <remarks>
+    /// Selected in place of <see cref="InstructionBlockHash{TGasPolicy,TTracingInst}"/> when EIP-7709 is enabled, so the
+    /// block-tree path is unchanged on forks without it. Arguments outside the last
+    /// <see cref="Eip2935Constants.BlockHashServeWindow"/> blocks return zero without touching state, even though the
+    /// ring buffer may still hold them. Within the window the read has the full effects of <c>SLOAD</c> on
+    /// <c>arg % HISTORY_SERVE_WINDOW</c>: the cold/warm charge, warming of the slot (not of the history contract's
+    /// account, as in execution-specs), EIP-8279 metering of the storage key, and state-access recording through
+    /// <see cref="VirtualMachine{TGasPolicy}.WorldState"/>.
+    /// </remarks>
+    /// <returns>
+    /// <see cref="EvmExceptionType.None"/> on success; <see cref="EvmExceptionType.OutOfGas"/> if the base cost or
+    /// the storage access cannot be paid; <see cref="EvmExceptionType.StackUnderflow"/> if the stack is empty.
+    /// </returns>
+    [SkipLocalsInit]
+    public static EvmExceptionType InstructionBlockHashFromState<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+    {
+        if (!TGasPolicy.UpdateGas<BlockHashGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+
+        if (!stack.PopUInt256(out UInt256 a)) return EvmExceptionType.StackUnderflow;
+
+        ulong currentNumber = vm.BlockExecutionContext.Header.Number;
+        if (!a.IsUint64 || a.u0 >= currentNumber || currentNumber - a.u0 > Eip2935Constants.BlockHashServeWindow)
+        {
+            if (TTracingInst.IsActive) vm.TraceOperationReady(GasCostOf.BlockHash);
+            return stack.PushZero<TTracingInst, OnFlag>();
+        }
+
+        IReleaseSpec spec = vm.Spec;
+        StorageCell storageCell = new(
+            spec.Eip2935ContractAddress ?? Eip2935Constants.BlockHashHistoryAddress,
+            new UInt256(a.u0 % spec.Eip2935RingBufferSize));
+
+        ulong traceGasCost = TTracingInst.IsActive && vm.IsTracingOperationStart ? GasCostOf.BlockHash + vm.GetStorageLoadTraceGasCost(in storageCell) : 0;
+        bool gasAvailable = TGasPolicy.UpdateGas<SLoadGasCost>(ref gas, spec)
+            && TGasPolicy.TryConsumeStorageAccessGas(ref gas, in vm.VmState.AccessTracker, in storageCell, StorageAccessType.SLOAD, spec);
+        if (TTracingInst.IsActive)
+            vm.TraceOperationReady(traceGasCost, gasAvailable ? null : "out of gas");
+        if (!gasAvailable || !vm.TryMeterBalStorageKey(in storageCell))
+        {
+            return EvmExceptionType.OutOfGas;
+        }
+
+        vm.WorldState.Get(in storageCell, out UInt256 value);
+        EvmExceptionType pushResult = stack.PushUInt256<TTracingInst>(in value);
+
+        if (DispatchFlags.ConstTracing && vm.TxTracer.IsTracingBlockHash && !value.IsZero)
+        {
+            vm.TxTracer.ReportBlockHash(new Hash256(value.ToBigEndian()));
+        }
+
+        return pushResult;
+    }
+
+    /// <summary>
     /// Implements the SLOTNUM opcode.
     /// Returns the slot number from the block header.
     /// </summary>
+    /// <remarks>
+    /// A header without a slot number reads 0. Header validation requires the field once the opcode is active, so only
+    /// a synthetic header lacks it: an RPC block override or a simulated child that moves a pre-fork block past the fork.
+    /// </remarks>
     /// <param name="vm">The virtual machine instance.</param>
     /// <param name="stack">The execution stack.</param>
-    /// <param name="gasAvailable">The available gas which is reduced by the operation's cost.</param>
+    /// <param name="gas">The available gas which is reduced by the operation's cost.</param>
     /// <returns>
-    /// <see cref="EvmExceptionType.None"/>, or <see cref="EvmExceptionType.BadInstruction"/> if slot number not set.
+    /// <see cref="EvmExceptionType.None"/> if successful; otherwise, an EVM exception type if an error occurs.
     /// </returns>
     [SkipLocalsInit]
     public static EvmExceptionType InstructionSlotNum<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
-        ref readonly BlockExecutionContext context = ref vm.BlockExecutionContext;
-
-        ulong? slotNumber = context.Header.SlotNumber;
-        // If the slot number is missing this opcode is invalid.
-        if (!slotNumber.HasValue) goto BadInstruction;
-
         // Charge the base gas cost for this opcode.
         if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        return stack.PushUInt64<TTracingInst, OnFlag>(slotNumber.Value);
-        // Jump forward to be unpredicted by the branch predictor.
-    BadInstruction:
-        return EvmExceptionType.BadInstruction;
+        return stack.PushUInt64<TTracingInst, OnFlag>(vm.BlockExecutionContext.Header.SlotNumber.GetValueOrDefault());
     }
 
 }

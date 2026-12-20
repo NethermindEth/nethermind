@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -18,26 +19,26 @@ namespace Nethermind.Wallet
     public class DevWallet : IWallet
     {
         private const string AnyPassword = "#DEV_ACCOUNT_NETHERMIND_ANY_PASSWORD#";
-        private static readonly byte[] _keySeed = new byte[32];
         private readonly ILogger _logger;
         private readonly Dictionary<Address, bool> _isUnlocked = [];
         private readonly Dictionary<Address, PrivateKey> _keys = [];
         private readonly Dictionary<Address, string> _passwords = [];
-        public event EventHandler<AccountLockedEventArgs> AccountLocked;
-        public event EventHandler<AccountUnlockedEventArgs> AccountUnlocked;
+        public event EventHandler<AccountLockedEventArgs>? AccountLocked;
+        public event EventHandler<AccountUnlockedEventArgs>? AccountUnlocked;
 
         public DevWallet(IWalletConfig walletConfig, ILogManager logManager)
         {
             _logger = logManager?.GetClassLogger<DevWallet>() ?? throw new ArgumentNullException(nameof(logManager));
 
-            _keySeed[31] = 1;
+            byte[] keySeed = new byte[32];
             for (int i = 0; i < walletConfig?.DevAccounts; i++)
             {
-                PrivateKey key = new(_keySeed);
+                // Dev key n is the 32-byte big-endian number n
+                BinaryPrimitives.WriteUInt32BigEndian(keySeed.AsSpan(28), (uint)i + 1);
+                PrivateKey key = new(keySeed);
                 _keys.Add(key.Address, key);
                 _passwords.Add(key.Address, AnyPassword);
                 _isUnlocked.Add(key.Address, true);
-                _keySeed[31]++;
             }
         }
 
@@ -98,9 +99,9 @@ namespace Nethermind.Wallet
 
         private bool CheckPassword(Address address, SecureString passphrase) => _passwords[address] == AnyPassword || passphrase?.Unsecure() == _passwords[address];
 
-        public bool TrySign(in ValueHash256 message, Address address, [NotNullWhen(true)] out Signature signature)
+        public bool TrySign(in ValueHash256 message, Address address, [NotNullWhen(true)] out Signature? signature)
         {
-            if (!_isUnlocked.TryGetValue(address, out bool unlocked) || !unlocked || !_keys.TryGetValue(address, out PrivateKey key))
+            if (!_isUnlocked.TryGetValue(address, out bool unlocked) || !unlocked || !_keys.TryGetValue(address, out PrivateKey? key))
             {
                 signature = null;
                 return false;
@@ -110,10 +111,10 @@ namespace Nethermind.Wallet
             return true;
         }
 
-        public bool TrySign(in ValueHash256 message, Address address, SecureString passphrase, [NotNullWhen(true)] out Signature signature)
+        public bool TrySign(in ValueHash256 message, Address address, SecureString passphrase, [NotNullWhen(true)] out Signature? signature)
         {
             // Dev accounts created with AnyPassword accept any passphrase here (see CheckPassword) — dev-only behavior.
-            if (!_passwords.ContainsKey(address) || !CheckPassword(address, passphrase) || !_keys.TryGetValue(address, out PrivateKey key))
+            if (!_passwords.ContainsKey(address) || !CheckPassword(address, passphrase) || !_keys.TryGetValue(address, out PrivateKey? key))
             {
                 signature = null;
                 return false;

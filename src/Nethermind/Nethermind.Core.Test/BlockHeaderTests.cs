@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using System.Text.Json;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -32,7 +33,41 @@ public class BlockHeaderTests
         BlockHeader clone = src.CloneForProcessing();
 
         BlockHeaderMembers.AssertCarriesAllMembers(src, clone,
-            nameof(BlockHeader.StateRoot), nameof(BlockHeader.GasUsed), nameof(BlockHeader.Bloom));
+            nameof(BlockHeader.StateRoot), nameof(BlockHeader.GasUsed), nameof(BlockHeader.GasUsedPerDimension), nameof(BlockHeader.Bloom));
+    }
+
+    /// <summary>A header cloned and re-costed for a call must not keep dimensions that contradict its gas.</summary>
+    [Test]
+    public void Assigning_gas_used_drops_the_per_dimension_totals()
+    {
+        BlockHeader header = new(
+            Keccak.Compute("parent"), Keccak.Compute("uncles"), Address.Zero, 1, 2, 3, 4, [5])
+        {
+            GasUsed = 513_317,
+            GasUsedPerDimension = (513_317, 97_920)
+        };
+
+        BlockHeader clone = header.Clone();
+        clone.GasUsed = 0;
+
+        Assert.That(clone.GasUsedPerDimension, Is.Null);
+    }
+
+    [Test]
+    public void Clone_shares_the_bloom_and_fills_a_missing_one([Values] bool hasBloom)
+    {
+        BlockHeader header = new(
+            Keccak.Compute("parent"), Keccak.Compute("uncles"), Address.Zero, 1, 2, 3, 4, [5])
+        {
+            Bloom = hasBloom ? new Bloom([Build.A.LogEntry.WithAddress(TestItem.AddressA).TestObject]) : null
+        };
+
+        BlockHeader clone = header.Clone();
+
+        if (hasBloom)
+            Assert.That(clone.Bloom, Is.SameAs(header.Bloom));
+        else
+            Assert.That(clone.Bloom, Is.EqualTo(Bloom.Empty).And.Not.SameAs(Bloom.Empty));
     }
 
     [Test]
@@ -127,7 +162,6 @@ public class BlockHeaderTests
             MixHash = TestItem.KeccakB,
             Nonce = 1,
             Hash = TestItem.KeccakB,
-            TotalDifficulty = UInt256.One,
             BaseFeePerGas = 2,
             WithdrawalsRoot = TestItem.KeccakB,
             BlockAccessListHash = TestItem.KeccakB,
@@ -136,7 +170,7 @@ public class BlockHeaderTests
 
         BlockHeader child = parent.CreateSimulatedChild(112);
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(child, Is.TypeOf<BlockHeader>());
             Assert.That(child.ParentHash, Is.EqualTo(parent.Hash!));
@@ -158,7 +192,7 @@ public class BlockHeaderTests
             Assert.That(child.ExcessBlobGas, Is.Null);
             Assert.That(child.ParentBeaconBlockRoot, Is.Null);
             Assert.That(child.SlotNumber, Is.EqualTo(parent.SlotNumber + 1));
-        });
+        }
     }
 
     [Test]
@@ -208,6 +242,100 @@ public class BlockHeaderTests
         blockHeader.GasUsed = gasUsed;
         UInt256 actualBaseFee = BaseFeeCalculator.Calculate(blockHeader, releaseSpec);
         Assert.That(actualBaseFee, Is.EqualTo((UInt256)expectedBaseFee));
+    }
+
+    [TestCase(250, 2UL, 0UL, false)]
+    [TestCase(250, 2UL, 10_000_000UL, false)]
+    [TestCase(250, 2UL, 30_000_000UL, true)]
+    [TestCase(250, 2UL, 20_000_000UL, true)]
+    [TestCase(255, 3UL, 45_000_000UL, true)]
+    [TestCase(254, 6UL, 90_000_000UL, true)]
+    [TestCase(255, 6UL, 0UL, false)]
+    [TestCase(255, 10UL, 150_000_000UL, true)]
+    [TestCase(255, 20UL, 285_000_000UL, true)]
+    [TestCase(255, 3UL, 0UL, false, true)]
+    [TestCase(254, 6UL, 90_000_000UL, true, true)]
+    public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(int baseFeeExponent, ulong elasticityMultiplier, ulong gasUsed, bool increases, bool setLowerBits = false)
+    {
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(Eip1559Constants.DefaultBaseFeeMaxChangeDenominator);
+        releaseSpec.ElasticityMultiplier.Returns(elasticityMultiplier);
+
+        const ulong gasTarget = 15_000_000;
+        UInt256 highBit = UInt256.One << baseFeeExponent;
+        UInt256 parentBaseFee = setLowerBits ? highBit | (highBit - UInt256.One) : highBit;
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = gasTarget * elasticityMultiplier;
+        blockHeader.BaseFeePerGas = parentBaseFee;
+        blockHeader.GasUsed = gasUsed;
+
+        BigInteger gasDelta = increases ? gasUsed - gasTarget : gasTarget - gasUsed;
+        BigInteger feeDelta = (BigInteger)parentBaseFee * gasDelta / gasTarget / (BigInteger)Eip1559Constants.DefaultBaseFeeMaxChangeDenominator;
+        BigInteger unbounded = increases ? (BigInteger)parentBaseFee + feeDelta : (BigInteger)parentBaseFee - feeDelta;
+        UInt256 expected = unbounded > (BigInteger)UInt256.MaxValue ? UInt256.MaxValue : (UInt256)unbounded;
+
+        Assert.That(BaseFeeCalculator.Calculate(blockHeader, releaseSpec), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Eip_1559_CalculateBaseFee_divides_a_full_block_by_a_denominator_above_2_255()
+    {
+        UInt256 parentBaseFee = UInt256.One << 255;
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(parentBaseFee + UInt256.One);
+        releaseSpec.ElasticityMultiplier.Returns(5UL);
+
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = 75_000_000;
+        blockHeader.GasUsed = 75_000_000;
+        blockHeader.BaseFeePerGas = parentBaseFee;
+
+        Assert.That(BaseFeeCalculator.Calculate(blockHeader, releaseSpec), Is.EqualTo(parentBaseFee + 3));
+    }
+
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    public void Eip_1559_TryCalculateBaseFee_fails_only_when_the_increase_passes_max_value(int parentBelowMaxValue, bool fits)
+    {
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(UInt256.MaxValue);
+        releaseSpec.ElasticityMultiplier.Returns(Eip1559Constants.DefaultElasticityMultiplier);
+
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = 30_000_000;
+        blockHeader.GasUsed = 15_000_001;
+        blockHeader.BaseFeePerGas = UInt256.MaxValue - (UInt256)parentBelowMaxValue;
+
+        bool result = BaseFeeCalculator.TryCalculate(blockHeader, releaseSpec, out UInt256 baseFee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(fits));
+            Assert.That(baseFee, Is.EqualTo(UInt256.MaxValue));
+        }
+    }
+
+    [Test]
+    public void Eip_1559_TryCalculateBaseFee_uses_any_checked_calculator()
+    {
+        ICheckedBaseFeeCalculator calculator = Substitute.For<ICheckedBaseFeeCalculator>();
+        calculator.TryCalculate(Arg.Any<BlockHeader>(), Arg.Any<IEip1559Spec>(), out Arg.Any<UInt256>()).Returns(false);
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(calculator);
+
+        Assert.That(BaseFeeCalculator.TryCalculate(Build.A.BlockHeader.TestObject, releaseSpec, out _), Is.False);
     }
 
     [TestCaseSource(nameof(HasBodyTestSource))]

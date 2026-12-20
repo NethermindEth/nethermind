@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Enr;
@@ -18,6 +21,11 @@ namespace Nethermind.Network.Enr;
 /// </summary>
 public class NodeRecord
 {
+    // EIP-778 limits an encoded ENR to 300 bytes (400 Base64Url chars + 4-char "enr:" prefix).
+    private const int MaxRecordSize = 300;
+    private const string EnrPrefix = "enr:";
+    private const int MaxEnrStringLength = 404;
+
     private static readonly IEcdsa DefaultEcdsa = new Ecdsa();
 
     private ulong _enrSequence;
@@ -70,9 +78,12 @@ public class NodeRecord
 
     private Hash256 CalculateContentHash()
     {
-        KeccakRlpWriter writer = new();
+        int length = Rlp.LengthOfSequence(GetContentLengthWithoutSignature());
+        using ArrayPoolSpan<byte> buffer = new(length);
+        RlpWriter writer = RlpWriter.ContentWriter(buffer);
         EncodeContent(ref writer);
-        return writer.GetHash();
+        Rlp.CheckLength(in writer, length);
+        return Keccak.Compute(buffer);
     }
 
     /// <summary>
@@ -152,6 +163,10 @@ public class NodeRecord
     public bool TryGetTcpEndpoint(AddressFamily addressFamily, [MaybeNullWhen(false)] out IPEndPoint endpoint)
         => TryGetEndpoint(EnrContentKey.Tcp, EnrContentKey.Tcp6, addressFamily, out endpoint);
 
+    /// <summary>Tries to get a libp2p QUIC endpoint for an address family.</summary>
+    public bool TryGetQuicEndpoint(AddressFamily addressFamily, [MaybeNullWhen(false)] out IPEndPoint endpoint)
+        => TryGetEndpoint(EnrContentKey.Quic, EnrContentKey.Quic6, addressFamily, out endpoint, allowIpv4PortFallback: false);
+
     private bool TryGetEndpoint(string ipv4PortKey, string ipv6PortKey, [MaybeNullWhen(false)] out IPEndPoint endpoint)
     {
         if (TryGetEndpoint(ipv4PortKey, ipv6PortKey, AddressFamily.InterNetwork, out endpoint))
@@ -166,7 +181,8 @@ public class NodeRecord
         string ipv4PortKey,
         string ipv6PortKey,
         AddressFamily addressFamily,
-        [MaybeNullWhen(false)] out IPEndPoint endpoint)
+        [MaybeNullWhen(false)] out IPEndPoint endpoint,
+        bool allowIpv4PortFallback = true)
     {
         string? addressKey = addressFamily switch
         {
@@ -193,7 +209,7 @@ public class NodeRecord
 
         bool hasPort = addressFamily == AddressFamily.InterNetwork
             ? TryGetPort(ipv4PortKey, out int port)
-            : TryGetPort(ipv6PortKey, out port) || TryGetPort(ipv4PortKey, out port);
+            : TryGetPort(ipv6PortKey, out port) || allowIpv4PortFallback && TryGetPort(ipv4PortKey, out port);
 
         if (hasPort)
         {
@@ -218,22 +234,29 @@ public class NodeRecord
         return true;
     }
 
+    [SkipLocalsInit]
     public static NodeRecord FromEnrString(string enrString)
     {
-        const string prefix = "enr:";
-        if (!enrString.StartsWith(prefix, StringComparison.Ordinal))
+        ArgumentNullException.ThrowIfNull(enrString);
+        if (!enrString.StartsWith(EnrPrefix, StringComparison.Ordinal))
         {
             throw new ArgumentException("ENR must start with the 'enr:' prefix.", nameof(enrString));
         }
 
-        string base64 = enrString[prefix.Length..].Replace('-', '+').Replace('_', '/');
-        int padding = (4 - base64.Length % 4) % 4;
-        if (padding is not 0)
+        Unsafe.SkipInit(out EnrByteBuffer buffer);
+        Span<byte> rlp = buffer;
+        OperationStatus status = Base64Url.DecodeFromChars(enrString.AsSpan(EnrPrefix.Length), rlp, out _, out int bytesWritten);
+        if (status == OperationStatus.DestinationTooSmall)
         {
-            base64 = string.Concat(base64, new string('=', padding));
+            throw new RlpReaderException("RLP received for ENR is bigger than 300 bytes");
         }
 
-        NodeRecord nodeRecord = FromBytes(Convert.FromBase64String(base64));
+        if (status != OperationStatus.Done)
+        {
+            throw new FormatException("ENR contains invalid Base64Url data.");
+        }
+
+        NodeRecord nodeRecord = FromBytes(rlp[..bytesWritten]);
         nodeRecord._enrString = enrString;
         return nodeRecord;
     }
@@ -254,14 +277,14 @@ public class NodeRecord
         NodeRecordSigner signer = new(ecdsa);
         RlpReader reader = new(bytes);
         NodeRecord nodeRecord = signer.Deserialize(ref reader);
-        if (reader.Position != bytes.Length)
+        if (reader.HasNext)
         {
-            throw new RlpException("Unexpected trailing bytes in ENR.");
+            throw new RlpReaderException("Unexpected trailing bytes in ENR.");
         }
 
         if (!signer.Verify(nodeRecord))
         {
-            throw new RlpException("Invalid ENR signature.");
+            throw new RlpReaderException("Invalid ENR signature.");
         }
 
         return nodeRecord;
@@ -359,16 +382,17 @@ public class NodeRecord
     /// Applies Rlp([seq, k, v, ...]]).
     /// </summary>
     /// <param name="writer">An RLP writer to encode the content to.</param>
-    private void EncodeContent<TWriter>(ref TWriter writer)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
+    private void EncodeContent(ref RlpWriter writer)
     {
         int contentLength = GetContentLengthWithoutSignature();
-        writer.StartSequence(contentLength);
+        RlpSequence sequence = writer.StartSequence(contentLength);
         writer.Encode(EnrSequence);
         for (int i = 0; i < Entries.Count; i++)
         {
             Entries.GetValueAtIndex(i).Encode(ref writer);
         }
+
+        writer.EndSequence(sequence);
     }
 
     /// <summary>
@@ -386,8 +410,9 @@ public class NodeRecord
 
         int rlpLength = GetRlpLengthWithSignature();
         byte[] bytes = GC.AllocateUninitializedArray<byte>(rlpLength);
-        RlpWriter writer = new(bytes);
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
         Encode(ref writer);
+        Rlp.CheckLength(in writer, rlpLength);
         return bytes;
     }
 
@@ -395,41 +420,72 @@ public class NodeRecord
     /// Applies Rlp([signature, seq, k, v, ...]]).
     /// </summary>
     /// <param name="writer">An RLP writer to encode the content to.</param>
-    public void Encode<TWriter>(ref TWriter writer)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
+    public void Encode(ref RlpWriter writer)
     {
         if (OriginalRlp is not null)
         {
-            writer.Write(OriginalRlp);
+            writer.WriteEncoded(OriginalRlp);
             return;
         }
 
         RequireSignature();
 
         int contentLength = GetContentLengthWithSignature();
-        writer.StartSequence(contentLength);
+        RlpSequence sequence = writer.StartSequence(contentLength);
         writer.Encode(Signature!.Bytes);
         writer.Encode(EnrSequence);
         for (int i = 0; i < Entries.Count; i++)
         {
             Entries.GetValueAtIndex(i).Encode(ref writer);
         }
+
+        writer.EndSequence(sequence);
     }
 
+    [SkipLocalsInit]
     private string CreateEnrString()
     {
         RequireSignature();
 
-        const string prefix = "enr:";
         if (OriginalRlp is not null)
         {
-            return string.Concat(prefix, Base64Url.EncodeToString(OriginalRlp));
+            return EncodeEnrString(OriginalRlp);
         }
 
-        using ArrayPoolSpan<byte> bytes = new(GetRlpLengthWithSignature());
-        RlpWriter writer = new(bytes);
+        int rlpLength = GetRlpLengthWithSignature();
+        if (rlpLength <= MaxRecordSize)
+        {
+            Unsafe.SkipInit(out EnrByteBuffer buffer);
+            Span<byte> rlp = ((Span<byte>)buffer)[..rlpLength];
+            EncodeToSpan(rlp);
+            return EncodeEnrString(rlp);
+        }
+
+        using ArrayPoolSpan<byte> bytes = new(rlpLength);
+        EncodeToSpan(bytes);
+        return EncodeEnrString(bytes);
+    }
+
+    private void EncodeToSpan(Span<byte> destination)
+    {
+        RlpWriter writer = RlpWriter.ContentWriter(destination);
         Encode(ref writer);
-        return string.Concat(prefix, Base64Url.EncodeToString(bytes));
+        Rlp.CheckLength(in writer, destination.Length);
+    }
+
+    [SkipLocalsInit]
+    private static string EncodeEnrString(ReadOnlySpan<byte> rlp)
+    {
+        if (rlp.Length <= MaxRecordSize)
+        {
+            Unsafe.SkipInit(out EnrCharBuffer buffer);
+            Span<char> chars = buffer;
+            EnrPrefix.CopyTo(chars);
+            int written = Base64Url.EncodeToChars(rlp, chars[EnrPrefix.Length..]);
+            return new string(chars[..(EnrPrefix.Length + written)]);
+        }
+
+        return string.Concat(EnrPrefix, Base64Url.EncodeToString(rlp));
     }
 
     private void RequireSignature()
@@ -440,4 +496,15 @@ public class NodeRecord
         }
     }
 
+    [InlineArray(MaxRecordSize)]
+    private struct EnrByteBuffer
+    {
+        private byte _element0;
+    }
+
+    [InlineArray(MaxEnrStringLength)]
+    private struct EnrCharBuffer
+    {
+        private char _element0;
+    }
 }

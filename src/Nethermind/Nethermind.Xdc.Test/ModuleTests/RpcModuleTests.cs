@@ -3,16 +3,24 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Test;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.RPC;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Test.Helpers;
@@ -67,21 +75,24 @@ public class RpcModuleTests
         _timeoutCertificateManager = Substitute.For<ITimeoutCertificateManager>();
         _rewardsStore = Substitute.For<IRewardsStore>();
 
-        _rpcModule = new XdcRpcModule(
-            _blockTree,
-            _snapshotManager,
-            _specProvider,
-            _epochSwitchManager,
-            _votesManager,
-            _timeoutCertificateManager,
-            _rewardsStore);
+        _rpcModule = CreateRpcModule(new XdcHeaderDecoder());
     }
+
+    private XdcRpcModule CreateRpcModule(IHeaderDecoder headerDecoder) => new(
+        _blockTree,
+        _snapshotManager,
+        _specProvider,
+        _epochSwitchManager,
+        _votesManager,
+        _timeoutCertificateManager,
+        _rewardsStore,
+        headerDecoder);
 
     [Test]
     public void BuildRpcSnapshot_ShouldUseSnapshotIdentity()
     {
         const long snapshotNumber = 104_357_250;
-        Snapshot snapshot = new(snapshotNumber, TestItem.KeccakA, [TestItem.AddressA]);
+        Snapshot snapshot = new(snapshotNumber, TestItem.KeccakA, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressA]);
 
         PublicApiSnapshot result = snapshot.BuildRpcSnapshot();
 
@@ -89,7 +100,24 @@ public class RpcModuleTests
         {
             Assert.That(result.Number, Is.EqualTo((ulong)snapshotNumber));
             Assert.That(result.Hash, Is.EqualTo(TestItem.KeccakA));
-            Assert.That(result.Signers, Is.EquivalentTo(new[] { TestItem.AddressA }));
+            Assert.That(result.Signers.Keys, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+        }
+    }
+
+    /// <remarks>The reference client's signers are a <c>map[common.Address]struct{}</c>, a JSON object rather than an array.</remarks>
+    [Test]
+    public void BuildRpcSnapshot_ShouldSerializeSignersAsObjectKeyedByAddress()
+    {
+        Snapshot snapshot = new(1, TestItem.KeccakA, [TestItem.AddressA, TestItem.AddressB]);
+
+        using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(snapshot.BuildRpcSnapshot()));
+        JsonElement signers = json.RootElement.GetProperty("signers");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signers.ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(signers.GetProperty(TestItem.AddressA.ToString()).ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(signers.GetProperty(TestItem.AddressB.ToString()).EnumerateObject(), Is.Empty);
         }
     }
 
@@ -100,8 +128,11 @@ public class RpcModuleTests
         ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_calculateBlockInfoByV1EpochNum(1);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
 
@@ -124,13 +155,19 @@ public class RpcModuleTests
         ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_getBlockInfoByV2EpochNum(epochNumber);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
-        Assert.That(result.Data!.EpochBlockHash, Is.EqualTo(expectedHash));
-        Assert.That(result.Data.EpochRound, Is.EqualTo((UInt256)expectedRound));
-        Assert.That(result.Data.EpochFirstBlockNumber, Is.EqualTo((UInt256)expectedBlockNumber));
-        Assert.That(result.Data.EpochLastBlockNumber, Is.EqualTo((UInt256)(nextBlockRoundInfo.BlockNumber - 1)));
-        Assert.That(result.Data.EpochConsensusVersion, Is.EqualTo("v2"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data!.EpochBlockHash, Is.EqualTo(expectedHash));
+            Assert.That(result.Data.EpochRound, Is.EqualTo((UInt256)expectedRound));
+            Assert.That(result.Data.EpochFirstBlockNumber, Is.EqualTo((UInt256)expectedBlockNumber));
+            Assert.That(result.Data.EpochLastBlockNumber, Is.EqualTo((UInt256)(nextBlockRoundInfo.BlockNumber - 1)));
+            Assert.That(result.Data.EpochConsensusVersion, Is.EqualTo("v2"));
+        }
     }
 
     [Test]
@@ -150,8 +187,11 @@ public class RpcModuleTests
         ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_getBlockInfoByV2EpochNum(epochNumber);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
         Assert.That(result.Data!.EpochLastBlockNumber, Is.Null);
     }
 
@@ -166,8 +206,11 @@ public class RpcModuleTests
         ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_getBlockInfoByV2EpochNum(epochNumber);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
 
@@ -190,8 +233,11 @@ public class RpcModuleTests
         ResultWrapper<EpochNumInfo> result = _rpcModule.XDPoS_getBlockInfoByEpochNum(epochNumber);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -218,6 +264,53 @@ public class RpcModuleTests
         // Assert
         Assert.That(result.Result, Is.EqualTo(Result.Success));
         _epochSwitchManager.Received(1).GetBlockByEpochNumber(epochNumber);
+    }
+
+    /// <remarks>
+    /// The reference client takes epoch numbers as a Go <c>uint64</c>, so its callers send a plain JSON number, which
+    /// strict hex parsing alone would reject.
+    /// </remarks>
+    [Test]
+    public async Task EpochNumberMethods_ShouldAcceptPlainNumberOrHex_UnderStrictHexFormat(
+        [Values("XDPoS_getBlockInfoByV2EpochNum", "XDPoS_getBlockInfoByEpochNum")] string method,
+        [Values("10", "\"0xa\"")] string epochJson)
+    {
+        const ulong epochNumber = 10;
+        _blockTree.Head.Returns(Build.A.Block.WithHeader(Build.A.XdcBlockHeader().WithNumber(100).TestObject).TestObject);
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(XdcTestHelper.CreateXdcReleaseSpec(switchEpoch: 5, configsCount: (int)epochNumber));
+        _epochSwitchManager.GetBlockByEpochNumber(epochNumber).Returns(new BlockRoundInfo(TestItem.KeccakA, 100, 500));
+
+        using JsonDocument response = await SendUnderStrictHexFormat(method, epochJson);
+        Assert.That(response.RootElement.GetProperty("result").GetProperty("epochFirstBlockNumber").GetString(), Is.EqualTo("0x1f4"));
+    }
+
+    [Test]
+    public async Task CalculateBlockInfoByV1EpochNum_ShouldBindPlainNumberOrHex_UnderStrictHexFormat(
+        [Values("10", "\"0xa\"")] string epochJson)
+    {
+        using JsonDocument response = await SendUnderStrictHexFormat("XDPoS_calculateBlockInfoByV1EpochNum", epochJson);
+
+        JsonElement error = response.RootElement.GetProperty("error");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InternalError));
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo("V1 epoch is not supported"));
+        }
+    }
+
+    private async Task<JsonDocument> SendUnderStrictHexFormat(string method, string epochJson)
+    {
+        bool strictHexFormat = EthereumJsonSerializer.StrictHexFormat;
+        EthereumJsonSerializer.StrictHexFormat = true;
+        try
+        {
+            using JsonDocument epoch = JsonDocument.Parse(epochJson);
+            return JsonDocument.Parse(await RpcTest.TestSerializedRequest<IXdcRpcModule>(_rpcModule, method, epoch.RootElement));
+        }
+        finally
+        {
+            EthereumJsonSerializer.StrictHexFormat = strictHexFormat;
+        }
     }
 
 
@@ -249,8 +342,11 @@ public class RpcModuleTests
         ResultWrapper<ulong[]> result = _rpcModule.XDPoS_getEpochNumbersBetween(begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Has.Length.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Has.Length.EqualTo(2));
+        }
         Assert.That(result.Data, Is.EqualTo(new[] { 100UL, 150UL }));
     }
 
@@ -267,8 +363,11 @@ public class RpcModuleTests
         ResultWrapper<ulong[]> result = _rpcModule.XDPoS_getEpochNumbersBetween(begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -288,8 +387,11 @@ public class RpcModuleTests
         ResultWrapper<ulong[]> result = _rpcModule.XDPoS_getEpochNumbersBetween(begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -312,8 +414,11 @@ public class RpcModuleTests
         ResultWrapper<ulong[]> result = _rpcModule.XDPoS_getEpochNumbersBetween(begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -336,8 +441,11 @@ public class RpcModuleTests
         ResultWrapper<ulong[]> result = _rpcModule.XDPoS_getEpochNumbersBetween(begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -360,8 +468,11 @@ public class RpcModuleTests
         ResultWrapper<ulong[]> result = _rpcModule.XDPoS_getEpochNumbersBetween(begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
 
@@ -409,10 +520,16 @@ public class RpcModuleTests
         ResultWrapper<PoolStatus> result = _rpcModule.XDPoS_getLatestPoolStatus();
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
-        Assert.That(result.Data!.Vote, Is.Not.Null);
-        Assert.That(result.Data.Timeout, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data!.Vote, Is.Not.Null);
+            Assert.That(result.Data.Timeout, Is.Not.Null);
+        }
     }
 
     /// <summary>
@@ -440,14 +557,20 @@ public class RpcModuleTests
         {
             members.Add(member.Name);
         }
-        Assert.That(members, Is.EquivalentTo(new[] { "vote", "timeout" }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(members, Is.EquivalentTo(new[] { "vote", "timeout" }));
 
-        Assert.That(poolStatus.Vote!.Keys, Is.EquivalentTo(new[] { poolKey }));
+            Assert.That(poolStatus.Vote!.Keys, Is.EquivalentTo(new[] { poolKey }));
+        }
         SignerTypes bucket = poolStatus.Vote[poolKey];
-        Assert.That(bucket.CurrentNumber, Is.EqualTo(2));
-        Assert.That(bucket.CurrentSigners, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
-        Assert.That(bucket.MissingSigners, Is.EquivalentTo(new[] { TestItem.AddressC }));
-        Assert.That(poolStatus.Timeout, Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bucket.CurrentNumber, Is.EqualTo(2));
+            Assert.That(bucket.CurrentSigners, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+            Assert.That(bucket.MissingSigners, Is.EquivalentTo(new[] { TestItem.AddressC }));
+            Assert.That(poolStatus.Timeout, Is.Empty);
+        }
     }
 
     [Test]
@@ -460,8 +583,11 @@ public class RpcModuleTests
         ResultWrapper<PoolStatus> result = _rpcModule.XDPoS_getLatestPoolStatus();
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -475,8 +601,11 @@ public class RpcModuleTests
         ResultWrapper<PoolStatus> result = _rpcModule.XDPoS_getLatestPoolStatus();
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -491,8 +620,11 @@ public class RpcModuleTests
         ResultWrapper<PoolStatus> result = _rpcModule.XDPoS_getLatestPoolStatus();
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
 
@@ -526,13 +658,76 @@ public class RpcModuleTests
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Latest);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
-        Assert.That(result.Data!.Masternodes, Is.EquivalentTo(masternodes));
-        Assert.That(result.Data.Penalty, Is.EquivalentTo(penalties));
-        Assert.That(result.Data.Standbynodes, Is.EquivalentTo(standbynodes));
-        Assert.That(result.Data.Number, Is.EqualTo(100));
-        Assert.That(result.Data.Round, Is.EqualTo((UInt256)50));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data!.Masternodes, Is.EquivalentTo(masternodes));
+            Assert.That(result.Data.Penalty, Is.EquivalentTo(penalties));
+            Assert.That(result.Data.Standbynodes, Is.EquivalentTo(standbynodes));
+            Assert.That(result.Data.Number, Is.EqualTo(100));
+            Assert.That(result.Data.Round, Is.EqualTo((UInt256)50));
+        }
+    }
+
+    /// <remarks>
+    /// Once the per-role reward tiers are active the stake-descending standby pool splits into protectors, observers
+    /// and the remaining standby nodes, with the caps of the block's round, and each empty tier is omitted as in
+    /// XDPoSChain's <c>omitempty</c>. Before that the protector and observer fields are absent and the standby
+    /// fields are always present.
+    /// </remarks>
+    [TestCase(false, 4, 0, 0, 4)]
+    [TestCase(false, 0, 0, 0, 0)]
+    [TestCase(true, 4, 2, 1, 1)]
+    [TestCase(true, 2, 2, 0, 0)]
+    [TestCase(true, 0, 0, 0, 0)]
+    public void GetMasternodesByNumber_ShouldSplitStandbyPool_OnlyWhenRewardTiersAreActive(
+        bool tiersActive, int poolSize, int protectorCount, int observerCount, int standbyCount)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithNumber(100)
+            .WithExtraConsensusData(new ExtraFieldsV2(50, Build.A.QuorumCertificate().TestObject))
+            .TestObject;
+        _blockTree.Head.Returns(Build.A.Block.WithHeader(header).TestObject);
+
+        IXdcReleaseSpec spec = XdcTestHelper.CreateXdcReleaseSpec(switchEpoch: 5, epochLength: 10);
+        spec.V2Configs =
+        [
+            new V2ConfigParams { SwitchRound = 0, MaxMasternodes = 108, MaxProtectorNodes = 1, MaxObserverNodes = 0 },
+            new V2ConfigParams { SwitchRound = 40, MaxMasternodes = 108, MaxProtectorNodes = 2, MaxObserverNodes = 1 },
+        ];
+        spec.IsTipUpgradeRewardEnabled = tiersActive;
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+
+        Address[] standbyPool = new[] { TestItem.AddressC, TestItem.AddressD, TestItem.AddressE, TestItem.AddressF }[..poolSize];
+        _epochSwitchManager.GetEpochSwitchInfo(header).Returns(new EpochSwitchInfo(
+            [TestItem.AddressA], standbyPool, [TestItem.AddressB], new BlockRoundInfo(header.Hash!, 50, 100)));
+
+        ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Latest);
+
+        using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(result.Data));
+        AssertTier(json.RootElement, "protectorLen", "protectornodes", standbyPool[..protectorCount], protectorCount > 0);
+        AssertTier(json.RootElement, "observerLen", "observernodes",
+            standbyPool[protectorCount..(protectorCount + observerCount)], observerCount > 0);
+        AssertTier(json.RootElement, "standbynodesLen", "standbynodes",
+            standbyPool[(protectorCount + observerCount)..], !tiersActive || standbyCount > 0);
+
+        static void AssertTier(JsonElement root, string lengthKey, string nodesKey, Address[] expected, bool present)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(root.TryGetProperty(lengthKey, out JsonElement length), Is.EqualTo(present), lengthKey);
+                Assert.That(root.TryGetProperty(nodesKey, out JsonElement nodes), Is.EqualTo(present), nodesKey);
+                if (present)
+                {
+                    Assert.That(length.GetInt32(), Is.EqualTo(expected.Length), lengthKey);
+                    Assert.That(nodes.EnumerateArray().Select(static node => node.GetString()), Is.EqualTo(expected.Select(static address => address.ToString())), nodesKey);
+                }
+            }
+        }
     }
 
     [Test]
@@ -554,8 +749,11 @@ public class RpcModuleTests
 
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Finalized);
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Data!.Number, Is.EqualTo(FinalizedBlockNumber));
@@ -565,14 +763,25 @@ public class RpcModuleTests
     }
 
     [Test]
-    public void GetMasternodesByNumber_ShouldReturnFail_WhenFinalizedBlockNotFound()
+    public void BlockNumberMethods_ShouldReturnFail_WhenFinalizedBlockNotFound()
     {
         _blockTree.FinalizedHash.Returns((Hash256?)null);
 
-        ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Finalized);
+        IResultWrapper[] results =
+        [
+            _rpcModule.XDPoS_getMasternodesByNumber(BlockParameter.Finalized),
+            _rpcModule.XDPoS_getV2BlockByNumber(BlockParameter.Finalized),
+            _rpcModule.XDPoS_getMissedRoundsInEpochByBlockNum(BlockParameter.Finalized)
+        ];
 
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (IResultWrapper result in results)
+            {
+                Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+                Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+            }
+        }
     }
 
     [Test]
@@ -585,8 +794,11 @@ public class RpcModuleTests
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -600,8 +812,11 @@ public class RpcModuleTests
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -617,8 +832,11 @@ public class RpcModuleTests
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -636,8 +854,11 @@ public class RpcModuleTests
         ResultWrapper<MasternodesStatus> result = _rpcModule.XDPoS_getMasternodesByNumber(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
 
@@ -656,6 +877,30 @@ public class RpcModuleTests
         AssertCommitted(result, expectedCommitted);
     }
 
+    /// <remarks>
+    /// The XDC relayer reads the checkpoint tip with <c>XDPoS_getV2BlockByNumber("committed")</c>, so the tag has to
+    /// survive the JSON-RPC parameter parsing, not only the module call.
+    /// </remarks>
+    [TestCase("committed", FinalizedBlockNumber)]
+    [TestCase("finalized", FinalizedBlockNumber)]
+    [TestCase("latest", HeadBlockNumber)]
+    [TestCase("0x61", FinalizedBlockNumber - 1)]
+    public async Task GetV2BlockByNumber_ShouldResolveBlockTag_OverJsonRpc(string blockTag, ulong expectedNumber)
+    {
+        ArrangeChainWithFinalizedTip();
+        XdcBlockParameterConverter.Register();
+
+        string json = await RpcTest.TestSerializedRequest<IXdcRpcModule>(_rpcModule, "XDPoS_getV2BlockByNumber", blockTag);
+
+        using JsonDocument response = JsonDocument.Parse(json);
+        JsonElement result = response.RootElement.GetProperty("result");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GetProperty("number").GetString(), Is.EqualTo($"0x{expectedNumber:x}"));
+            Assert.That(result.GetProperty("committed").GetBoolean(), Is.EqualTo(expectedNumber <= FinalizedBlockNumber));
+        }
+    }
+
     [TestCase(null, false)]
     [TestCase(99UL, false)]
     [TestCase(98UL, true)]
@@ -667,6 +912,60 @@ public class RpcModuleTests
             blockNumber is null ? BlockParameter.Latest : new BlockParameter(headers[blockNumber.Value].Hash!));
 
         AssertCommitted(result, expectedCommitted);
+    }
+
+    /// <remarks>The reference client reports the miner as <c>Coinbase.Hash()</c>: the address left-padded to 32 bytes.</remarks>
+    [Test]
+    public void GetV2BlockByNumber_ShouldReportMinerAsLeftPaddedHash()
+    {
+        XdcBlockHeader head = ArrangeChainWithFinalizedTip()[HeadBlockNumber];
+        Address miner = TestItem.AddressA;
+        head.Beneficiary = miner;
+
+        ResultWrapper<V2BlockInfo> result = _rpcModule.XDPoS_getV2BlockByNumber(BlockParameter.Latest);
+
+        Assert.That(result.Data?.Miner, Is.EqualTo(new Hash256(Bytes.Concat(new byte[12], miner.Bytes))));
+    }
+
+    [TestCase("xdc.json", "0x8c0faeb5C6bEd2129b8674F262Fd45c4e9468bee", "0xDE34dD0f536170993E8CFF639DdFfCF1A85D3E53", "0x16c63b79f9C8784168103C0b74E6A59EC2de4a02", "0x7d761afd7ff65a79e4173897594a194e3c506e57")]
+    [TestCase("xdc-testnet.json", "0x0E2C88753131CE01c7551B726b28BFD04e44003F", "0x14B2Bf043b9c31827A472CE4F94294fE9a6277e0", "0xA1996F69f47ba14Cb7f661010A7C31974277958c", "0x28d7fC2Cf5c18203aaCD7459EFC6Af0643C97bE8")]
+    public void NetworkInformation_ShouldReportRegistrationContracts_FromChainSpec(
+        string chainSpecFile, string xdczAddress, string xdcxListingAddress, string relayerRegistrationAddress, string lendingAddress)
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance)
+            .LoadEmbeddedOrFromFile($"chainspec/{chainSpecFile}");
+        XdcChainSpecEngineParameters engineParameters =
+            chainSpec.EngineChainSpecParametersProvider.GetChainSpecParameters<XdcChainSpecEngineParameters>();
+        _specProvider = new XdcChainSpecBasedSpecProvider(chainSpec, engineParameters, LimboLogs.Instance);
+
+        NetworkInformation info = CreateRpcModule(new XdcHeaderDecoder()).XDPoS_networkInformation().Data;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.XDCValidatorAddress, Is.EqualTo(new Address("0x0000000000000000000000000000000000000088")));
+            Assert.That(info.XDCZAddress, Is.EqualTo(new Address(xdczAddress)));
+            Assert.That(info.XDCXListingAddress, Is.EqualTo(new Address(xdcxListingAddress)));
+            Assert.That(info.RelayerRegistrationAddress, Is.EqualTo(new Address(relayerRegistrationAddress)));
+            Assert.That(info.LendingAddress, Is.EqualTo(new Address(lendingAddress)));
+        }
+    }
+
+    [Test]
+    public void NetworkInformation_ShouldReportZeroAddress_ForUnsetRegistrationContracts()
+    {
+        IXdcReleaseSpec spec = XdcTestHelper.CreateXdcReleaseSpec();
+        spec.TRC21IssuerSMC = TestItem.AddressA;
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+
+        NetworkInformation info = _rpcModule.XDPoS_networkInformation().Data;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.XDCZAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(info.XDCXListingAddress, Is.EqualTo(Address.Zero));
+            Assert.That(info.RelayerRegistrationAddress, Is.EqualTo(Address.Zero));
+            Assert.That(info.LendingAddress, Is.EqualTo(Address.Zero));
+        }
     }
 
     [Test]
@@ -696,13 +995,42 @@ public class RpcModuleTests
 
         ResultWrapper<V2BlockInfo> result = _rpcModule.XDPoS_getV2BlockByNumber(BlockParameter.Latest);
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Data!.Committed, Is.False);
             Assert.That(result.Data.Error, Is.Not.Null);
         }
+    }
+
+    /// <remarks>
+    /// The XDC checkpoint contract hashes <c>EncodedRLP</c> as the block hash, so a subnet node must encode with the
+    /// subnet layout, which carries <c>NextValidators</c>.
+    /// </remarks>
+    [Test]
+    public void GetV2BlockByNumber_ShouldEncodeSubnetHeaderMatchingItsHash()
+    {
+        XdcSubnetBlockHeader header = Build.A.XdcSubnetBlockHeader()
+            .WithNextValidators([TestItem.AddressA, TestItem.AddressB])
+            .WithGeneratedExtraConsensusData(1)
+            .TestObject;
+        header.Hash = header.CalculateHash().ToHash256();
+        _blockTree.FindHeader(header.Number).Returns(header);
+        _blockTree.IsMainChain(header).Returns(true);
+        _blockTree.FinalizedHash.Returns(header.Hash);
+        _blockTree.LastFinalizedBlockLevel.Returns(header.Number);
+
+        ResultWrapper<V2BlockInfo> result = CreateRpcModule(new XdcSubnetHeaderDecoder())
+            .XDPoS_getV2BlockByNumber(new BlockParameter(header.Number));
+
+#pragma warning disable NUnit2045 // The nullable value must be checked before accessing its contents.
+        Assert.That(result.Data?.EncodedRLP, Is.Not.Null);
+#pragma warning restore NUnit2045
+        Assert.That(Keccak.Compute(Convert.FromBase64String(result.Data!.EncodedRLP!)), Is.EqualTo(header.Hash));
     }
 
     /// <summary>
@@ -736,8 +1064,11 @@ public class RpcModuleTests
 
     private static void AssertCommitted(ResultWrapper<V2BlockInfo> result, bool expectedCommitted)
     {
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Data!.Committed, Is.EqualTo(expectedCommitted));
@@ -767,8 +1098,11 @@ public class RpcModuleTests
         ResultWrapper<Address[]> result = _rpcModule.XDPoS_getSigners(BlockParameter.Latest);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.EquivalentTo(expectedSigners));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.EquivalentTo(expectedSigners));
+        }
     }
 
     [Test]
@@ -794,8 +1128,11 @@ public class RpcModuleTests
         ResultWrapper<Address[]> result = _rpcModule.XDPoS_getSigners(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.EquivalentTo(expectedSigners));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.EquivalentTo(expectedSigners));
+        }
     }
 
     [Test]
@@ -808,8 +1145,11 @@ public class RpcModuleTests
         ResultWrapper<Address[]> result = _rpcModule.XDPoS_getSigners(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -823,13 +1163,16 @@ public class RpcModuleTests
         ResultWrapper<Address[]> result = _rpcModule.XDPoS_getSigners(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
 
     [Test]
-    public void GetMissedRoundsInEpochByBlockNum_RoundGap_ReturnsOnlySkippedRounds()
+    public void GetMissedRoundsInEpochByBlockNum_RoundGap_ReturnsOnlySkippedRounds([Values] bool byFinalizedTag)
     {
         const long epochBlockNumber = 1800;
         const ulong epochRound = 900;
@@ -840,6 +1183,8 @@ public class RpcModuleTests
         Address[] masternodes = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
 
         _blockTree.FindHeader(1803).Returns(block1803);
+        _blockTree.FinalizedHash.Returns(block1803.Hash);
+        _blockTree.FindHeader(block1803.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(block1803);
         _blockTree.FindHeader(block1802.Hash!).Returns(block1802);
         _blockTree.FindHeader(block1801.Hash!).Returns(block1801);
         _blockTree.FindHeader(epochHeader.Hash!).Returns(epochHeader);
@@ -851,10 +1196,13 @@ public class RpcModuleTests
         _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(XdcTestHelper.CreateXdcReleaseSpec(epochLength: 900));
 
         ResultWrapper<PublicApiMissedRoundsMetadata> result =
-            _rpcModule.XDPoS_getMissedRoundsInEpochByBlockNum(new BlockParameter(1803));
+            _rpcModule.XDPoS_getMissedRoundsInEpochByBlockNum(byFinalizedTag ? BlockParameter.Finalized : new BlockParameter(1803));
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
         PublicApiMissedRoundsMetadata data = result.Data!;
         Assert.That(data.MissedRounds, Is.Not.Null);
         MissedRoundInfo[] missedRounds = data.MissedRounds!;
@@ -927,8 +1275,11 @@ public class RpcModuleTests
         ResultWrapper<PublicApiMissedRoundsMetadata> result = _rpcModule.XDPoS_getMissedRoundsInEpochByBlockNum(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -942,8 +1293,11 @@ public class RpcModuleTests
         ResultWrapper<PublicApiMissedRoundsMetadata> result = _rpcModule.XDPoS_getMissedRoundsInEpochByBlockNum(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -959,8 +1313,11 @@ public class RpcModuleTests
         ResultWrapper<PublicApiMissedRoundsMetadata> result = _rpcModule.XDPoS_getMissedRoundsInEpochByBlockNum(blockParameter);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -1036,9 +1393,14 @@ public class RpcModuleTests
         ResultWrapper<AccountRewardResponse> result = _rpcModule.XDPoS_getRewardByAccount(account, begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
+#pragma warning disable NUnit2045 // The nullable value must be checked before accessing its contents.
         Assert.That(result.Data!.EpochRewards, Is.Not.Null);
+#pragma warning restore NUnit2045
         Assert.That(result.Data.EpochRewards!.Length, Is.EqualTo(2));
         Assert.That(result.Data.Total, Is.Not.Null);
         Assert.That(result.Data.EpochRewards![1].DelegatedReward, Is.Not.Null);
@@ -1172,8 +1534,11 @@ public class RpcModuleTests
         ResultWrapper<AccountRewardResponse> result = _rpcModule.XDPoS_getRewardByAccount(account, begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     [Test]
@@ -1194,8 +1559,11 @@ public class RpcModuleTests
         ResultWrapper<AccountRewardResponse> result = _rpcModule.XDPoS_getRewardByAccount(account, begin, end);
 
         // Assert
-        Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
-        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.Not.EqualTo(Result.Success));
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InternalError));
+        }
     }
 
     private static Dictionary<string, XdcRewardLog> GetSignerSection(XdcEpochRewards rewards, string section) =>

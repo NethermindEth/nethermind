@@ -128,7 +128,7 @@ namespace Nethermind.Network
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             void TraceAddingCandidatePeer(Node n)
-                => _logger.Trace($"Adding a {(n.IsBootnode ? "bootnode" : "stored")} candidate peer {n:s}");
+                => _logger.Trace($"Adding a {(n.IsBootnode ? "bootnode" : "stored")} candidate peer {n.ToString("s"):hide}");
         }
 
         private void MergeNodeState(Node incoming, Node pooled)
@@ -164,7 +164,7 @@ namespace Nethermind.Network
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void DebugPromoted(Node node, string role)
-            => _logger.Debug($"Promoting already pooled peer {node:s} to {role}");
+            => _logger.Debug($"Promoting already pooled peer {node.ToString("s"):hide} to {role}");
 
         public Peer GetOrAdd(NetworkNode networkNode)
         {
@@ -197,12 +197,29 @@ namespace Nethermind.Network
             if (!Peers.TryRemove(id, out peer))
                 return false;
 
+            // Disconnected outside the lock: the disconnect handlers take the peer manager's session lock,
+            // which the IN path holds while it waits for this one.
+            ISession? inSession;
+            ISession? outSession;
             lock (peer.SessionLock)
             {
-                peer.InSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-                peer.OutSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-                peer.InSession = null;
-                peer.OutSession = null;
+                inSession = peer.InSession;
+                outSession = peer.OutSession;
+            }
+
+            while (inSession is not null || outSession is not null)
+            {
+                inSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+                outSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+                lock (peer.SessionLock)
+                {
+                    if (peer.InSession == inSession) peer.InSession = null;
+                    if (peer.OutSession == outSession) peer.OutSession = null;
+                    // A session attached during the disconnect is closed too: the peer is out of the pool and,
+                    // after the removal event below, out of the active peers, so nothing else tracks it.
+                    inSession = peer.InSession;
+                    outSession = peer.OutSession;
+                }
             }
             PeerRemoved?.Invoke(this, new PeerEventArgs(peer));
             return true;

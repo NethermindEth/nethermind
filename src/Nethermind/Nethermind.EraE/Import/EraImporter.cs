@@ -1,21 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.EraE.Config;
 using EraImportException = Nethermind.Era1.EraImportException;
+using KnownHeaders = Nethermind.Era1.KnownHeaders;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
 using Nethermind.EraE.Store;
+using Nethermind.Int256;
 using Nethermind.Logging;
 
 namespace Nethermind.EraE.Import;
@@ -60,7 +63,7 @@ public sealed class EraImporter(
 
         (ulong firstBlockInStore, ulong lastBlockInStore) = eraStore.BlockRange;
         if (to is 0 or ulong.MaxValue)
-            to = lastBlockInStore;
+            to = eraStore.NextEraStart(lastBlockInStore) - 1;
         else if (to > lastBlockInStore)
             throw new EraImportException($"Store highest block {lastBlockInStore} is lower than requested end {to}.");
 
@@ -102,6 +105,15 @@ public sealed class EraImporter(
         if (syncConfig.FastSync && suggestFromBlock == 1)
             suggestFromBlock = ulong.MaxValue;
 
+        await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, from, to,
+            async number =>
+            {
+                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+                body?.Dispose();
+                return (block, totalDifficulty);
+            },
+            cancellation);
+
         // Align to era boundary for parallel section
         ulong nextEraStart = eraStore.NextEraStart(blockNumber);
         if (nextEraStart <= to)
@@ -114,9 +126,11 @@ public sealed class EraImporter(
         ulong partitionSize = _maxEraSize;
         if (blockNumber + partitionSize < suggestFromBlock)
         {
-            ConcurrentQueue<ulong> partitionStartBlocks = new();
-            for (; blockNumber + partitionSize < suggestFromBlock && blockNumber + partitionSize < to; blockNumber += partitionSize)
-                partitionStartBlocks.Enqueue(blockNumber);
+            ulong firstPartitionStart = blockNumber;
+            ulong partitionLimit = Math.Min(suggestFromBlock, to);
+            ulong partitionCount = partitionLimit > blockNumber ? (partitionLimit - blockNumber - 1) / partitionSize : 0;
+            blockNumber += partitionCount * partitionSize;
+            ulong nextPartition = 0;
 
             int concurrency = eraConfig.Concurrency == 0 ? Environment.ProcessorCount : eraConfig.Concurrency;
             Task[] workers = new Task[concurrency];
@@ -124,8 +138,10 @@ public sealed class EraImporter(
             {
                 workers[i] = Task.Run(async () =>
                 {
-                    while (partitionStartBlocks.TryDequeue(out ulong partStart))
+                    ulong partition;
+                    while ((partition = Interlocked.Increment(ref nextPartition) - 1) < partitionCount)
                     {
+                        ulong partStart = firstPartitionStart + partition * partitionSize;
                         for (ulong j = 0; j < partitionSize; j++)
                         {
                             await ImportBlock(partStart + j);
@@ -148,7 +164,8 @@ public sealed class EraImporter(
             if (_logger.IsTrace) _logger.Trace($"Importing EraE block {number}");
             cancellation.ThrowIfCancellationRequested();
 
-            (Block? block, TxReceipt[]? receipts) = await eraStore.FindBlockAndReceipts(number, cancellation: cancellation);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+            using ArrayPoolList<byte>? _ = body;
 
             if (block is null)
                 throw new EraImportException($"Block {number} not found in archive.");
@@ -161,6 +178,8 @@ public sealed class EraImporter(
             if (block.IsBodyMissing)
                 throw new EraImportException($"Block {number} body is missing — archive may be corrupted.");
 
+            KnownHeaders.EnsureMatch(blockTree, block, totalDifficulty);
+
             if (suggestFromBlock <= block.Number)
             {
                 await pacer.WaitForQueue(block.Number, cancellation);
@@ -169,14 +188,16 @@ public sealed class EraImporter(
             }
             else
             {
-                InsertBlockAndReceipts(block, receipts, to);
+                InsertBlockAndReceipts(block, body!.AsSpan(), receipts, totalDifficulty, to);
             }
 
             progress.Update(Interlocked.Increment(ref blocksProcessed));
         }
     }
 
-    private void InsertBlockAndReceipts(Block block, TxReceipt[] receipts, ulong lastBlockNumber)
+    /// <param name="body">The encoded body of <paramref name="block"/>, stored as it is.</param>
+    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="block"/>, if any.</param>
+    private void InsertBlockAndReceipts(Block block, ReadOnlySpan<byte> body, TxReceipt[] receipts, UInt256? totalDifficulty, ulong lastBlockNumber)
     {
         Block? existing = blockTree.FindBlock(block.Number);
         if (existing is null)
@@ -184,16 +205,16 @@ public sealed class EraImporter(
             BlockTreeInsertHeaderOptions headerOptions = block.Header.IsPostMerge
                 ? BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded
                 : BlockTreeInsertHeaderOptions.None;
-            AddBlockResult result = blockTree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, headerOptions, bodiesWriteFlags: WriteFlags.DisableWAL);
+            AddBlockResult result = InsertBlock(block.Header, body, totalDifficulty, headerOptions);
             if (result is not AddBlockResult.Added and not AddBlockResult.AlreadyKnown)
                 if (_logger.IsWarn) _logger.Warn($"Unexpected block tree insert result {result} for block {block.Number}.");
         }
-        else if (!block.Header.IsPostMerge && existing.TotalDifficulty is null)
+        else if (!block.Header.IsPostMerge && blockTree.GetInfo(existing.Number, existing.Hash!).Info?.TotalDifficulty is not { IsZero: false })
         {
             // Block body already exists (e.g. downloaded during snap sync ancient-bodies phase) but
             // TotalDifficulty was not stored at that time. Re-insert so the block tree stores the
-            // correct TD — either from the era file (if available) or computed via SetTotalDifficulty.
-            AddBlockResult result = blockTree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL);
+            // correct TD — either from the era file (if available) or computed from the parent.
+            AddBlockResult result = InsertBlock(block.Header, body, totalDifficulty, BlockTreeInsertHeaderOptions.None);
             if (result is not AddBlockResult.Added and not AddBlockResult.AlreadyKnown)
                 if (_logger.IsWarn) _logger.Warn($"Unexpected block tree insert result {result} for block {block.Number} (TD re-insert).");
         }
@@ -201,11 +222,24 @@ public sealed class EraImporter(
             receiptStorage.Insert(block, receipts, true, writeFlags: WriteFlags.DisableWAL, lastBlockNumber: lastBlockNumber);
     }
 
+    private AddBlockResult InsertBlock(BlockHeader header, ReadOnlySpan<byte> body, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions)
+    {
+        AddBlockResult result = blockTree.Insert(header, body, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL);
+        if (result == AddBlockResult.Added)
+            blockTree.Insert(header, totalDifficulty, headerOptions);
+        return result;
+    }
+
     private async Task SuggestAndProcessBlock(Block block)
     {
-        block.Header.TotalDifficulty = null;
+        const string unknownParentError = "Unknown parent for block in EraE archive.";
 
-        if (!blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body, out string? error))
+        // Processing recomputes only the execution results, so the parent-relative header rules and the body
+        // roots are checked here, as they are for every other block handed to the processor.
+        BlockHeader parent = blockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None)
+            ?? throw new EraImportException(unknownParentError);
+
+        if (!blockValidator.ValidateSuggestedBlock(block, parent, out string? error))
             throw new EraVerificationException($"Block validation failed: {error}");
 
         AddBlockResult addResult = await blockTree.SuggestBlockAsync(block, BlockTreeSuggestOptions.ShouldProcess);
@@ -216,7 +250,7 @@ public sealed class EraImporter(
             case AddBlockResult.CannotAccept:
                 throw new EraImportException("Block rejected from EraE archive.");
             case AddBlockResult.UnknownParent:
-                throw new EraImportException("Unknown parent for block in EraE archive.");
+                throw new EraImportException(unknownParentError);
             case AddBlockResult.InvalidBlock:
                 throw new EraImportException("Invalid block in EraE archive.");
             case AddBlockResult.Added:

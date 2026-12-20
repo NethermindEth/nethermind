@@ -14,10 +14,13 @@ public static class BlockErrorMessages
     public static string InsufficientMaxFeePerBlobGas(Address? address, UInt256? blobGasFeeCap, UInt256 blobBaseFee) =>
         $"max fee per blob gas less than block blob gas fee: address {address?.ToString(withEip55Checksum: true)}, blobGasFeeCap: {blobGasFeeCap}, blobBaseFee: {blobBaseFee}";
 
-    public static string InvalidLogsBloom(Bloom expected, Bloom actual) =>
+    public static string InvalidLogsBloom(Bloom? expected, Bloom? actual) =>
         $"InvalidLogsBloom: Logs bloom in header does not match. Expected {expected}, got {actual}";
 
-    public static string InvalidTxRoot(Hash256 expected, Hash256 actual) =>
+    public static string InvalidLogsBloomLength(bool eip7668Enabled) =>
+        $"InvalidLogsBloom: Logs bloom in header does not match. Expected a {(eip7668Enabled ? "zero-length" : "256-byte")} bloom";
+
+    public static string InvalidTxRoot(Hash256? expected, Hash256 actual) =>
         $"InvalidTxRoot: Expected {expected}, got {actual}";
 
     public const string InvalidUncle =
@@ -26,7 +29,7 @@ public static class BlockErrorMessages
     public const string InvalidUnclesHash =
         "InvalidUnclesHash: Uncle header hash does not match.";
 
-    public static string InvalidWithdrawalsRoot(Hash256 expected, Hash256 actual) =>
+    public static string InvalidWithdrawalsRoot(Hash256? expected, Hash256? actual) =>
         $"InvalidWithdrawalsRoot: expected {expected}, got {actual}";
 
     public const string MissingWithdrawals =
@@ -35,19 +38,25 @@ public static class BlockErrorMessages
     public const string WithdrawalsNotEnabled =
         "WithdrawalsNotEnabled: Block body cannot have withdrawals.";
 
-    public static string InvalidReceiptsRoot(Hash256 expected, Hash256 actual) =>
+    public const string MissingWithdrawalsRoot =
+        "MissingWithdrawalsRoot: Must be set in header.";
+
+    public const string WithdrawalsRootNotEnabled =
+        "WithdrawalsRootNotEnabled: Block header cannot have withdrawals root.";
+
+    public static string InvalidReceiptsRoot(Hash256? expected, Hash256? actual) =>
         $"InvalidReceiptsRoot: Receipts root in header does not match. Expected {expected}, got {actual}";
 
-    public static string InvalidStateRoot(Hash256 expected, Hash256 actual) =>
+    public static string InvalidStateRoot(Hash256? expected, Hash256? actual) =>
         $"InvalidStateRoot: State root in header does not match. Expected {expected}, got {actual}";
 
-    public static string InvalidParentBeaconBlockRoot(Hash256 expected, Hash256 actual) =>
+    public static string InvalidParentBeaconBlockRoot(Hash256? expected, Hash256? actual) =>
         $"InvalidParentBeaconBlockRoot: Beacon block root in header does not match. Expected {expected}, got {actual}";
 
     public const string BlobGasPriceOverflow =
         "BlobGasPriceOverflow: Overflow in excess blob gas.";
 
-    public static string InvalidHeaderHash(Hash256 expected, Hash256 actual) =>
+    public static string InvalidHeaderHash(Hash256? expected, Hash256? actual) =>
         $"InvalidHeaderHash: Header hash does not match. Expected {expected}, got {actual}";
 
     public const string InvalidExtraData =
@@ -65,6 +74,8 @@ public static class BlockErrorMessages
     public const string InvalidTotalDifficulty =
         "InvalidTotalDifficulty: Could not be validated.";
 
+    public const string FutureSealParameters = "Seal parameters are ahead of the local clock.";
+
     public const string InvalidSealParameters =
         "InvalidSealParameters: Could not be validated.";
 
@@ -79,6 +90,9 @@ public static class BlockErrorMessages
 
     public static string InvalidBaseFeePerGas(UInt256? expected, UInt256 actual) =>
         $"InvalidBaseFeePerGas: Does not match calculated. Expected {expected}, got {actual}";
+
+    public const string BaseFeePerGasOverflow =
+        "InvalidBaseFeePerGas: Calculated base fee exceeds 2^256 - 1";
 
     public const string NotAllowedBlobGasUsed =
         "NotAllowedBlobGasUsed: Cannot be set.";
@@ -125,6 +139,12 @@ public static class BlockErrorMessages
     public const string RequestsNotEnabled =
         "RequestsNotEnabled: Requests must be null in block when EIP-6110 and EIP-7002 are not activated.";
 
+    public const string MissingParentBeaconBlockRoot =
+        "MissingParentBeaconBlockRoot: Parent beacon block root cannot be null in header when EIP-4788 is activated.";
+
+    public const string ParentBeaconBlockRootNotEnabled =
+        "ParentBeaconBlockRootNotEnabled: Parent beacon block root must be null in header when EIP-4788 is not activated.";
+
     public static string InvalidRequestsHash(Hash256? expected, Hash256? actual) =>
         $"InvalidRequestsHash: Requests hash mismatch in block: expected {expected}, got {actual}";
 
@@ -156,6 +176,18 @@ public static class BlockErrorMessages
     public const string BuilderExitsContractFailed =
         "BuilderExitsFailed: Contract execution failed.";
 
+    public const string PqValidatorRegistrationsContractEmpty =
+        "PqValidatorRegistrationsEmpty: Contract is not deployed.";
+
+    public const string PqValidatorRegistrationsContractFailed =
+        "PqValidatorRegistrationsFailed: Contract execution failed.";
+
+    public const string PqBuilderRegistrationsContractEmpty =
+        "PqBuilderRegistrationsEmpty: Contract is not deployed.";
+
+    public const string PqBuilderRegistrationsContractFailed =
+        "PqBuilderRegistrationsFailed: Contract execution failed.";
+
     public static string InvalidDepositEventLayout(string error) =>
         $"DepositsInvalid: Invalid deposit event layout: {error}";
 
@@ -174,11 +206,15 @@ public static class BlockErrorMessages
 
     public const string BlockLevelAccessListHashNotEnabled =
         "BlockLevelAccessListHashNotEnabled: Block header cannot have block level access list hash.";
-    public static string InvalidBlockLevelAccessListHash(Hash256 expected, Hash256 actual) =>
+    public static string InvalidBlockLevelAccessListHash(Hash256? expected, Hash256? actual) =>
         $"InvalidBlockLevelAccessListHash: Expected {expected}, got {actual}";
 
     public static string BlockAccessListGasLimitExceeded(ulong balItems, ulong maxBalItems) =>
         $"BlockAccessListGasLimitExceeded: BAL has {balItems} items, exceeds limit of {maxBalItems} (block_gas_limit / {Eip7928Constants.ItemCost}).";
+
+    /// <summary>Describes a block whose transactions' minimum gas charge exceeds its gas limit.</summary>
+    public static string MinimumBlockGasAboveGasLimit(ulong minimumBlockGas, ulong gasLimit) =>
+        $"Block gas limit exceeded: transactions charge at least {minimumBlockGas} gas, above block gas limit {gasLimit}.";
 
     public static string BlockLevelAccessListIndexOutOfRange(uint index, uint maxAllowed) =>
         $"InvalidBlockLevelAccessList: BlockAccessIndex {index} exceeds allowed range [0, {maxAllowed}] (txCount + 1).";

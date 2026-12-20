@@ -5,8 +5,10 @@ using System;
 using System.IO.Abstractions;
 using System.Security;
 using Autofac.Features.AttributeFilters;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.KeyStore;
@@ -74,7 +76,10 @@ namespace Nethermind.Wallet
                     PrivateKey nodeKey = _fileSystem.File.Exists(oldFile) ? new PrivateKey(_fileSystem.File.ReadAllBytes(oldFile)) : privateKeyGenerator.Generate();
                     string keyStoreDirectory = _config.KeyStoreDirectory.GetApplicationResourcePath();
                     _fileSystem.Directory.CreateDirectory(keyStoreDirectory);
-                    _fileSystem.File.WriteAllBytes(newFile, nodeKey.KeyBytes);
+                    using (FileSystemStream stream = _fileSystem.FileStream.New(newFile, OwnerOnlyFile.CreateWriteOptions()))
+                    {
+                        stream.Write(nodeKey.KeyBytes);
+                    }
                     SecureString nodeKeyPassword = CreateNodeKeyPassword(8);
                     _keyStore.StoreKey(nodeKey, nodeKeyPassword);
                     if (_logger.IsInfo) _logger.Info("Store this password for unlocking the node key for JSON RPC - this is not secure - this log message will be in your log files. Use only in DEV contexts.");
@@ -84,22 +89,36 @@ namespace Nethermind.Wallet
             if (_config.TestNodeKey is not null)
                 return new ProtectedPrivateKey(new PrivateKey(_config.TestNodeKey), _config.KeyStoreDirectory, _cryptoRandom);
 
-            ProtectedPrivateKey key = LoadKeyForAccount(_config.EnodeAccount);
+            ProtectedPrivateKey? key = LoadKeyForAccount(_config.EnodeAccount);
             return key ?? LoadKeyFromFile();
         }
 
-        public ProtectedPrivateKey LoadSignerKey() => LoadKeyForAccount(_config.BlockAuthorAccount) ?? LoadNodeKey();
+        public ProtectedPrivateKey LoadSignerKey()
+        {
+            if (string.IsNullOrEmpty(_config.BlockAuthorAccount))
+                return LoadNodeKey();
 
-        private ProtectedPrivateKey LoadKeyForAccount(string account)
+            return LoadKeyForAccount(_config.BlockAuthorAccount)
+                ?? throw new InvalidConfigurationException(
+                    $"Unable to load the key for {nameof(IKeyStoreConfig.BlockAuthorAccount)} {_config.BlockAuthorAccount} from {_config.KeyStoreDirectory}",
+                    ExitCodes.ForbiddenOptionValue);
+        }
+
+        private ProtectedPrivateKey? LoadKeyForAccount(string? account)
         {
             if (!string.IsNullOrEmpty(account))
             {
                 Address blockAuthor = new(Bytes.FromHexString(account));
-                SecureString password = _passwordProvider.GetPassword(blockAuthor);
+                SecureString? password = _passwordProvider.GetPassword(blockAuthor);
+                if (password is null)
+                {
+                    if (_logger.IsError) _logger.Error($"Not able to unlock the key for {account}: no password was provided");
+                    return null;
+                }
 
                 try
                 {
-                    (ProtectedPrivateKey privateKey, Result result) = _keyStore.GetProtectedKey(new Address(account), password);
+                    (ProtectedPrivateKey? privateKey, Result result) = _keyStore.GetProtectedKey(new Address(account), password);
                     if (result == Result.Success && privateKey is not null)
                     {
                         return privateKey;

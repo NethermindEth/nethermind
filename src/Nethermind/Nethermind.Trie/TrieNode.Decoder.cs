@@ -14,6 +14,7 @@ using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Trie.Pruning;
@@ -44,8 +45,10 @@ namespace Nethermind.Trie
         private static bool IsBatchableBranchRlp(int length) =>
             length is >= Hash256.Size and <= MaxBatchableRlpLength;
 
-        private class TrieNodeDecoder
+        private partial class TrieNodeDecoder
         {
+            private static bool CanBatchChildPairs => Avx512F.VL.IsSupported || KeccakHash.ArmSha3BatchSupported;
+
             private const int HashPairSize = 2;
             private const int MinHashBatchSize = 3;
 
@@ -120,7 +123,7 @@ namespace Nethermind.Trie
                 // without materializing a TrieNode via FindCachedOrUnknown + ResolveKey.
                 TrieNode? nodeRef = null;
                 Hash256? childKeccak;
-                if (item._nodeData![0] is Hash256 dataKeccak)
+                if (item.DataItem(0) is Hash256 dataKeccak)
                 {
                     childKeccak = dataKeccak;
                 }
@@ -167,11 +170,18 @@ namespace Nethermind.Trie
                 return data;
             }
 
-            [SkipLocalsInit]
             public static CappedArray<byte> EncodeLeaf(TrieNode node, ICappedArrayPool? pool)
             {
                 Metrics.IncrementTreeNodeRlpEncodings();
 
+                return TryEncodeLeafWithStoredKey(node, pool, out CappedArray<byte> reencoded) ? reencoded : EncodeLeafFromKey(node, pool);
+            }
+
+            /// <remarks>Apart from <see cref="EncodeLeaf"/>, so a leaf encoded from its stored key skips this frame's
+            /// key buffer.</remarks>
+            [SkipLocalsInit]
+            private static CappedArray<byte> EncodeLeafFromKey(TrieNode node, ICappedArrayPool? pool)
+            {
                 if (node.Key is null)
                 {
                     ThrowNullKey(node);
@@ -240,7 +250,10 @@ namespace Nethermind.Trie
                 // walk for one bounded copy. The walk is kept where it does something else as well:
                 // spreading the children over cores, or collecting branch pairs for batched hashing.
                 bool useParallel = UseParallel(canBeParallel, item);
-                if (useParallel || (Avx512F.VL.IsSupported && HasBatchableChildPair(item)))
+                using ParallelUnbalancedWork.WorkerScope? workers = useParallel
+                    ? ParallelUnbalancedWork.BeginWorkerScope(RuntimeInformation.ProcessorCount)
+                    : null;
+                if (useParallel || (CanBatchChildPairs && HasBatchableChildPair(item)))
                 {
                     contentLength = valueRlpLength + (useParallel
                         ? GetChildrenRlpLengthForBranchParallel(tree, ref path, item, pool, canBeParallel)
@@ -252,7 +265,7 @@ namespace Nethermind.Trie
                     Span<byte> resultChildren = resultSpan.Slice(position, contentLength - valueRlpLength);
                     previousRlp = item.FullRlp.AsSpan();
                     if (sequenceLength != FullBranchRlpLength || previousRlp.Length != FullBranchRlpLength
-                        || !TryPatchFullBranch(tree, ref path, item, previousRlp, resultChildren, pool, canBeParallel))
+                        || !TryPatchFullBranch(tree, ref path, item, previousRlp, resultSpan[..FullBranchRlpLength], pool, canBeParallel))
                     {
                         WriteChildrenRlpBranch(tree, ref path, item, resultChildren, pool, canBeParallel);
                     }
@@ -265,17 +278,16 @@ namespace Nethermind.Trie
                 previousRlp = item.FullRlp.AsSpan();
                 if (previousRlp.Length == FullBranchRlpLength)
                 {
-                    const int fullContentLength = valueRlpLength + BranchesCount * Rlp.LengthOfKeccakRlp;
-                    result = pool.SafeRent(FullBranchRlpLength);
-                    resultSpan = result.AsSpan();
-                    position = Rlp.StartSequence(resultSpan, 0, fullContentLength);
-                    if (TryPatchFullBranch(tree, ref path, item, previousRlp, resultSpan.Slice(position, fullContentLength - valueRlpLength), pool, canBeParallel))
-                    {
-                        resultSpan[FullBranchRlpLength - valueRlpLength] = 128;
+                    result = RentPatchedBranchRlp(pool, previousRlp, path);
+                    if (TryPatchFullBranch(tree, ref path, item, previousRlp, result.AsSpan()[..FullBranchRlpLength], pool, canBeParallel))
                         return result;
-                    }
 
-                    pool.SafeReturn(result);
+                    if (!KeepsRlpOfHashedBranch) pool.SafeReturn(result);
+                }
+
+                if (!previousRlp.IsEmpty)
+                {
+                    return SpliceBranch(tree, ref path, item, previousRlp, pool, canBeParallel);
                 }
 
                 Unsafe.SkipInit(out BranchScratch scratch);
@@ -283,10 +295,10 @@ namespace Nethermind.Trie
                 int childrenLength = WriteChildrenRlpBranch(tree, ref path, item, children, pool, canBeParallel);
                 contentLength = valueRlpLength + childrenLength;
                 sequenceLength = Rlp.LengthOfSequence(contentLength);
-                result = pool.SafeRent(sequenceLength);
+                result = RentBranchRlp(pool, sequenceLength, path);
                 resultSpan = result.AsSpan();
                 position = Rlp.StartSequence(resultSpan, 0, contentLength);
-                children[..childrenLength].CopyTo(resultSpan[position..]);
+                Bytes.Copy(children[..childrenLength], resultSpan[position..]);
                 resultSpan[sequenceLength - valueRlpLength] = 128;
 
                 return result;
@@ -333,12 +345,17 @@ namespace Nethermind.Trie
 
             /// <summary>Hashes the children the walk deferred, grouping them by the kernel that fits.</summary>
             /// <remarks>
-            /// A saturated branch and a child short enough for one rate block need different kernels,
-            /// and a batch kernel takes one input length for every lane, so the two are dispatched
-            /// separately rather than mixed.
+            /// ARM SHA3 groups all candidates by padded length. On x64, saturated 532-byte branches
+            /// are dispatched separately so they can use the fixed-length kernels.
             /// </remarks>
             private static void HashPreparedBranches(TrieNode item, ushort candidateMask)
             {
+                if (KeccakHash.ArmSha3BatchSupported)
+                {
+                    HashPreparedPaddedBranches(item, candidateMask);
+                    return;
+                }
+
                 ushort fullMask = 0;
                 ushort paddedMask = 0;
                 ushort remaining = candidateMask;
@@ -346,7 +363,7 @@ namespace Nethermind.Trie
                 {
                     int index = BitOperations.TrailingZeroCount(remaining);
                     remaining ^= (ushort)(1 << index);
-                    if (Unsafe.As<TrieNode>(item._nodeData![index])!.FullRlp.Length == FullBranchRlpLength)
+                    if (Unsafe.As<TrieNode>(item.DataItem(index))!.FullRlp.Length == FullBranchRlpLength)
                     {
                         fullMask |= (ushort)(1 << index);
                     }
@@ -371,16 +388,14 @@ namespace Nethermind.Trie
 
             /// <summary>Hashes deferred children in groups that share a padded length.</summary>
             /// <remarks>
-            /// This is the population the saturated-branch rule excluded: a branch is exactly 532 bytes
-            /// only when all sixteen children are resolved hashes, which measurement put at about one
-            /// percent of branches. A batch kernel takes one input length for every lane, so candidates
-            /// are grouped by the length they pad to and each group is dispatched on its own.
+            /// Each lane consumes the same number of rate blocks. On ARM SHA3, a saturated branch
+            /// can share a pair with any other candidate that pads to 544 bytes.
             /// </remarks>
             [SkipLocalsInit]
             [MethodImpl(MethodImplOptions.NoInlining)]
             private static void HashPreparedPaddedBranches(TrieNode item, ushort candidateMask)
             {
-                if (!Avx2.IsSupported || BitOperations.PopCount((uint)candidateMask) < MinimumBatchCount)
+                if (KeccakHash.MaxBatchWidth == 0 || BitOperations.PopCount((uint)candidateMask) < MinimumBatchCount)
                 {
                     ResolvePreparedKeys(item, candidateMask);
                     return;
@@ -388,7 +403,7 @@ namespace Nethermind.Trie
 
                 Unsafe.SkipInit(out PaddedHashBuffer buffer);
                 Span<byte> storage = MemoryMarshal.AsBytes((Span<Vector256<byte>>)buffer);
-                int widestBatch = Avx512F.IsSupported ? HashBatchSize : Avx2HashBatchSize;
+                int widestBatch = KeccakHash.MaxBatchWidth;
                 while (BitOperations.PopCount((uint)candidateMask) >= MinimumBatchCount)
                 {
                     int paddedLength = PaddedLength(ChildRlpLength(item, BitOperations.TrailingZeroCount(candidateMask)));
@@ -413,7 +428,7 @@ namespace Nethermind.Trie
 
                     // The narrowest kernel that covers the group, so a small one does not permute
                     // eight lanes to hash two nodes.
-                    int batchSize = Avx512F.IsSupported && groupCount > Avx2HashBatchSize ? HashBatchSize : Avx2HashBatchSize;
+                    int batchSize = KeccakHash.GetBatchWidth(groupCount);
                     Span<byte> inputs = storage[..(batchSize * paddedLength)];
                     Span<byte> hashes = storage.Slice(batchSize * paddedLength, batchSize * Hash256.Size);
                     inputs.Clear();
@@ -422,7 +437,7 @@ namespace Nethermind.Trie
                     {
                         int index = BitOperations.TrailingZeroCount(packMask);
                         packMask ^= (ushort)(1 << index);
-                        CappedArray<byte> rlp = Unsafe.As<TrieNode>(item._nodeData![index])!.FullRlp;
+                        CappedArray<byte> rlp = Unsafe.As<TrieNode>(item.DataItem(index))!.FullRlp;
                         if (PaddedLength(rlp.Length) != paddedLength || rlp.Length < Hash256.Size)
                         {
                             ThrowUnexpectedPreparedChildLength();
@@ -437,21 +452,7 @@ namespace Nethermind.Trie
 
                     // The kernel always runs at its native width; lanes past groupCount stay cleared
                     // and their digests are dropped.
-                    if (paddedLength == KeccakHash.RateBlockLength)
-                    {
-                        if (batchSize == HashBatchSize)
-                            KeccakHash.ComputePaddedBlocks8Avx512(ref inputs[0], ref hashes[0]);
-                        else
-                            KeccakHash.ComputePaddedBlocks4Avx2(ref inputs[0], ref hashes[0]);
-                    }
-                    else if (batchSize == HashBatchSize)
-                    {
-                        KeccakHash.ComputePaddedMultiBlocks8Avx512(ref inputs[0], paddedLength, ref hashes[0]);
-                    }
-                    else
-                    {
-                        KeccakHash.ComputePaddedMultiBlocks4Avx2(ref inputs[0], paddedLength, ref hashes[0]);
-                    }
+                    KeccakHash.ComputePaddedBatch(ref inputs[0], paddedLength, batchSize, ref hashes[0]);
 
                     ushort storeMask = groupMask;
                     for (int i = 0; i < groupCount; i++)
@@ -459,14 +460,14 @@ namespace Nethermind.Trie
                         int index = BitOperations.TrailingZeroCount(storeMask);
                         storeMask ^= (ushort)(1 << index);
                         ValueHash256 hash = new(hashes.Slice(i * Hash256.Size, Hash256.Size));
-                        Unsafe.As<TrieNode>(item._nodeData![index])!.SetPreparedKey(in hash);
+                        Unsafe.As<TrieNode>(item.DataItem(index))!.SetPreparedKey(in hash);
                     }
                 }
 
                 ResolvePreparedKeys(item, candidateMask);
 
                 static int ChildRlpLength(TrieNode node, int index) =>
-                    Unsafe.As<TrieNode>(node._nodeData![index])!.FullRlp.Length;
+                    Unsafe.As<TrieNode>(node.DataItem(index))!.FullRlp.Length;
 
                 [DoesNotReturn, StackTraceHidden]
                 static void ThrowUnexpectedPreparedChildLength() =>
@@ -479,7 +480,7 @@ namespace Nethermind.Trie
                 {
                     int index = BitOperations.TrailingZeroCount(candidateMask);
                     candidateMask ^= (ushort)(1 << index);
-                    Unsafe.As<TrieNode>(item._nodeData![index])!.ResolvePreparedKey();
+                    Unsafe.As<TrieNode>(item.DataItem(index))!.ResolvePreparedKey();
                 }
             }
 
@@ -496,7 +497,7 @@ namespace Nethermind.Trie
                 candidateMask ^= (ushort)(1 << firstIndex);
                 if (candidateMask == 0)
                 {
-                    Unsafe.As<TrieNode>(item._nodeData![firstIndex])!.ResolvePreparedKey();
+                    Unsafe.As<TrieNode>(item.DataItem(firstIndex))!.ResolvePreparedKey();
                     return;
                 }
 
@@ -506,12 +507,12 @@ namespace Nethermind.Trie
                 }
                 else
                 {
-                    Unsafe.As<TrieNode>(item._nodeData![firstIndex])!.ResolvePreparedKey();
+                    Unsafe.As<TrieNode>(item.DataItem(firstIndex))!.ResolvePreparedKey();
                     do
                     {
                         int index = BitOperations.TrailingZeroCount(candidateMask);
                         candidateMask ^= (ushort)(1 << index);
-                        Unsafe.As<TrieNode>(item._nodeData![index])!.ResolvePreparedKey();
+                        Unsafe.As<TrieNode>(item.DataItem(index))!.ResolvePreparedKey();
                     } while (candidateMask != 0);
                 }
             }
@@ -551,7 +552,7 @@ namespace Nethermind.Trie
                     {
                         int index = BitOperations.TrailingZeroCount(candidateMask);
                         candidateMask ^= (ushort)(1 << index);
-                        CappedArray<byte> rlp = Unsafe.As<TrieNode>(item._nodeData![index])!.FullRlp;
+                        CappedArray<byte> rlp = Unsafe.As<TrieNode>(item.DataItem(index))!.FullRlp;
                         if (rlp.Length != FullBranchRlpLength)
                             throw new TrieException("A prepared full branch changed before batched hashing.");
                         Span<byte> input = inputs.Slice(i * inputLength, inputLength);
@@ -573,7 +574,7 @@ namespace Nethermind.Trie
                         int index = BitOperations.TrailingZeroCount(batchMask);
                         batchMask ^= (ushort)(1 << index);
                         ValueHash256 hash = new(hashes.Slice(i * Hash256.Size, Hash256.Size));
-                        Unsafe.As<TrieNode>(item._nodeData![index])!.SetPreparedKey(in hash);
+                        Unsafe.As<TrieNode>(item.DataItem(index))!.SetPreparedKey(in hash);
                     }
                 } while (BitOperations.PopCount((uint)candidateMask) >= minimumBatch);
 
@@ -590,8 +591,8 @@ namespace Nethermind.Trie
                 {
                     int secondIndex = BitOperations.TrailingZeroCount(candidateMask);
                     candidateMask ^= (ushort)(1 << secondIndex);
-                    TrieNode first = Unsafe.As<TrieNode>(item._nodeData![firstIndex])!;
-                    TrieNode second = Unsafe.As<TrieNode>(item._nodeData[secondIndex])!;
+                    TrieNode first = Unsafe.As<TrieNode>(item.DataItem(firstIndex))!;
+                    TrieNode second = Unsafe.As<TrieNode>(item.DataItem(secondIndex))!;
                     CappedArray<byte> firstRlp = first.FullRlp;
                     CappedArray<byte> secondRlp = second.FullRlp;
                     if (firstRlp.Length != FullBranchRlpLength || secondRlp.Length != FullBranchRlpLength)
@@ -616,7 +617,7 @@ namespace Nethermind.Trie
                     candidateMask ^= (ushort)(1 << firstIndex);
                     if (candidateMask == 0)
                     {
-                        Unsafe.As<TrieNode>(item._nodeData![firstIndex])!.ResolvePreparedKey();
+                        Unsafe.As<TrieNode>(item.DataItem(firstIndex))!.ResolvePreparedKey();
                         return;
                     }
                 }
@@ -651,7 +652,7 @@ namespace Nethermind.Trie
                     (local: 0, localMask: 0, item, tree, bufferPool, rootPath, canBeParallel),
                     static (i, state) =>
                     {
-                        object? data = state.item._nodeData![i];
+                        object? data = state.item.DataItem(i);
                         if (ReferenceEquals(data, _nullNode) || data is null)
                         {
                             state.local++;
@@ -665,7 +666,7 @@ namespace Nethermind.Trie
                             TreePath path = state.rootPath;
                             path.AppendMut(i);
                             TrieNode childNode = Unsafe.As<TrieNode>(data);
-                            if (Avx512F.VL.IsSupported && childNode is { Keccak: null })
+                            if (CanBatchChildPairs && childNode is { Keccak: null })
                             {
                                 CappedArray<byte> rlp = childNode.PrepareRlp(state.tree, ref path, state.bufferPool, state.canBeParallel);
                                 if (IsBatchableBranchRlp(rlp.Length))
@@ -722,7 +723,7 @@ namespace Nethermind.Trie
                     {
                         path.AppendMut(i);
                         TrieNode childNode = Unsafe.As<TrieNode>(data);
-                        if (Avx512F.VL.IsSupported && childNode is { Keccak: null })
+                        if (CanBatchChildPairs && childNode is { Keccak: null })
                         {
                             CappedArray<byte> rlp = childNode.PrepareRlp(tree, ref path, bufferPool, canBeParallel);
                             if (IsBatchableBranchRlp(rlp.Length))
@@ -765,7 +766,7 @@ namespace Nethermind.Trie
                         object? data = BranchChildren(state.item)[i];
                         if (data is null)
                         {
-                            LiteRlpReader nodeRlp = new(state.item.FullRlp);
+                            NodeRlpReader nodeRlp = new(state.item.FullRlp);
                             int cursor = state.item.SeekChildPosition(nodeRlp, i);
                             state.local += nodeRlp.PeekNextRlpLength(cursor);
                         }
@@ -783,7 +784,7 @@ namespace Nethermind.Trie
                             path.AppendMut(i);
                             Debug.Assert(data is TrieNode, "Data is not TrieNode");
                             TrieNode childNode = Unsafe.As<TrieNode>(data);
-                            if (Avx512F.VL.IsSupported && childNode is { Keccak: null })
+                            if (CanBatchChildPairs && childNode is { Keccak: null })
                             {
                                 CappedArray<byte> rlp = childNode.PrepareRlp(state.tree, ref path, state.bufferPool, state.canBeParallel);
                                 if (IsBatchableBranchRlp(rlp.Length))
@@ -824,7 +825,7 @@ namespace Nethermind.Trie
             {
                 int totalLength = 0;
                 ushort candidateMask = 0;
-                LiteRlpReader nodeRlp = new(item.FullRlp);
+                NodeRlpReader nodeRlp = new(item.FullRlp);
                 int cursor = item.SeekChildPosition(nodeRlp, 0);
                 ref object? child = ref FirstBranchChild(item);
                 for (int i = 0; i < BranchesCount; i++, child = ref Unsafe.Add(ref child, 1))
@@ -851,7 +852,7 @@ namespace Nethermind.Trie
                             path.AppendMut(i);
                             Debug.Assert(data is TrieNode, "Data is not TrieNode");
                             TrieNode childNode = Unsafe.As<TrieNode>(data);
-                            if (Avx512F.VL.IsSupported && childNode is { Keccak: null })
+                            if (CanBatchChildPairs && childNode is { Keccak: null })
                             {
                                 CappedArray<byte> rlp = childNode.PrepareRlp(tree, ref path, bufferPool, canBeParallel);
                                 if (IsBatchableBranchRlp(rlp.Length))
@@ -935,7 +936,7 @@ namespace Nethermind.Trie
                         }
                         if (!TBatch.IsActive && Avx2.IsSupported && !Avx512F.VL.IsSupported)
                             return WriteChildrenRlpBranchNonRlp<OnFlag>(tree, ref path, item, destination, bufferPool, canBeParallel, i, position);
-                        path.AppendMut(i);
+                        EnterChildPath(ref path, i);
                         // Once the walk is batching, defer any dirty child: the length decides which
                         // kernel serves it, and a leaf fits the same single block a small branch does.
                         if (TBatch.IsActive)
@@ -946,7 +947,7 @@ namespace Nethermind.Trie
                                 candidates |= (ushort)(1 << i);
                                 positions[i] = (ushort)position;
                                 position += Rlp.LengthOfKeccakRlp;
-                                path.TruncateOne();
+                                LeaveChildPath(ref path);
                                 continue;
                             }
                             childNode.ResolvePreparedKey(in rlp);
@@ -955,13 +956,13 @@ namespace Nethermind.Trie
                         {
                             childNode.ResolveKey(tree, ref path, bufferPool: bufferPool, canBeParallel: canBeParallel);
                         }
-                        path.TruncateOne();
+                        LeaveChildPath(ref path);
 
                         Hash256? childHash = childNode.Keccak;
                         if (childHash is null)
                         {
                             Span<byte> fullRlp = childNode.FullRlp.AsSpan();
-                            fullRlp.CopyTo(destination.Slice(position, fullRlp.Length));
+                            Bytes.Copy(fullRlp, destination.Slice(position, fullRlp.Length));
                             position += fullRlp.Length;
                         }
                         else
@@ -978,7 +979,7 @@ namespace Nethermind.Trie
                     {
                         int index = BitOperations.TrailingZeroCount(candidates);
                         candidates ^= (ushort)(1 << index);
-                        Rlp.Encode(destination, positions[index], Unsafe.As<TrieNode>(item._nodeData![index])!.Keccak!);
+                        Rlp.Encode(destination, positions[index], Unsafe.As<TrieNode>(item.DataItem(index))!.Keccak!);
                     } while (candidates != 0);
                 }
                 return position;
@@ -987,7 +988,7 @@ namespace Nethermind.Trie
             /// <inheritdoc cref="WriteChildrenRlpBranch" />
             private static int WriteChildrenRlpBranchRlp(ITrieNodeResolver tree, ref TreePath path, TrieNode item, Span<byte> destination, ICappedArrayPool? bufferPool, bool canBeParallel)
             {
-                LiteRlpReader nodeRlp = new(item.FullRlp);
+                NodeRlpReader nodeRlp = new(item.FullRlp);
                 int cursor = item.SeekChildPosition(nodeRlp, 0);
                 int position = 0;
                 // Unchanged children are consecutive bytes of the old RLP, so a run of them is one
@@ -996,7 +997,15 @@ namespace Nethermind.Trie
                 int runStart = cursor;
                 ref object? child = ref FirstBranchChild(item);
                 ref object? end = ref Unsafe.Add(ref child, BranchesCount);
-                for (; Unsafe.IsAddressLessThan(ref child, ref end); child = ref Unsafe.Add(ref child, 1))
+                // The unchanged children after the last changed one go out in the tail run, so they are only
+                // walked to find where the value starts.
+                ref object? last = ref end;
+                while (Unsafe.IsAddressGreaterThan(ref last, ref child) && Unsafe.Add(ref last, -1) is null)
+                {
+                    last = ref Unsafe.Add(ref last, -1);
+                }
+
+                for (; Unsafe.IsAddressLessThan(ref child, ref last); child = ref Unsafe.Add(ref child, 1))
                 {
                     object? data = child;
                     if (data is null)
@@ -1008,7 +1017,7 @@ namespace Nethermind.Trie
                         int runLength = cursor - runStart;
                         if (runLength != 0)
                         {
-                            nodeRlp.Data.Slice(runStart, runLength).CopyTo(destination.Slice(position, runLength));
+                            Bytes.Copy(nodeRlp.Data.Slice(runStart, runLength), destination.Slice(position, runLength));
                             position += runLength;
                         }
 
@@ -1022,17 +1031,17 @@ namespace Nethermind.Trie
                         }
                         else
                         {
-                            path.AppendMut(ChildIndex(ref child, ref end));
+                            EnterChildPath(ref path, ChildIndex(ref child, ref end));
                             Debug.Assert(data is TrieNode, "Data is not TrieNode");
                             TrieNode childNode = Unsafe.As<TrieNode>(data);
                             childNode!.ResolveKey(tree, ref path, bufferPool: bufferPool, canBeParallel: canBeParallel);
-                            path.TruncateOne();
+                            LeaveChildPath(ref path);
 
                             Hash256? childHash = childNode.Keccak;
                             if (childHash is null)
                             {
                                 Span<byte> fullRlp = childNode.FullRlp.AsSpan();
-                                fullRlp.CopyTo(destination.Slice(position, fullRlp.Length));
+                                Bytes.Copy(fullRlp, destination.Slice(position, fullRlp.Length));
                                 position += fullRlp.Length;
                             }
                             else
@@ -1046,46 +1055,252 @@ namespace Nethermind.Trie
                     }
                 }
 
+                // Every item takes at least a byte, so once the bytes left match the items left, each child is
+                // one byte and the value is the last byte. That ends the walk early on a run of empty trailing
+                // slots, without trusting the last byte, which a value such as 0x80 (81 80) also ends in.
+                int valuePosition = nodeRlp.Data.Length - 1;
+                for (int remaining = BranchesCount - ChildIndex(ref last, ref end); remaining != 0; remaining--)
+                {
+                    if (valuePosition - cursor == remaining)
+                    {
+                        cursor = valuePosition;
+                        break;
+                    }
+
+                    cursor += nodeRlp.PeekNextRlpLength(cursor);
+                }
+
+                Debug.Assert(item.SeekChildPosition(nodeRlp, BranchesCount) == cursor, "The tail does not end at the branch value");
+
                 int tailLength = cursor - runStart;
                 if (tailLength != 0)
                 {
-                    nodeRlp.Data.Slice(runStart, tailLength).CopyTo(destination.Slice(position, tailLength));
+                    Bytes.Copy(nodeRlp.Data.Slice(runStart, tailLength), destination.Slice(position, tailLength));
                     position += tailLength;
                 }
 
                 return position;
             }
 
+            /// <summary>Where each changed child's item spans in the previous RLP: the start in the low half, the end in the high half.</summary>
+            [InlineArray(BranchesCount)]
+            private struct ChildSpans
+            {
+                private long _element0;
+            }
+
+            /// <summary>Re-encodes <paramref name="item"/>, a branch, by splicing its changed children into <paramref name="previousRlp"/>, its encoding before they changed.</summary>
+            /// <remarks>
+            /// A null slot still holds the child <paramref name="previousRlp"/> encodes, so the bytes between changed children,
+            /// and the unchanged ones after the last of them, are copied over as they are. Measuring the changed children
+            /// first sizes the result, so they are written straight into it. Where <see cref="CopiesBranchValue"/>, the items
+            /// past the last changed child are never walked, and when every changed child keeps its encoded width the whole
+            /// encoding is copied once and the changed children are overwritten in place. Where <see cref="TracksTakenChildren"/>,
+            /// a slot without its bit is copied from <paramref name="previousRlp"/> like a null one.
+            /// </remarks>
+            [SkipLocalsInit]
+            private static CappedArray<byte> SpliceBranch(ITrieNodeResolver tree, ref TreePath path, TrieNode item,
+                ReadOnlySpan<byte> previousRlp, ICappedArrayPool? pool, bool canBeParallel)
+            {
+                NodeRlpReader nodeRlp = new(previousRlp);
+                int contentStart = 0;
+                nodeRlp.SkipLength(ref contentStart);
+                int cursor = contentStart;
+                int lengthChange = 0;
+                int changed = 0;
+                int changedWidths = 0;
+                Unsafe.SkipInit(out ChildSpans spans);
+
+                ref object? child = ref FirstBranchChild(item);
+                ref object? end = ref Unsafe.Add(ref child, BranchesCount);
+                ref object? last = ref end;
+                ushort taken = TakenChildren(item);
+                while (Unsafe.IsAddressGreaterThan(ref last, ref child)
+                    && ((TracksTakenChildren && (taken & 1 << (ChildIndex(ref last, ref end) - 1)) == 0) || Unsafe.Add(ref last, -1) is null))
+                {
+                    last = ref Unsafe.Add(ref last, -1);
+                }
+
+                for (; Unsafe.IsAddressLessThan(ref child, ref last); child = ref Unsafe.Add(ref child, 1), taken >>= 1)
+                {
+                    int itemEnd = cursor + (ZkEvmFlag.IsActive ? CanonicalChildRlpLength(previousRlp[cursor]) : nodeRlp.PeekNextRlpLength(cursor));
+                    object? data = TracksTakenChildren && (taken & 1) == 0 ? null : child;
+                    if (data is not null)
+                    {
+                        int i = ChildIndex(ref child, ref end);
+                        changed |= 1 << i;
+                        spans[i] = (uint)cursor | (long)itemEnd << 32;
+                        int delta = EncodedChildLength(tree, ref path, data, i, pool, canBeParallel) - (itemEnd - cursor);
+                        lengthChange += delta;
+                        if (CopiesBranchValue) changedWidths |= delta;
+                    }
+                    cursor = itemEnd;
+                }
+
+                Debug.Assert(!CopiesBranchValue || previousRlp[^1] == 128, "The copied branch value is not empty");
+                if (CopiesBranchValue && changedWidths == 0)
+                {
+                    CappedArray<byte> patched = RentBranchRlp(pool, previousRlp.Length, path);
+                    Span<byte> bytes = patched.AsSpan();
+                    Bytes.Copy(previousRlp, bytes);
+                    ref object? children = ref FirstBranchChild(item);
+                    while (changed != 0)
+                    {
+                        int index = BitOperations.TrailingZeroCount(changed);
+                        changed &= changed - 1;
+                        WriteChild(bytes, (int)spans[index], Unsafe.Add(ref children, index)!);
+                    }
+
+                    return patched;
+                }
+
+                int tailEnd = previousRlp.Length;
+                if (!CopiesBranchValue)
+                {
+                    // As in WriteChildrenRlpBranchRlp: once the bytes left match the items left, each is one byte.
+                    int valuePosition = previousRlp.Length - 1;
+                    for (int remaining = BranchesCount - ChildIndex(ref last, ref end); remaining != 0; remaining--)
+                    {
+                        if (valuePosition - cursor == remaining)
+                        {
+                            cursor = valuePosition;
+                            break;
+                        }
+
+                        cursor += nodeRlp.PeekNextRlpLength(cursor);
+                    }
+
+                    Debug.Assert(item.SeekChildPosition(nodeRlp, BranchesCount) == cursor, "The tail does not end at the branch value");
+                    tailEnd = cursor;
+                }
+
+                const int valueRlpLength = 1;
+                int contentLength = tailEnd - contentStart + lengthChange + (CopiesBranchValue ? 0 : valueRlpLength);
+                CappedArray<byte> result = RentBranchRlp(pool, Rlp.LengthOfSequence(contentLength), path);
+                Span<byte> destination = result.AsSpan();
+                int position = Rlp.StartSequence(destination, 0, contentLength);
+                int runStart = contentStart;
+                ref object? first = ref FirstBranchChild(item);
+                while (changed != 0)
+                {
+                    int i = BitOperations.TrailingZeroCount(changed);
+                    changed &= changed - 1;
+                    long span = spans[i];
+                    int runLength = (int)span - runStart;
+                    Bytes.Copy(previousRlp.Slice(runStart, runLength), destination.Slice(position, runLength));
+                    position = WriteChild(destination, position + runLength, Unsafe.Add(ref first, i)!);
+                    runStart = (int)(span >> 32);
+                }
+
+                Bytes.Copy(previousRlp[runStart..tailEnd], destination[position..]);
+                if (!CopiesBranchValue) destination[^1] = 128;
+                return result;
+            }
+
+            /// <summary>The length of the item a canonical branch child with the RLP prefix <paramref name="prefix"/> spans.</summary>
+            /// <remarks>
+            /// A canonical child is an empty string (0x80), a hash (0xa0) or an embedded node shorter than a hash, a short list
+            /// (0xc0 + length), so short-form arithmetic suffices and spares the length table's narrow load. Only in the guest,
+            /// whose branch RLPs all come from the witness, under the parent block's state root, or from this encoder.
+            /// </remarks>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static int CanonicalChildRlpLength(int prefix)
+            {
+                Debug.Assert(prefix is 0x80 or 0xa0 or (>= 0xc0 and < 0xe0), "A branch child is an empty string, a hash or an embedded node shorter than a hash");
+                return prefix - 0x7F - (prefix & 0x40);
+            }
+
+            /// <summary>Resolves the key of <paramref name="data"/>, the child in slot <paramref name="index"/>, and returns the length of the item encoding it in its parent.</summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static int EncodedChildLength(ITrieNodeResolver tree, ref TreePath path, object data, int index, ICappedArrayPool? pool, bool canBeParallel)
+            {
+                if (ReferenceEquals(data, _nullNode)) return 1;
+                if (data is Hash256) return Rlp.LengthOfKeccakRlp;
+
+                Debug.Assert(data is TrieNode, "Data is not TrieNode");
+                TrieNode childNode = Unsafe.As<TrieNode>(data);
+                Hash256? hash = childNode.Keccak;
+                if (hash is null)
+                {
+                    EnterChildPath(ref path, index);
+                    hash = childNode.Keccak = childNode.GenerateKey(tree, ref path, pool, canBeParallel);
+                    LeaveChildPath(ref path);
+                }
+
+                return hash is null ? childNode.FullRlp.Length : Rlp.LengthOfKeccakRlp;
+            }
+
+            /// <summary>Writes the item encoding <paramref name="data"/>, a child whose key <see cref="EncodedChildLength"/> resolved.</summary>
+            /// <returns>The position after the item.</returns>
+            private static int WriteChild(Span<byte> destination, int position, object data)
+            {
+                if (ReferenceEquals(data, _nullNode))
+                {
+                    destination[position] = 128;
+                    return position + 1;
+                }
+
+                Hash256? hash = data as Hash256 ?? Unsafe.As<TrieNode>(data).Keccak;
+                if (hash is not null) return Rlp.Encode(destination, position, hash);
+
+                ReadOnlySpan<byte> fullRlp = Unsafe.As<TrieNode>(data).FullRlp.AsSpan();
+                Bytes.Copy(fullRlp, destination.Slice(position, fullRlp.Length));
+                return position + fullRlp.Length;
+            }
+
+            /// <summary>Writes <paramref name="item"/>, a branch whose previous encoding <paramref name="nodeRlp"/> is a full one, into <paramref name="destination"/> by patching that encoding.</summary>
+            /// <remarks>
+            /// The header and the empty value are the previous ones too, so the whole encoding is copied: both ends of the
+            /// copy then sit on word boundaries, where the children alone start three bytes in.
+            /// Inlined into <see cref="RlpEncodeBranch"/>, whose inlining budget it otherwise exceeds on the guest.
+            /// </remarks>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static bool TryPatchFullBranch(ITrieNodeResolver tree, ref TreePath path, TrieNode item,
                 ReadOnlySpan<byte> nodeRlp, Span<byte> destination, ICappedArrayPool? bufferPool, bool canBeParallel)
             {
                 // Nethermind branches have an empty value, so a canonical 532-byte branch has sixteen hash children.
                 Debug.Assert(nodeRlp[^1] == 128);
-                nodeRlp.Slice(3, BranchesCount * Rlp.LengthOfKeccakRlp).CopyTo(destination);
-                ref object? child = ref FirstBranchChild(item);
-                ref object? end = ref Unsafe.Add(ref child, BranchesCount);
-                for (; Unsafe.IsAddressLessThan(ref child, ref end); child = ref Unsafe.Add(ref child, 1))
+                Debug.Assert(nodeRlp[0] == 0xf9);
+                NoteFullBranchPatched(destination, -1);
+                Bytes.Copy(nodeRlp, destination);
+                ref object? group = ref FirstBranchChild(item);
+                ref object? end = ref Unsafe.Add(ref group, BranchesCount);
+                // Slots are patched in order, so the bytes before the first patched hash are the previous ones.
+                int unchanged = FullBranchRlpLength;
+                ushort taken = TakenChildren(item);
+                if (!TryPatchFullBranchChildren(tree, ref path, ref group, ref end, taken, destination, ref unchanged, bufferPool, canBeParallel)) return false;
+                NoteFullBranchPatched(destination, unchanged);
+                return true;
+            }
+
+            /// <summary>Patches the hash of the child in slot <paramref name="slot"/> of <paramref name="group"/> into <paramref name="destination"/>, a full branch encoding.</summary>
+            /// <returns>Whether the slot is empty or patched; <see langword="false"/> if the branch is no longer a full one.</returns>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static bool TryPatchFullBranchChild(ITrieNodeResolver tree, ref TreePath path, ref object? group, int slot, ref object? end,
+                ushort taken, Span<byte> destination, ref int unchanged, ICappedArrayPool? bufferPool, bool canBeParallel)
+            {
+                const int headerLength = FullBranchRlpLength - BranchesCount * Rlp.LengthOfKeccakRlp - 1;
+                if (TracksTakenChildren && (taken & 1 << slot) == 0) return true;
+                object? data = Unsafe.Add(ref group, slot);
+                if (data is null) return true;
+                if (ReferenceEquals(data, _nullNode)) return false;
+                int i = ChildIndex(ref group, ref end) + slot;
+                if (unchanged == FullBranchRlpLength) unchanged = headerLength + i * Rlp.LengthOfKeccakRlp + 1;
+                Hash256? hash = data as Hash256;
+                if (hash is null)
                 {
-                    object? data = child;
-                    if (data is null) continue;
-                    if (ReferenceEquals(data, _nullNode)) return false;
-                    int i = ChildIndex(ref child, ref end);
-                    Hash256? hash = data as Hash256;
+                    TrieNode childNode = (TrieNode)data;
+                    hash = childNode.Keccak;
                     if (hash is null)
                     {
-                        TrieNode childNode = (TrieNode)data;
+                        EnterChildPath(ref path, i);
+                        childNode.ResolveKey(tree, ref path, bufferPool: bufferPool, canBeParallel: canBeParallel);
+                        LeaveChildPath(ref path);
                         hash = childNode.Keccak;
-                        if (hash is null)
-                        {
-                            path.AppendMut(i);
-                            childNode.ResolveKey(tree, ref path, bufferPool: bufferPool, canBeParallel: canBeParallel);
-                            path.TruncateOne();
-                            hash = childNode.Keccak;
-                            if (hash is null) return false;
-                        }
+                        if (hash is null) return false;
                     }
-                    Rlp.Encode(destination, i * Rlp.LengthOfKeccakRlp, hash);
                 }
+                Rlp.Encode(destination, headerLength + i * Rlp.LengthOfKeccakRlp, hash);
                 return true;
             }
         }

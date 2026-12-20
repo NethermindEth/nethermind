@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Core;
 using Nethermind.Int256;
 using Nethermind.Specs;
 using NUnit.Framework;
@@ -17,20 +18,22 @@ namespace Nethermind.Evm.Test;
 /// failure path must all be explicitly exercised.
 /// </summary>
 [Parallelizable(ParallelScope.Self)]
-public class Push2JumpFusionTests : VirtualMachineTestsBase
+[TestFixture(false)]
+[TestFixture(true)]
+public class Push2JumpFusionTests(bool traceActions) : VirtualMachineTestsBase
 {
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.CancunBlockTimestamp;
 
     // The fusion path is gated on `!TTracingInst.IsActive`; using the default
     // TestAllTracerWithOutput (IsTracingInstructions = true) selects the OnFlag
-    // specialization and bypasses the fusion. Override with a tracer that still
-    // captures GasSpent but reports no instruction-level tracing so the JIT selects
-    // the OffFlag path and the fused PUSH2+JUMP/JUMPI code is actually executed.
-    protected override TestAllTracerWithOutput CreateTracer() => new NoInstructionTracer();
+    // specialization and bypasses the fusion. Parameterize IsTracingActions so the
+    // fixture exercises both the ordinary OffFlag table and the ActionTracingFlag table.
+    protected override TestAllTracerWithOutput CreateTracer() => new NoInstructionTracer(traceActions);
 
-    private sealed class NoInstructionTracer : TestAllTracerWithOutput
+    private sealed class NoInstructionTracer(bool traceActions) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => false;
     }
 
@@ -66,7 +69,8 @@ public class Push2JumpFusionTests : VirtualMachineTestsBase
         // Exact-gas assertion catches the PUSH2+JUMP fusion double-charge regression:
         // without the `programCounter++` past JUMPDEST, the dispatch loop re-executes the
         // JUMPDEST opcode and charges 1 extra gas.
-        AssertGas(r, 41018);
+        AssertGas(r, 43118);
+        Assert.That(Machine.OpCodeCount, Is.EqualTo(7), "opcode count");
     }
 
     [Test]
@@ -100,7 +104,8 @@ public class Push2JumpFusionTests : VirtualMachineTestsBase
 
         TestAllTracerWithOutput r = Execute(code);
         AssertStorage(0, (UInt256)0x42);
-        AssertGas(r, 41023);
+        AssertGas(r, 43123);
+        Assert.That(Machine.OpCodeCount, Is.EqualTo(8), "opcode count");
     }
 
     /// <remarks>
@@ -144,7 +149,8 @@ public class Push2JumpFusionTests : VirtualMachineTestsBase
         AssertStorage(0, (UInt256)0x11);
         // Not-taken JUMPI: JUMPDEST is never entered, so double-charge wouldn't fire here.
         // Gas still pinned to catch unrelated regressions.
-        AssertGas(r, 41022);
+        AssertGas(r, 43122);
+        Assert.That(Machine.OpCodeCount, Is.EqualTo(7), "opcode count");
     }
 
     [Test]
@@ -174,5 +180,29 @@ public class Push2JumpFusionTests : VirtualMachineTestsBase
         AssertStorage(0, (UInt256)0);
         // InvalidJumpDestination consumes all remaining gas per EVM spec.
         AssertGas(r, 100000);
+        Assert.That(Machine.OpCodeCount, Is.EqualTo(2), "opcode count");
+    }
+
+    [TestCase(GasCostOf.Transaction + GasCostOf.VeryLow - 1, 1)]
+    [TestCase(GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.Jump - 1, 2)]
+    [TestCase(GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.Jump, 3)]
+    public void PUSH2_fused_gas_boundaries_preserve_opcode_count(ulong gasLimit, int expectedOpcodeCount)
+    {
+        byte[] destination = [0x00, 0x05];
+        byte[] code = Prepare.EvmCode
+            .PushData(destination)
+            .Op(Instruction.JUMP)
+            .Op(Instruction.STOP)
+            .Op(Instruction.JUMPDEST)
+            .Op(Instruction.STOP)
+            .Done;
+
+        TestAllTracerWithOutput r = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertGas(r, gasLimit);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(expectedOpcodeCount), "opcode count");
+        }
     }
 }

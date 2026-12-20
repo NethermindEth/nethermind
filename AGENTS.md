@@ -12,14 +12,21 @@ This guide helps to get started with the Nethermind Ethereum execution client re
 ## Coding guidelines and style
 
 - Follow [CONTRIBUTING.md](./CONTRIBUTING.md) and [.editorconfig](./.editorconfig)
+- For new CI automation and script tests, prefer C# file-based apps over Python, shell, or PowerShell. Use top-level statements, `var`, and `using var`; name files in lowercase kebab-case (`do-thing.cs`, `test-*.cs`, `*.helpers.cs`); follow [CI scripting guidance](./.agents/rules/ci-scripts.md).
 - An agent's primary concern is correctness. Next after that is reviewer fatigue.
 - Keep changes minimal and focused — don't touch unrelated code. Try to minimise the diff from the base branch, for example, not reordering code or making stylistic changes unless they improve code clarity.
 - On unrelated code, be even more conservative: do not rephrase comments, and do not even fix typos. That is the responsibility of a linter. Keep the code unchanged verbatim.
 - When designing a solution, try to design as a plugin, altering behavior through module registration without modifying existing code (see [di-patterns.md](./.agents/rules/di-patterns.md)). Even if not a plugin, it's generally a good idea to alter behavior without changing current code:
-  - Where possible, do not add additional interfaces or public methods — this tends to break plugins, cause unnecessarily tight coupling, and make implications harder to reason about.
+  - Keep the surface area between components small. Surface area is everything one component relies on from another, however that reliance is expressed — the less there is, the fewer ways to break plugins, the looser the coupling, and the easier the implications are to reason about. Express each interaction through a suitable interface, or make a narrow one for it, because an interface makes the interaction visible. Shrink the surface area, do not hide it: reaching the same dependency by a route that avoids an interface, or letting another component reach an `internal` member (in the same assembly or through `InternalsVisibleTo`), leaves the surface area just as large, only invisible — which is worse than declaring it. The remedy is a narrow interface, not `public`.
   - Prefer composition over inheritance — inheritance has caused many extensibility issues in this code base.
-- When multiple solutions are viable, prefer them in this order: one that removes code, then one that adds code without adding surface area (new interfaces or public methods) or touching existing code, and last, one that modifies existing code. Removing code removes failure points; additive changes generally don't regress existing behavior and are the easiest to review. This ranks viable designs — a bug in existing code should still be fixed in place, not wrapped. If a change makes existing code unused, remove it.
+- When multiple solutions are viable, prefer them in this order: one that removes code, then one that adds code without widening the surface area between components or touching existing code, and last, one that modifies existing code. Removing code removes failure points; additive changes generally don't regress existing behavior and are the easiest to review. This ranks viable designs — a bug in existing code should still be fixed in place, not wrapped. If a change makes existing code unused, remove it.
+- Make values non-nullable wherever possible, under strict nullable checking (`<Nullable>enable</Nullable>` in a new project, `#nullable enable` in a new file of a project that lacks it). Every nullable value is a case each consumer has to handle, so use `?` only when absence is a real state, not to defer initialisation or to make a dependency optional. Do not silence the compiler with `!`, except `= null!` on a field the framework guarantees to assign before use (e.g. NUnit `[SetUp]`).
+- Avoid optional dependencies where possible; give the dependency a no-op implementation instead (the `Null*` / `Noop*` types in this codebase). An optional dependency has two forms, so the service has two modes to reason about, and every further one doubles them — 2^n modes for n optional dependencies, which makes its behavior ever harder to reason about. A no-op implementation keeps the service in a single mode. This is for a dependency that may legitimately be absent; a required one stays required, so a missing registration still fails loudly.
 - When fixing a bug, always add a regression test
+- When a conformance test (Hive, EEST, nethtest) fails, rule out a wrong test before changing the client:
+  - Check the fixtures are the latest upstream; if the test has since changed, run the newer tests instead.
+  - Search upstream test repos (e.g. `ethereum/execution-specs`, `ethereum/hive`) for issues, PRs and discussions on the test.
+  - Read the history of the code you'd change; don't reintroduce behavior removed on purpose (e.g. re-executing a failed block) just to pass a test.
 - Nethermind supports little-endian platforms only; `Nethermind.Runner/Program.cs` throws at startup otherwise. Do not add `BitConverter.IsLittleEndian` checks, endian-neutral fallbacks or comments noting the assumption, and do not raise little-endian assumptions as review findings.
 - Do not alter [src/bench_precompiles](./src/bench_precompiles/) or [src/tests](./src/tests/)
 - Prefer self-documenting code — clear names and structure should remove the need for most comments. Emit a comment only when it captures context that is not obvious from the code itself: the _why_ behind a non-obvious choice, an invariant, a workaround, an EIP/Yellow-Paper reference, a subtle edge case, etc. Comments that merely restate the code are noise — don't add them, and remove them when you encounter them. Keep comments concise and ensure that they make sense in the context of the master branch, not referencing the specifics of the current session.
@@ -50,7 +57,7 @@ Detailed rules live in [`.agents/rules/`](./.agents/rules/). Read the files rele
 - [performance.md](./.agents/rules/performance.md) — Load when working on hot paths in the codebase. Covers ref structs, Span, SIMD, function pointers, and zero-allocation patterns.
 - [package-management.md](./.agents/rules/package-management.md) — Load when working with NuGet dependencies. Covers Central Package Management (CPM) rules.
 - [github-workflows.md](./.agents/rules/github-workflows.md) — Load when working with GitHub Actions, CODEOWNERS, or PR templates. Covers workflow conventions and automation patterns.
-- [git.md](./.agents/rules/git.md) — Load when interacting with git version control. Covers merging, rebasing, pushing, and more.
+- [git.md](./.agents/rules/git.md) — Load when interacting with git version control. Covers commit messages, PR titles, merging, rebasing, pushing, and more.
 - [agent-skills.md](./.agents/rules/agent-skills.md) — Load when working with agentic skills. Covers the symlink convention.
 
 ## Pull request guidelines
@@ -66,11 +73,15 @@ Before creating a pull request:
   ```bash
   dotnet format whitespace src/Nethermind/ --folder
   ```
-- Follow the [pull_request_template.md](.github/pull_request_template.md) format: fill in the changes section, tick the appropriate type-of-change checkboxes, and complete the testing/documentation sections. The checkboxes drive automatic PR labeling.
+- Follow the [pull_request_template.md](.github/pull_request_template.md) format: link the resolved issue, if any, and fill in the Changes section. PR labels come from the conventional-commit title (see [git.md](./.agents/rules/git.md)).
 
 ## Agent declaration
 
 - When creating a PR or commenting on GitHub under a human account, state that you are an AI agent acting on behalf of the user and name the harness and model, e.g. `🤖 AI agent (Claude Code / Opus 5) on behalf of @user` — this makes it easy to trace which configuration produced which behavior. Put it in the `Remarks` section of the PR body, or at the end of a comment. This does not apply to commit messages, nor to comments posted under a bot account, whose identity already discloses the agent.
+
+## Agent reviews
+
+- When submitting a GitHub review, use `APPROVE` or `COMMENT`, never `REQUEST_CHANGES`. Post blocking findings in a `COMMENT` review.
 
 ## Benchmark workflows
 

@@ -59,8 +59,27 @@ public class BlockHeader
     public Bloom? Bloom { get; set; }
     public UInt256 Difficulty;
     public ulong Number { get; set; }
-    public ulong GasUsed { get; set; }
+    private ulong _gasUsed;
+
+    /// <summary>Total block gas, which under EIP-8037 is the maximum of <see cref="GasUsedPerDimension"/>.</summary>
+    /// <remarks>Assigning drops the dimensions it summarises, so a header cloned and reset for a call cannot
+    /// carry dimensions that contradict it; record the dimensions after this, never before.</remarks>
+    public ulong GasUsed
+    {
+        get => _gasUsed;
+        set
+        {
+            _gasUsed = value;
+            GasUsedPerDimension = null;
+        }
+    }
+
     public ulong GasLimit { get; set; }
+
+    /// <summary>EIP-8037 per-dimension block gas totals, which <see cref="GasUsed"/> reduces to their maximum.</summary>
+    /// <remarks>Recorded as the block executes, so <c>null</c> for a header decoded or loaded rather than executed —
+    /// the maximum is not invertible, so neither dimension is recoverable afterwards.</remarks>
+    public (ulong Execution, ulong State)? GasUsedPerDimension { get; set; }
     public ulong Timestamp { get; set; }
     public DateTime TimestampDate => DateTimeOffset.FromUnixTimeSeconds((long)Timestamp).LocalDateTime;
     public byte[] ExtraData { get; set; } = [];
@@ -68,7 +87,6 @@ public class BlockHeader
     public Hash256? Random => MixHash;
     public ulong Nonce { get; set; }
     public Hash256? Hash { get; set; }
-    public UInt256? TotalDifficulty { get; set; }
     public UInt256 BaseFeePerGas;
     public Hash256? WithdrawalsRoot { get; set; }
     public Hash256? ParentBeaconBlockRoot { get; set; }
@@ -119,7 +137,6 @@ public class BlockHeader
             builder.AppendLine($"{indent}ExcessBlobGas: {ExcessBlobGas}");
         }
         builder.AppendLine($"{indent}IsPostMerge: {IsPostMerge}");
-        builder.AppendLine($"{indent}TotalDifficulty: {TotalDifficulty}");
         if (RequestsHash is not null)
         {
             builder.AppendLine($"{indent}RequestsHash: {RequestsHash}");
@@ -183,7 +200,8 @@ public class BlockHeader
     public BlockHeader Clone()
     {
         BlockHeader header = (BlockHeader)MemberwiseClone();
-        header.Bloom = Bloom?.Clone() ?? new Bloom();
+        // Header blooms are never mutated in place, so the clone shares the instance.
+        header.Bloom ??= new Bloom();
         return header;
     }
 
@@ -207,7 +225,6 @@ public class BlockHeader
         dst.MixHash = MixHash;
         dst.Nonce = Nonce;
         dst.TxRoot = TxRoot;
-        dst.TotalDifficulty = TotalDifficulty;
         dst.ReceiptsRoot = ReceiptsRoot;
         dst.BaseFeePerGas = BaseFeePerGas;
         dst.WithdrawalsRoot = WithdrawalsRoot;

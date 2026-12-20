@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
+using System.Threading;
+using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 
@@ -18,15 +21,20 @@ namespace Nethermind.TxPool
     /// I claim that this class is thread safe due to thread safety of underlying structures and
     /// careful ordering of the operations.
     /// </summary>
-    internal class HashCache
+    internal class HashCache(int longTermCapacity)
     {
         private const int SafeCapacity = 1024 * 16;
+        private const int NonceGapsCapacity = 1024;
+        private const int HashesPerNonceGap = 4;
 
         private readonly AssociativeKeyCache<ValueHash256> _longTermCache = new(
-            MemoryAllowance.TxHashCacheSize);
+            longTermCapacity);
 
         private readonly AssociativeKeyCache<ValueHash256> _currentBlockCache = new(
             SafeCapacity);
+
+        private readonly Lock _nonceGapsLock = new();
+        private readonly ClockCache<(AddressAsKey Sender, ulong Nonce), List<Hash256>> _nonceGaps = new(NonceGapsCapacity);
 
         public bool Get(Hash256 hash) => Get(in hash.ValueHash256);
 
@@ -51,10 +59,40 @@ namespace Nethermind.TxPool
             _longTermCache.Delete(in valueHash);
         }
 
-        public void DeleteFromCurrentBlock(Hash256 hash)
+        public void DeleteFromCurrentBlock(Hash256 hash) => DeleteFromCurrentBlock(in hash.ValueHash256);
+
+        public void DeleteFromCurrentBlock(in ValueHash256 hash) => _currentBlockCache.Delete(in hash);
+
+        public void SetNonceGap(Address sender, ulong predecessorNonce, Hash256 hash)
         {
-            ref readonly ValueHash256 valueHash = ref hash.ValueHash256;
-            _currentBlockCache.Delete(in valueHash);
+            lock (_nonceGapsLock)
+            {
+                (AddressAsKey, ulong) key = (sender, predecessorNonce);
+                if (!_nonceGaps.TryGet(key, out List<Hash256> hashes))
+                {
+                    _nonceGaps.Set(key, [with(HashesPerNonceGap), hash]);
+                }
+                else if (hashes.Count < HashesPerNonceGap && !hashes.Contains(hash))
+                {
+                    hashes.Add(hash);
+                }
+            }
+        }
+
+        public void DeleteNonceGap(Address sender, ulong nonce)
+        {
+            List<Hash256>? hashes;
+            lock (_nonceGapsLock)
+            {
+                if (!_nonceGaps.Delete((sender, nonce), out hashes)) return;
+            }
+
+            foreach (Hash256 hash in hashes) DeleteFromCurrentBlock(hash);
+        }
+
+        private void ClearNonceGaps()
+        {
+            lock (_nonceGapsLock) _nonceGaps.Clear();
         }
 
         public void Delete(Hash256 hash)
@@ -64,7 +102,11 @@ namespace Nethermind.TxPool
             _currentBlockCache.Delete(in valueHash);
         }
 
-        public void ClearCurrentBlockCache() => _currentBlockCache.Clear();
+        public void ClearCurrentBlockCache()
+        {
+            ClearNonceGaps();
+            _currentBlockCache.Clear();
+        }
 
         /// <summary>
         /// Clears both long-term and current block caches.
@@ -72,6 +114,7 @@ namespace Nethermind.TxPool
         public void ClearAll()
         {
             _longTermCache.Clear();
+            ClearNonceGaps();
             _currentBlockCache.Clear();
         }
     }

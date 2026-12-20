@@ -1,44 +1,51 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using DotNetty.Buffers;
+using System;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 {
-    public class GetBlockHeadersMessageSerializer : IZeroInnerMessageSerializer<GetBlockHeadersMessage>
+    public class GetBlockHeadersMessageSerializer : IMessageSerializer<GetBlockHeadersMessage>
     {
         private static readonly RlpLimit StartBlockRlpLimit = RlpLimit.For<GetBlockHeadersMessage>(Hash256.Size, nameof(GetBlockHeadersMessage.StartBlockHash));
+        private const byte HashPrefix = Rlp.EmptyByteArrayByte + Hash256.Size;
 
-        public static GetBlockHeadersMessage Deserialize(ref RlpReader ctx)
+        public static GetBlockHeadersMessage Deserialize(ref RlpReader reader)
         {
             GetBlockHeadersMessage message = new();
-            ctx.ReadSequenceLength();
-            byte[] startingBytes = ctx.DecodeByteArray(StartBlockRlpLimit);
-            if (startingBytes.Length == Hash256.Size)
+            RlpReader ctx = reader.EnterSequence(out int itemLength);
+            byte prefix = ctx.PeekByte();
+            if (prefix == HashPrefix)
             {
-                message.StartBlockHash = new Hash256(startingBytes);
+                message.StartBlockHash = ctx.DecodeKeccak();
             }
             else
             {
-                message.StartBlockNumber = (ulong)new UInt256(startingBytes, true);
+                if (prefix > HashPrefix)
+                {
+                    // Preserve the limit exception used to penalize oversized selectors.
+                    RlpReader selector = ctx;
+                    selector.DecodeByteArraySpan(StartBlockRlpLimit);
+                }
+
+                message.StartBlockNumber = ctx.DecodeULong();
             }
 
             message.MaxHeaders = ctx.DecodeUInt();
             message.Skip = ctx.DecodeUInt();
             message.Reverse = ctx.DecodeByte();
+            reader.ExitSequenceIgnoringRest(ctx, itemLength);
             return message;
         }
 
-        public void Serialize(IByteBuffer byteBuffer, GetBlockHeadersMessage message)
+        public int Serialize(Span<byte> destination, GetBlockHeadersMessage message)
         {
-            int length = GetLength(message, out int contentLength);
-            byteBuffer.EnsureWritable(length);
-            ByteBufferRlpWriter writer = new(byteBuffer);
+            RlpWriter writer = RlpWriter.ContentWriter(destination);
 
-            writer.StartSequence(contentLength);
+            RlpSequence sequence = writer.StartSequence(GetContentLength(message));
             if (message.StartBlockHash is null)
             {
                 writer.Encode(message.StartBlockNumber);
@@ -51,21 +58,30 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
             writer.Encode(message.MaxHeaders);
             writer.Encode(message.Skip);
             writer.Encode(message.Reverse);
+            writer.EndSequence(sequence);
+            return writer.Length;
         }
 
-        public GetBlockHeadersMessage Deserialize(IByteBuffer byteBuffer) =>
-            byteBuffer.DeserializeRlp(Deserialize);
-
-        public int GetLength(GetBlockHeadersMessage message, out int contentLength)
+        public GetBlockHeadersMessage Deserialize(ReadOnlySpan<byte> data)
         {
-            contentLength = message.StartBlockHash is null
+            RlpReader ctx = new(data);
+            GetBlockHeadersMessage message = Deserialize(ref ctx);
+            ctx.CheckEnd();
+            return message;
+        }
+
+        public int GetLength(GetBlockHeadersMessage message) => Rlp.LengthOfSequence(GetContentLength(message));
+
+        private static int GetContentLength(GetBlockHeadersMessage message)
+        {
+            int contentLength = message.StartBlockHash is null
                 ? Rlp.LengthOf(message.StartBlockNumber)
                 : Rlp.LengthOf(message.StartBlockHash);
             contentLength += Rlp.LengthOf(message.MaxHeaders);
             contentLength += Rlp.LengthOf(message.Skip);
             contentLength += Rlp.LengthOf(message.Reverse);
 
-            return Rlp.LengthOfSequence(contentLength);
+            return contentLength;
         }
     }
 }

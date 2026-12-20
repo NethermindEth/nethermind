@@ -6,9 +6,11 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
@@ -17,7 +19,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing.ParityStyle;
 
-public partial class ParityLikeTxTracer : TxTracer
+public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 {
     private Transaction? _tx;
     private readonly ParityTraceTypes _parityTraceTypes;
@@ -35,6 +37,7 @@ public partial class ParityLikeTxTracer : TxTracer
 
     protected bool _treatGasParityStyle;
     protected bool _gasAlreadySetForCurrentOp;
+    private ulong? _executionCost;
 
     /// <param name="spec">The block's spec, which prices an EIP-8141 frame transaction's gas budget for its root;
     /// without it the root reports only the frame limits.</param>
@@ -85,7 +88,7 @@ public partial class ParityLikeTxTracer : TxTracer
 
     private static string GetCallType(ExecutionType executionType) => executionType switch
     {
-        ExecutionType.CREATE or ExecutionType.CREATE2 => "create",
+        ExecutionType.CREATE or ExecutionType.CREATE2 or ExecutionType.TCREATE => "create",
         ExecutionType.CALL or ExecutionType.TRANSACTION => "call",
         ExecutionType.DELEGATECALL => "delegatecall",
         ExecutionType.STATICCALL => "staticcall",
@@ -95,7 +98,7 @@ public partial class ParityLikeTxTracer : TxTracer
 
     private static string GetActionType(ExecutionType executionType) => executionType switch
     {
-        ExecutionType.CREATE or ExecutionType.CREATE2 => "create",
+        ExecutionType.CREATE or ExecutionType.CREATE2 or ExecutionType.TCREATE => "create",
         _ => "call"
     };
 
@@ -118,6 +121,8 @@ public partial class ParityLikeTxTracer : TxTracer
         EvmExceptionType.NotEnoughBalance => "Insufficient balance for transfer",
         EvmExceptionType.InvalidCode => "Invalid code",
         EvmExceptionType.CallDepthExceeded => "Max call depth exceeded",
+        EvmExceptionType.ReturnStackOverflow => "Return stack overflow",
+        EvmExceptionType.ReturnStackUnderflow => "Return stack underflow",
         EvmExceptionType.Revert => "Reverted",
         _ => "Error",
     };
@@ -152,9 +157,11 @@ public partial class ParityLikeTxTracer : TxTracer
 
     protected virtual ParityAccountStateChange RentAccountStateChange() => new();
 
-    protected virtual Dictionary<UInt256, ParityStateChange<byte[]>> RentStorageDictionary() => [];
+    protected virtual Dictionary<UInt256, ParityStateChange<byte[]>?> RentStorageDictionary() => [];
 
     protected virtual ParityStateChange<byte[]> RentByteStateChange(byte[]? before, byte[]? after) => new(before, after);
+
+    private static byte[]? AsArrayOrNull(ReadOnlyMemory<byte> code) => code.IsNull() ? null : code.AsArray();
 
     protected virtual ParityStateChange<UInt256?> RentNullableUInt256StateChange(UInt256? before, UInt256? after) => new(before, after);
 
@@ -167,6 +174,13 @@ public partial class ParityLikeTxTracer : TxTracer
     }
 
     protected virtual void ReturnInputBytes(in CappedArray<byte> input) { }
+
+    /// <summary>Takes back an action that left its frame without joining the trace, which nothing references any more.</summary>
+    protected virtual void ReturnExcludedAction(ParityTraceAction action) { }
+
+    // Only the action tree reads the input, and BuildResult drops it unless Trace was requested.
+    private CappedArray<byte> CopyActionInput(ReadOnlyMemory<byte> input) =>
+        (_parityTraceTypes & ParityTraceTypes.Trace) != 0 ? CopyInput(input) : CappedArray<byte>.Empty;
 
     protected void ResetTracerState(Block block, Transaction? tx)
     {
@@ -251,6 +265,11 @@ public partial class ParityLikeTxTracer : TxTracer
 
         _actionStack.Pop();
         _currentAction = _actionStack.Count == 0 ? null : _actionStack.Peek();
+
+        if (!popped.IncludeInTrace && popped != _trace.Action)
+        {
+            ReturnExcludedAction(popped);
+        }
     }
 
     protected virtual void OnLeaveVmFrame(ParityTraceAction action)
@@ -259,7 +278,7 @@ public partial class ParityLikeTxTracer : TxTracer
 
         _currentVmTrace.VmTrace.Operations = _currentVmTrace.Ops;
         _vmTraceStack.Pop();
-        _currentVmTrace = _vmTraceStack.Count == 0 ? (null, null) : _vmTraceStack.Peek();
+        _currentVmTrace = _vmTraceStack.Count == 0 ? default : _vmTraceStack.Peek();
         _currentOperation = _currentVmTrace.Ops?.Last();
         _gasAlreadySetForCurrentOp = false;
 
@@ -328,7 +347,7 @@ public partial class ParityLikeTxTracer : TxTracer
         action.From = _tx!.SenderAddress;
         action.To = _tx.To;
         action.Value = _tx.Value;
-        action.Input = CopyInput(_tx.Data);
+        action.Input = CopyActionInput(_tx.Data);
         action.Gas = _tx.GasLimit;
         action.CallType = _tx.IsMessageCall ? "call" : "init";
         return action;
@@ -338,6 +357,7 @@ public partial class ParityLikeTxTracer : TxTracer
     {
         ParityVmOperationTrace operationTrace = new();
         _gasAlreadySetForCurrentOp = false;
+        _executionCost = null;
         operationTrace.Pc = pc;
         operationTrace.Cost = gas;
         _currentOperation = operationTrace;
@@ -346,10 +366,17 @@ public partial class ParityLikeTxTracer : TxTracer
         _currentVmTrace.Ops.Add(operationTrace);
     }
 
+    void ITraceOperationStart.ReportOperationStart(ulong gasCost, int stackHead, int stackInputs, int stackGrowth) =>
+        _executionCost = gasCost;
+
+    // A cost that comes with an error is the attempted cost of a step that fails.
+    void ITraceOperationStart.ReportOperationReady(ulong gasCost, string? error) =>
+        _executionCost = error is null ? gasCost : null;
+
     public override void ReportOperationError(EvmExceptionType error)
     {
         // A call or creation that fails its balance or depth precheck pushes 0 and execution continues.
-        if (error is EvmExceptionType.NotEnoughBalance or EvmExceptionType.CallDepthExceeded or EvmExceptionType.NonceOverflow) return;
+        if (error is EvmExceptionType.NotEnoughBalance or EvmExceptionType.CallDepthExceeded) return;
 
         // A failed precompile frame reports its error without an operation of its own.
         List<ParityVmOperationTrace> ops = _currentVmTrace.Ops;
@@ -380,7 +407,10 @@ public partial class ParityLikeTxTracer : TxTracer
         {
             _gasAlreadySetForCurrentOp = true;
 
-            _currentOperation.Cost -= (_treatGasParityStyle ? 0UL : gas);
+            // A step that fails keeps its drop in gas left as its cost, so a cost above the gas before it is ignored.
+            if (!_treatGasParityStyle)
+                _currentOperation.Cost = GethLikeTxTracer.GetGasCost(_currentOperation.Cost, gas,
+                    _executionCost <= _currentOperation.Cost ? _executionCost : null);
             _currentOperation.Push = _currentPushList.ToArray();
             _currentOperation.Used = gas;
 
@@ -401,16 +431,14 @@ public partial class ParityLikeTxTracer : TxTracer
     public override void ReportOperationStorageChange(in ReadOnlySpan<byte> key, in ReadOnlySpan<byte> value) =>
         _currentOperation!.Store = new ParityStorageChangeTrace { Key = key.ToArray(), Value = value.ToArray() };
 
+    private Dictionary<Address, ParityAccountStateChange> StateChanges =>
+        _trace.StateChanges ?? throw new InvalidOperationException($"{nameof(ParityLikeTxTracer)} did not expect state change report.");
+
     public override void ReportBalanceChange(Address address, UInt256? before, UInt256? after)
     {
-        if (_trace.StateChanges is null)
-        {
-            throw new InvalidOperationException($"{nameof(ParityLikeTxTracer)} did not expect state change report.");
-        }
-
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, address, out bool exists);
-        if (!exists)
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, address, out _);
+        if (value is null)
         {
             value = RentAccountStateChange();
         }
@@ -422,32 +450,28 @@ public partial class ParityLikeTxTracer : TxTracer
         value.Balance = RentNullableUInt256StateChange(before, after);
     }
 
-    public override void ReportCodeChange(Address address, byte[]? before, byte[]? after)
+    public override void ReportCodeChange(Address address, ReadOnlyMemory<byte> before, ReadOnlyMemory<byte> after)
     {
-        if (_trace.StateChanges is null)
-        {
-            throw new InvalidOperationException($"{nameof(ParityLikeTxTracer)} did not expect state change report.");
-        }
-
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, address, out bool exists);
-        if (!exists)
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, address, out _);
+        byte[]? previous = null;
+        if (value is null)
         {
             value = RentAccountStateChange();
         }
         else
         {
-            before = value.Code?.Before ?? before;
+            previous = value.Code?.Before;
         }
 
-        value.Code = RentByteStateChange(before, after);
+        value.Code = RentByteStateChange(previous ?? AsArrayOrNull(before), AsArrayOrNull(after));
     }
 
     public override void ReportNonceChange(Address address, UInt256? before, UInt256? after)
     {
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, address, out bool exists);
-        if (!exists)
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, address, out _);
+        if (value is null)
         {
             value = RentAccountStateChange();
         }
@@ -462,21 +486,13 @@ public partial class ParityLikeTxTracer : TxTracer
     public override void ReportStorageChange(in StorageCell storageCell, byte[] before, byte[] after)
     {
         ref ParityAccountStateChange? value =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(_trace.StateChanges, storageCell.Address, out bool exists);
-        if (!exists)
-        {
-            value = RentAccountStateChange();
-        }
+            ref CollectionsMarshal.GetValueRefOrAddDefault(StateChanges, storageCell.Address, out _);
+        value ??= RentAccountStateChange();
 
-        Dictionary<UInt256, ParityStateChange<byte[]>> storage = value.Storage ??= RentStorageDictionary();
+        Dictionary<UInt256, ParityStateChange<byte[]>?> storage = value.Storage ??= RentStorageDictionary();
         ref ParityStateChange<byte[]>? change =
-            ref CollectionsMarshal.GetValueRefOrAddDefault(storage, storageCell.Index, out exists);
-        if (exists)
-        {
-            before = change.Before ?? before;
-        }
-
-        change = RentByteStateChange(before, after);
+            ref CollectionsMarshal.GetValueRefOrAddDefault(storage, storageCell.Index, out _);
+        change = RentByteStateChange(change?.Before ?? before, after);
     }
 
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input,
@@ -502,7 +518,7 @@ public partial class ParityLikeTxTracer : TxTracer
     /// As for a creation that entered its frame, the operation's cost includes the gas made available to the creation,
     /// which a failed precheck returns at once and a collision consumes.
     /// </remarks>
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to,
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to,
         ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
         if (_currentOperation is not null && callType.IsAnyCreate())
@@ -513,7 +529,9 @@ public partial class ParityLikeTxTracer : TxTracer
         // Like one that entered its frame, a nested zero-value precompile call is left out of the trace.
         if (isPrecompileCall && value.IsZero) return;
 
-        ParityTraceAction action = CreateAction(gas, value, from, to, input, callType, isPrecompileCall);
+        // A creation that failed its precheck has no destination, so stored traces and OTS do not list or index it.
+        Address? actionTo = callType.IsAnyCreate() && error != EvmExceptionType.TransactionCollision ? null : to;
+        ParityTraceAction action = CreateAction(gas, value, from, actionTo, input, callType, isPrecompileCall);
         action.Result = null;
         action.Error = GetErrorDescription(error);
         AttachAction(action);
@@ -529,7 +547,7 @@ public partial class ParityLikeTxTracer : TxTracer
         action.From = from;
         action.To = to;
         action.Value = value;
-        action.Input = CopyInput(input);
+        action.Input = CopyActionInput(input);
         action.Gas = gas;
         action.CallType = GetCallType(callType);
         action.Type = GetActionType(callType);
@@ -541,6 +559,7 @@ public partial class ParityLikeTxTracer : TxTracer
     {
         ExecutionType.CREATE => "create",
         ExecutionType.CREATE2 => "create2",
+        ExecutionType.TCREATE => "tcreate",
         _ => null
     };
 
@@ -564,9 +583,16 @@ public partial class ParityLikeTxTracer : TxTracer
                 $"{nameof(ReportActionEnd)} called when result is not yet prepared.");
         }
 
-        _currentAction.Result.Output = output.ToArray();
+        _currentAction.Result.Output = output.AsArray();
         _currentAction.Result.GasUsed = _currentAction.Gas - gas;
         PopAction();
+    }
+
+    void ITxTracer.ReportActionErrorDetails(string error, bool actionOnly)
+    {
+        // Only a precompile that ran and rejected its input reports a detail before the VM reports OutOfGas.
+        if (actionOnly && _currentAction is { IsPrecompiled: true })
+            _currentAction.Error = GetErrorDescription(EvmExceptionType.PrecompileFailure);
     }
 
     public override void ReportActionError(EvmExceptionType evmExceptionType) => HandleActionError(evmExceptionType);
@@ -578,7 +604,7 @@ public partial class ParityLikeTxTracer : TxTracer
     public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output)
     {
         ParityTraceResult result = _currentAction!.Result!;
-        result.Output = output.ToArray();
+        result.Output = output.AsArray();
         result.GasUsed = _currentAction.Gas - gas;
         _currentAction.Error = GetErrorDescription(EvmExceptionType.Revert);
         PopAction();
@@ -587,7 +613,7 @@ public partial class ParityLikeTxTracer : TxTracer
     private void HandleActionError(EvmExceptionType evmExceptionType)
     {
         _currentAction!.Result = null;
-        _currentAction.Error = GetErrorDescription(evmExceptionType);
+        _currentAction.Error ??= GetErrorDescription(evmExceptionType);
         PopAction();
     }
 
@@ -600,7 +626,7 @@ public partial class ParityLikeTxTracer : TxTracer
         }
 
         _currentAction.Result.Address = deploymentAddress;
-        _currentAction.Result.Code = deployedCode.ToArray();
+        _currentAction.Result.Code = deployedCode.AsArray();
         _currentAction.Result.GasUsed = _currentAction.Gas - gas;
         PopAction();
     }

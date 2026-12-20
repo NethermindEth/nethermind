@@ -23,11 +23,13 @@ public class Olympic() : NamedReleaseSpec<Olympic>(null)
         spec.ValidateChainId = true;
         spec.ValidateReceipts = true;
         spec.MinHistoryRetentionEpochs = HistoryRetentionConstants.MinEpochsForBlockRequests;
-        spec.MinBalRetentionEpochs = HistoryRetentionConstants.WeakSubjectivityPeriodEpochs;
+        spec.MinBalRetentionEpochs = HistoryRetentionConstants.HistoryPruneEpochs;
 
         // The below addresses are added for all forks, but the given EIPs can be enabled at a specific timestamp or block.
         spec.Eip7251ContractAddress = Eip7251Constants.ConsolidationRequestPredeployAddress;
         spec.Eip7002ContractAddress = Eip7002Constants.WithdrawalRequestPredeployAddress;
+        spec.Eip8483ValidatorContractAddress = Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
+        spec.Eip8483BuilderContractAddress = Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
         spec.DepositContractAddress = Eip6110Constants.MainnetDepositContractAddress;
         spec.Eip7934MaxRlpBlockSize = Eip7934Constants.DefaultMaxRlpBlockSize;
     }

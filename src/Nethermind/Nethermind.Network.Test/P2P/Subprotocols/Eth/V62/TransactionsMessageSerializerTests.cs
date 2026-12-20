@@ -10,8 +10,11 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
+using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 using NUnit.Framework;
@@ -21,56 +24,22 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62;
 [TestFixture, Parallelizable(ParallelScope.All)]
 public class TransactionsMessageSerializerTests
 {
-    public enum BlobReturnMode { Retained, Returned, MalformedList, MalformedWrapper }
-
-    [Test, NonParallelizable]
-    public void Blob_buffers_are_reused_only_after_returning_the_transaction(
-        [Values(131071, 131072, 131073)] int blobSize, [Values] BlobReturnMode returnMode)
+    [Test]
+    public void Length_matches_the_wire_encoding([Values(TxType.Legacy, TxType.AccessList, TxType.EIP1559, TxType.SetCode)] TxType type)
     {
         TransactionsMessageSerializer serializer = new();
-        byte[] blob = new byte[blobSize];
-        Array.Fill(blob, (byte)0x11);
-        Transaction source = Build.A.Transaction.WithType(TxType.Blob)
-            .WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1).TestObject;
-        source.Signature = new Signature(1, 2, 27);
-        source.NetworkWrapper = new ShardBlobNetworkWrapper([blob], [], [], ProofVersion.V0);
-        using TransactionsMessage message = new(new ArrayPoolList<Transaction>(1) { source });
-        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
-        using TransactionsMessage first = serializer.Deserialize(buffer);
-        Transaction tx = first.Transactions[0];
-        byte[] original = ((ShardBlobNetworkWrapper)tx.NetworkWrapper).Blobs[0];
-        first.Dispose();
-        if (returnMode != BlobReturnMode.Retained) TxDecoder.TxObjectPool.Return(tx);
-        if (returnMode == BlobReturnMode.MalformedList)
-        {
-            buffer.Clear();
-            buffer.WriteBytes(Rlp.Encode(TxDecoder.Instance.Encode(source, RlpBehaviors.InMempoolForm), Rlp.OfEmptyList).Bytes);
-            Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpException>());
-        }
-        if (returnMode == BlobReturnMode.MalformedWrapper)
-        {
-            buffer.Clear();
-            serializer.Serialize(buffer, message);
-            // Replace the empty commitments list with a byte string, after the blob was decoded.
-            buffer.SetByte(buffer.WriterIndex - 2, 0x80);
-            Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpException>());
-        }
+        Transaction transaction = Build.A.Transaction.WithType(type).WithAuthorizationCodeIfAuthorizationListTx().SignedAndResolved().TestObject;
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2) { transaction, transaction });
 
-        Array.Fill(blob, (byte)0x22);
-        buffer.Clear();
+        int length = serializer.GetLength(message);
+        IByteBuffer buffer = Unpooled.Buffer();
         serializer.Serialize(buffer, message);
-        using TransactionsMessage second = serializer.Deserialize(buffer);
-        byte[] next = ((ShardBlobNetworkWrapper)second.Transactions[0].NetworkWrapper).Blobs[0];
+
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(next.Length, Is.EqualTo(blobSize));
-            Assert.That(next, Is.All.EqualTo(0x22));
-            Assert.That(ReferenceEquals(next, original), Is.EqualTo(returnMode != BlobReturnMode.Retained && blobSize == 131072));
-            if (returnMode == BlobReturnMode.Retained) Assert.That(original, Is.All.EqualTo(0x11));
+            Assert.That(length, Is.EqualTo(Rlp.LengthOfSequence(2 * MempoolTxDecoder.Instance.GetLength(transaction))));
+            Assert.That(buffer.ReadableBytes, Is.EqualTo(length));
         }
-        if (returnMode == BlobReturnMode.Retained) TxDecoder.TxObjectPool.Return(tx);
-        TxDecoder.TxObjectPool.Return(second.Transactions[0]);
     }
 
     [Test]
@@ -90,8 +59,8 @@ public class TransactionsMessageSerializerTests
         transaction.Hash = transaction.CalculateHash();
         transaction.SenderAddress = null;
 
-        using TransactionsMessage message = new(new ArrayPoolList<Transaction>(2) { transaction, transaction });
-        SerializerTester.TestZero(serializer, message, "e2d08203e8640a80822710830405061b0102d08203e8640a80822710830405061b0102");
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2) { transaction, transaction });
+        SerializerTester.Test(serializer, message, "e2d08203e8640a80822710830405061b0102d08203e8640a80822710830405061b0102");
     }
 
     [Test]
@@ -111,23 +80,23 @@ public class TransactionsMessageSerializerTests
         transaction.Hash = transaction.CalculateHash();
         transaction.SenderAddress = null;
 
-        using TransactionsMessage message = new(new ArrayPoolList<Transaction>(2) { transaction, transaction });
-        SerializerTester.TestZero(serializer, message, "f84ae48203e8640a94b7705ae4c6f81b66cdb323c65f4e8133690fc099822710830102031b0102e48203e8640a94b7705ae4c6f81b66cdb323c65f4e8133690fc099822710830102031b0102");
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2) { transaction, transaction });
+        SerializerTester.Test(serializer, message, "f84ae48203e8640a94b7705ae4c6f81b66cdb323c65f4e8133690fc099822710830102031b0102e48203e8640a94b7705ae4c6f81b66cdb323c65f4e8133690fc099822710830102031b0102");
     }
 
     [Test]
     public void Can_handle_empty()
     {
         TransactionsMessageSerializer serializer = new();
-        using TransactionsMessage message = new(ArrayPoolList<Transaction>.Empty());
+        using TransactionsMessage message = new(ArrayPoolList<MempoolTransaction>.Empty());
 
-        SerializerTester.TestZero(serializer, message, EthSerializerGoldens.EmptyListRlp);
+        SerializerTester.Test(serializer, message, EthSerializerGoldens.EmptyListRlp);
     }
 
     [Test]
     public void To_string_empty()
     {
-        using TransactionsMessage message = new(ArrayPoolList<Transaction>.Empty());
+        using TransactionsMessage message = new(ArrayPoolList<MempoolTransaction>.Empty());
         using TransactionsMessage message2 = new(null);
 
         using (Assert.EnterMultipleScope())
@@ -140,7 +109,7 @@ public class TransactionsMessageSerializerTests
     [TestCaseSource(nameof(GetTransactionMessages))]
     public void Should_pass_roundtrip(TransactionsMessage transactionsMessage)
     {
-        SerializerTester.TestZero(
+        SerializerTester.Test(
             new TransactionsMessageSerializer(),
             transactionsMessage);
         transactionsMessage.Dispose();
@@ -154,14 +123,9 @@ public class TransactionsMessageSerializerTests
         serializer.Serialize(buffer, transactionsMessage);
         transactionsMessage.Dispose();
         using TransactionsMessage deserializedMessage = serializer.Deserialize(buffer);
-        foreach (Transaction? tx in deserializedMessage.Transactions.Where(static tx => tx.SupportsBlobs))
+        foreach (MempoolTransaction tx in deserializedMessage.Transactions)
         {
-            Assert.That(tx.NetworkWrapper, Is.Not.Null);
-        }
-
-        foreach (Transaction? tx in deserializedMessage.Transactions.Where(static tx => !tx.SupportsBlobs))
-        {
-            Assert.That(tx.NetworkWrapper, Is.Null);
+            Assert.That(tx.NetworkWrapper, tx.SupportsBlobs ? Is.Not.Null : Is.Null);
         }
     }
 
@@ -170,8 +134,8 @@ public class TransactionsMessageSerializerTests
     {
         Transaction validTxBefore = SimpleSignedTx();
         Transaction validTxAfter = SimpleSignedTx(1);
-        byte[] validTxBeforeBytes = TxDecoder.Instance.Encode(validTxBefore, RlpBehaviors.InMempoolForm).Bytes;
-        byte[] validTxAfterBytes = TxDecoder.Instance.Encode(validTxAfter, RlpBehaviors.InMempoolForm).Bytes;
+        byte[] validTxBeforeBytes = MempoolTxDecoder.Instance.Encode(validTxBefore);
+        byte[] validTxAfterBytes = MempoolTxDecoder.Instance.Encode(validTxAfter);
         using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(EncodeAsSequence(validTxBeforeBytes, oversizedItem, validTxAfterBytes)).AsDisposable();
 
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = maxTxSize });
@@ -194,11 +158,10 @@ public class TransactionsMessageSerializerTests
             .WithTo(TestItem.AddressA)
             .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
             .TestObject;
-        RlpReader probe = new(TxDecoder.Instance.Encode(typedTx, RlpBehaviors.InMempoolForm).Bytes);
-        (int _, int contentLength) = probe.PeekPrefixAndContentLength();
+        (int _, int contentLength) = RlpTestHelper.PrefixAndContentLength(MempoolTxDecoder.Instance.Encode(typedTx));
 
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = contentLength });
-        using TransactionsMessage message = new(new[] { typedTx }.ToPooledList());
+        using TransactionsMessage message = new(new MempoolTransaction[] { typedTx }.ToPooledList());
         using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024).AsDisposable();
         serializer.Serialize(buffer, message);
         using TransactionsMessage deserialized = serializer.Deserialize(buffer);
@@ -211,11 +174,11 @@ public class TransactionsMessageSerializerTests
     {
         // A blob tx's mempool-form sidecar is far above this cap, but eth/68 forbids broadcasting one and a
         // pooled one is already policed by announced size and ValidateSizeAndType, so this guard must not skip it.
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithTo(TestItem.AddressA)
             .WithShardBlobTxTypeAndFields(1)
             .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-            .TestObject;
+            .MempoolTestObject;
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = 500 });
 
         using TransactionsMessage message = new(new[] { blobTx }.ToPooledList());
@@ -241,13 +204,13 @@ public class TransactionsMessageSerializerTests
         using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(EncodeAsSequence(new[] { itemPrefix })).AsDisposable();
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = 10 });
 
-        Assert.That(() => serializer.Deserialize(buffer).Dispose(), Throws.InstanceOf<RlpException>());
+        Assert.That(() => serializer.Deserialize(buffer).Dispose(), Throws.InstanceOf<RlpReaderException>());
     }
 
     [Test]
     public void Null_config_keeps_every_transaction_regardless_of_size()
     {
-        List<Transaction> transactions = GetTransactions().ElementAt(1).ToList();
+        List<MempoolTransaction> transactions = GetTransactions().ElementAt(1).ToList();
         using TransactionsMessage message = new(transactions.ToPooledList());
         TransactionsMessageSerializer serializer = new();
 
@@ -259,6 +222,63 @@ public class TransactionsMessageSerializerTests
         {
             Assert.That(deserialized.Transactions.Count, Is.EqualTo(transactions.Count));
             Assert.That(deserialized.SkippedCount, Is.EqualTo(0));
+        }
+    }
+
+    [Test]
+    public void Skips_the_transactions_a_known_filter_settles_and_never_offers_it_a_blob_transaction()
+    {
+        List<MempoolTransaction> sent =
+        [
+            .. GetTransactions().ElementAt(1),
+            Build.A.Transaction
+                .WithType(TxType.SetCode)
+                .WithAuthorizationCodeIfAuthorizationListTx()
+                .WithTo(TestItem.AddressA)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            // Above the decoder's 32 KB threshold for deferring the hash.
+            Build.A.Transaction
+                .WithType(TxType.EIP1559)
+                .WithData(new byte[40_000])
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+        ];
+        Transaction[] hashable = sent.Select(static tx => tx.Transaction).Where(static tx => !tx.SupportsBlobs).ToArray();
+        RecordingKnownFilter filter = new([hashable[0].Hash!, hashable[2].Hash!]);
+        using TransactionsMessage message = new(sent.ToPooledList());
+        TransactionsMessageSerializer serializer = new();
+        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 130).AsDisposable();
+        serializer.Serialize(buffer, message);
+        buffer.MarkReaderIndex();
+
+        TransactionsMessage filtered;
+        using (TransactionsMessageSerializer.SkipKnown(filter))
+        {
+            filtered = serializer.Deserialize(buffer);
+        }
+        buffer.ResetReaderIndex();
+        using TransactionsMessage unfiltered = serializer.Deserialize(buffer);
+
+        using (filtered)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filter.Offered, Is.EqualTo(hashable.Select(static tx => (tx.Hash!.ValueHash256, tx.Type, tx.GetLength()))), "every non-blob tx is offered once, by its real hash and network shape");
+            Assert.That(filtered.Transactions.Select(static tx => tx.Hash),
+                Is.EqualTo(sent.Where(tx => !filter.Known.Contains(tx.Hash!)).Select(static tx => tx.Hash)), "settled txs are skipped, the rest keep their hash");
+            Assert.That(unfiltered.Transactions.Count, Is.EqualTo(sent.Count), "the filter applies only inside its scope");
+        }
+    }
+
+    private sealed class RecordingKnownFilter(HashSet<ValueHash256> known) : IKnownTransactionFilter
+    {
+        public HashSet<ValueHash256> Known => known;
+        public List<(ValueHash256 Hash, TxType Type, int Size)> Offered { get; } = [];
+
+        public bool TrySettleKnown(in ValueHash256 hash, TxType type, int size)
+        {
+            Offered.Add((hash, type, size));
+            return known.Contains(hash);
         }
     }
 
@@ -348,17 +368,182 @@ public class TransactionsMessageSerializerTests
         return result;
     }
 
-    [Test, NonParallelizable]
-    public void Malformed_list_returns_previously_decoded_transaction()
+    private static IEnumerable<TransactionsMessage> GetTransactionMessages() =>
+        GetTransactions().Select(static txs => new TransactionsMessage(txs.ToPooledList(3)));
+
+    public static IEnumerable<IEnumerable<MempoolTransaction>> GetTransactions()
+    {
+        // simple transaction
+        yield return new List<MempoolTransaction>
+        {
+            Build.A.Transaction
+                .WithTo(TestItem.AddressA)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject
+        };
+
+        yield return new List<MempoolTransaction>
+        {
+            Build.A.Transaction
+                .WithType(TxType.Legacy)
+                .WithTo(TestItem.AddressA)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithTo(TestItem.AddressA)
+                .WithShardBlobTxTypeAndFields(1)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithType(TxType.AccessList)
+                .WithTo(TestItem.AddressA)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithTo(TestItem.AddressA)
+                .WithShardBlobTxTypeAndFields(2)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithType(TxType.EIP1559)
+                .WithTo(TestItem.AddressA)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithTo(TestItem.AddressA)
+                .WithShardBlobTxTypeAndFields(3)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithType(TxType.EIP1559)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+        };
+
+        // several shard blob transactions
+        yield return new List<MempoolTransaction>
+        {
+            Build.A.Transaction
+                .WithTo(TestItem.AddressA)
+                .WithShardBlobTxTypeAndFields(1)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject,
+            Build.A.Transaction
+                .WithTo(TestItem.AddressA)
+                .WithShardBlobTxTypeAndFields(2)
+                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
+                .MempoolTestObject
+        };
+    }
+}
+
+// These tests read pooled objects back from the process-wide TxDecoder.TxObjectPool and blob buffer pool, where any
+// concurrent decode can rent them. Neither a method-level [NonParallelizable] on a parameterized test (nunit/nunit#3371)
+// nor a [NonParallelizable] fixture nested in a [Parallelizable(ParallelScope.All)] class keeps other fixtures away;
+// a top-level [NonParallelizable] fixture does.
+[TestFixture, NonParallelizable]
+public class TransactionsMessageSerializerProcessWidePoolTests
+{
+    public enum BlobReturnMode { Retained, Returned, MalformedList, MalformedWrapper }
+
+    [Test]
+    public void Blob_buffers_are_reused_only_after_returning_the_transaction(
+        [Values(131071, 131072, 131073)] int blobSize, [Values] BlobReturnMode returnMode)
     {
         TransactionsMessageSerializer serializer = new();
-        // A valid signed legacy transaction followed by a null transaction.
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(Bytes.FromHexString(
-            "d2d08203e8640a80822710830405061b0102c0")).AsDisposable();
+        byte[] blob = new byte[blobSize];
+        Array.Fill(blob, (byte)0x11);
+        Transaction sourceTx = Build.A.Transaction.WithType(TxType.Blob)
+            .WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1).TestObject;
+        sourceTx.Signature = new Signature(1, 2, 27);
+        MempoolTransaction source = new(sourceTx, new ShardBlobNetworkWrapper([blob], [], [], ProofVersion.V0));
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
+        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
+        serializer.Serialize(buffer, message);
+        using TransactionsMessage first = serializer.Deserialize(buffer);
+        MempoolTransaction tx = first.Transactions[0];
+        byte[] original = tx.NetworkWrapper!.Blobs[0];
+        first.Dispose();
+        if (returnMode != BlobReturnMode.Retained) ReturnToPools(tx);
+        if (returnMode == BlobReturnMode.MalformedList)
+        {
+            buffer.Clear();
+            buffer.WriteBytes(RlpTestHelper.EncodeSequence(MempoolTxDecoder.Instance.Encode(source), RlpTestHelper.OfEmptyList));
+            Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
+        }
+        if (returnMode == BlobReturnMode.MalformedWrapper)
+        {
+            buffer.Clear();
+            serializer.Serialize(buffer, message);
+            // Replace the empty commitments list with a byte string, after the blob was decoded.
+            buffer.SetByte(buffer.WriterIndex - 2, 0x80);
+            Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
+        }
+
+        Array.Fill(blob, (byte)0x22);
+        buffer.Clear();
+        serializer.Serialize(buffer, message);
+        using TransactionsMessage second = serializer.Deserialize(buffer);
+        byte[] next = second.Transactions[0].NetworkWrapper!.Blobs[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next.Length, Is.EqualTo(blobSize));
+            Assert.That(next, Is.All.EqualTo(0x22));
+            Assert.That(ReferenceEquals(next, original), Is.EqualTo(returnMode != BlobReturnMode.Retained && blobSize == 131072));
+            if (returnMode == BlobReturnMode.Retained) Assert.That(original, Is.All.EqualTo(0x11));
+        }
+        if (returnMode == BlobReturnMode.Retained) ReturnToPools(tx);
+        ReturnToPools(second.Transactions[0]);
+    }
+
+    [Test]
+    public void Unsubmitted_blob_transaction_gives_its_buffers_back()
+    {
+        TransactionsMessageSerializer serializer = new();
+        Transaction sourceTx = Build.A.Transaction.WithType(TxType.Blob)
+            .WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1).TestObject;
+        sourceTx.Signature = new Signature(1, 2, 27);
+        MempoolTransaction source = new(sourceTx, new ShardBlobNetworkWrapper([new byte[131072]], [], [], ProofVersion.V0));
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
+        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
+        serializer.Serialize(buffer, message);
+        using TransactionsMessage first = serializer.Deserialize(buffer);
+        MempoolTransaction tx = first.Transactions[0];
+        byte[] original = tx.NetworkWrapper!.Blobs[0];
+
+        UnsubmittedTransactions.Return([tx]);
+
+        buffer.Clear();
+        serializer.Serialize(buffer, message);
+        using TransactionsMessage second = serializer.Deserialize(buffer);
+        Assert.That(second.Transactions[0].NetworkWrapper!.Blobs[0], Is.SameAs(original));
+        ReturnToPools(second.Transactions[0]);
+    }
+
+    /// <summary>Reaches the handler's return of transactions it never submits, as a cancelled or refused batch does.</summary>
+    private abstract class UnsubmittedTransactions() : Eth62ProtocolHandler(null!, null!, null!, null!, null!, null!, null!, null!)
+    {
+        public static void Return(ReadOnlySpan<MempoolTransaction> transactions) => ReturnUnsubmittedTransactions(transactions);
+    }
+
+    private static void ReturnToPools(MempoolTransaction tx)
+    {
+        tx.NetworkWrapper?.ReturnPooledBuffers();
+        TxDecoder.TxObjectPool.Return(tx.Transaction);
+    }
+
+    // A valid signed legacy transaction followed by a null transaction.
+    [TestCase("d2d08203e8640a80822710830405061b0102c0", TestName = "Malformed_list_returns_previously_decoded_transaction")]
+    // A list of one valid signed legacy transaction followed by a byte the message does not take.
+    [TestCase("d1d08203e8640a80822710830405061b010200", TestName = "Trailing_byte_returns_previously_decoded_transaction")]
+    public void Rejected_list_returns_previously_decoded_transaction(string payload)
+    {
+        TransactionsMessageSerializer serializer = new();
+        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(Bytes.FromHexString(payload)).AsDisposable();
         Transaction reusable = TxDecoder.TxObjectPool.Get();
         TxDecoder.TxObjectPool.Return(reusable);
 
-        Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpException>());
+        Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
 
         Transaction returned = TxDecoder.TxObjectPool.Get();
         try
@@ -375,73 +560,5 @@ public class TransactionsMessageSerializerTests
         {
             TxDecoder.TxObjectPool.Return(returned);
         }
-    }
-
-    private static IEnumerable<TransactionsMessage> GetTransactionMessages() =>
-        GetTransactions().Select(static txs => new TransactionsMessage(txs.ToPooledList(3)));
-
-    public static IEnumerable<IEnumerable<Transaction>> GetTransactions()
-    {
-        // simple transaction
-        yield return new List<Transaction>
-        {
-            Build.A.Transaction
-                .WithTo(TestItem.AddressA)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject
-        };
-
-        yield return new List<Transaction>
-        {
-            Build.A.Transaction
-                .WithType(TxType.Legacy)
-                .WithTo(TestItem.AddressA)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithTo(TestItem.AddressA)
-                .WithShardBlobTxTypeAndFields(1)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithType(TxType.AccessList)
-                .WithTo(TestItem.AddressA)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithTo(TestItem.AddressA)
-                .WithShardBlobTxTypeAndFields(2)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithType(TxType.EIP1559)
-                .WithTo(TestItem.AddressA)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithTo(TestItem.AddressA)
-                .WithShardBlobTxTypeAndFields(3)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithType(TxType.EIP1559)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-        };
-
-        // several shard blob transactions
-        yield return new List<Transaction>
-        {
-            Build.A.Transaction
-                .WithTo(TestItem.AddressA)
-                .WithShardBlobTxTypeAndFields(1)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject,
-            Build.A.Transaction
-                .WithTo(TestItem.AddressA)
-                .WithShardBlobTxTypeAndFields(2)
-                .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Sepolia), TestItem.PrivateKeyA)
-                .TestObject
-        };
     }
 }

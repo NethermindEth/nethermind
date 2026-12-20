@@ -5,6 +5,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
@@ -13,12 +14,12 @@ using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using Nethermind.Xdc.RLP;
 
 namespace Nethermind.Xdc.RPC;
 
-internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, ISpecProvider specProvider, IEpochSwitchManager epochSwitchManager, IVotesManager voteManager, ITimeoutCertificateManager timeoutCertificateManager, IRewardsStore rewardsStore) : IXdcRpcModule
+internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, ISpecProvider specProvider, IEpochSwitchManager epochSwitchManager, IVotesManager voteManager, ITimeoutCertificateManager timeoutCertificateManager, IRewardsStore rewardsStore, IHeaderDecoder headerDecoder) : IXdcRpcModule
 {
     public ResultWrapper<EpochNumInfo> XDPoS_calculateBlockInfoByV1EpochNum(ulong targetEpochNum) =>
         ResultWrapper<EpochNumInfo>.Fail("V1 epoch is not supported");
@@ -110,7 +111,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
         Address[] masternodes,
         Func<T, string> poolKeySelector)
     {
-        Dictionary<string, SignerTypes> message = new(pool.Count);
+        Dictionary<string, SignerTypes> message = [with(pool.Count)];
 
         foreach (Dictionary<Address, T> objs in pool.Values)
         {
@@ -173,30 +174,45 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
         return ResultWrapper<PoolStatus>.Success(info);
     }
+
+    /// <summary>
+    /// Resolves the latest block, the committed (finalized) block or a block number to its header, as the reference
+    /// client's <c>getHeaderFromApiBlockNum</c> does.
+    /// </summary>
+    /// <returns><see langword="false"/> when the parameter cannot be resolved; a <see langword="null"/> header otherwise means the block is unknown.</returns>
+    private bool TryFindHeader(BlockParameter? blockParameter, out BlockHeader? header, [NotNullWhen(false)] out string? error)
+    {
+        error = null;
+        header = null;
+
+        switch (blockParameter)
+        {
+            case null or { Type: BlockParameterType.Latest }:
+                header = tree.Head?.Header;
+                return true;
+            case { Type: BlockParameterType.Finalized }:
+                if (tree.FinalizedHash is null)
+                {
+                    error = "No finalized block found from consensus";
+                    return false;
+                }
+
+                header = tree.FindHeader(tree.FinalizedHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+                return true;
+            case { BlockNumber: ulong number }:
+                header = tree.FindHeader(number);
+                return true;
+            default:
+                error = "Block number is required.";
+                return false;
+        }
+    }
+
     public ResultWrapper<MasternodesStatus> XDPoS_getMasternodesByNumber(BlockParameter blockNumber)
     {
-        BlockHeader? header;
-
-        if (blockNumber is null || blockNumber.Type == BlockParameterType.Latest)
+        if (!TryFindHeader(blockNumber, out BlockHeader? header, out string? error))
         {
-            header = tree.Head?.Header;
-        }
-        else if (blockNumber.Type == BlockParameterType.Finalized)
-        {
-            if (tree.FinalizedHash is null)
-            {
-                return ResultWrapper<MasternodesStatus>.Fail("No finalized block found from consensus");
-            }
-
-            header = tree.FindHeader(tree.FinalizedHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-        }
-        else if (blockNumber.BlockNumber is null)
-        {
-            return ResultWrapper<MasternodesStatus>.Fail("Block number is required.");
-        }
-        else
-        {
-            header = tree.FindHeader(blockNumber.BlockNumber.Value);
+            return ResultWrapper<MasternodesStatus>.Fail(error);
         }
 
         if (header is null)
@@ -237,29 +253,45 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             MasternodesLen = masternodes.Length,
             Masternodes = masternodes,
             PenaltyLen = penalties.Length,
-            Penalty = penalties,
-            StandbynodesLen = standbynodes.Length,
-            Standbynodes = standbynodes
+            Penalty = penalties
         };
+
+        if (!spec.IsTipUpgradeRewardEnabled)
+        {
+            info.Standbynodes = standbynodes;
+            info.StandbynodesLen = standbynodes.Length;
+            return ResultWrapper<MasternodesStatus>.Success(info);
+        }
+
+        // As in XDPoSChain, the fork flag and caps come from the requested block, not from the block that pays its
+        // epoch, so around a fork or a cap change these tiers can differ from the ones paid. Empty tiers are omitted.
+        StandbyRewardTiers tiers = StandbyRewardTiers.Split(standbynodes, spec);
+        if (tiers.Protectors.Count > 0)
+        {
+            info.Protectornodes = tiers.Protectors.ToArray();
+            info.ProtectorLen = tiers.Protectors.Count;
+        }
+
+        if (tiers.Observers.Count > 0)
+        {
+            info.Observernodes = tiers.Observers.ToArray();
+            info.ObserverLen = tiers.Observers.Count;
+        }
+
+        if (tiers.Standby.Count > 0)
+        {
+            info.Standbynodes = tiers.Standby.ToArray();
+            info.StandbynodesLen = tiers.Standby.Count;
+        }
 
         return ResultWrapper<MasternodesStatus>.Success(info);
     }
 
     public ResultWrapper<PublicApiMissedRoundsMetadata> XDPoS_getMissedRoundsInEpochByBlockNum(BlockParameter blockNumber)
     {
-        BlockHeader? header;
-
-        if (blockNumber is null || blockNumber.Type == BlockParameterType.Latest)
+        if (!TryFindHeader(blockNumber, out BlockHeader? header, out string? error))
         {
-            header = tree.Head?.Header;
-        }
-        else if (blockNumber.BlockNumber is null)
-        {
-            return ResultWrapper<PublicApiMissedRoundsMetadata>.Fail("Block number is required.");
-        }
-        else
-        {
-            header = tree.FindHeader(blockNumber.BlockNumber.Value);
+            return ResultWrapper<PublicApiMissedRoundsMetadata>.Fail(error);
         }
 
         if (header is null)
@@ -318,7 +350,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             return ResultWrapper<AccountRewardResponse>.Fail("Failed to get epoch switch info");
         }
 
-        List<AccountEpochReward> epochRewards = new(epochSwitchInfos.Length);
+        List<AccountEpochReward> epochRewards = [with(epochSwitchInfos.Length)];
         UInt256 totalAccountReward = UInt256.Zero;
         Dictionary<string, UInt256> totalDelegatedReward = [];
 
@@ -571,12 +603,10 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
         }
 
         // Encode header to RLP
-        XdcHeaderDecoder headerDecoder = new();
         byte[] encodedBytes;
         try
         {
-            Rlp encoded = headerDecoder.Encode(xdcHeader);
-            encodedBytes = encoded.Bytes;
+            encodedBytes = headerDecoder.Encode(xdcHeader);
         }
         catch (Exception ex)
         {
@@ -591,7 +621,7 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
             Number = (UInt256)header.Number,
             Round = round,
             Committed = committed,
-            Miner = header.Beneficiary,
+            Miner = header.Beneficiary is null ? null : new Hash256(header.Beneficiary.Bytes.PadLeft(Hash256.Size)),
             Timestamp = header.Timestamp,
             EncodedRLP = Convert.ToBase64String(encodedBytes)
         });
@@ -599,18 +629,9 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
 
     public ResultWrapper<V2BlockInfo> XDPoS_getV2BlockByNumber(BlockParameter blockNumber)
     {
-        BlockHeader header;
-        if (blockNumber is null || blockNumber.Type == BlockParameterType.Latest)
+        if (!TryFindHeader(blockNumber, out BlockHeader? header, out string? error))
         {
-            header = tree.Head?.Header;
-        }
-        else if (blockNumber.BlockNumber is null)
-        {
-            return ResultWrapper<V2BlockInfo>.Fail("Block number is required.");
-        }
-        else
-        {
-            header = tree.FindHeader(blockNumber.BlockNumber.Value);
+            return ResultWrapper<V2BlockInfo>.Fail(error);
         }
         return (header is null) ?
             ResultWrapper<V2BlockInfo>.Fail("Unknown block") :
@@ -625,8 +646,10 @@ internal class XdcRpcModule(IBlockTree tree, ISnapshotManager snapshotManager, I
         {
             NetworkId = (UInt256)specProvider.NetworkId,
             XDCValidatorAddress = spec.MasternodeVotingContract,
-            LendingAddress = spec.XDCXLendingAddressBinary,
-            XDCXListingAddress = spec.XDCXAddressBinary,
+            RelayerRegistrationAddress = spec.RelayerRegistrationSMC ?? Address.Zero,
+            XDCXListingAddress = spec.XDCXListingSMC ?? Address.Zero,
+            XDCZAddress = spec.TRC21IssuerSMC ?? Address.Zero,
+            LendingAddress = spec.LendingRegistrationSMC ?? Address.Zero,
             ConsensusConfigs = new XDPoSConfig
             {
                 Epoch = spec.EpochLength,

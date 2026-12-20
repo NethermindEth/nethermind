@@ -27,8 +27,8 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Core.Timers;
+using Nethermind.Core.Utils;
 using Nethermind.Crypto;
-using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.BlockProduction;
@@ -96,11 +96,7 @@ public abstract partial class BaseEngineModuleTests
         List<ExecutionPayload> blocks = [];
         ExecutionPayload parentBlock = startingParentBlock;
         Block? block = parentBlock.TryGetBlock().Data;
-        UInt256? startingTotalDifficulty = block!.IsGenesis
-            ? block.Difficulty
-            : chain.BlockFinder.FindHeader(block.Header.ParentHash!)!.TotalDifficulty;
-        BlockHeader parentHeader = block.Header;
-        parentHeader.TotalDifficulty = startingTotalDifficulty + parentHeader.Difficulty;
+        BlockHeader parentHeader = block!.Header;
         for (int i = 0; i < count; i++)
         {
             ExecutionPayload getPayloadResult = await BuildAndGetPayloadOnBranch(rpc, chain, parentHeader, parentBlock.Timestamp + slotLength, random ?? TestItem.KeccakA, Address.Zero);
@@ -111,14 +107,16 @@ public abstract partial class BaseEngineModuleTests
                 Hash256 newHead = getPayloadResult.BlockHash;
                 ForkchoiceStateV1 forkchoiceStateV1 = new(newHead, newHead, newHead);
                 ResultWrapper<ForkchoiceUpdatedV1Result> setHeadResponse = await rpc.engine_forkchoiceUpdatedV1(forkchoiceStateV1);
-                Assert.That(setHeadResponse.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
-                Assert.That(setHeadResponse.Data.PayloadId, Is.EqualTo(null));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(setHeadResponse.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+                    Assert.That(setHeadResponse.Data.PayloadId, Is.EqualTo(null));
+                }
             }
 
             blocks.Add(getPayloadResult);
             parentBlock = getPayloadResult;
             block = parentBlock.TryGetBlock().Data!;
-            block.Header.TotalDifficulty = parentHeader.TotalDifficulty + block.Header.Difficulty;
             parentHeader = block.Header;
         }
 
@@ -193,7 +191,19 @@ public abstract partial class BaseEngineModuleTests
         /// newPayload answers on the block's verdict, before its state is committed and it is marked processed; a test
         /// that reads the block's state, receipts or processed flag right after VALID waits here first.
         /// </summary>
-        public Task WaitForCommitted(Hash256 blockHash) => BlockProcessingQueue.WaitUntilRemovedAsync(blockHash).AsTask();
+        /// <exception cref="TimeoutException">The block is still in the processing queue when the test timeout ends.</exception>
+        public virtual async Task WaitForCommitted(Hash256 blockHash)
+        {
+            using AutoCancelTokenSource cts = CreateCancellationSource();
+            try
+            {
+                await BlockProcessingQueue.WaitUntilRemovedAsync(blockHash).AsTask().WaitAsync(cts.Token);
+            }
+            catch (OperationCanceledException e) when (cts.Token.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Block {blockHash} did not leave the processing queue within {TestTimeout} ms", e);
+            }
+        }
 
         public IBeaconPivot BeaconPivot => Container.Resolve<IBeaconPivot>();
 
@@ -244,7 +254,7 @@ public abstract partial class BaseEngineModuleTests
 
         protected override Task AddBlocksOnStart() => Task.CompletedTask;
 
-        public InclusionListTxSource? InclusionListTxSource { get; set; }
+        public IInclusionListTxSource? InclusionListTxSource { get; set; }
 
         protected override ChainSpec CreateChainSpec() =>
             new() { Genesis = Core.Test.Builders.Build.A.Block.WithDifficulty(0).TestObject };
@@ -310,9 +320,9 @@ public abstract partial class BaseEngineModuleTests
         protected override IBlockProducer CreateTestBlockProducer()
         {
             IBlockProducer preMergeBlockProducer = base.CreateTestBlockProducer();
-            BlocksConfig blocksConfig = new() { MinGasPrice = 0 };
+            IBlocksConfig blocksConfig = Container.Resolve<IBlocksConfig>();
             TargetAdjustedGasLimitCalculator targetAdjustedGasLimitCalculator = new(SpecProvider, blocksConfig);
-            InclusionListTxSource = Container.Resolve<InclusionListTxSource>();
+            InclusionListTxSource = Container.Resolve<IInclusionListTxSource>();
             PostMergeBlockProducerFactory blockProducerFactory = new(
                 SpecProvider,
                 SealEngine,

@@ -38,12 +38,8 @@ public class XdcSubnetBlockHeader(
         set { _nextValidatorsAddress = value; }
     }
 
-    public override ValueHash256 CalculateHash(RlpBehaviors behaviors = RlpBehaviors.None)
-    {
-        KeccakRlpWriter writer = new();
-        _headerDecoder.Encode(ref writer, this, behaviors);
-        return writer.GetHash();
-    }
+    public override ValueHash256 CalculateHash(RlpBehaviors behaviors = RlpBehaviors.None) =>
+        _headerDecoder.ComputeValueHash(this, behaviors);
 
     /// <inheritdoc />
     public override BlockHeader CreateSimulatedChild(ulong timestamp)
@@ -83,7 +79,6 @@ public class XdcSubnetBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
-            TotalDifficulty = src.TotalDifficulty,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,
@@ -110,7 +105,8 @@ public class XdcSubnetBlockHeader(
         return x;
     }
 
-    internal override XdcBlockHeader CreateHeaderForProcessing()
+    /// <inheritdoc/>
+    public override BlockHeader CloneForProcessing()
     {
         XdcSubnetBlockHeader header = new(
             ParentHash,

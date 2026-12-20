@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Autofac;
@@ -17,6 +18,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -160,10 +162,14 @@ public class ScopeProviderTests(bool useFlat)
         BlockHeader firstTarget = Build.A.BlockHeader.WithTimestamp(9876).TestObject;
         BlockHeader secondTarget = Build.A.BlockHeader.WithTimestamp(5432).TestObject;
 
+#pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(decorated.HasStateForTargetBlock(firstTarget), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(decorated.TryBeginScopeAtTarget(firstTarget, new LocalMetrics(), out IWorldStateScopeProvider.IScope firstScope), Is.True);
         firstScope!.Dispose();
+#pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(decorated.HasStateForTargetBlock(secondTarget), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(decorated.TryBeginScopeAtTarget(secondTarget, new LocalMetrics(), out IWorldStateScopeProvider.IScope secondScope), Is.True);
         secondScope!.Dispose();
 
@@ -183,12 +189,17 @@ public class ScopeProviderTests(bool useFlat)
         PrewarmerScopeProvider decorated = new(inner, new PrewarmerState(NewCaches(), isPrewarmer: true), LimboLogs.Instance);
         BlockHeader target = Build.A.BlockHeader.WithTimestamp(6543).TestObject;
 
+#pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(decorated.HasStateForTargetBlock(target), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(decorated.TryBeginScopeAtTarget(target, new LocalMetrics(), out IWorldStateScopeProvider.IScope scope), Is.True);
         scope!.Dispose();
 
-        Assert.That(inner.LastTarget, Is.SameAs(target));
-        Assert.That(inner.LastMetrics, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inner.LastTarget, Is.SameAs(target));
+            Assert.That(inner.LastMetrics, Is.Not.Null);
+        }
     }
 
     [Test]
@@ -200,7 +211,9 @@ public class ScopeProviderTests(bool useFlat)
             : new WorldState(provider, LimboLogs.Instance);
         BlockHeader target = Build.A.BlockHeader.WithTimestamp(1).TestObject;
 
+#pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
         Assert.That(state.HasStateForTargetBlock(target), Is.False);
+#pragma warning restore NUnit2045
         Assert.That(state.TryBeginScopeAtTarget(target, out IDisposable failedScope), Is.False);
         Assert.That(provider.LastTarget, Is.SameAs(target), "the refused open still forwarded its own header");
         Assert.That(failedScope, Is.Null);
@@ -208,7 +221,9 @@ public class ScopeProviderTests(bool useFlat)
 
         provider.TryResult = true;
         BlockHeader reopened = Build.A.BlockHeader.WithTimestamp(2).TestObject;
+#pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
         Assert.That(state.HasStateForTargetBlock(reopened), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(state.TryBeginScopeAtTarget(reopened, out IDisposable scope), Is.True);
         Assert.That(provider.LastTarget, Is.SameAs(reopened), "the accepted open forwarded its own header");
         Assert.That(state.IsInScope, Is.True);
@@ -417,26 +432,33 @@ public class ScopeProviderTests(bool useFlat)
         else
         {
             using IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(null);
-            Assert.That(scope.CodeDb.GetCode(TestItem.KeccakA), Is.EqualTo([1, 2, 3]));
+            Assert.That(scope.CodeDb.GetCode(TestItem.KeccakA), Is.SequenceEqualTo<byte>([1, 2, 3]));
         }
     }
 
     [Test]
-    public void Test_NullAccountWithNonEmptyStorageDoesNotThrow()
+    public void Test_NullAccountWithNonEmptyStorageStaysDeleted([Values] bool accountInPreState)
     {
         using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
-        using IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(null);
+        BlockHeader baseBlock = accountInPreState ? HeaderAt(CommitBaseState(ctx), 1) : null;
+        using IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(baseBlock);
 
         // Simulates the EIP-161 scenario: storage is flushed for an account that was
         // then deleted (set to null) during state commit. The write batch Dispose should
-        // skip the storage root update for the deleted account instead of throwing.
-        using IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = scope.StartWriteBatch(1);
-        using (IWorldStateScopeProvider.IStorageWriteBatch storageSet = writeBatch.CreateStorageWriteBatch(TestItem.AddressA, 1))
+        // skip the storage root update for the deleted account instead of throwing, and must
+        // not restore a pre-state account from the scope.
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = scope.StartWriteBatch(1))
         {
-            storageSet.Set(1, new UInt256([1, 2, 3], isBigEndian: true));
+            using (IWorldStateScopeProvider.IStorageWriteBatch storageSet = writeBatch.CreateStorageWriteBatch(TestItem.AddressA, 1))
+            {
+                storageSet.Set(1, new UInt256([1, 2, 3], isBigEndian: true));
+            }
+
+            writeBatch.Set(TestItem.AddressA, null);
         }
 
-        writeBatch.Set(TestItem.AddressA, null);
+        scope.Commit(accountInPreState ? 2UL : 1UL);
+        Assert.That(scope.Get(TestItem.AddressA), Is.Null);
     }
 
     [Test]
@@ -476,7 +498,9 @@ public class ScopeProviderTests(bool useFlat)
             .TestObject;
 
         // Collect results via HintBal(bal, sink) — the merged trie warmup + BAL read pass
-        CollectingBalSink sink = new();
+        CollectingBalSink sink = new(useFlat ? null : () =>
+            Assert.That(ParallelUnbalancedWork.WorkerScheduler.Current?.Concurrency ?? 0,
+                Is.EqualTo(Core.Cpu.RuntimeInformation.IsSingleProcessor ? 0 : Environment.ProcessorCount)));
         using (IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(Build.A.BlockHeader.WithStateRoot(stateRoot).WithNumber(1).TestObject))
         {
             scope.HintBal(bal, sink).Wait();
@@ -590,6 +614,61 @@ public class ScopeProviderTests(bool useFlat)
         {
             Assert.DoesNotThrow(() => scope.HintBal(bal));
             // Dispose exits the using — must not throw either (covers the Cancel path).
+        }
+    }
+
+    [Test]
+    public async Task Test_Commit_CancelsAndDrainsActiveHintBal()
+    {
+        Assume.That(!Core.Cpu.RuntimeInformation.IsSingleProcessor, "HintBal runs inline on single-processor hosts");
+
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        Hash256 stateRoot = CommitBaseState(ctx);
+
+        int accountCount = Math.Max(64, Environment.ProcessorCount * 4);
+        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[accountCount];
+        for (int i = 0; i < accountCount; i++)
+        {
+            accounts[i] = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1))).TestObject;
+        }
+
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(accounts).TestObject;
+        using ManualResetEventSlim hintEntered = new(false);
+        using ManualResetEventSlim releaseHint = new(false);
+        using ManualResetEventSlim commitStarted = new(false);
+        BlockingBalSink sink = new(hintEntered, releaseHint);
+
+        using IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(HeaderAt(stateRoot, 1));
+        Task hintTask = scope.HintBal(bal, sink);
+        try
+        {
+            Assert.That(hintEntered.Wait(TimeSpan.FromSeconds(10)), Is.True, "HintBal should enter the sink before Commit");
+
+            Task commitTask = Task.Run(() =>
+            {
+                commitStarted.Set();
+                scope.Commit(2);
+            });
+            Assert.That(commitStarted.Wait(TimeSpan.FromSeconds(10)), Is.True, "Commit task should start");
+
+            Task completed = await Task.WhenAny(commitTask, Task.Delay(50));
+            Assert.That(completed, Is.Not.SameAs(commitTask),
+                "Commit must wait for the in-flight HintBal task to drain");
+
+            releaseHint.Set();
+            await commitTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(hintTask.IsCompleted, Is.True, "HintBal task must be drained before Commit returns");
+                Assert.That(sink.ActiveWorkers, Is.Zero, "no HintBal worker may remain active after Commit");
+                Assert.That(sink.Calls, Is.LessThan(accountCount), "Commit should cancel remaining HintBal work");
+            }
+        }
+        finally
+        {
+            releaseHint.Set();
+            await hintTask.WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
 
@@ -719,6 +798,158 @@ public class ScopeProviderTests(bool useFlat)
             Assert.That(consumer.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)400));
             consumer.Get(in SlotA1, out UInt256 storageValue1);
             Assert.That(storageValue1.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 7 }));
+        }
+    }
+
+    [Test]
+    public void Test_ApplyBal_BypassesTheCachesInScope_AndWritesTheBalsFinalValuesBack()
+    {
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        Hash256 baseRoot = CommitBaseState(ctx);
+        (PreBlockCaches caches, WorldState consumer) = WarmConsumerCaches(ctx, baseRoot);
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges
+                .WithAddress(TestItem.AddressA)
+                .WithBalanceChanges(new BalanceChange(1, 400))
+                .WithStorageChanges(SlotA1.Index, new StorageChange(1, 7))
+                .TestObject)
+            .TestObject;
+
+        UInt256 balanceReadInScope = default;
+        UInt256 slotReadInScope = default;
+        Hash256 newRoot = CommitThroughConsumer(consumer, baseRoot, ws =>
+        {
+            ws.ApplyBal(bal);
+            ws.RecalculateStateRoot();
+            balanceReadInScope = ws.GetBalance(TestItem.AddressA);
+            ws.Get(in SlotA1, out slotReadInScope);
+        });
+
+        bool carried = caches.PrepareFor(newRoot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(balanceReadInScope, Is.EqualTo((UInt256)400), "the pre-block cached account must not hide the applied one");
+            Assert.That(slotReadInScope, Is.EqualTo((UInt256)7), "the pre-block cached slot must not hide the applied one");
+            Assert.That(carried, Is.True, "the caches describe the committed state");
+            Assert.That(CachedAccount(caches, TestItem.AddressA).Balance, Is.EqualTo((UInt256)400));
+            Assert.That(CachedSlot(caches, in SlotA1), Is.EqualTo(new byte[] { 7 }));
+            Assert.That(CachedAccount(caches, TestItem.AddressC).Balance, Is.EqualTo((UInt256)300), "untouched entries survive");
+        }
+    }
+
+    [Test]
+    public void Test_ApplyBal_WritesBack_TheChangesCommittedBeforeIt_UnderTheBalsValues()
+    {
+        StorageCell slotC6 = new(TestItem.AddressC, 6);
+        byte[] code = [0x60, 0x00];
+        ValueHash256 codeHash = ValueKeccak.Compute(code);
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        Hash256 baseRoot = CommitBaseState(ctx);
+        (PreBlockCaches caches, WorldState consumer) = WarmConsumerCaches(ctx, baseRoot);
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges
+                .WithAddress(TestItem.AddressC)
+                .WithBalanceChanges(new BalanceChange(1, 900))
+                .WithStorageChanges(slotC6.Index, new StorageChange(1, 11))
+                .TestObject)
+            .TestObject;
+
+        Hash256 newRoot = CommitThroughConsumer(consumer, baseRoot, ws =>
+        {
+            // Writes the BAL never recorded, like AuRa's contract rewrites: A keeps them, and so does C where the BAL
+            // leaves them alone (its code and slot 5), while its balance and slot 6 are superseded by the BAL.
+            ws.AddToBalance(TestItem.AddressA, 300, Cancun.Instance, out _);
+            ws.Set(in SlotA1, (UInt256)7);
+            ws.AddToBalance(TestItem.AddressC, 1, Cancun.Instance, out _);
+            ws.InsertCode(TestItem.AddressC, code, Cancun.Instance);
+            ws.Set(in SlotC5, (UInt256)9);
+            ws.Set(in slotC6, (UInt256)12);
+            ws.Commit(Cancun.Instance);
+            ws.ApplyBal(bal);
+            ws.RecalculateStateRoot();
+        });
+
+        using Context reference = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        Hash256 referenceRoot = CommitThroughConsumer(WarmConsumerCaches(reference, CommitBaseState(reference)).Consumer, baseRoot, ws =>
+        {
+            ws.AddToBalance(TestItem.AddressA, 300, Cancun.Instance, out _);
+            ws.Set(in SlotA1, (UInt256)7);
+            ws.AddToBalance(TestItem.AddressC, 600, Cancun.Instance, out _);
+            ws.InsertCode(TestItem.AddressC, code, Cancun.Instance);
+            ws.Set(in SlotC5, (UInt256)9);
+            ws.Set(in slotC6, (UInt256)11);
+        });
+
+        bool carried = caches.PrepareFor(newRoot);
+        // C's slots may either be cached with their final values or not be served from the cache at all.
+        byte[] servedC5 = ServedFromCache(caches, in SlotC5) ? CachedSlot(caches, in SlotC5) : [9];
+        byte[] servedC6 = ServedFromCache(caches, in slotC6) ? CachedSlot(caches, in slotC6) : [11];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(newRoot, Is.EqualTo(referenceRoot), "the BAL is applied over the changes committed before it");
+            Assert.That(carried, Is.True, "the caches describe the committed state");
+            Assert.That(CachedAccount(caches, TestItem.AddressA).Balance, Is.EqualTo((UInt256)400));
+            Assert.That(CachedSlot(caches, in SlotA1), Is.EqualTo(new byte[] { 7 }));
+            Assert.That(CachedAccount(caches, TestItem.AddressC).Balance, Is.EqualTo((UInt256)900));
+            Assert.That(CachedAccount(caches, TestItem.AddressC).CodeHash.ValueHash256, Is.EqualTo(codeHash));
+            Assert.That(servedC5, Is.EqualTo(new byte[] { 9 }), "a slot the BAL left alone keeps its pre-BAL value");
+            Assert.That(servedC6, Is.EqualTo(new byte[] { 11 }));
+        }
+
+        using (consumer.BeginScope(HeaderAt(newRoot, 2)))
+        {
+            consumer.Get(in SlotA1, out UInt256 slotA1);
+            consumer.Get(in SlotC5, out UInt256 slotC5);
+            consumer.Get(in slotC6, out UInt256 slotC6Value);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(consumer.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)400));
+                Assert.That(slotA1, Is.EqualTo((UInt256)7));
+                Assert.That(consumer.GetBalance(TestItem.AddressC), Is.EqualTo((UInt256)900));
+                Assert.That(consumer.GetCodeHash(TestItem.AddressC), Is.EqualTo(codeHash));
+                Assert.That(slotC5, Is.EqualTo((UInt256)9));
+                Assert.That(slotC6Value, Is.EqualTo((UInt256)11));
+            }
+        }
+    }
+
+    [Test]
+    public void Test_ApplyBal_RevivedAccount_IsNotServedItsWipedStorageFromTheCaches()
+    {
+        StorageCell slotE2 = new(TestItem.AddressE, 2);
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        Hash256 baseRoot = CommitBaseState(ctx);
+        (PreBlockCaches caches, WorldState consumer) = WarmConsumerCaches(ctx, baseRoot);
+        // EIP-161 removes E, storage and all, when a transaction leaves it empty; it then comes back without slot 1.
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges
+                .WithAddress(TestItem.AddressE)
+                .WithBalanceChanges(new BalanceChange(1, 5), new BalanceChange(2, 0), new BalanceChange(3, 9))
+                .WithStorageChanges(slotE2.Index, new StorageChange(3, 4))
+                .TestObject)
+            .TestObject;
+
+        Hash256 newRoot = CommitThroughConsumer(consumer, baseRoot, ws =>
+        {
+            ws.ApplyBal(bal);
+            ws.RecalculateStateRoot();
+        });
+
+        bool carried = caches.PrepareFor(newRoot);
+
+        using (consumer.BeginScope(HeaderAt(newRoot, 2)))
+        {
+            consumer.Get(in SlotE1, out UInt256 wiped);
+            consumer.Get(in slotE2, out UInt256 written);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(carried, Is.True, "the caches describe the committed state");
+                Assert.That(consumer.GetBalance(TestItem.AddressE), Is.EqualTo((UInt256)9));
+                Assert.That(wiped, Is.EqualTo(UInt256.Zero), "the slot from before the removal is gone");
+                Assert.That(written, Is.EqualTo((UInt256)4));
+            }
         }
     }
 
@@ -1134,8 +1365,11 @@ public class ScopeProviderTests(bool useFlat)
         (PreBlockCaches caches, WorldState consumer) = WarmConsumerCaches(ctx, baseRoot, config, new OneLoggerLogManager(new ILogger(testLogger)));
 
         Hash256 firstRoot = CommitThroughConsumer(consumer, baseRoot, DestroyA);
-        Assert.That(caches.PrepareFor(firstRoot), Is.True);
-        Assert.That(caches.StorageBypassCount, Is.EqualTo(1), "precondition: one wipe fits under the cap");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caches.PrepareFor(firstRoot), Is.True);
+            Assert.That(caches.StorageBypassCount, Is.EqualTo(1), "precondition: one wipe fits under the cap");
+        }
 
         // A second wipe would pass the cap, so the whole storage cache goes instead, and with it the bypass.
         Hash256 secondRoot;
@@ -1173,11 +1407,14 @@ public class ScopeProviderTests(bool useFlat)
         Hash256 baseRoot = CommitBaseState(ctx);
         (PreBlockCaches caches, WorldState consumer) = WarmConsumerCaches(ctx, baseRoot);
         Hash256 newRoot = CommitThroughConsumer(consumer, baseRoot, DestroyA);
-        Assert.That(caches.PrepareFor(newRoot), Is.True);
-        Assert.That(caches.BypassesStorageCache(TestItem.AddressA), Is.True, "precondition");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caches.PrepareFor(newRoot), Is.True);
+            Assert.That(caches.BypassesStorageCache(TestItem.AddressA), Is.True, "precondition");
 
-        // A sibling on the parent: the caches are cleared, and a contract with nothing left in them need not bypass.
-        Assert.That(caches.PrepareFor(baseRoot), Is.False);
+            // A sibling on the parent: the caches are cleared, and a contract with nothing left in them need not bypass.
+            Assert.That(caches.PrepareFor(baseRoot), Is.False);
+        }
         using (consumer.BeginScope(HeaderAt(baseRoot, 1)))
         using (Assert.EnterMultipleScope())
         {
@@ -1512,6 +1749,7 @@ public class ScopeProviderTests(bool useFlat)
     {
         PreBlockCaches caches = NewCaches();
         caches.PrepareFor(TestItem.KeccakA);
+        caches.StateCache.Set(TestItem.AddressA, new Account(200));
         using ManualResetEventSlim writing = new();
         using ManualResetEventSlim release = new();
         TestSnapshot snapshot = new(writeBack =>
@@ -1527,6 +1765,7 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(caches.ValidFor, Is.EqualTo(TestItem.KeccakA), "the commit thread returns before the write-back lands");
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
             Assert.That(snapshot.WriteThreadId, Is.Not.EqualTo(Environment.CurrentManagedThreadId));
         }
 
@@ -1535,7 +1774,9 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(caches.PrepareFor(TestItem.KeccakB), Is.True, "preparing for the next block joins the write-back and keeps what it brought");
-            Assert.That(CachedAccount(caches, TestItem.AddressA).Balance, Is.EqualTo((UInt256)400));
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakB, TestItem.AddressA, out Account account), Is.True);
+            Assert.That(account.Balance, Is.EqualTo((UInt256)400));
             Assert.That(snapshot.Disposed, Is.True, "the block's collections go back once written");
         }
     }
@@ -2042,8 +2283,11 @@ public class ScopeProviderTests(bool useFlat)
             scope.CreateStorageTree(TestItem.AddressA).Get(1, out _);
         }
 
-        Assert.That(populatorMetrics.PreBlockAccountHits + populatorMetrics.PreBlockAccountMisses, Is.Zero);
-        Assert.That(populatorMetrics.PreBlockStorageHits + populatorMetrics.PreBlockStorageMisses, Is.Zero);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(populatorMetrics.PreBlockAccountHits + populatorMetrics.PreBlockAccountMisses, Is.Zero);
+            Assert.That(populatorMetrics.PreBlockStorageHits + populatorMetrics.PreBlockStorageMisses, Is.Zero);
+        }
 
         // Consumer probes count: AddressA / slot 1 were just populated (hits); AddressB / slot 2 are cold (misses).
         LocalMetrics consumerMetrics = new();
@@ -2057,10 +2301,13 @@ public class ScopeProviderTests(bool useFlat)
             storage.Get(2, out _);
         }
 
-        Assert.That(consumerMetrics.PreBlockAccountHits, Is.EqualTo(1));
-        Assert.That(consumerMetrics.PreBlockAccountMisses, Is.EqualTo(1));
-        Assert.That(consumerMetrics.PreBlockStorageHits, Is.EqualTo(1));
-        Assert.That(consumerMetrics.PreBlockStorageMisses, Is.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(consumerMetrics.PreBlockAccountHits, Is.EqualTo(1));
+            Assert.That(consumerMetrics.PreBlockAccountMisses, Is.EqualTo(1));
+            Assert.That(consumerMetrics.PreBlockStorageHits, Is.EqualTo(1));
+            Assert.That(consumerMetrics.PreBlockStorageMisses, Is.EqualTo(1));
+        }
     }
 
     [Test]
@@ -2129,17 +2376,23 @@ public class ScopeProviderTests(bool useFlat)
             using IWorldStateScopeProvider.IScope readScope = populator.BeginScope(baseBlock);
             IWorldStateScopeProvider.IStorageTree capturedStorageTree = readScope.CreateStorageTree(TestItem.AddressA);
             capturedStorageTree.Get(1, out UInt256 slotRead1510);
-            Assert.That(slotRead1510.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 1 }));
-            Assert.That(capture.Cells, Does.Contain(cell));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(slotRead1510.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 1 }));
+                Assert.That(capture.Cells, Does.Contain(cell));
+            }
         }
 
         Assert.That(caches.StorageCache.TryGetValue(in cell, out _), Is.False);
         using IWorldStateScopeProvider.IScope uncapturedReadScope = populator.BeginScope(baseBlock);
         IWorldStateScopeProvider.IStorageTree uncapturedStorageTree = uncapturedReadScope.CreateStorageTree(TestItem.AddressA);
         uncapturedStorageTree.Get(1, out UInt256 slotRead1517);
-        Assert.That(slotRead1517.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 10, 20 }));
-        Assert.That(caches.StorageCache.TryGetValue(in cell, out UInt256 cached), Is.True);
-        Assert.That(cached, Is.EqualTo(new UInt256([10, 20], isBigEndian: true)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slotRead1517.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 10, 20 }));
+            Assert.That(caches.StorageCache.TryGetValue(in cell, out UInt256 cached), Is.True);
+            Assert.That(cached, Is.EqualTo(new UInt256([10, 20], isBigEndian: true)));
+        }
     }
 
     [Test]
@@ -2226,7 +2479,7 @@ public class ScopeProviderTests(bool useFlat)
     }
 
 #nullable enable
-    private class CollectingBalSink : IWorldStateScopeProvider.IAsyncBalReaderSink
+    private class CollectingBalSink(Action? onAccountRead = null) : IWorldStateScopeProvider.IAsyncBalReaderSink
     {
         public ConcurrentDictionary<Address, Account> Accounts { get; } = new();
         public ConcurrentDictionary<Address, byte> NullAccounts { get; } = new();
@@ -2234,6 +2487,7 @@ public class ScopeProviderTests(bool useFlat)
 
         public void OnAccountRead(Address address, Account? account)
         {
+            onAccountRead?.Invoke();
             if (account is null)
                 NullAccounts[address] = 0;
             else
@@ -2242,6 +2496,35 @@ public class ScopeProviderTests(bool useFlat)
 
         public void OnStorageRead(in StorageCell storageCell, in UInt256 value)
             => Storage[storageCell] = value.ToMinimalBigEndian();
+    }
+
+    private sealed class BlockingBalSink(ManualResetEventSlim entered, ManualResetEventSlim release) : IWorldStateScopeProvider.IAsyncBalReaderSink
+    {
+        private int _activeWorkers;
+        private int _calls;
+
+        public int ActiveWorkers => Volatile.Read(ref _activeWorkers);
+        public int Calls => Volatile.Read(ref _calls);
+
+        public bool StillNeeded(Address address, out Account? account)
+        {
+            Interlocked.Increment(ref _activeWorkers);
+            Interlocked.Increment(ref _calls);
+            try
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                account = null;
+                return false;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeWorkers);
+            }
+        }
+
+        public void OnAccountRead(Address address, Account? account) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
     }
 #nullable disable
 }

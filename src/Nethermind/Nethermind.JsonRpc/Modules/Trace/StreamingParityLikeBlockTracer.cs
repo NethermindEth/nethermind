@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text.Json;
 using System.Threading;
 using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
@@ -23,8 +25,13 @@ public enum ParityTraceStreamMode
     Store,
 }
 
-public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDisposable
+public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IParallelTraceStream<ParityLikeTxTrace>, IDisposable
 {
+    /// <summary>Bytes buffered before they go to the wire: a flush per transaction blocks on the socket for traces of
+    /// a few hundred bytes, and in a parallel trace it does so while the transactions after it wait to be written.
+    /// Small enough that a sparse <c>trace_filter</c> still sends progress.</summary>
+    internal const int FlushThresholdBytes = StreamableResultWriter.FlushThresholdBytes;
+
     private readonly Utf8JsonWriter _writer;
     private readonly PipeWriter? _pipeWriter;
     private readonly CancellationToken _cancellationToken;
@@ -35,8 +42,17 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
     private readonly TxTraceFilter? _storeFilter;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly ISpecProvider? _specProvider;
+    private TraceStreamOutput _output;
+
+    /// <summary>
+    /// True when constructed with a transaction hash filter. Buffered parity attaches rewards onto
+    /// that filtered transaction's trace; streaming must hold the same shell until
+    /// <see cref="ReportReward"/> (or block end).
+    /// </summary>
+    private readonly bool _isFilteredTransaction;
 
     private ParityLikeTxTrace? _pendingRewardTrace;
+    private ParityTraceAction? _rewardAction;
     private Block? _block;
     private StreamingParityLikeTxTracer? _reusableTxTracer;
     private ParityTraceTypes _reusableTxTracerTypes;
@@ -62,6 +78,7 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
         _cancellationToken = cancellationToken;
         _storeFilter = storeFilter;
         _jsonOptions = EthereumJsonSerializer.JsonOptions;
+        _output = new TraceStreamOutput(writer, pipeWriter, cancellationToken, FlushThresholdBytes);
     }
 
     public StreamingParityLikeBlockTracer(
@@ -80,10 +97,12 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
         _defaultTypes = types;
         _mode = mode;
         _includeTxHash = includeTxHash;
+        _isFilteredTransaction = true;
         _writer = writer;
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
         _jsonOptions = EthereumJsonSerializer.JsonOptions;
+        _output = new TraceStreamOutput(writer, pipeWriter, cancellationToken, FlushThresholdBytes);
     }
 
     public StreamingParityLikeBlockTracer(
@@ -108,6 +127,7 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
         _jsonOptions = EthereumJsonSerializer.JsonOptions;
+        _output = new TraceStreamOutput(writer, pipeWriter, cancellationToken, FlushThresholdBytes);
     }
 
     public override void StartNewBlockTrace(Block block)
@@ -119,6 +139,10 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
     protected override ParityLikeTxTracer OnStart(Transaction? tx)
     {
         _cancellationToken.ThrowIfCancellationRequested();
+
+        // BlockProcessor commits reward state after ReportReward; flush the previous shell now so
+        // its stateDiff includes that commit before this tracer is reset for the next transaction.
+        FlushPendingRewardTrace();
 
         ParityTraceTypes resolvedTypes = ResolveTypes(tx);
         bool fillVmTraceSlot = _mode == ParityTraceStreamMode.Replay;
@@ -151,7 +175,10 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
     {
         _cancellationToken.ThrowIfCancellationRequested();
 
-        if (IsTracingRewards && trace.TransactionHash is null && trace.Action is null)
+        // Hold reward shells (and the filtered tx when rewards are on) until ReportReward / flush.
+        // IsTracingRewards is set in the base ctor and does not change afterward.
+        if (IsTracingRewards &&
+            ((trace.TransactionHash is null && trace.Action is null) || _isFilteredTransaction))
         {
             _pendingRewardTrace = trace;
             return;
@@ -165,45 +192,94 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
     {
         if (_pendingRewardTrace is null) return;
 
-        _pendingRewardTrace.Action = new ParityTraceAction
+        // Filtered trace+rewards held the transaction action tree on this shell. Return it before
+        // attaching the reward so pooled subtraces are not leaked.
+        if (_pendingRewardTrace.Action is { } action && !ReferenceEquals(action, _rewardAction))
         {
-            RewardType = rewardType,
-            Value = rewardValue,
-            Author = author,
+            _reusableTxTracer!.ReturnBuiltActionTree(action);
+        }
+
+        _rewardAction ??= new ParityTraceAction
+        {
             CallType = "reward",
             TraceAddress = CappedArray<int>.Empty,
             Type = "reward",
             Result = null
         };
-
-        EmitTrace(_pendingRewardTrace);
-        _pendingRewardTrace.Action = null;
-        _pendingRewardTrace = null;
-        FlushPipe();
+        _rewardAction.RewardType = rewardType;
+        _rewardAction.Value = rewardValue;
+        _rewardAction.Author = author;
+        _pendingRewardTrace.Action = _rewardAction;
     }
 
-    /// <summary>Writes traces produced elsewhere, in the order given, exactly as they would have been streamed while
-    /// being produced here. Called once per transaction as the parallel tracer finishes it, so the response leaves
-    /// while the rest of the block is still being traced.</summary>
-    public void WriteTraces(IReadOnlyCollection<ParityLikeTxTrace> traces)
+    /// <summary>A filter counts what it has written, so its traces are serialized in block order; any other trace is
+    /// serialized on its own by the worker that traced it.</summary>
+    public JsonWriterOptions? SerializeAheadOptions => _storeFilter is null ? ParallelTraceStream.SerializeAheadOptions(_writer) : null;
+
+    /// <summary>Writes traces produced elsewhere exactly as they would have been streamed while being produced here.
+    /// Called in block order when the traces cannot be serialized ahead, as when a store filter counts what it writes.</summary>
+    public void Write(IReadOnlyCollection<ParityLikeTxTrace> traces)
     {
-        foreach (ParityLikeTxTrace trace in traces)
-        {
-            _cancellationToken.ThrowIfCancellationRequested();
-            if (_mode == ParityTraceStreamMode.Replay)
-                ParityReplayEnvelopeWriter.WriteFromTrace(_writer, trace, _includeTxHash, _jsonOptions);
-            else
-                EmitStoreItems(trace);
-        }
-
+        Serialize(traces, _writer);
         FlushPipe();
     }
+
+    /// <inheritdoc />
+    public void Serialize(IReadOnlyCollection<ParityLikeTxTrace> traces, Utf8JsonWriter writer)
+    {
+        try
+        {
+            if (traces is IReadOnlyList<ParityLikeTxTrace> list)
+            {
+                for (int i = 0; i < list.Count; i++) SerializeOne(writer, list[i]);
+            }
+            else
+            {
+                foreach (ParityLikeTxTrace trace in traces) SerializeOne(writer, trace);
+            }
+        }
+        finally
+        {
+            traces.TryDispose();
+        }
+    }
+
+    private void SerializeOne(Utf8JsonWriter writer, ParityLikeTxTrace trace)
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
+        if (_mode == ParityTraceStreamMode.Replay)
+            ParityReplayEnvelopeWriter.WriteFromTrace(writer, trace, _includeTxHash, _jsonOptions);
+        else
+            EmitStoreItems(writer, trace);
+    }
+
+    /// <inheritdoc />
+    public void WriteSerialized(in ReadOnlySequence<byte> elements) => _output.WriteSerialized(elements);
+
+    /// <summary>Tracers for the transactions of <paramref name="block"/> when it is traced in parallel; their traces are
+    /// recycled once they are serialized.</summary>
+    internal ParallelParityTxTracerPool CreateParallelTxTracers(Block block, ParityTraceTypes types) =>
+        new(_writer, _cancellationToken, types, _specProvider?.GetSpec(block.Header));
 
     public override void EndBlockTrace()
     {
+        FlushPendingRewardTrace();
+
         _reusableTxTracer?.ReleaseResources();
         _reusableTxTracer = null;
         base.EndBlockTrace();
+    }
+
+    private void FlushPendingRewardTrace()
+    {
+        if (_pendingRewardTrace is null) return;
+
+        EmitTrace(_pendingRewardTrace);
+        // The block tracer owns the reward action. Only transaction actions return to the tx tracer's pool.
+        if (ReferenceEquals(_pendingRewardTrace.Action, _rewardAction))
+            _pendingRewardTrace.Action = null;
+        _pendingRewardTrace = null;
+        FlushPipe();
     }
 
     public void Dispose()
@@ -225,26 +301,15 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IDis
         }
         else
         {
-            EmitStoreItems(trace);
+            EmitStoreItems(_writer, trace);
         }
     }
 
     private void EmitReplayEnvelopeTail(ParityLikeTxTrace trace) =>
         ParityReplayEnvelopeWriter.WriteTail(_writer, trace, _includeTxHash, _jsonOptions);
 
-    private void EmitStoreItems(ParityLikeTxTrace trace)
-    {
-        foreach (ParityTxTraceFromStore item in ParityTxTraceFromStore.FromTxTrace(trace))
-        {
-            if (_storeFilter is not null && !_storeFilter.ShouldUseTxTrace(item.Action)) continue;
-            JsonSerializer.Serialize(_writer, item, _jsonOptions);
-        }
-    }
+    private void EmitStoreItems(Utf8JsonWriter writer, ParityLikeTxTrace trace) =>
+        ParityTxTraceFromStore.Write(writer, trace, _storeFilter, _jsonOptions);
 
-    private void FlushPipe()
-    {
-        if (_pipeWriter is null) return;
-        _writer.Flush();
-        _pipeWriter.FlushAsync(_cancellationToken).SafeWait();
-    }
+    private void FlushPipe() => _output.FlushIfDue();
 }

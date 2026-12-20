@@ -3,11 +3,17 @@
 
 using System;
 using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Config;
+using Nethermind.Consensus;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
@@ -16,6 +22,7 @@ using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
+using static Nethermind.Evm.Precompiles.Metrics;
 
 namespace Nethermind.Blockchain.Test;
 
@@ -27,6 +34,8 @@ public class PrecompileCachedCodeInfoRepositoryTests
     private static readonly Address OtherPrecompileAddress = Address.FromNumber(101);
 
     private const long UnconstrainedMaxBytes = 32 * 1024 * 1024;
+
+    private const string MetricLabel = "TEST_METRIC_LABEL";
 
     // budget tests below feed 4-byte inputs, and TestPrecompile echoes them
     private const int EntryCost = 4 * 2 + PrecompileCaches.EntryOverheadBytes;
@@ -91,8 +100,12 @@ public class PrecompileCachedCodeInfoRepositoryTests
         Address address = Address.FromNumber((UInt256)(ulong)number);
         TestPrecompile precompile = new(supportsCaching: false);
         IPrecompileProvider provider = CreateProvider((address, precompile));
+        IWorldState worldState = Substitute.For<IWorldState>();
 
-        Assert.That(Resolve(BuildRepository(null, provider), address), Is.SameAs(precompile));
+        Assert.That(Resolve(BuildRepository(null, provider, worldState), address), Is.SameAs(precompile));
+        // Off the index array as on it, the lookup records the account as the base repository does.
+        worldState.Received(1).AddAccountRead(address);
+        worldState.Received(1).RecordAccountAccess(address);
     }
 
     [Test]
@@ -145,6 +158,36 @@ public class PrecompileCachedCodeInfoRepositoryTests
         }
     }
 
+    /// <summary>The EIP-8141 protocol verifiers are never dispatched through the cache, so they take no share of it.</summary>
+    [Test]
+    public void Caches_EthereumProtocolVerifiers_TakeNoPartition()
+    {
+        FrozenDictionary<AddressAsKey, CodeInfo> all = new EthereumPrecompileProvider().GetPrecompiles();
+        FrozenDictionary<AddressAsKey, CodeInfo> withoutVerifiers = all
+            .Where(static precompile => !Eip8141Constants.IsProtocolVerifier(precompile.Key))
+            .ToFrozenDictionary();
+        IPrecompileProvider withoutProvider = Substitute.For<IPrecompileProvider>();
+        withoutProvider.GetPrecompiles().Returns(withoutVerifiers);
+
+        PrecompileCaches with = CreateCaches(new EthereumPrecompileProvider());
+        PrecompileCaches without = CreateCaches(withoutProvider);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(all.Count - withoutVerifiers.Count, Is.EqualTo(2), "the provider registers both verifiers");
+            foreach (AddressAsKey precompile in all.Keys)
+            {
+                if (Eip8141Constants.IsProtocolVerifier(precompile))
+                    Assert.That(with.TryGetPartition(precompile, out _), Is.False, precompile.Value.ToString());
+            }
+            foreach (AddressAsKey precompile in withoutVerifiers.Keys)
+            {
+                Assert.That(with.TryGetPartition(precompile, out PrecompileCaches.Partition? partition), Is.EqualTo(without.TryGetPartition(precompile, out PrecompileCaches.Partition? expected)));
+                Assert.That(partition?.MaxBytes, Is.EqualTo(expected?.MaxBytes), precompile.Value.ToString());
+            }
+        }
+    }
+
     [Test]
     public void GetCachedCodeInfo_WithMixedRealPrecompiles_WrapsOnlyCachingOnes()
     {
@@ -175,8 +218,30 @@ public class PrecompileCachedCodeInfoRepositoryTests
         IPrecompile? resolved = repository.GetPrecompile(PrecompileAddress, spec);
 
         worldState.DidNotReceive().AddAccountRead(Arg.Any<Address>());
+        worldState.DidNotReceive().RecordAccountAccess(Arg.Any<Address>());
         Assert.That(resolved, Is.SameAs(repository.GetCachedCodeInfo(PrecompileAddress, false, spec, out _).Precompile),
             "frame-tx signature validation must share the block-cache-decorated instance with EVM calls");
+
+        // A code lookup records the account as the base repository does: in the block access list and in the witness.
+        worldState.Received(1).AddAccountRead(PrecompileAddress);
+        worldState.Received(1).RecordAccountAccess(PrecompileAddress);
+        worldState.DidNotReceive().RecordBytecodeAccess(Arg.Any<Address>());
+    }
+
+    [Test]
+    public void GetCachedCodeInfo_ForNonPrecompileAddress_LeavesRecordingToTheBaseRepository()
+    {
+        IWorldState worldState = Substitute.For<IWorldState>();
+        IPrecompileProvider provider = CreateProvider((PrecompileAddress, new TestPrecompile(supportsCaching: true)));
+        ICodeInfoRepository baseRepository = Substitute.For<ICodeInfoRepository>();
+        PrecompileCachedCodeInfoRepository repository = new(worldState, provider, baseRepository, CreateCaches(provider));
+        IReleaseSpec spec = CreateSpecWithPrecompiles(PrecompileAddress);
+        Address account = Address.FromNumber(0x1000);
+
+        repository.GetCachedCodeInfo(account, false, spec, out _);
+
+        baseRepository.Received(1).GetCachedCodeInfo(account, false, spec, out _);
+        Assert.That(worldState.ReceivedCalls(), Is.Empty, "the base repository records what it reads");
     }
 
     [TestCase(true, 1, 1, TestName = "Run_ForRepeatedInputWhenCaching_ComputesOnce")]
@@ -269,6 +334,67 @@ public class PrecompileCachedCodeInfoRepositoryTests
             Assert.That(runCount, Is.EqualTo(2), "invalid-length results must re-run instead of being cached");
             Assert.That(caches.BlockCacheCount, Is.EqualTo(0), "the block tier must remain empty for invalid-length results");
         }
+    }
+
+    [Test]
+    public async Task Producer_factory_shares_precompile_results_only_with_mempool_warming(
+        [Values(PreWarmMode.Block, PreWarmMode.BlockAndMempool)] PreWarmMode mode)
+    {
+        ICodeInfoRepository? producerRepository = null;
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .Intercept<IBlocksConfig>(config => config.PreWarming = mode)
+            .AddDecorator<IBlockProducerEnv>((ctx, env) =>
+            {
+                producerRepository = ctx.Resolve<ICodeInfoRepository>();
+                return env;
+            })
+            .Build();
+
+        await using ScopedBlockProducerEnv env = container.Resolve<IBlockProducerEnvFactory>().CreateTransient();
+        Assert.That(producerRepository, mode == PreWarmMode.BlockAndMempool
+            ? Is.TypeOf<PrecompileCachedCodeInfoRepository>() : Is.TypeOf<CacheCodeInfoRepository>());
+    }
+
+    [Test]
+    public void Producer_uses_the_precompile_map_captured_by_the_repository()
+    {
+        IPrecompileProvider provider = CreateProvider((PrecompileAddress, new TestPrecompile(true)));
+        FrozenDictionary<AddressAsKey, CodeInfo> original = provider.GetPrecompiles();
+        CacheCodeInfoRepository repository = new(Substitute.For<IWorldState>(), provider, Substitute.For<ICodeCache>());
+        FrozenDictionary<AddressAsKey, CodeInfo> moved = CreateProvider((Address.FromNumber(42), new TestPrecompile(true))).GetPrecompiles();
+        provider.GetPrecompiles().Returns(moved);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.PrecompileProvider, Is.SameAs(provider));
+            Assert.That(repository.Precompiles, Is.SameAs(original));
+        }
+    }
+
+    [Test]
+    public void Producer_reads_only_surviving_entries_for_its_spec()
+    {
+        int executions = 0;
+        IPrecompileProvider provider = CreateProvider((PrecompileAddress, new TestPrecompile(true, onRun: () => executions++)));
+        PrecompileCaches caches = CreateCaches(provider);
+        IPrecompile producer = Resolve(new PrecompileCachedCodeInfoRepository(Substitute.For<IWorldState>(),
+            provider.GetPrecompiles(), Substitute.For<ICodeInfoRepository>(), caches, survivingOnly: true), PrecompileAddress);
+        IPrecompile canonical = Resolve(BuildRepository(caches, provider), PrecompileAddress);
+
+        byte[] input = [1, 2, 3];
+        producer.Run(input, Prague.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caches.BlockCacheCount, Is.Zero);
+            Assert.That(caches.SurvivingCacheCount, Is.Zero);
+        }
+
+        canonical.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        producer.Run(input, Prague.Instance);
+        Assert.That(executions, Is.EqualTo(2));
+        producer.Run(input, Osaka.Instance);
+        Assert.That(executions, Is.EqualTo(3));
     }
 
     [Test]
@@ -538,8 +664,111 @@ public class PrecompileCachedCodeInfoRepositoryTests
         Assert.That(copied, Is.EqualTo(key), "a copy must own its data, not follow later writes to the source buffer");
     }
 
-    private class TestPrecompile(bool supportsCaching, Action? onRun = null, byte[]? fixedOutput = null) : IPrecompile
+    private const int MaxUnpaidKeyLength = 1024;
+
+    private static IEnumerable<TestCaseData> CachedFlatFeePrecompiles()
     {
+        byte[] oversized = new byte[1024 * 1024];
+        oversized.AsSpan().Fill(1);
+
+        foreach (KeyValuePair<AddressAsKey, CodeInfo> entry in new EthereumPrecompileProvider().GetPrecompiles())
+        {
+            IPrecompile precompile = entry.Value.Precompile!;
+            if (precompile.SupportsCaching && precompile.DataGasCost(oversized, Osaka.Instance) == 0)
+                yield return new TestCaseData(precompile, oversized).SetArgDisplayNames(precompile.Name);
+        }
+    }
+
+    /// <remarks>
+    /// The cache hashes the normalized input before the precompile runs, so a precompile charging nothing per
+    /// input byte must not let the key grow with the input, or the caller gets that hashing unpaid.
+    /// </remarks>
+    [TestCaseSource(nameof(CachedFlatFeePrecompiles))]
+    public void NormalizeInput_OfFlatFeePrecompile_BoundsTheKeyAndKeepsTheResult(IPrecompile precompile, byte[] oversized)
+    {
+        ReadOnlyMemory<byte> normalized = precompile.NormalizeInput(oversized);
+        Result<byte[]> expected = precompile.Run(oversized, Osaka.Instance);
+        Result<byte[]> actual = precompile.Run(normalized, Osaka.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(normalized.Length, Is.LessThanOrEqualTo(MaxUnpaidKeyLength));
+            Assert.That(actual.Error, Is.EqualTo(expected.Error));
+            Assert.That(actual.Data, Is.EqualTo(expected.Data));
+        }
+    }
+
+    [Test]
+    public void Run_ThroughEveryCacheOutcome_ReportsMetrics()
+    {
+        bool detailedMetrics = DetailedMetricsEnabled;
+        DetailedMetricsEnabled = true; // probes are a detailed metric
+        try
+        {
+            const int inputLength = 3;
+            const int entryCost = inputLength * 2 + PrecompileCaches.EntryOverheadBytes;
+
+            (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(new TestPrecompile(supportsCaching: true, name: MetricLabel), maxBytes: entryCost);
+
+            resolved.Run(new byte[] { 1, 2, 3 }, Prague.Instance); // miss, admitted to both tiers
+            resolved.Run(new byte[] { 1, 2, 3 }, Prague.Instance); // per-block hit
+            resolved.Run(new byte[] { 4, 5, 6 }, Prague.Instance); // miss, budget full, so only the surviving tier takes it
+
+            caches.ClearBlockCache();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ProbeMetric("miss"), Is.EqualTo(2));
+                Assert.That(ProbeMetric("block_hit"), Is.EqualTo(1));
+                Assert.That(RejectedFullMetric(), Is.EqualTo(1), "the exhausted byte budget must be visible");
+                Assert.That(UsedBytesMetric(), Is.EqualTo(entryCost), "the gauge must report the block's high point");
+                Assert.That(EntriesMetric(), Is.EqualTo(1), "the refused entry must not be counted");
+            }
+
+            resolved.Run(new byte[] { 1, 2, 3 }, Prague.Instance); // surviving tier outlives the block
+            caches.ClearBlockCache();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ProbeMetric("surviving_hit"), Is.EqualTo(1));
+                Assert.That(UsedBytesMetric(), Is.Zero, "a block that only hit the surviving tier holds no budget");
+                Assert.That(EntriesMetric(), Is.Zero, "a block that only hit the surviving tier holds no entries");
+            }
+        }
+        finally
+        {
+            DetailedMetricsEnabled = detailedMetrics;
+        }
+    }
+
+    [Test]
+    public void PrepareFor_AfterBlockEnd_KeepsTheLastBlockMetrics()
+    {
+        const string label = "TEST_RESET_METRIC_LABEL";
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(new TestPrecompile(supportsCaching: true, name: label));
+        PreBlockCaches preBlockCaches = new(new PreBlockCachesConfig(), caches);
+
+        resolved.Run(new byte[] { 1, 2, 3, 4 }, Prague.Instance);
+        preBlockCaches.ClearPrecompileCache();
+        preBlockCaches.PrepareFor(stateRoot: null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caches.BlockCacheCount, Is.Zero, "precondition: the reset still empties the cache");
+            Assert.That(PrecompileCacheUsedBytes[label], Is.EqualTo(EntryCost), "a reset must not overwrite the last block's occupancy");
+            Assert.That(PrecompileCacheEntries[label], Is.EqualTo(1), "a reset must not overwrite the last block's entry count");
+        }
+    }
+
+    private static long ProbeMetric(string result) => PrecompileCacheProbes.TryGetValue((MetricLabel, result), out long count) ? count : 0;
+    private static long RejectedFullMetric() => PrecompileCacheRejectedFull.TryGetValue(MetricLabel, out long count) ? count : 0;
+    private static long UsedBytesMetric() => PrecompileCacheUsedBytes.TryGetValue(MetricLabel, out long bytes) ? bytes : 0;
+    private static long EntriesMetric() => PrecompileCacheEntries.TryGetValue(MetricLabel, out long entries) ? entries : 0;
+
+    private class TestPrecompile(bool supportsCaching, Action? onRun = null, byte[]? fixedOutput = null, string? name = null) : IPrecompile
+    {
+        public string Name => name ?? nameof(TestPrecompile);
+
         public bool SupportsCaching => supportsCaching;
 
         public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0UL;

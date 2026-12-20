@@ -114,16 +114,22 @@ public sealed partial class AssociativeCache<TKey, TValue>
     /// <summary>Lookup that refreshes the eviction ticker on hit.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet(in TKey key, out TValue? value)
-        => TryGetCore<OnFlag>(in key, out value);
+        => TryGetCore<OnFlag>(in key, key.GetHashCode64(), out value);
+
+    /// <summary><see cref="TryGet(in TKey, out TValue)"/> with the key's <see cref="IHash64bit{TKey}.GetHashCode64"/> already computed.</summary>
+    /// <remarks>For callers probing several caches with one key, so the key is hashed once.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGet(in TKey key, long hashCode, out TValue? value)
+        => TryGetCore<OnFlag>(in key, hashCode, out value);
 
     /// <summary>Lookup without refreshing the eviction ticker. Use for Set-then-Get patterns.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetNoRefresh(in TKey key, out TValue? value)
-        => TryGetCore<OffFlag>(in key, out value);
+        => TryGetCore<OffFlag>(in key, key.GetHashCode64(), out value);
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryGetCore<TRefreshTicker>(in TKey key, out TValue? value)
+    private bool TryGetCore<TRefreshTicker>(in TKey key, long hashCode, out TValue? value)
         where TRefreshTicker : struct, IFlag
     {
         if (_setCount == 0)
@@ -132,7 +138,6 @@ public sealed partial class AssociativeCache<TKey, TValue>
             return false;
         }
 
-        long hashCode = key.GetHashCode64();
         int setIndex = (int)hashCode & _setMask;
         int baseIdx = setIndex << WayShift;
 
@@ -149,8 +154,6 @@ public sealed partial class AssociativeCache<TKey, TValue>
 
             if ((h1 & TagMask) != expectedTag) continue;
 
-            // Prevent ARM64 from reordering Key/Value loads before the seqlock header read.
-            if (!Sse.IsSupported) Interlocked.MemoryBarrier();
             TKey storedKey = e.Key;
             TValue? storedValue = e.Value;
             // Prevent ARM64 from reordering the trailing seq re-read before Key/Value loads.
@@ -175,7 +178,11 @@ public sealed partial class AssociativeCache<TKey, TValue>
                 // x64/ARM64 hardware. A race with a concurrent Set only affects eviction ranking,
                 // not key/value correctness — the "losing" ticker value is simply slightly stale.
                 if (TRefreshTicker.IsActive)
-                    e.Ticker = Stopwatch.GetTimestamp();
+                {
+                    bool newest = false;
+                    CheckNewestInSet(ref entries, baseIdx, i, e.Ticker, ref newest);
+                    if (!newest) e.Ticker = Stopwatch.GetTimestamp();
+                }
                 value = storedValue;
                 return true;
             }
@@ -185,7 +192,10 @@ public sealed partial class AssociativeCache<TKey, TValue>
         return false;
     }
 
-    public bool Set(in TKey key, TValue? val)
+    public bool Set(in TKey key, TValue? val) => Set(in key, key.GetHashCode64(), val);
+
+    /// <summary><see cref="Set(in TKey, TValue)"/> with the key's <see cref="IHash64bit{TKey}.GetHashCode64"/> already computed.</summary>
+    internal bool Set(in TKey key, long hashCode, TValue? val)
     {
         if (_setCount == 0) return true;
 
@@ -194,7 +204,28 @@ public sealed partial class AssociativeCache<TKey, TValue>
             return Delete(in key);
         }
 
-        long hashCode = key.GetHashCode64();
+        return SetInSet<OnFlag>(in key, hashCode, val);
+    }
+
+    /// <summary>Caches <paramref name="val"/> only if <paramref name="key"/> is not cached already.</summary>
+    /// <returns><see langword="true"/> when <paramref name="val"/> was added.</returns>
+    /// <remarks>
+    /// For a reader caching a value it loaded from the backing store: a value a writer cached while that load ran is
+    /// newer than the loaded one, which must not replace it.
+    /// </remarks>
+    public bool TryAdd(in TKey key, TValue val)
+    {
+        ArgumentNullException.ThrowIfNull(val);
+        if (_setCount == 0) return false;
+
+        return SetInSet<OffFlag>(in key, key.GetHashCode64(), val);
+    }
+
+    /// <summary>Writes <paramref name="val"/> into the key's set under that set's gate.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool SetInSet<TReplaceExisting>(in TKey key, long hashCode, TValue val)
+        where TReplaceExisting : struct, IFlag
+    {
         int setIndex = (int)hashCode & _setMask;
         int baseIdx = setIndex << WayShift;
         long hashPart = ExtractHashPart(hashCode, _hashShift);
@@ -203,7 +234,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
         AcquireGate(ref gate);
         try
         {
-            return SetCore(in key, val, baseIdx, hashPart);
+            return SetCore<TReplaceExisting>(in key, val, baseIdx, hashPart);
         }
         finally
         {
@@ -211,7 +242,8 @@ public sealed partial class AssociativeCache<TKey, TValue>
         }
     }
 
-    private bool SetCore(in TKey key, TValue val, int baseIdx, long hashPart)
+    private bool SetCore<TReplaceExisting>(in TKey key, TValue val, int baseIdx, long hashPart)
+        where TReplaceExisting : struct, IFlag
     {
         // Retry with fresh epoch if Clear() races at any point — never drop an insert.
         while (true)
@@ -237,6 +269,8 @@ public sealed partial class AssociativeCache<TKey, TValue>
                 {
                     if ((h & HashMask) == hashPart && e.Key.Equals(in key))
                     {
+                        if (!TReplaceExisting.IsActive) return false;
+
                         // Re-caching the stored instance, as lookups that cache every hit do, only refreshes the
                         // ticker: locking the entry would make concurrent readers wait for an unchanged value.
                         if (ReferenceEquals(e.Value, val))
@@ -271,7 +305,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
             bool evictingLive = (existing & EpochOccMask) == epochOccTag;
 
             WriteEntry(ref te, existing, in key, val, tagToStore, timestamp);
-            AdjustCountIfEpoch(ref _epochAndCount, epochTag, evictingLive ? 0 : 1);
+            if (!evictingLive) AdjustCountIfEpoch(ref _epochAndCount, epochTag, 1);
 
             // Final check: if Clear() raced after the write, the entry has a stale epoch
             // tag and is invisible to readers. AdjustCountIfEpoch already skipped the
@@ -292,6 +326,25 @@ public sealed partial class AssociativeCache<TKey, TValue>
             return false;
         }
 
+        return RemoveInSet<OffFlag>(in key, null, out value);
+    }
+
+    /// <summary>Removes <paramref name="key"/> only while it still maps to <paramref name="expected"/>.</summary>
+    /// <returns><see langword="true"/> when the entry was removed.</returns>
+    /// <remarks>
+    /// For a reader withdrawing a value it cached itself: a value a writer cached for the key since then must stay.
+    /// </remarks>
+    public bool TryRemove(in TKey key, TValue expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        return _setCount != 0 && RemoveInSet<OnFlag>(in key, expected, out _);
+    }
+
+    /// <summary>Removes the key's entry under its set's gate, when <typeparamref name="TMatchValue"/> is on only while it holds <paramref name="expected"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool RemoveInSet<TMatchValue>(in TKey key, TValue? expected, out TValue? value)
+        where TMatchValue : struct, IFlag
+    {
         long hashCode = key.GetHashCode64();
         int setIndex = (int)hashCode & _setMask;
         int baseIdx = setIndex << WayShift;
@@ -301,7 +354,7 @@ public sealed partial class AssociativeCache<TKey, TValue>
         AcquireGate(ref gate);
         try
         {
-            return DeleteCore(in key, baseIdx, hashPart, out value);
+            return DeleteCore<TMatchValue>(in key, baseIdx, hashPart, expected, out value);
         }
         finally
         {
@@ -309,7 +362,8 @@ public sealed partial class AssociativeCache<TKey, TValue>
         }
     }
 
-    private bool DeleteCore(in TKey key, int baseIdx, long hashPart, out TValue? value)
+    private bool DeleteCore<TMatchValue>(in TKey key, int baseIdx, long hashPart, TValue? expected, out TValue? value)
+        where TMatchValue : struct, IFlag
     {
         long epochTag = ReadEpoch(ref _epochAndCount);
         ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
@@ -326,6 +380,11 @@ public sealed partial class AssociativeCache<TKey, TValue>
             if (e.Key.Equals(in key))
             {
                 value = e.Value;
+                if (TMatchValue.IsActive && !ReferenceEquals(value, expected))
+                {
+                    value = null;
+                    return false;
+                }
 
                 long newSeq = ((h & SeqMask) + SeqInc) & SeqMask;
                 long lockedHeader = (h & EpochMask) | newSeq | LockMarker;
@@ -423,6 +482,17 @@ public sealed partial class AssociativeCache<TKey, TValue>
     // sample per call without reintroducing a shared write. It seeds only the choice of ways; the
     // stamp written into the entry is still the raw timestamp.
     [ThreadStatic] private static int _evictProbe;
+
+    /// <summary>
+    /// Sets <paramref name="newest"/> when <paramref name="ticker"/> is newer than every other ticker in the set, so
+    /// refreshing the entry at <paramref name="way"/> cannot change its rank; a tie is not newest.
+    /// </summary>
+    /// <remarks>
+    /// Implemented only for the host, where a refresh's clock read and ticker write are what threads hitting one entry
+    /// contend on. The zkEVM guest runs single-threaded, where the scan only adds work, so without an implementation the
+    /// compiler drops the call and every hit refreshes.
+    /// </remarks>
+    static partial void CheckNewestInSet(ref Entry entries, int baseIdx, int way, long ticker, ref bool newest);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Pick3RandomEvictEntry(ref Entry entries, int baseIdx, long now, int probe)

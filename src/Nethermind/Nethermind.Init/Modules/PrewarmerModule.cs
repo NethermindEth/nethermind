@@ -13,6 +13,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
@@ -42,7 +43,7 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
         }
     }
 
-    public class PrewarmerMainProcessingModule(IBlocksConfig blocksConfig) : Module, IMainProcessingModule
+    public class PrewarmerMainProcessingModule(IBlocksConfig blocksConfig, ICodeCache codeCache) : Module, IMainProcessingModule
     {
         protected override void Load(ContainerBuilder builder)
         {
@@ -68,10 +69,36 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
                     return new PrewarmerScopeProvider(
                         worldStateScopeProvider,
                         ctx.Resolve<IPrewarmerState>(),
-                        ctx.Resolve<ILogManager>()
+                        ctx.Resolve<ILogManager>(),
+                        ctx.ResolveOptional<ICodeCache>(),
+                        blocksConfig.PrefetchBlockAccessListCode
                     );
                 })
-                .AddDecorator<ITransactionProcessorAdapter, PrewarmerTxAdapter>();
+                .AddDecorator<ITransactionProcessorAdapter, PrewarmerTxAdapter>()
+
+                // Envs that must send every lookup to the world state, as witness generation does, register their own.
+                .AddSingleton<BlockCodeCache>(_ => new BlockCodeCache(codeCache))
+                .Bind<ICodeCache, BlockCodeCache>()
+                // On the factory rather than the adapter, as parallel execution builds its adapters from it.
+                .AddDecorator<TransactionProcessorAdapterFactory>(static (ctx, inner) =>
+                {
+                    if (ctx.Resolve<IPrewarmerState>().IsPrewarmer) return inner;
+                    BlockCodeCache blockCodeCache = ctx.Resolve<BlockCodeCache>();
+                    return transactionProcessor => new BlockCodeCacheTxAdapter(inner(transactionProcessor), blockCodeCache);
+                });
+
+            if (blocksConfig.BalFootprintReuse && blocksConfig.ParallelExecution && blocksConfig.PreWarmHandoff
+                && blocksConfig.PreWarming == PreWarmMode.BlockAndMempool)
+            {
+                builder.AddDecorator<ITransactionProcessorFactory>(static (ctx, inner) =>
+                {
+                    // A plugin factory or subclass can enforce extra validation that replay would skip.
+                    if (inner.GetType() != typeof(TransactionProcessorFactory<EthereumGasPolicy>)
+                        || ctx.Resolve<IPrewarmerState>().IsPrewarmer
+                        || ctx.Resolve<IBlockCachePreWarmer>() is not BlockCachePreWarmer preWarmer) return inner;
+                    return new BalFootprintTransactionProcessorFactory(inner, preWarmer);
+                });
+            }
 
             if (blocksConfig.PrecompileCacheMaxKilobytes > 0)
             {

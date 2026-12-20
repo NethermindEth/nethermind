@@ -60,14 +60,13 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
 
     private static readonly Block _genesisBlock = Build.A.Block
         .Genesis
-        .WithDifficulty(100000)
-        .WithTotalDifficulty((UInt256)100000).TestObject;
+        .WithDifficulty(100000).TestObject;
 
     private class SyncPeerMock : BaseSyncPeerMock
     {
         public override string Name => "Mock";
 
-        private readonly bool _causeTimeoutOnInit;
+        private readonly bool _causeFailureOnInit;
         private readonly bool _causeTimeoutOnBlocks;
         private readonly bool _causeTimeoutOnHeaders;
         private List<Block> Blocks { get; } = [];
@@ -78,11 +77,11 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
 
         public SyncPeerMock(
             string peerName,
-            bool causeTimeoutOnInit = false,
+            bool causeFailureOnInit = false,
             bool causeTimeoutOnBlocks = false,
             bool causeTimeoutOnHeaders = false)
         {
-            _causeTimeoutOnInit = causeTimeoutOnInit;
+            _causeFailureOnInit = causeFailureOnInit;
             _causeTimeoutOnBlocks = causeTimeoutOnBlocks;
             _causeTimeoutOnHeaders = causeTimeoutOnHeaders;
             Blocks.Add(_genesisBlock);
@@ -95,7 +94,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
         {
             HeadHash = HeadBlock.Hash!;
             HeadNumber = HeadBlock.Number;
-            TotalDifficulty = HeadBlock.TotalDifficulty ?? 0;
+            TotalDifficulty = Blocks.Aggregate(UInt256.Zero, static (totalDifficulty, block) => totalDifficulty + block.Difficulty);
         }
 
         public override Node Node { get; set; } = new Node(Build.A.PrivateKey.TestObject.PublicKey, "127.0.0.1", 1234);
@@ -158,10 +157,11 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
 
         public override async Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token)
         {
-            if (_causeTimeoutOnInit)
+            if (_causeFailureOnInit)
             {
                 Console.WriteLine("RESPONDING TO GET HEAD BLOCK HEADER WITH EXCEPTION");
-                await Task.FromException<BlockHeader>(new TimeoutException());
+                // Not a timeout: the pool keeps a peer whose head request times out and only marks it weak.
+                await Task.FromException<BlockHeader>(new InvalidOperationException("Init failed"));
             }
 
             BlockHeader header;
@@ -179,7 +179,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             return header;
         }
 
-        public override void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (mode == SendBlockMode.FullBlock)
                 ReceivedBlocks.Push(block);
@@ -191,7 +191,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
 
         public override PublicKey Id => Node.Id;
 
-        public override void SendNewTransactions(IEnumerable<Transaction> txs, bool sendFullTx) { }
+        public override void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) { }
 
         public void AddBlocksUpTo(ulong i, ulong branchStart = 0, byte branchIndex = 0)
         {
@@ -199,7 +199,6 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             for (ulong j = block.Number; j < i; j++)
             {
                 block = Build.A.Block.WithDifficulty(1000000).WithParent(block)
-                    .WithTotalDifficulty(block.TotalDifficulty + 1000000)
                     .WithExtraData(j < branchStart ? [] : new[] { branchIndex }).TestObject;
                 Blocks.Add(block);
             }
@@ -213,7 +212,6 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             for (ulong j = block.Number; j < i; j++)
             {
                 block = Build.A.Block.WithParent(block).WithDifficulty(2000000)
-                    .WithTotalDifficulty(block.TotalDifficulty + 2000000)
                     .WithExtraData(j < branchStart ? [] : [branchIndex]).TestObject;
                 Blocks.Add(block);
             }
@@ -489,8 +487,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
         public SyncingContext AfterNewBlockMessage(Block block, ISyncPeer peer)
         {
             _logger.Info($"NEW BLOCK MESSAGE {block.Number}");
-            block.Header.TotalDifficulty = block.Difficulty * (block.Number + 1);
-            SyncServer.AddNewBlock(block, peer);
+            SyncServer.AddNewBlock(block, block.Difficulty * (block.Number + 1), peer);
             return this;
         }
 

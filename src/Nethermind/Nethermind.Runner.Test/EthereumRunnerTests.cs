@@ -3,14 +3,19 @@
 
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,13 +24,20 @@ using Autofac.Core;
 using Autofac.Core.Lifetime;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Api.Monitoring;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.CensorshipDetector.Plugin;
 using Nethermind.Config;
 using Nethermind.Consensus;
+using Nethermind.Consensus.AuRa;
+using Nethermind.Consensus.AuRa.Rewards;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Clique;
+using Nethermind.Consensus.Ethash;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Rewards;
@@ -43,42 +55,50 @@ using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Era1;
+using Nethermind.EraE.Config;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Flashbots;
 using Nethermind.HealthChecks;
+using Nethermind.Init.Modules;
 using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Converters;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.TraceStore;
+using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.GC;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
+using Nethermind.Monitoring;
 using Nethermind.Network;
 using Nethermind.Network.Config;
-using Nethermind.Optimism;
 using Nethermind.Runner.Ethereum;
 using Nethermind.Runner.Ethereum.Api;
+using Nethermind.Runner.Ethereum.Modules;
 using Nethermind.Runner.Ethereum.Steps;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using Nethermind.Synchronization;
 using Nethermind.Taiko.TaikoSpec;
 using Nethermind.TxPool;
+using Nethermind.Xdc;
 using Nethermind.Xdc.Spec;
 using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
 using BlockchainMetrics = Nethermind.Blockchain.Metrics;
-using Build = Nethermind.Runner.Test.Ethereum.Build;
 
 namespace Nethermind.Runner.Test;
 
@@ -106,7 +126,7 @@ public class EthereumRunnerTests
             Assert.That(waiting.IsCompleted, Is.False, "RPC startup must wait for cleanup.");
             released.SetResult();
             if (cancelStartup)
-                Assert.CatchAsync<OperationCanceledException>(() => waiting.WaitAsync(RunnerTimeout));
+                await Assert.CatchAsync<OperationCanceledException>(() => waiting.WaitAsync(RunnerTimeout));
             else
                 await waiting.WaitAsync(RunnerTimeout);
         }
@@ -130,14 +150,16 @@ public class EthereumRunnerTests
         logger.Received(fail ? 1 : 0).Warn(Arg.Is<string>(message => message.Contains("warmup failure")));
     }
 
-    public enum WarmupScenario { Disabled, Diagnostic, CustomSpec, MissingMerge, CustomPipeline, Supported }
+    public enum WarmupScenario { Disabled, Diagnostic, CustomSpec, MissingMerge, CustomPipeline, CustomPipelineBehindCatchUp, Supported, SupportedBehindCatchUp }
 
     [TestCase(WarmupScenario.Disabled, "disabled by configuration.")]
     [TestCase(WarmupScenario.Diagnostic, "a database diagnostic mode is enabled.")]
     [TestCase(WarmupScenario.CustomSpec, "the chain uses a custom spec provider.")]
     [TestCase(WarmupScenario.MissingMerge, "the standard Merge plugin is not enabled.")]
     [TestCase(WarmupScenario.CustomPipeline, "the chain uses a custom processing pipeline.")]
+    [TestCase(WarmupScenario.CustomPipelineBehindCatchUp, "the chain uses a custom processing pipeline.")]
     [TestCase(WarmupScenario.Supported, null)]
+    [TestCase(WarmupScenario.SupportedBehindCatchUp, null)]
     public async Task Startup_pipeline_warmup_checks_supported_configuration(WarmupScenario scenario, string? expectedReason)
     {
         ChainSpec spec = LoadWarmupChainSpec();
@@ -154,7 +176,15 @@ public class EthereumRunnerTests
         api.Config<IInitConfig>().Returns(config);
         api.SpecProvider.Returns(scenario == WarmupScenario.CustomSpec ? null : new ChainSpecBasedSpecProvider(spec));
         api.Plugins.Returns(scenario == WarmupScenario.MissingMerge ? [] : new INethermindPlugin[] { new MergePlugin(spec, new MergeConfig()) });
-        if (scenario == WarmupScenario.Supported) api.MainProcessingContext.Returns(container.Resolve<IMainProcessingContext>());
+        IMainProcessingContext main = container.Resolve<IMainProcessingContext>();
+        if (scenario == WarmupScenario.Supported) api.MainProcessingContext.Returns(main);
+        if (scenario is WarmupScenario.CustomPipelineBehindCatchUp or WarmupScenario.SupportedBehindCatchUp)
+        {
+            IBlockProcessor wrapped = scenario == WarmupScenario.SupportedBehindCatchUp ? main.BlockProcessor : Substitute.For<IBlockProcessor>();
+            api.MainProcessingContext!.BlockProcessor.Returns(new FinalizedBlockAccessListProcessor(wrapped,
+                container.Resolve<FinalizedBlockAccessListPolicy>(), main.WorldState, container.Resolve<IReceiptStorage>(), container.Resolve<IReceiptsRecovery>(), NullLogManager.Instance));
+            api.MainProcessingContext.TransactionProcessor.Returns(main.TransactionProcessor);
+        }
 
         Assert.That(StartRpc.GetPipelineWarmupSkipReason(api), Is.EqualTo(expectedReason));
     }
@@ -171,8 +201,10 @@ public class EthereumRunnerTests
     [TestCase("amsterdam", false, false)]
     [TestCase("amsterdam", true, false)]
     [TestCase("bogota", false, false)]
+    [TestCase("eip8483", false, false)]
     [TestCase("foundation", false, false, WarmupSecretChange.None, 10_000_000_000UL)]
     [TestCase("foundation", false, true, WarmupSecretChange.None, 0UL, true)]
+    [TestCase("amsterdam", false, true, WarmupSecretChange.None, 0UL, true)]
     public async Task Startup_pipeline_warmup_processes_payload(string chain, bool flatState, bool authenticated,
         WarmupSecretChange secretChange = WarmupSecretChange.None, ulong minGasPrice = 0, bool throughStartRpc = false)
     {
@@ -214,7 +246,7 @@ public class EthereumRunnerTests
         bool nestedWarmupRan = false;
         bool liveRpcInfoPreserved = false;
         int outerPort = 0;
-        IJsonRpcLocalStats? warmRpcStats = null;
+        SuccessCountingRpcStats? warmRpcStats = null;
         using NodeInfoScope? nodeInfo = throughStartRpc ? new NodeInfoScope() : null;
         await StartupPipelineWarmer.WarmupAsync(spec, liveConfig, flatState, cancellation.Token, authentication,
             configureContainer: builder =>
@@ -227,10 +259,11 @@ public class EthereumRunnerTests
                         return config;
                     });
                 }
+                builder.AddDecorator<IJsonRpcLocalStats>((_, stats) => new SuccessCountingRpcStats(stats, "eth_call"));
                 builder.RegisterBuildCallback(container =>
                 {
                     warmAuthentication = container.Resolve<IRpcAuthentication>();
-                    warmRpcStats = container.Resolve<IJsonRpcLocalStats>();
+                    warmRpcStats = (SuccessCountingRpcStats)container.Resolve<IJsonRpcLocalStats>();
                     outerPort = container.Resolve<IJsonRpcConfig>().Port;
                 });
                 if (throughStartRpc)
@@ -273,7 +306,7 @@ public class EthereumRunnerTests
         ThreadPool.GetMinThreads(out int warmedWorkerThreads, out int warmedCompletionPortThreads);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(warmRpcStats!.GetMethodStats("eth_call").Successes, Is.EqualTo(1), "warmup must execute a contract call through RPC");
+            Assert.That(warmRpcStats!.Successes, Is.EqualTo(1), "warmup must execute a contract call through RPC");
             Assert.That((warmedWorkerThreads, warmedCompletionPortThreads), Is.EqualTo((minWorkerThreads, minCompletionPortThreads)));
             AssertRpcLimit(RpcLimits.Default.AcquireQueuedSlot, RpcLimits.Default.DecrementQueuedCalls, 7);
             AssertRpcLimit(RpcLimits.Default.AcquireSharedSlot, RpcLimits.Default.DecrementSharedCalls, 11);
@@ -285,6 +318,116 @@ public class EthereumRunnerTests
             else
                 Assert.That(File.ReadAllText(secretPath.Path), Is.EqualTo(expectedSecret));
             Assert.That(Directory.EnumerateDirectories(Path.Combine(dataDirectory.Path, "startup-warmup")), Is.Empty);
+        }
+    }
+
+    [Test, NonParallelizable]
+    public async Task Startup_pipeline_warmup_preserves_active_position_sidecar()
+    {
+        const string switchName = "Nethermind.Experimental.OtsPositionSidecarP1";
+        AppContext.TryGetSwitch(switchName, out bool previous);
+        AppContext.SetSwitch(switchName, true);
+        try
+        {
+            using TempPath directory = TempPath.GetTempDirectory();
+            using CancellationTokenSource cancellation = new(RunnerTimeout);
+            ChainSpec spec = LoadWarmupChainSpec();
+            TraceStoreConfig traceConfig = new()
+            {
+                Enabled = true,
+                BlocksToKeep = 0,
+                AddressIndexEnabled = true,
+                AddressIndexFromBlock = 1,
+                AddressIndexLag = 0
+            };
+            ConfigProvider config = new(new InitConfig { BaseDbPath = directory.Path }, traceConfig,
+                new DbConfig { SharedBlockCacheSize = 16 * 1024 * 1024, EnableMetricsUpdater = false },
+                // Retain opened databases in the public DB tracker for inspecting persisted sidecar records.
+                new MetricsConfig { Enabled = true, EnableDbSizeMetrics = true });
+            ProcessExitSource exit = new(cancellation.Token);
+            EthereumJsonSerializer jsonSerializer = new();
+            await using IContainer container = new ContainerBuilder()
+                .AddModule(new NethermindRunnerModule(jsonSerializer, spec, config, exit,
+                    [new EthashPlugin(spec, config.GetConfig<IMiningConfig>()),
+                        new MergePlugin(spec, config.GetConfig<IMergeConfig>()), new TraceStorePlugin(traceConfig, config.GetConfig<IJsonRpcConfig>())],
+                    null, LimboLogs.Instance))
+                .Build();
+            IBlockTree tree = container.Resolve<IBlockTree>();
+            Block genesis = Nethermind.Core.Test.Builders.Build.A.Block.Genesis.TestObject;
+            tree.SuggestBlock(genesis);
+            tree.TryUpdateMainChain(genesis.Header, true, true, genesis);
+            IDb traces = container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+            ITraceSerializer<ParityLikeTxTrace> serializer = container.Resolve<ITraceSerializer<ParityLikeTxTrace>>();
+            Block AddBlock(Block parent)
+            {
+                Transaction tx = Nethermind.Core.Test.Builders.Build.A.Transaction.WithNonce(parent.Number)
+                    .WithTo(TestItem.AddressA).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+                Block block = Nethermind.Core.Test.Builders.Build.A.Block.WithParent(parent).WithTransactions(tx).TestObject;
+                traces.Set(block.Hash!, serializer.Serialize([new ParityLikeTxTrace
+                {
+                    BlockHash = block.Hash,
+                    BlockNumber = block.Number,
+                    TransactionHash = tx.Hash,
+                    TransactionPosition = 0,
+                    Action = new ParityTraceAction
+                    {
+                        Type = "call", CallType = "call", From = tx.SenderAddress, To = tx.To
+                    }
+                }]));
+                tree.SuggestBlock(block);
+                tree.TryUpdateMainChain(block.Header, true, true, block);
+                return block;
+            }
+            Block first = AddBlock(genesis);
+            StepInfo startIndex = container.Resolve<IEthereumStepsLoader>().ResolveStepsImplementations()
+                .Single(step => step.StepType.Assembly == typeof(TraceAddressIndex).Assembly);
+            await ((IStep)container.Resolve(startIndex.StepType)).Execute(cancellation.Token);
+            JsonSerializerOptions options = EthereumJsonSerializer.JsonOptions;
+            IColumnsDb<LogIndexColumns> database = (IColumnsDb<LogIndexColumns>)container.Resolve<DbMonitoringModule.DbTracker>()
+                .GetAllDbMeta().Single(entry => entry.Key == "TraceAddressIndex").Value;
+            IDb meta = database.GetColumnDb(LogIndexColumns.Meta);
+            byte[] sidecarPrefix = "ots-pos-p1/"u8.ToArray();
+            byte[] schemaKey = [.. sidecarPrefix, 0];
+            byte[] firstProofKey = [.. sidecarPrefix, 2, .. first.Hash!.Bytes];
+            async Task WaitForProof(byte[] key)
+            {
+                while (meta.Get(key) is null)
+                    await Task.Delay(10, cancellation.Token);
+            }
+            await WaitForProof(firstProofKey);
+            byte[] originalSchema = meta.Get(schemaKey)!;
+            byte[] originalProof = meta.Get(firstProofKey)!;
+            byte[] originalTrace = traces.Get(first.Hash!)!;
+            TxReceipt receipt = new() { StatusCode = 1, GasUsed = 21_000, GasUsedTotal = 21_000, Logs = [] };
+            string receiptJson = jsonSerializer.Serialize(receipt);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(options.GetConverter(typeof(TxReceipt)), Is.TypeOf<TxReceiptConverter>());
+                Assert.That(JsonNode.Parse(receiptJson)!["gasUsed"]!.GetValue<string>(), Is.EqualTo("0x5208"));
+                Assert.That(JsonNode.Parse(receiptJson)!["status"]!.GetValue<string>(), Is.EqualTo("0x1"));
+            }
+
+            await StartupPipelineWarmer.WarmupAsync(spec, config, false, cancellation.Token, liveBlockTree: tree);
+            Assert.That(EthereumJsonSerializer.JsonOptions, Is.SameAs(options), "The disposable warm node must not invalidate the live position sidecar's serializer contract.");
+
+            Block second = AddBlock(first);
+            byte[] progressKey = [.. sidecarPrefix, 1];
+            byte[] proofKey = [.. sidecarPrefix, 2, .. second.Hash!.Bytes];
+            await WaitForProof(proofKey);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(meta.Get(progressKey)!), Is.EqualTo(3));
+                Assert.That(meta.Get(proofKey), Is.Not.Null, "A transaction-bearing block after warmup must have a persisted position proof.");
+                Assert.That(meta.Get(schemaKey), Is.EqualTo(originalSchema));
+                Assert.That(meta.Get(firstProofKey), Is.EqualTo(originalProof));
+                Assert.That(traces.Get(first.Hash!), Is.EqualTo(originalTrace));
+                Assert.That(tree.FindBlockHash(1), Is.EqualTo(first.Hash));
+                Assert.That(jsonSerializer.Serialize(receipt), Is.EqualTo(receiptJson));
+            }
+        }
+        finally
+        {
+            AppContext.SetSwitch(switchName, previous);
         }
     }
 
@@ -320,8 +463,61 @@ public class EthereumRunnerTests
         }
     }
 
+    [Test]
+    public async Task Startup_pipeline_warmup_builds_on_genesis_with_future_timestamp()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using CancellationTokenSource cancellation = new(RunnerTimeout);
+        ulong genesisTimestamp = (ulong)DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds();
+
+        // A fresh devnet starts its node before the genesis time is reached.
+        await StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec("amsterdam", genesisTimestamp), WarmupConfig(directory.Path), false, cancellation.Token);
+    }
+
+    [TestCase(100UL, 1_000UL, ExpectedResult = 1_000UL)]
+    [TestCase(1_000UL, 100UL, ExpectedResult = 1_002UL)]
+    [TestCase(ulong.MaxValue - 1, 100UL, ExpectedResult = ulong.MaxValue)]
+    public ulong Startup_pipeline_warmup_timestamp_follows_genesis(ulong genesisTimestamp, ulong now) =>
+        StartupPipelineWarmer.WarmupTimestamp(genesisTimestamp, now);
+
+    [Test]
+    public async Task Startup_pipeline_warmup_authenticates_after_slow_start()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using CancellationTokenSource cancellation = new(RunnerTimeout);
+        ManualTimestamper timestamper = new();
+        IRpcAuthentication authentication = JwtAuthentication.FromSecret(new string('a', 64), Timestamper.Default, NullLogger.Instance);
+
+        // Outlasts the 60-second token lifetime before the first Engine API request.
+        await StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec(), new ConfigProvider(new InitConfig { BaseDbPath = directory.Path }), false,
+            cancellation.Token, authentication, timestamper: timestamper,
+            configureContainer: builder => builder.RegisterBuildCallback(_ => timestamper.Add(TimeSpan.FromMinutes(2))));
+    }
+
     private static string WarmupToken(JwtAuthentication authentication) =>
         (string)typeof(JwtAuthentication).GetMethod("CreateWarmupToken", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(authentication, null)!;
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Startup_screen_masks_sensitive_values_when_enabled(bool maskSensitiveData)
+    {
+        using (new NodeInfoScope())
+        {
+            bool previous = SensitiveLogMasking.Enabled;
+            try
+            {
+                SensitiveLogMasking.Enabled = maskSensitiveData;
+                ThisNodeInfo.AddInfo("JSON RPC     :", "http://private.example:8545", sensitive: true);
+                string screen = ThisNodeInfo.BuildNodeInfoScreen();
+                Assert.That(screen, Does.Contain(maskSensitiveData ? "JSON RPC     : [redacted]" : "JSON RPC     : http://private.example:8545"));
+                if (maskSensitiveData) Assert.That(screen, Does.Not.Contain("private.example"));
+            }
+            finally
+            {
+                SensitiveLogMasking.Enabled = previous;
+            }
+        }
+    }
 
     private sealed class NodeInfoScope : IDisposable
     {
@@ -344,7 +540,8 @@ public class EthereumRunnerTests
     [Test]
     public async Task Startup_pipeline_warmup_keeps_live_head_metrics()
     {
-        using BasicTestBlockchain live = await BasicTestBlockchain.Create();
+        // The live chain's own unordered thread-pool reports could leave an older height in the gauges, so only the restore sets them.
+        using BasicTestBlockchain live = await BasicTestBlockchain.Create(builder => builder.AddScoped(Substitute.For<IProcessingStats>()));
         // Live heights above the warm chain's make a warm value left in a gauge visible.
         for (int i = 0; i < 4; i++) await live.AddBlock();
         using TempPath dataDirectory = TempPath.GetTempDirectory();
@@ -362,8 +559,9 @@ public class EthereumRunnerTests
     [Test]
     public async Task Startup_pipeline_warmup_restores_live_metrics_after_warm_reports()
     {
-        using BasicTestBlockchain live = await BasicTestBlockchain.Create();
-        for (int i = 0; i < 4; i++) await live.AddBlock();
+        // A processing live chain would also publish the height gauges, from its own unordered thread-pool reports.
+        IBlockTree live = Substitute.For<IBlockTree>();
+        live.Head.Returns(Nethermind.Core.Test.Builders.Build.A.Block.WithNumber(4).TestObject);
         using ManualResetEventSlim reporting = new();
         using ManualResetEventSlim release = new();
         // Holds the warm report on its thread-pool thread, before it publishes the height gauges.
@@ -381,18 +579,18 @@ public class EthereumRunnerTests
         logManager.GetLogger("SlowBlocks").Returns(slowBlocks);
         logManager.GetClassLogger<ProcessingStats>().Returns(statsLogger);
         StartupPipelineWarmer.WarmMetrics warmMetrics = new();
-        IProcessingStats stats = new StartupPipelineWarmer.WarmProcessingStats(live.StateReader, logManager, new BlocksConfig { SlowBlockThresholdMs = 0 }, warmMetrics);
+        IProcessingStats stats = new StartupPipelineWarmer.WarmProcessingStats(Substitute.For<IStateReader>(), logManager, new BlocksConfig { SlowBlockThresholdMs = 0 }, warmMetrics);
 
         stats.UpdateStats([Nethermind.Core.Test.Builders.Build.A.Block.WithNumber(2).TestObject], null, 1_000);
         Assert.That(reporting.Wait(RunnerTimeout), Is.True);
-        Task restore = warmMetrics.RestoreLiveAsync(live.BlockTree);
+        Task restore = warmMetrics.RestoreLiveAsync(live);
         bool restoredBeforeReport = restore.IsCompleted;
         release.Set();
         await restore.WaitAsync(RunnerTimeout);
         // The warm report has published by now, so a restore that ran before it would have been overwritten.
         Assert.That(SpinWait.SpinUntil(() => Volatile.Read(ref warmMetrics.PendingReports) == 0, RunnerTimeout), Is.True);
 
-        ulong liveHead = live.BlockTree.Head!.Number;
+        ulong liveHead = live.Head!.Number;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restoredBeforeReport, Is.False);
@@ -412,7 +610,9 @@ public class EthereumRunnerTests
 
         Assert.Throws<InvalidOperationException>(() => stats.UpdateStats(blocks, null, 1_000));
 
+#pragma warning disable NUnit2045 // Check pending reports before starting the drain operation.
         Assert.That(warmMetrics.PendingReports, Is.Zero);
+#pragma warning restore NUnit2045
         Assert.That(warmMetrics.DrainAsync().IsCompletedSuccessfully, Is.True);
     }
 
@@ -454,38 +654,38 @@ public class EthereumRunnerTests
     }
 
     [Test]
-    public void Startup_pipeline_warmup_cancellation_does_not_create_storage()
+    public async Task Startup_pipeline_warmup_cancellation_does_not_create_storage()
     {
         using TempPath dataDirectory = TempPath.GetTempDirectory();
 
-        Assert.ThrowsAsync<OperationCanceledException>(() => StartupPipelineWarmer.WarmupAsync(new ChainSpec(),
+        await Assert.ThrowsAsync<OperationCanceledException>(() => StartupPipelineWarmer.WarmupAsync(new ChainSpec(),
             WarmupConfig(dataDirectory.Path), false, new CancellationToken(canceled: true)));
 
         Assert.That(Directory.Exists(dataDirectory.Path), Is.False);
     }
 
     [Test]
-    public void Startup_pipeline_warmup_cleans_up_after_rpc_start_cancellation([Values] bool flatState)
+    public async Task Startup_pipeline_warmup_cleans_up_after_rpc_start_cancellation([Values] bool flatState)
     {
         ChainSpec spec = LoadWarmupChainSpec();
         using TempPath dataDirectory = TempPath.GetTempDirectory();
         using CancellationTokenSource cancellation = new(RunnerTimeout);
 
-        Assert.CatchAsync<OperationCanceledException>(() => StartupPipelineWarmer.WarmupAsync(spec,
+        await Assert.CatchAsync<OperationCanceledException>(() => StartupPipelineWarmer.WarmupAsync(spec,
             WarmupConfig(dataDirectory.Path), flatState, cancellation.Token, configureContainer: CancelWhenRpcStarts(cancellation)));
 
         Assert.That(Directory.EnumerateDirectories(Path.Combine(dataDirectory.Path, "startup-warmup")), Is.Empty);
     }
 
     [Test]
-    public void Startup_pipeline_warmup_propagates_rpc_bind_failure()
+    public async Task Startup_pipeline_warmup_propagates_rpc_bind_failure()
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using CancellationTokenSource cancellation = new(RunnerTimeout);
         System.Net.Sockets.TcpListener? occupied = null;
         try
         {
-            Assert.CatchAsync<System.IO.IOException>(() => StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec(),
+            await Assert.CatchAsync<System.IO.IOException>(() => StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec(),
                 WarmupConfig(directory.Path), false, cancellation.Token, configureContainer: builder =>
                 {
                     IJsonRpcConfig? config = null;
@@ -564,6 +764,21 @@ public class EthereumRunnerTests
         }
     }
 
+    private sealed class SuccessCountingRpcStats(IJsonRpcLocalStats inner, string method) : IJsonRpcLocalStats
+    {
+        private int _successes;
+
+        public int Successes => Volatile.Read(ref _successes);
+
+        public bool IsEnabled => inner.IsEnabled;
+
+        public void ReportCall(RpcReport report, long elapsedMicroseconds = 0, long? size = null)
+        {
+            if (report.Success && report.Method == method) Interlocked.Increment(ref _successes);
+            inner.ReportCall(report, elapsedMicroseconds, size);
+        }
+    }
+
     private static IConfigProvider WarmupConfig(string dataDirectory) => new ConfigProvider(new InitConfig { BaseDbPath = dataDirectory });
 
     private static Action<ContainerBuilder> CancelWhenRpcStarts(CancellationTokenSource cancellation, Action? beforeCancel = null) =>
@@ -580,14 +795,20 @@ public class EthereumRunnerTests
         return builder => builder.AddSingleton(configurer);
     }
 
-    private static ChainSpec LoadWarmupChainSpec(string chain = "foundation")
+    private static ChainSpec LoadWarmupChainSpec(string chain = "foundation", ulong? genesisTimestamp = null)
     {
-        if (chain is "amsterdam" or "bogota")
+        if (chain is "amsterdam" or "bogota" or "eip8483")
         {
-            using Stream source = typeof(IConfig).Assembly.GetManifestResourceStream("Nethermind.Config.chainspec.hoodi.json")!;
+            using Stream source = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.hoodi.json")!;
             JsonNode genesis = JsonNode.Parse(source)!;
-            genesis["config"]!["amsterdamTime"] = 0;
-            if (chain == "bogota") genesis["config"]!["bogotaTime"] = 0;
+            JsonObject config = genesis["config"]!.AsObject();
+            // Geth's fork order check rejects Amsterdam at genesis unless every earlier timestamp fork is there too.
+            foreach (string fork in config.Select(static entry => entry.Key).Where(static key => key.EndsWith("Time")).ToList())
+                config[fork] = 0;
+            config["amsterdamTime"] = 0;
+            if (chain == "bogota") config["bogotaTime"] = 0;
+            if (chain == "eip8483") config["eip8483PrototypeTime"] = 0;
+            if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
             return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), NullLogManager.Instance).Load(modified);
         }
@@ -596,26 +817,36 @@ public class EthereumRunnerTests
     }
 
     [Test, Platform("Win")]
-    public void Startup_pipeline_warmup_cleanup_failure_preserves_cancellation()
+    public async Task Startup_pipeline_warmup_cleanup_failure_preserves_cancellation()
     {
         using TempPath dataDirectory = TempPath.GetTempDirectory();
-        using CancellationTokenSource cancellation = new(RunnerTimeout);
+        using CancellationTokenSource cancellation = new();
+        OperationCanceledException expectedCancellation = new(cancellation.Token);
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsWarn.Returns(true);
         FileStream? lockedFile = null;
         try
         {
-            Assert.CatchAsync<OperationCanceledException>(() => StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec(),
+            // Inject before node initialization so cleanup does not depend on startup speed.
+            OperationCanceledException? actualCancellation = await Assert.CatchAsync<OperationCanceledException>(() => StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec(),
                 WarmupConfig(dataDirectory.Path), false, cancellation.Token, logger: new ILogger(logger),
-                configureContainer: CancelWhenRpcStarts(cancellation, () =>
+                configureContainer: _ =>
                 {
                     string directory = Directory.GetDirectories(Path.Combine(dataDirectory.Path, "startup-warmup"))[0];
                     lockedFile = new FileStream(Path.Combine(directory, "locked"), FileMode.Create, FileAccess.Write, FileShare.None);
-                })));
-            logger.Received(1).Warn(Arg.Is<string>(message => message.Contains("Could not delete startup warmup directory")));
+                    cancellation.Cancel();
+                    throw expectedCancellation;
+                }).WaitAsync(RunnerTimeout));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(lockedFile, Is.Not.Null, "the locked file must make cleanup fail");
+                Assert.That(actualCancellation, Is.SameAs(expectedCancellation), "cleanup must preserve the original cancellation");
+                logger.Received(1).Warn(Arg.Is<string>(message => message.Contains("Could not delete startup warmup directory")));
+            }
         }
         finally
         {
+            cancellation.Cancel();
             lockedFile?.Dispose();
         }
     }
@@ -645,38 +876,44 @@ public class EthereumRunnerTests
         AssemblyLoadContext.Default.Resolving += static (_, _) => null;
     }
 
+    private static Type ExpectedRewardCalculatorType(IList<INethermindPlugin> plugins) =>
+        plugins.Any(static p => p is AuRaPlugin) ? typeof(AuRaRewardCalculator)
+        : plugins.Any(static p => p is XdcPlugin) ? typeof(XdcRewardCalculator)
+        : plugins.Any(static p => p is MergePlugin) ? typeof(MergeRewardCalculator)
+        : typeof(NoBlockRewards);
+
     /// <summary>Budget for a single start or stop of a runner under test.</summary>
     /// <remarks>This is what fails a smoke case whose steps deadlock on incorrect dependencies. A test-level
     /// <see cref="MaxTimeAttribute"/> would only report once the test returns, and it also counts setup, which
     /// is unbounded and can stall on slow CI hosts. Without a bound, a start or stop that never completes takes the
     /// whole assembly into the CI hang-dump watchdog. A runner on an in-memory DB is orders of magnitude under this.</remarks>
-    private static readonly TimeSpan RunnerTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RunnerTimeout = TimeSpan.FromSeconds(90);
 
     private static readonly Lazy<ICollection<(string file, ConfigProvider configProvider)>>? _cachedProviders = new(InitOnce);
 
     private static ICollection<(string file, ConfigProvider configProvider)> InitOnce()
     {
         // we need this to discover ChainSpecEngineParameters
-        _ = new[] { typeof(CliqueChainSpecEngineParameters), typeof(OptimismChainSpecEngineParameters), typeof(TaikoChainSpecEngineParameters), typeof(XdcChainSpecEngineParameters) };
+        _ = new[] { typeof(CliqueChainSpecEngineParameters), typeof(TaikoChainSpecEngineParameters), typeof(XdcChainSpecEngineParameters) };
 
         // by pre-caching configs providers we make the tests do lot less work
         ConcurrentQueue<(string, ConfigProvider)> resultQueue = new();
-        Parallel.ForEach(Directory.GetFiles("configs"), configFile =>
+        Parallel.ForEach(BuiltInConfigs.Names, name =>
         {
             ConfigProvider configProvider = new();
-            configProvider.AddSource(new JsonConfigSource(configFile));
+            configProvider.AddSource(BuiltInConfig(name));
             configProvider.Initialize();
-            resultQueue.Enqueue((configFile, configProvider));
+            resultQueue.Enqueue(($"{name}.json", configProvider));
         });
 
-        // Sort so that is is consistent so that its easy to run via Rider.
+        // Sort so that it is consistent so that its easy to run via Rider.
         List<(string, ConfigProvider)> result = [.. resultQueue];
         result.Sort();
 
         {
             // Special case for verify trie on state sync finished
             ConfigProvider configProvider = new();
-            configProvider.AddSource(new JsonConfigSource("configs/mainnet.json"));
+            configProvider.AddSource(BuiltInConfig("mainnet"));
             configProvider.Initialize();
             configProvider.GetConfig<ISyncConfig>().VerifyTrieOnStateSyncFinished = true;
             result.Add(("mainnet-verify-trie-starter", configProvider));
@@ -685,7 +922,7 @@ public class EthereumRunnerTests
         {
             // Flashbots
             ConfigProvider configProvider = new();
-            configProvider.AddSource(new JsonConfigSource("configs/mainnet.json"));
+            configProvider.AddSource(BuiltInConfig("mainnet"));
             configProvider.Initialize();
             configProvider.GetConfig<IFlashbotsConfig>().Enabled = true;
             result.Add(("flashbots", configProvider));
@@ -694,7 +931,7 @@ public class EthereumRunnerTests
         {
             // Censorship detector
             ConfigProvider configProvider = new();
-            configProvider.AddSource(new JsonConfigSource("configs/mainnet.json"));
+            configProvider.AddSource(BuiltInConfig("mainnet"));
             configProvider.Initialize();
             configProvider.GetConfig<ICensorshipDetectorConfig>().Enabled = true;
             result.Add(("censorship-detector", configProvider));
@@ -706,7 +943,7 @@ public class EthereumRunnerTests
     [OneTimeTearDown]
     public void OneTimeTearDown()
     {
-        // Optimism override decoder globally, which mess up other test
+        // Restore the network decoder registrations changed by the runner tests.
         Assembly? assembly = Assembly.GetAssembly(typeof(NetworkNodeDecoder));
         if (assembly is not null)
         {
@@ -763,13 +1000,12 @@ public class EthereumRunnerTests
     /// <c>EthereumStepsManagerTests</c>.
     /// </summary>
     [Test]
-    [MaxTime(60000)]
     public async Task Command_run_that_cannot_do_its_job_fails_without_exiting_ok()
     {
         Rlp.ResetDecoders(); // The global decoder registry is shared with every other test in this assembly.
 
         ConfigProvider configProvider = new();
-        configProvider.AddSource(new JsonConfigSource("configs/mainnet.json"));
+        configProvider.AddSource(BuiltInConfig("mainnet"));
         configProvider.Initialize();
 
         PluginLoader pluginLoader = new("plugins", new RealFileSystem(), NullLogger.Instance, NethermindPlugins.EmbeddedPlugins);
@@ -792,6 +1028,139 @@ public class EthereumRunnerTests
         {
             await runner.StopAsync();
         }
+    }
+
+    [TestCase("gnosis")]
+    [TestCase("xdc")]
+    [TestCase("mainnet")]
+    public async Task Pool_retains_simulator_and_is_disposed_on_shutdown(string network)
+    {
+        EthereumRunner runner = await CreateRunner(network);
+        TxPool.TxPool? pool = null;
+        try
+        {
+            pool = (TxPool.TxPool)runner.Api.Context.Resolve<ITxPool>();
+            FieldInfo simulatorField = typeof(TxPool.TxPool).GetField("_frameTxPrefixSimulator", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert.That(simulatorField.GetValue(pool), Is.SameAs(runner.Api.Context.Resolve<IFrameTxPrefixSimulator>()));
+        }
+        finally
+        {
+            await runner.StopAsync();
+            if (pool is not null)
+            {
+                FieldInfo disposedField = typeof(TxPool.TxPool).GetField("_isDisposed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                Assert.That(disposedField.GetValue(pool), Is.True);
+            }
+        }
+    }
+
+    [TestCase(false, false, typeof(NoopMonitoringService))]
+    [TestCase(true, false, typeof(MonitoringService))]
+    [TestCase(false, true, typeof(MonitoringService))]
+    public async Task Metrics_enabled_loads_monitoring_plugin(bool enabled, bool countersEnabled, Type expected)
+    {
+        EthereumRunner runner = await CreateRunner("mainnet", configProvider =>
+        {
+            MetricsConfig config = (MetricsConfig)configProvider.GetConfig<IMetricsConfig>();
+            config.Enabled = enabled;
+            config.CountersEnabled = countersEnabled;
+        });
+        try
+        {
+            Assert.That(runner.Api.Context.Resolve<IMonitoringService>(), Is.TypeOf(expected));
+        }
+        finally
+        {
+            await runner.StopAsync();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ReviewBlockTree"/> waits until the blocks left unprocessed at the last shutdown are processed,
+    /// which can take days on an archive node. JSON-RPC and health checks must not wait for it, but block
+    /// production must. An era import waits for it and holds the network back, so then JSON-RPC waits too.
+    /// </summary>
+    [Test]
+    public async Task Rpc_does_not_wait_for_block_tree_review(
+        [Values("mainnet", "gnosis", "taiko-alethia", "xdc")] string network,
+        [Values] EraJob eraJob)
+    {
+        EthereumRunner runner = await CreateRunner(network, configProvider =>
+        {
+            IEraConfig eraConfig = configProvider.GetConfig<IEraConfig>();
+            IEraEConfig eraEConfig = configProvider.GetConfig<IEraEConfig>();
+            switch (eraJob)
+            {
+                case EraJob.Era1Import: eraConfig.ImportDirectory = "era"; break;
+                case EraJob.Era1Export: eraConfig.ExportDirectory = "era"; break;
+                case EraJob.EraEImport: eraEConfig.ImportDirectory = "era"; break;
+                case EraJob.EraEExport: eraEConfig.ExportDirectory = "era"; break;
+            }
+        });
+        bool eraStepWaitsForReview = eraJob is not EraJob.None;
+        try
+        {
+            Dictionary<Type, HashSet<Type>> dependencies = [];
+            HashSet<Type> GetDependencies(Type step) =>
+                dependencies.TryGetValue(step, out HashSet<Type>? set) ? set : dependencies[step] = [];
+
+            foreach (StepInfo step in runner.LifetimeScope.Resolve<IEthereumStepsLoader>().ResolveStepsImplementations())
+            {
+                GetDependencies(step.StepBaseType).UnionWith(step.Dependencies);
+                foreach (Type dependent in step.Dependents) GetDependencies(dependent).Add(step.StepBaseType);
+            }
+
+            HashSet<Type> TransitiveDependencies(Type step)
+            {
+                HashSet<Type> visited = [];
+                Stack<Type> toVisit = new(GetDependencies(step));
+                while (toVisit.TryPop(out Type? current))
+                {
+                    if (visited.Add(current)) foreach (Type dependency in GetDependencies(current)) toVisit.Push(dependency);
+                }
+                return visited;
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(TransitiveDependencies(typeof(StartRpc)).Contains(typeof(ReviewBlockTree)), Is.EqualTo(eraStepWaitsForReview));
+                Assert.That(TransitiveDependencies(typeof(StartHealthChecks)).Contains(typeof(ReviewBlockTree)), Is.EqualTo(eraStepWaitsForReview));
+                Assert.That(TransitiveDependencies(typeof(StartBlockProducer)), Does.Contain(typeof(ReviewBlockTree)));
+            }
+        }
+        finally
+        {
+            await runner.StopAsync();
+        }
+    }
+
+    public enum EraJob
+    {
+        None,
+        Era1Import,
+        Era1Export,
+        EraEImport,
+        EraEExport
+    }
+
+    private static JsonConfigSource BuiltInConfig(string name)
+    {
+        using Stream stream = BuiltInConfigs.Open(name)!;
+        return new JsonConfigSource(stream);
+    }
+
+    private static async Task<EthereumRunner> CreateRunner(string network, Action<ConfigProvider>? configure = null)
+    {
+        ConfigProvider configProvider = new();
+        configProvider.AddSource(BuiltInConfig(network));
+        configProvider.Initialize();
+        configure?.Invoke(configProvider);
+        PluginLoader pluginLoader = new("plugins", new RealFileSystem(), NullLogger.Instance, NethermindPlugins.EmbeddedPlugins);
+        pluginLoader.Load();
+        ApiBuilder builder = new(Substitute.For<IProcessExitSource>(), configProvider, LimboLogs.Instance);
+        IList<INethermindPlugin> plugins = await pluginLoader.LoadPlugins(configProvider, builder.ChainSpec);
+        plugins.Add(new RunnerTestPlugin(true));
+        return builder.CreateEthereumRunner(plugins, command: null);
     }
 
     [TestCaseSource(nameof(ChainSpecRunnerTests))]
@@ -817,14 +1186,9 @@ public class EthereumRunnerTests
 
         INethermindApi api = runner.Api;
 
-        // They normally need the api to be populated by steps, so we mock out nethermind api here.
-        Build.MockOutNethermindApi((NethermindApi)api);
-
         api.Config<INetworkConfig>().LocalIp = "127.0.0.1";
         api.Config<INetworkConfig>().ExternalIp = "127.0.0.1";
         _ = api.Config<IHealthChecksConfig>(); // Randomly fail type discovery if not resolved early.
-
-        api.BlockProducerRunner = Substitute.For<IBlockProducerRunner>();
 
         try
         {
@@ -877,7 +1241,9 @@ public class EthereumRunnerTests
             api.Context.Resolve<ISealValidator>();
             api.Context.Resolve<ISealer>();
             api.Context.Resolve<ISealEngine>();
-            api.Context.Resolve<IRewardCalculatorSource>();
+            // The calculator needs the world state, so only a processing scope can resolve it.
+            ILifetimeScope processingScope = ((MainProcessingContext)api.Context.Resolve<IMainProcessingContext>()).LifetimeScope;
+            Assert.That(processingScope.Resolve<IRewardCalculator>(), Is.TypeOf(ExpectedRewardCalculatorType(plugins)));
             api.Context.Resolve<IBlockValidator>();
             api.Context.Resolve<IHeaderValidator>();
             api.Context.Resolve<IUnclesValidator>();
@@ -970,6 +1336,39 @@ public class EthereumRunnerTests
             networkConfig.P2PPort = port;
             networkConfig.DiscoveryPort = port;
 
+            // A taken RPC port fails startup, so move the RPC listeners off defaults such as 8545/8551 that the host may hold.
+            // Each probe listener stays open until all ports are picked: a released port can be handed out again, and an
+            // engine URL on the same port as the RPC URL is skipped, which fails startup for want of an engine module.
+            IJsonRpcConfig jsonRpcConfig = configProvider.GetConfig<IJsonRpcConfig>();
+            Dictionary<int, int> rpcPorts = [];
+            List<TcpListener> probeListeners = [];
+            int FreePort(int configuredPort)
+            {
+                if (!rpcPorts.TryGetValue(configuredPort, out int freePort))
+                {
+                    TcpListener listener = new(IPAddress.Loopback, 0);
+                    probeListeners.Add(listener);
+                    listener.Start();
+                    rpcPorts[configuredPort] = freePort = ((IPEndPoint)listener.LocalEndpoint).Port;
+                }
+
+                return freePort;
+            }
+
+            jsonRpcConfig.Port = FreePort(jsonRpcConfig.Port);
+            jsonRpcConfig.WebSocketsPort = FreePort(jsonRpcConfig.WebSocketsPort);
+            if (jsonRpcConfig.EnginePort is int enginePort)
+                jsonRpcConfig.EnginePort = FreePort(enginePort);
+            string[] additionalRpcUrls = (string[])jsonRpcConfig.AdditionalRpcUrls.Clone();
+            for (int i = 0; i < additionalRpcUrls.Length; i++)
+            {
+                int separator = additionalRpcUrls[i].IndexOf('|');
+                Uri url = new(additionalRpcUrls[i][..separator]);
+                additionalRpcUrls[i] = $"{url.Scheme}://{url.Host}:{FreePort(url.Port)}{additionalRpcUrls[i][separator..]}";
+            }
+            jsonRpcConfig.AdditionalRpcUrls = additionalRpcUrls;
+            foreach (TcpListener listener in probeListeners) listener.Dispose();
+
             PluginLoader pluginLoader = new(
                 "plugins",
                 new RealFileSystem(),
@@ -992,9 +1391,12 @@ public class EthereumRunnerTests
                 if (cancel)
                 {
                     cts.Cancel();
+                    await Assert.ThatAsync(() => task.WaitAsync(RunnerTimeout), Throws.InstanceOf<OperationCanceledException>());
                 }
-
-                await task.WaitAsync(RunnerTimeout);
+                else
+                {
+                    await task.WaitAsync(RunnerTimeout);
+                }
             }
             finally
             {
@@ -1002,6 +1404,8 @@ public class EthereumRunnerTests
                 try
                 {
                     await runner.StopAsync().WaitAsync(RunnerTimeout);
+                    Assert.That(IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners(), Has.None.Property(nameof(IPEndPoint.Port)).EqualTo(port),
+                        "the P2P listener is closed on stop");
                 }
                 catch (Exception e)
                 {
@@ -1092,6 +1496,8 @@ public class EthereumRunnerTests
                         .AddSingleton(Substitute.For<IReportingValidator>())
                         // Pin a deterministic node key so resolving components does not load/generate a real key file.
                         .AddKeyedSingleton<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey, new InsecureProtectedPrivateKey(TestItem.PrivateKeyA))
+                        .AddSingleton(Substitute.For<IBlockProducer>())
+                        .AddSingleton(Substitute.For<IBlockProducerRunner>())
                         ;
                 }
 

@@ -8,7 +8,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -37,7 +36,6 @@ internal static class DirtyNodeHasher
     private const int MaxPathLength = 64;
     private const int BranchChildCount = 16;
     private const int HashBatchSize = 8;
-    private const int Avx2HashBatchSize = 4;
     private const int MinimumBatchCount = 2;
     private const int VectorByteLength = 32;
     private const int MaxPaddedClass = KeccakHash.MaxBatchablePaddedLength / KeccakHash.RateBlockLength;
@@ -58,6 +56,12 @@ internal static class DirtyNodeHasher
         private Vector256<byte> _element0;
     }
 
+    [InlineArray(MaxPaddedClass * HashBatchSize)]
+    private struct NodesByClass
+    {
+        private TrieNode _element0;
+    }
+
     private readonly struct PendingNode(TrieNode node, in TreePath path)
     {
         public readonly TrieNode Node = node;
@@ -74,7 +78,7 @@ internal static class DirtyNodeHasher
     internal static bool HashBelowRoot(TrieNode root, ITrieNodeResolver resolver, ICappedArrayPool? pool, bool canBeParallel,
         int maxCollectedNodes = MaxCollectedNodes)
     {
-        if (!Avx2.IsSupported || !root.IsDirty || root.Keccak is not null) return false;
+        if (KeccakHash.MaxBatchWidth == 0 || !root.IsDirty || root.Keccak is not null) return false;
 
         if (!canBeParallel || RuntimeInformation.IsSingleProcessor || !root.IsBranch
             || !TryHashSubtreesInParallel(root, resolver, pool, maxCollectedNodes))
@@ -112,18 +116,15 @@ internal static class DirtyNodeHasher
         int count = BitOperations.PopCount(dirtyChildren);
         if (count < MinimumSubtrees) return false;
 
-        int[] childIndexes = new int[count];
-        for (int i = 0; i < count; i++)
-        {
-            childIndexes[i] = BitOperations.TrailingZeroCount(dirtyChildren);
-            dirtyChildren &= dirtyChildren - 1;
-        }
-
+        using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(RuntimeInformation.ProcessorCount);
         ParallelUnbalancedWork.For(0, count, RuntimeInformation.ParallelOptionsLogicalCores,
-            (childIndexes, root, resolver, pool, maxCollectedNodes),
+            (dirtyChildren, root, resolver, pool, maxCollectedNodes),
             static (i, state) =>
             {
-                int childIndex = state.childIndexes[i];
+                // The i-th set bit of the mask.
+                uint remaining = state.dirtyChildren;
+                for (int skipped = 0; skipped < i; skipped++) remaining &= remaining - 1;
+                int childIndex = BitOperations.TrailingZeroCount(remaining);
                 state.root.TryGetDirtyChild(childIndex, out TrieNode? child);
                 TreePath childPath = TreePath.Empty;
                 childPath.AppendMut(childIndex);
@@ -148,10 +149,11 @@ internal static class DirtyNodeHasher
         BuildDeepestFirstOrder(nodes, orderSpan);
 
         // The kernel width is fixed by the hardware, so a group must never grow past it.
-        int widestBatch = Avx512F.IsSupported ? HashBatchSize : Avx2HashBatchSize;
+        int widestBatch = KeccakHash.MaxBatchWidth;
         Unsafe.SkipInit(out HashBuffer buffer);
         Span<byte> storage = MemoryMarshal.AsBytes((Span<Vector256<byte>>)buffer);
-        TrieNode[] byClass = new TrieNode[MaxPaddedClass * HashBatchSize];
+        NodesByClass nodesByClass = default;
+        Span<TrieNode> byClass = nodesByClass;
         Span<int> classCount = stackalloc int[MaxPaddedClass + 1];
         classCount.Clear();
 
@@ -185,7 +187,7 @@ internal static class DirtyNodeHasher
             byClass[start + classCount[paddedClass]] = node;
             if (++classCount[paddedClass] == widestBatch)
             {
-                HashGroup(byClass.AsSpan(start, widestBatch), paddedClass, storage);
+                HashGroup(byClass.Slice(start, widestBatch), paddedClass, storage);
                 classCount[paddedClass] = 0;
             }
         }
@@ -193,13 +195,13 @@ internal static class DirtyNodeHasher
         HashRemainingGroups(byClass, classCount, storage);
     }
 
-    private static void HashRemainingGroups(TrieNode[] byClass, Span<int> classCount, Span<byte> storage)
+    private static void HashRemainingGroups(Span<TrieNode> byClass, Span<int> classCount, Span<byte> storage)
     {
         for (int paddedClass = 1; paddedClass <= MaxPaddedClass; paddedClass++)
         {
             int count = classCount[paddedClass];
             if (count == 0) continue;
-            HashGroup(byClass.AsSpan((paddedClass - 1) * HashBatchSize, count), paddedClass, storage);
+            HashGroup(byClass.Slice((paddedClass - 1) * HashBatchSize, count), paddedClass, storage);
             classCount[paddedClass] = 0;
         }
     }
@@ -299,7 +301,7 @@ internal static class DirtyNodeHasher
         }
 
         // The narrowest kernel that covers the group, so a small one does not permute eight lanes.
-        int batchSize = Avx512F.IsSupported && group.Length > Avx2HashBatchSize ? HashBatchSize : Avx2HashBatchSize;
+        int batchSize = KeccakHash.GetBatchWidth(group.Length);
         if (group.Length > batchSize) ThrowGroupWiderThanKernel();
 
         int paddedLength = paddedClass * KeccakHash.RateBlockLength;
@@ -318,21 +320,7 @@ internal static class DirtyNodeHasher
         }
 
         // The kernel runs at its native width; lanes past the group stay cleared and are dropped.
-        if (paddedLength == KeccakHash.RateBlockLength)
-        {
-            if (batchSize == HashBatchSize)
-                KeccakHash.ComputePaddedBlocks8Avx512(ref inputs[0], ref hashes[0]);
-            else
-                KeccakHash.ComputePaddedBlocks4Avx2(ref inputs[0], ref hashes[0]);
-        }
-        else if (batchSize == HashBatchSize)
-        {
-            KeccakHash.ComputePaddedMultiBlocks8Avx512(ref inputs[0], paddedLength, ref hashes[0]);
-        }
-        else
-        {
-            KeccakHash.ComputePaddedMultiBlocks4Avx2(ref inputs[0], paddedLength, ref hashes[0]);
-        }
+        KeccakHash.ComputePaddedBatch(ref inputs[0], paddedLength, batchSize, ref hashes[0]);
 
         for (int i = 0; i < group.Length; i++)
         {

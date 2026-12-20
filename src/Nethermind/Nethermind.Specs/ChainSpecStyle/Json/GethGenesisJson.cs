@@ -15,9 +15,21 @@ namespace Nethermind.Specs.ChainSpecStyle.Json;
 /// </summary>
 public class GethGenesisJson
 {
+    /// <summary>Optional chain name used in logging.</summary>
+    /// <remarks>Nethermind extension to EIP-7949.</remarks>
+    public string? Name { get; set; }
+
+    /// <summary>Optional bootnodes as enode URLs or ENR strings; <c>null</c> loads no bootnodes.</summary>
+    /// <remarks>Nethermind extension to EIP-7949. Invalid records are logged and skipped.</remarks>
+    public string[]? Bootnodes { get; set; }
+
     public GethGenesisConfigJson? Config { get; set; }
 
-    public Dictionary<Address, GethGenesisAllocJson>? Alloc { get; set; }
+    /// <remarks>
+    /// <see cref="AddressAsKey"/> keys are read with or without a <c>0x</c> prefix, like Geth, regardless of
+    /// <see cref="EthereumJsonSerializer.StrictHexFormat"/>, which applies to JSON-RPC input.
+    /// </remarks>
+    public Dictionary<AddressAsKey, GethGenesisAllocJson?>? Alloc { get; set; }
 
     [JsonConverter(typeof(ULongConverter))]
     public ulong Nonce { get; set; }

@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-#nullable enable annotations
-
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -24,15 +22,15 @@ namespace Nethermind.KeyStore
     public class MemKeyStore(PrivateKey[] privateKeys, string ketStoreDir) : IKeyStore
     {
         private readonly Dictionary<Address, PrivateKey> _privateKeys =
-                new(privateKeys.Select(static pk =>
-                    new KeyValuePair<Address, PrivateKey>(pk.Address, pk)));
+                [with(privateKeys.Select(static pk =>
+                    new KeyValuePair<Address, PrivateKey>(pk.Address, pk)))];
         private readonly string _ketStoreDir = ketStoreDir;
 
         public (KeyStoreItem? KeyData, Result Result) Verify(string keyJson) => throw new System.NotImplementedException();
 
-        public (PrivateKey? PrivateKey, Result Result) GetKey(Address address, SecureString password) => _privateKeys.TryGetValue(address, out PrivateKey value) ? (value, Result.Success) : (null, Result.Fail("Can't unlock key."));
+        public (PrivateKey? PrivateKey, Result Result) GetKey(Address address, SecureString password) => _privateKeys.TryGetValue(address, out PrivateKey? value) ? (value, Result.Success) : (null, Result.Fail("Can't unlock key."));
 
-        public (ProtectedPrivateKey? PrivateKey, Result Result) GetProtectedKey(Address address, SecureString password) => _privateKeys.TryGetValue(address, out PrivateKey value)
+        public (ProtectedPrivateKey? PrivateKey, Result Result) GetProtectedKey(Address address, SecureString password) => _privateKeys.TryGetValue(address, out PrivateKey? value)
                 ? (new ProtectedPrivateKey(value, _ketStoreDir), Result.Success)
                 : (null, Result.Fail("Can't unlock key."));
 

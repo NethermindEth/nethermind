@@ -33,6 +33,22 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     public long StateGasSpill;
     /// <summary>State gas spill repaid to execution gas and excluded from net spill accounting.</summary>
     public long StateGasSpillRefunded;
+    /// <summary>Execution gas left when the frame halted: before the failed charge, or before its gas was cleared.</summary>
+    /// <remarks>
+    /// Written only on failing and exceptional paths, never by a successful charge, so it is zero in a frame that has
+    /// not halted. A chain that meters what a halted frame used reads it when the frame completes; Ethereum never reads
+    /// it, and the halted frame's allocation is still consumed in full. Each frame's budget starts it at zero.
+    /// </remarks>
+#if ZK_EVM
+    // The guest has no execution hooks consuming this host-only observation. Keeping a field widens every gas copy.
+    public ulong UnspentGasBeforeHalt
+    {
+        readonly get => 0;
+        set { }
+    }
+#else
+    public ulong UnspentGasBeforeHalt;
+#endif
     /// <summary>Indicates that execution encountered an out of gas condition.</summary>
     public bool OutOfGas;
     /// <summary>When set, a state charge exceeding the reservoir halts rather than spilling into <see cref="Value"/> (EIP-8141: no EIP-8037 reservoir spill within a frame transaction).</summary>
@@ -79,7 +95,16 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void ClearExecutionGas(ref EthereumGasPolicy gas) => gas.Value = 0;
+    public static void ClearExecutionGas(ref EthereumGasPolicy gas)
+    {
+        // A failed charge already zeroed Value and recorded what it left; clearing again must not overwrite that.
+        if (gas.Value != 0) gas.UnspentGasBeforeHalt = gas.Value;
+        gas.Value = 0;
+    }
+
+    /// <inheritdoc/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void OnFixedGasOutOfGas(ref EthereumGasPolicy gas, ulong unspentGas) => gas.UnspentGasBeforeHalt = unspentGas;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetRemainingGas(in EthereumGasPolicy gas) => gas.Value;
@@ -226,44 +251,36 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     public static bool TryConsumeAccountAccessGasWithDelegation(ref EthereumGasPolicy gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         Address? delegated)
     {
         if (!spec.UseHotAndColdStorage)
             return true;
 
-        bool notOutOfGas = TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, isTracingAccess, address);
-        return notOutOfGas && (delegated is null || TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, isTracingAccess, delegated));
+        bool notOutOfGas = TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, address);
+        return notOutOfGas && (delegated is null || TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, delegated));
     }
 
     public static bool TryConsumeAccountAccessGas(ref EthereumGasPolicy gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         AccountAccessKind kind = AccountAccessKind.Default) =>
-        TryConsumeAccountAccessGasCore<ColdAccountGasCost, DynamicStorageMode>(ref gas, spec, in accessTracker, isTracingAccess, address, kind);
+        TryConsumeAccountAccessGasCore<ColdAccountGasCost, DynamicStorageMode>(ref gas, spec, in accessTracker, address, kind);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryConsumeAccountAccessGasCore<TColdCost, TMode>(ref EthereumGasPolicy gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         AccountAccessKind kind)
         where TColdCost : struct, ISpecGasCost
         where TMode : struct, IStorageMode
     {
         if (!TMode.UseHotAndColdStorage(spec)) return true;
-        if (isTracingAccess)
-        {
-            // Ensure that tracing simulates access-list behavior.
-            accessTracker.WarmUp(address);
-        }
 
         // WarmUp first so the warm path skips IsPrecompile; precompiles are pre-warmed at tx start.
-        return (accessTracker.WarmUp(address) && !spec.IsPrecompile(address)) switch
+        return (accessTracker.WarmUp(address) && !accessTracker.IsPrewarmedPrecompile(address, spec)) switch
         {
             true => UpdateGas(ref gas, TColdCost.GasCost(spec)),
             false when kind == AccountAccessKind.SelfDestructBeneficiary => true,
@@ -289,11 +306,10 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
 
     public static bool TryConsumeStorageAccessGas(ref EthereumGasPolicy gas,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         in StorageCell storageCell,
         StorageAccessType storageAccessType,
         IReleaseSpec spec) =>
-        TryConsumeStorageAccessGasCore<DynamicStorageMode>(ref gas, in accessTracker, isTracingAccess, in storageCell, storageAccessType, spec);
+        TryConsumeStorageAccessGasCore<DynamicStorageMode>(ref gas, in accessTracker, in storageCell, storageAccessType, spec);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -326,20 +342,20 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryConsumeStorageAccessGas<Eip2929, Eip8038>(ref EthereumGasPolicy gas,
-        ref readonly StackAccessTracker accessTracker, bool isTracingAccess,
+        ref readonly StackAccessTracker accessTracker,
         in StorageCell storageCell, StorageAccessType storageAccessType, IReleaseSpec spec)
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IFlag =>
-        TryConsumeStorageAccessGasCore<StorageMode<Eip2929, Eip8038>>(ref gas, in accessTracker, isTracingAccess, in storageCell, storageAccessType, spec);
+        TryConsumeStorageAccessGasCore<StorageMode<Eip2929, Eip8038>>(ref gas, in accessTracker, in storageCell, storageAccessType, spec);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref EthereumGasPolicy gas, IReleaseSpec spec,
-        ref readonly StackAccessTracker accessTracker, bool isTracingAccess, Address address,
+        ref readonly StackAccessTracker accessTracker, Address address,
         AccountAccessKind kind = AccountAccessKind.Default)
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IFlag =>
-        TryConsumeAccountAccessGasCore<ColdAccountGasCost<Eip8038>, StorageMode<Eip2929, Eip8038>>(ref gas, spec, in accessTracker, isTracingAccess, address, kind);
+        TryConsumeAccountAccessGasCore<ColdAccountGasCost<Eip8038>, StorageMode<Eip2929, Eip8038>>(ref gas, spec, in accessTracker, address, kind);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -349,11 +365,9 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         where Eip3860 : struct, IFlag
         where Eip8038 : struct, IFlag
     {
-        ulong baseCost = Eip8038.IsActive ? Eip8038Constants.CreateAccess
-            : Eip8037.IsActive ? GasCostOf.CreateExecution : GasCostOf.Create;
+        ulong baseCost = CreateGasCost.Base<TOpCreate>(Eip8038.IsActive, Eip8037.IsActive);
         ulong initCodeWordCost = Eip3860.IsActive ? GasCostOf.InitCodeWord * initCodeWords : 0;
-        ulong create2HashCost = typeof(TOpCreate) == typeof(EvmInstructions.OpCreate2) ? GasCostOf.Sha3Word * initCodeWords : 0;
-        return UpdateGas(ref gas, baseCost + initCodeWordCost + create2HashCost);
+        return UpdateGas(ref gas, baseCost + initCodeWordCost + CreateGasCost.InitCodeHashing<TOpCreate>(initCodeWords));
     }
 
     private interface IStorageMode
@@ -383,7 +397,6 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryConsumeStorageAccessGasCore<TMode>(ref EthereumGasPolicy gas,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         in StorageCell storageCell,
         StorageAccessType storageAccessType,
         IReleaseSpec spec)
@@ -391,17 +404,6 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     {
         if (!TMode.UseHotAndColdStorage(spec))
             return true;
-        if (isTracingAccess)
-        {
-            bool isCold = accessTracker.IsCold(in storageCell);
-            bool gasAvailable = storageAccessType != StorageAccessType.SLOAD && !TMode.IsEip8038Enabled(spec)
-                || UpdateGas(ref gas, GasCostOf.WarmStateRead);
-
-            if (gasAvailable && isCold)
-                accessTracker.WarmUp(in storageCell);
-
-            return gasAvailable;
-        }
 
         // Warming before the charge is unobservable: running out of gas halts the frame, whose restore drops the cell again.
         if (accessTracker.WarmUp(in storageCell))
@@ -428,6 +430,10 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         return UpdateGas(ref gas, memoryCost);
     }
 
+    /// <remarks>
+    /// The fast paths of MLOAD and MSTORE in the untraced tables (<c>TryExecuteFast</c> in VirtualMachine.OpcodeHandlers.cs)
+    /// charge a word's access without calling this; a change to this charge must be made there too.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool UpdateMemoryCost(ref EthereumGasPolicy gas,
         in UInt256 position,
@@ -449,6 +455,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     {
         if (GetRemainingGas(in gas) < gasCost)
         {
+            gas.UnspentGasBeforeHalt = gas.Value;
             gas.Value = 0;
             return false;
         }
@@ -551,6 +558,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     {
         if (gas.Value < childGas)
         {
+            gas.UnspentGasBeforeHalt = gas.Value;
             gas.Value = 0;
             return false;
         }
@@ -711,8 +719,6 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         {
             Value = childExecutionGas,
             StateReservoir = childStateReservoir,
-            StateGasUsed = 0,
-            StateGasSpill = 0,
             IndependentStatePool = parentGas.IndependentStatePool,
         };
     }
@@ -725,23 +731,27 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     /// <param name="blockGasLimit">Unused by the Ethereum policy; intrinsic gas is independent of the block gas limit.</param>
     public static IntrinsicGas<EthereumGasPolicy> CalculateIntrinsicGas(Transaction tx, IReleaseSpec spec, ulong blockGasLimit)
     {
-        bool isEip2780SelfTransfer = spec.IsEip2780Enabled && tx.To is not null && tx.SenderAddress == tx.To;
-        if (Volatile.Read(ref tx.IntrinsicGasMemo) is IntrinsicGasMemo memo
-            && ReferenceEquals(memo.Spec, spec)
-            && memo.IsEip2780SelfTransfer == isEip2780SelfTransfer)
+        bool isEip2780SelfTransfer = IsEip2780SelfTransfer(tx, spec);
+        if (TryGetMemoizedIntrinsicGas(tx, spec, isEip2780SelfTransfer, out IntrinsicGas<EthereumGasPolicy> gas))
         {
-            return memo.Gas;
+            return gas;
         }
 
-        IntrinsicGas<EthereumGasPolicy> gas = CalculateIntrinsicGasWithoutMemo(tx, spec);
+        gas = CalculateIntrinsicGasWithoutMemo(tx, spec, isEip2780SelfTransfer);
         Volatile.Write(ref tx.IntrinsicGasMemo, new IntrinsicGasMemo(spec, isEip2780SelfTransfer, gas));
         return gas;
     }
 
+    /// <remarks>Reads the intrinsic-gas memo but never writes it, so a caller that skips memoization keeps it unset.</remarks>
     internal static IntrinsicGas<EthereumGasPolicy> CalculateIntrinsicGasAsEip2780SelfTransfer(Transaction tx, IReleaseSpec spec)
     {
-        IntrinsicGas<EthereumGasPolicy> gas = CalculateIntrinsicGasWithoutMemo(tx, spec);
-        ulong eip2780ExtraGas = Eip2780ExtraGas(tx, spec);
+        bool isEip2780SelfTransfer = IsEip2780SelfTransfer(tx, spec);
+        if (!TryGetMemoizedIntrinsicGas(tx, spec, isEip2780SelfTransfer, out IntrinsicGas<EthereumGasPolicy> gas))
+        {
+            gas = CalculateIntrinsicGasWithoutMemo(tx, spec, isEip2780SelfTransfer);
+        }
+
+        ulong eip2780ExtraGas = Eip2780ExtraGas(tx, spec, isEip2780SelfTransfer);
         EthereumGasPolicy standard = gas.Standard;
         standard.Value -= eip2780ExtraGas;
         EthereumGasPolicy floor = gas.FloorGas;
@@ -749,9 +759,57 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         return new IntrinsicGas<EthereumGasPolicy>(standard, floor);
     }
 
-    private sealed record IntrinsicGasMemo(IReleaseSpec Spec, bool IsEip2780SelfTransfer, IntrinsicGas<EthereumGasPolicy> Gas) : IIntrinsicGasMemo;
+    private static bool TryGetMemoizedIntrinsicGas(Transaction tx, IReleaseSpec spec, bool isEip2780SelfTransfer, out IntrinsicGas<EthereumGasPolicy> gas)
+    {
+        if (Volatile.Read(ref tx.IntrinsicGasMemo) is IntrinsicGasMemo memo
+            && ReferenceEquals(memo.Spec, spec)
+            && memo.IsEip2780SelfTransfer == isEip2780SelfTransfer)
+        {
+            gas = memo.Gas;
+            return true;
+        }
 
-    internal static IntrinsicGas<EthereumGasPolicy> CalculateIntrinsicGasWithoutMemo(Transaction tx, IReleaseSpec spec)
+        gas = default;
+        return false;
+    }
+
+    private sealed class IntrinsicGasMemo : IIntrinsicGasMemo
+    {
+        public readonly IReleaseSpec Spec;
+        public readonly bool IsEip2780SelfTransfer;
+        private readonly ulong _standardGas;
+        private readonly long _stateGas;
+        private readonly ulong _floorGas;
+
+        public IntrinsicGasMemo(IReleaseSpec spec, bool isEip2780SelfTransfer, in IntrinsicGas<EthereumGasPolicy> gas)
+        {
+            Debug.Assert(gas.Standard is { StateGasSpill: 0, StateGasSpillRefunded: 0, OutOfGas: false, IndependentStatePool: false }
+                && gas.Standard.StateReservoir == gas.Standard.StateGasUsed
+                && gas.FloorGas is { StateReservoir: 0, StateGasUsed: 0, StateGasSpill: 0, StateGasSpillRefunded: 0, OutOfGas: false, IndependentStatePool: false },
+                "Intrinsic gas sets only the fields the memo keeps, with the same state gas in the reservoir and as used.");
+            Spec = spec;
+            IsEip2780SelfTransfer = isEip2780SelfTransfer;
+            _standardGas = gas.Standard.Value;
+            _stateGas = gas.Standard.StateReservoir;
+            _floorGas = gas.FloorGas.Value;
+        }
+
+        public IntrinsicGas<EthereumGasPolicy> Gas => new(
+            new EthereumGasPolicy { Value = _standardGas, StateReservoir = _stateGas, StateGasUsed = _stateGas },
+            FromULong(_floorGas));
+    }
+
+    internal static IntrinsicGas<EthereumGasPolicy> CalculateIntrinsicGasWithoutMemo(Transaction tx, IReleaseSpec spec) =>
+        CalculateIntrinsicGasWithoutMemo(tx, spec, IsEip2780SelfTransfer(tx, spec));
+
+    /// <summary>
+    /// Whether EIP-2780 prices <paramref name="tx"/> as a transfer to its own sender. Read once per calculation: a
+    /// sender recovered concurrently must not price one part of the charge as a self-transfer and another as not.
+    /// </summary>
+    private static bool IsEip2780SelfTransfer(Transaction tx, IReleaseSpec spec) =>
+        spec.IsEip2780Enabled && tx.To is not null && tx.SenderAddress == tx.To;
+
+    private static IntrinsicGas<EthereumGasPolicy> CalculateIntrinsicGasWithoutMemo(Transaction tx, IReleaseSpec spec, bool isEip2780SelfTransfer)
     {
         ulong tokensInCallData = IntrinsicGasCalculator.CalculateTokensInCallData(tx, spec);
         ulong floorTokensInAccessList = IntrinsicGasCalculator.CalculateFloorTokensInAccessList(tx, spec);
@@ -760,7 +818,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
 
         ulong baseCost = spec.IsEip2780Enabled ? GasCostOf.TransactionEip2780 : GasCostOf.Transaction;
         ulong createCost = CreateCost(tx, spec);
-        ulong eip2780ExtraGas = Eip2780ExtraGas(tx, spec);
+        ulong eip2780ExtraGas = Eip2780ExtraGas(tx, spec, isEip2780SelfTransfer);
         ulong executionGas = baseCost
                           + DataCost(tx, spec, tokensInCallData)
                           + createCost
@@ -783,7 +841,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool TryCreateAvailableFromIntrinsic(ulong gasLimit, in EthereumGasPolicy intrinsicGas, IReleaseSpec spec, out EthereumGasPolicy available)
+    public static bool TryCreateAvailableFromIntrinsic(ulong gasLimit, in EthereumGasPolicy intrinsicGas, IReleaseSpec spec, out EthereumGasPolicy available, bool capExecutionGas = true)
     {
         ulong intrinsicTotal = intrinsicGas.Value + (ulong)intrinsicGas.StateReservoir;
         if (gasLimit < intrinsicTotal)
@@ -795,7 +853,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         ulong evmGas = gasLimit - intrinsicTotal;
         ulong reservoir = 0;
 
-        if (spec.IsEip8037Enabled)
+        if (spec.IsEip8037Enabled && capExecutionGas)
         {
             // EIP-8037: cap gas_left at TX_MAX_GAS_LIMIT - intrinsic_execution, overflow goes to reservoir
             ulong maxGasLeft = Eip7825Constants.DefaultTxGasLimitCap.SaturatingSub(intrinsicGas.Value);
@@ -834,7 +892,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     /// recipient balance write is already covered by the create charge (CREATE_ACCESS under EIP-8038),
     /// so it adds nothing here even with value. New-account and delegation costs are charged elsewhere.
     /// </remarks>
-    private static ulong Eip2780ExtraGas(Transaction tx, IReleaseSpec spec)
+    private static ulong Eip2780ExtraGas(Transaction tx, IReleaseSpec spec, bool isEip2780SelfTransfer)
     {
         if (!spec.IsEip2780Enabled) return 0;
 
@@ -842,7 +900,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         if (tx.IsContractCreation) return 0;
 
         // Self-transfers coalesce into the sender leaf write already priced into TX_BASE_COST.
-        if (tx.SenderAddress == tx.To) return 0;
+        if (isEip2780SelfTransfer) return 0;
 
         ulong cost = GetColdAccountAccessCost(spec);
         if (!tx.Value.IsZero)

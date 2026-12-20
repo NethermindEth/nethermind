@@ -20,9 +20,9 @@ public enum AccumulatorType
 
 public sealed class BlocksRootContext : IDisposable
 {
-    private readonly ArrayPoolList<ValueHash256> _blockRoots = new(8192);
-    private readonly ArrayPoolList<ValueHash256> _stateRoots = new(8192);
-    private readonly ArrayPoolList<(Hash256 Hash, UInt256 Td)> _blockHashes = new(8192);
+    private readonly ArrayPoolList<ValueHash256> _blockRoots = [with(8192)];
+    private readonly ArrayPoolList<ValueHash256> _stateRoots = [with(8192)];
+    private readonly ArrayPoolList<(Hash256 Hash, UInt256 Td)> _blockHashes = [with(8192)];
 
     public AccumulatorType AccumulatorType { get; }
 
@@ -52,14 +52,15 @@ public sealed class BlocksRootContext : IDisposable
         AccumulatorType = GetAccumulatorType(forkActivation, specProvider);
     }
 
-    public void ProcessBlock(Block block, ValueHash256? beaconBlockRoot = null, ValueHash256? stateRoot = null)
+    /// <param name="totalDifficulty">The total difficulty of <paramref name="block"/>; only a pre-merge block's is read.</param>
+    public void ProcessBlock(Block block, UInt256 totalDifficulty, ValueHash256? beaconBlockRoot = null, ValueHash256? stateRoot = null)
     {
         switch (AccumulatorType)
         {
             case AccumulatorType.HistoricalHashesAccumulator:
                 // Only track pre-merge blocks in the accumulator.
                 if (!block.Header.IsPostMerge)
-                    _blockHashes.Add((block.Header.Hash!, block.TotalDifficulty!.Value));
+                    _blockHashes.Add((block.Header.Hash!, totalDifficulty));
                 break;
 
             case AccumulatorType.HistoricalRoots:

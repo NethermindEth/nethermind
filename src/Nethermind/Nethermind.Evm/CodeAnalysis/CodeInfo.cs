@@ -9,23 +9,14 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
 public sealed partial class CodeInfo : IEquatable<CodeInfo>
 {
-    public static CodeInfo Empty { get; }
-    // Empty code sentinel
-    private static readonly JumpDestinationAnalyzer _emptyAnalyzer;
-
-    static CodeInfo()
-    {
-        CodeInfo stub = new(); // allocate without analyzer
-        _emptyAnalyzer = new JumpDestinationAnalyzer(stub, skipAnalysis: true);
-        Empty = new CodeInfo(_emptyAnalyzer);
-    }
-
     // Empty
     private CodeInfo() { }
     private CodeInfo(JumpDestinationAnalyzer analyzer) => _analyzer = analyzer;
@@ -33,8 +24,7 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     // Regular contract
     public CodeInfo(ReadOnlyMemory<byte> code)
     {
-        PadForDispatch(ref code);
-        Code = code;
+        InitializeCode(code);
         if (code.Length == 0)
         {
             _analyzer = _emptyAnalyzer;
@@ -52,18 +42,81 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
         _analyzer = null;
     }
 
-    public ReadOnlyMemory<byte> Code { get; }
-    public ReadOnlySpan<byte> CodeSpan => Code.Span;
+    /// <summary>Creates a precompile descriptor that also exposes its stored bytecode to code inspection operations.</summary>
+    /// <param name="precompile">The implementation used when the descriptor is dispatched as a precompile.</param>
+    /// <param name="code">The stored bytecode exposed by code inspection operations.</param>
+    /// <remarks>The bytecode is not analyzed for regular EVM execution because precompile dispatch handles it.</remarks>
+    public CodeInfo(IPrecompile precompile, ReadOnlyMemory<byte> code)
+    {
+        Precompile = precompile;
+        InitializeCode(code);
+        _analyzer = null;
+    }
 
-    /// <summary>Copies the code into a buffer dispatch may read past its end, in builds that dispatch without end-of-code tests.</summary>
-    static partial void PadForDispatch(ref ReadOnlyMemory<byte> code);
+    public partial ReadOnlyMemory<byte> Code { get; }
+    public partial ReadOnlySpan<byte> CodeSpan { get; }
 
+    /// <summary>The length of <see cref="Code"/>.</summary>
+    internal partial int CodeLength { get; }
+
+    partial void InitializeCode(ReadOnlyMemory<byte> code);
+
+    /// <summary>Creates the code info that a creation frame at <paramref name="callDepth"/> runs <paramref name="initCode"/> with.</summary>
+    /// <param name="initCode">The init code, from <see cref="LoadInitCode"/> or owned by the caller.</param>
+    /// <param name="callDepth">The call depth of the creation frame.</param>
+    /// <param name="executionBuffer">The owned padded array returned for these bytes by <see cref="LoadInitCode"/>, if available.</param>
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth, byte[]? executionBuffer = null);
+
+    /// <summary>
+    /// Loads the <paramref name="length"/> bytes of <paramref name="memory"/> at <paramref name="location"/> as the init code
+    /// of a creation frame at <paramref name="callDepth"/>, for <see cref="ForInitCode"/>.
+    /// </summary>
+    /// <param name="memory">The memory of the creating frame, whose expansion over the range has been charged.</param>
+    /// <param name="location">The start of the init code in <paramref name="memory"/>.</param>
+    /// <param name="length">The length of the init code.</param>
+    /// <param name="callDepth">The call depth of the creation frame.</param>
+    /// <param name="executionBuffer">Receives the owned padded array when the load prepares one for the child.</param>
+    /// <returns>The init code in natural byte order.</returns>
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out byte[]? executionBuffer);
+
+    /// <summary>The number of zero bytes that follow <see cref="ExecutionCodeSpan"/> in its backing array.</summary>
+    /// <remarks>
+    /// A PUSH32 in the last byte reads 32 immediate bytes, and the next opcode read then lands on the
+    /// next-to-last padding byte, which is STOP; the guest reads that opcode together with the byte after it.
+    /// </remarks>
+    internal const int ExecutionPadding = 34;
+
+    /// <summary>The code that dispatch runs, followed in memory by <see cref="ExecutionPadding"/> zero bytes.</summary>
+    /// <remarks>
+    /// Untraced dispatch reads into the padding instead of checking the program counter against the code
+    /// length. The padding is never JUMPDEST, and jump destinations are bounded by the code length anyway.
+    /// </remarks>
+    internal partial ReadOnlySpan<byte> ExecutionCodeSpan { get; }
+
+    internal static byte[] CreatePaddedCode(ReadOnlySpan<byte> code)
+    {
+        byte[] padded = CreateExecutionBuffer(code.Length);
+        code.CopyTo(padded);
+        return padded;
+    }
+
+    /// <summary>Allocates a buffer for <paramref name="codeLength"/> code bytes followed by <see cref="ExecutionPadding"/> zero bytes.</summary>
+    internal static byte[] CreateExecutionBuffer(int codeLength)
+    {
+        byte[] buffer = GC.AllocateUninitializedArray<byte>(codeLength + ExecutionPadding);
+        buffer.AsSpan(codeLength).Clear();
+        return buffer;
+    }
     private Address? _delegatedAddress;
+
+    /// <summary>The address a delegation indicator of either form, EIP-7702 <c>0xef0100</c> or EIP-7851 <c>0xef0101</c>, names.</summary>
+    /// <remarks>Fork-independent, as the instance is cached by code hash: callers gate the <c>0xef0101</c> form with
+    /// <see cref="IsEcdsaDisabledDelegation"/>.</remarks>
     internal Address? DelegatedAddress
     {
         get
         {
-            if (Code.Length != Eip7702Constants.DelegationHeaderLength + Address.Size)
+            if (CodeLength != Eip7702Constants.DelegationHeaderLength + Address.Size)
             {
                 return null;
             }
@@ -74,14 +127,25 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
                 return delegatedAddress;
             }
 
-            if (!ICodeInfoRepository.TryGetDelegatedAddress(Code.Span, out Address? parsedAddress))
+            ReadOnlySpan<byte> code = CodeSpan;
+            if (!Eip7851Constants.IsAnyDelegatedCode(code))
             {
                 return null;
             }
 
+            Address parsedAddress = new(code[Eip7702Constants.DelegationHeaderLength..]);
             return Interlocked.CompareExchange(ref _delegatedAddress, parsedAddress, null) ?? parsedAddress;
         }
     }
+
+    /// <summary>Whether the code is an EIP-7851 ECDSA-disabled delegation indicator, <c>0xef0101 || delegate_address</c>.</summary>
+    internal bool IsEcdsaDisabledDelegation => Eip7851Constants.IsEcdsaDisabledDelegatedCode(CodeSpan);
+
+    /// <summary>The delegate this code executes under <paramref name="spec"/>, or <see langword="null"/> when it is not a delegation there.</summary>
+    /// <remarks>A parsed indicator is 23 bytes starting <c>0xef01</c>, so its third byte alone tells the two forms apart.</remarks>
+    internal Address? GetDelegatedAddress(IReleaseSpec spec) =>
+        DelegatedAddress is { } delegated && spec.IsEip7702Enabled
+        && (CodeSpan[Eip7702Constants.DelegationHeaderLength - 1] == 0x00 || spec.IsEip7851Enabled) ? delegated : null;
 
     public IPrecompile? Precompile { get; }
 
@@ -127,6 +191,10 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => _analyzer?.JumpDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
     }
+
+    /// <summary>The EIP-7979 bitmap of <c>JUMPDEST</c> and <c>CALLDEST</c> positions in this code, built on first use.</summary>
+    internal long[] JumpAndCallDestinationBitmap
+        => _analyzer?.JumpAndCallDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
 
     public override bool Equals(object? obj)
         => Equals(obj as CodeInfo);

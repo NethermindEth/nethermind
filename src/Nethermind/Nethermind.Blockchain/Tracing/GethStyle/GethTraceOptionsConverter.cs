@@ -2,146 +2,113 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Globalization;
-using System.Runtime.CompilerServices;
-using System.Text;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
 
 internal sealed class GethTraceOptionsConverter : JsonConverter<GethTraceOptions>
 {
-    private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> WireFallbacks = [];
-
-    public GethTraceOptionsConverter() { }
-
     public override GethTraceOptions Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        JsonSerializer.Deserialize<WireOptions>(ref reader, WireSerializerOptions(options))!;
+        JsonSerializer.Deserialize<WireOptions>(ref reader, options)!.Materialize();
 
     public override void Write(Utf8JsonWriter writer, GethTraceOptions value, JsonSerializerOptions options) =>
-        JsonSerializer.Serialize(writer, value as WireOptions ?? new WireOptions(value), WireSerializerOptions(options));
+        JsonSerializer.Serialize(writer, new WireOptions(value), options);
 
-    private static JsonSerializerOptions WireSerializerOptions(JsonSerializerOptions options) =>
-        options.TryGetTypeInfo(typeof(WireOptions), out _) ? options : WireFallbacks.GetValue(options, static original => new(original)
-        {
-            TypeInfoResolver = JsonTypeInfoResolver.Combine(original.TypeInfoResolver, new DefaultJsonTypeInfoResolver())
-        });
-
-    // A separate wire contract retains the raw string without exposing another option or making
-    // source-generated metadata access private JsonInclude members. Parsing follows tracer construction.
-    private sealed record WireOptions : GethTraceOptions
+    internal sealed class WireOptions
     {
         public WireOptions() { }
-        public WireOptions(GethTraceOptions options) : base(options) { }
-        public new string? Timeout
-        {
-            get => TimeoutText ?? (base.Timeout is { } duration ? duration.Ticks.ToString(CultureInfo.InvariantCulture) + "00ns" : null);
-            init => TimeoutText = value;
-        }
-    }
-}
 
-internal static class GoTraceDuration
-{
-    // Mirrors time.ParseDuration's signed nanosecond range; sub-tick durations remain valid and expire immediately.
-    internal static TimeSpan Parse(string text)
-    {
-        ReadOnlySpan<char> value = text.AsSpan();
-        bool negative = value.Length != 0 && value[0] == '-';
-        if (value.Length != 0 && value[0] is '+' or '-') value = value[1..];
-        if (value.SequenceEqual("0")) return TimeSpan.Zero;
-        if (value.IsEmpty) throw Invalid(text);
-        ulong total = 0;
-        const ulong limit = 1UL << 63;
-        while (!value.IsEmpty)
+        public WireOptions(GethTraceOptions options)
         {
-            if (value[0] != '.' && !char.IsAsciiDigit(value[0])) throw Invalid(text);
-            ulong integer = 0;
-            bool digits = false;
-            while (!value.IsEmpty && char.IsAsciiDigit(value[0]))
-            {
-                uint digit = (uint)(value[0] - '0');
-                if (integer > (limit - digit) / 10) throw Invalid(text);
-                integer = integer * 10 + digit;
-                digits = true;
-                value = value[1..];
-            }
-            ulong fraction = 0;
-            double scale = 1;
-            bool fractionDigits = false, overflow = false;
-            if (!value.IsEmpty && value[0] == '.')
-            {
-                value = value[1..];
-                while (!value.IsEmpty && char.IsAsciiDigit(value[0]))
-                {
-                    uint digit = (uint)(value[0] - '0');
-                    if (!overflow && fraction <= (limit - digit) / 10)
-                    {
-                        fraction = fraction * 10 + digit;
-                        scale *= 10;
-                    }
-                    else overflow = true;
-                    fractionDigits = true;
-                    value = value[1..];
-                }
-            }
-            if (!digits && !fractionDigits) throw Invalid(text);
-            int end = 0;
-            while (end < value.Length && value[end] != '.' && !char.IsAsciiDigit(value[end])) end++;
-            if (end == 0) throw new FormatException($"time: missing unit in duration {Quote(text)}");
-            ReadOnlySpan<char> unitName = value[..end];
-            ulong unit = unitName switch
-            {
-                "ns" => 1,
-                "us" or "µs" or "μs" => 1000,
-                "ms" => 1000000,
-                "s" => 1000000000,
-                "m" => 60000000000,
-                "h" => 3600000000000,
-                _ => throw new FormatException($"time: unknown unit {Quote(unitName.ToString())} in duration {Quote(text)}")
-            };
-            value = value[end..];
-            if (integer > limit / unit) throw Invalid(text);
-            ulong component = integer * unit;
-            ulong fractional = (ulong)(fraction * ((double)unit / scale));
-            if (component > limit - fractional) throw Invalid(text);
-            component += fractional;
-            if (total > limit - component) throw Invalid(text);
-            total += component;
+            _disableStorage = options.DisableStorage;
+            _enableReturnData = options.EnableReturnData;
+            _disableStack = options.DisableStack;
+            _limit = options.Limit;
+            Timeout = options.ParsedTimeout;
+            _enableMemory = options.EnableMemory;
+            Tracer = options.Tracer;
+            TxHash = options.TxHash;
+            TxIndex = options.TxIndex;
+            TracerConfig = options.TracerConfig;
+            StateOverrides = options.StateOverrides;
+            BlockOverrides = options.BlockOverrides;
+            NoBaseFee = options.NoBaseFee;
+            LogIndex = options.LogIndex;
+            StreamMode = options.StreamMode;
         }
-        if (!negative && total == limit) throw Invalid(text);
-        long ticks = (long)(total / 100);
-        return TimeSpan.FromTicks(negative ? -ticks : ticks);
+
+        private bool _disableStorage;
+        private bool _enableReturnData;
+        private bool _disableStack;
+        private long _limit;
+        private bool _enableMemory;
+
+        public bool? DisableStorage { get => _disableStorage; set { if (value is { } v) _disableStorage = v; } }
+        public bool? EnableReturnData { get => _enableReturnData; set { if (value is { } v) _enableReturnData = v; } }
+        public bool? DisableStack { get => _disableStack; set { if (value is { } v) _disableStack = v; } }
+
+        [JsonConverter(typeof(GethTraceOptions.LimitConverter))]
+        public long? Limit { get => _limit; set { if (value is { } v) _limit = v; } }
+
+        [JsonConverter(typeof(ParsedDurationConverter))]
+        public ParsedTraceDuration Timeout { get; set; }
+
+        public bool? DisableMemory { get => !_enableMemory; set { if (value is { } v) _enableMemory = !v; } }
+        public bool? EnableMemory { get => _enableMemory; set { if (value is { } v) _enableMemory = v; } }
+        public string? Tracer { get; set; }
+        public Hash256? TxHash { get; set; }
+
+        [JsonConverter(typeof(GethTraceOptions.TransactionIndexConverter))]
+        public ulong? TxIndex { get; set; }
+
+        [JsonConverter(typeof(GethTraceOptions.TracerConfigConverter))]
+        public JsonElement? TracerConfig { get; set; }
+        public Dictionary<Address, AccountOverride>? StateOverrides { get; set; }
+        public BlockOverride? BlockOverrides { get; set; }
+
+        [JsonIgnore]
+        public bool NoBaseFee { get; set; }
+
+        [JsonIgnore]
+        public BlockLogIndex? LogIndex { get; set; }
+
+        public bool? StreamMode { get; set; }
+
+        internal GethTraceOptions Materialize() => new()
+        {
+            DisableStorage = _disableStorage,
+            EnableReturnData = _enableReturnData,
+            DisableStack = _disableStack,
+            Limit = _limit,
+            ParsedTimeout = Timeout,
+            EnableMemory = _enableMemory,
+            Tracer = Tracer,
+            TxHash = TxHash,
+            TxIndex = TxIndex,
+            TracerConfig = TracerConfig,
+            StateOverrides = StateOverrides,
+            BlockOverrides = BlockOverrides,
+            NoBaseFee = NoBaseFee,
+            LogIndex = LogIndex,
+            StreamMode = StreamMode
+        };
     }
 
-    private static string Quote(string value)
+    internal sealed class ParsedDurationConverter : JsonConverter<ParsedTraceDuration>
     {
-        StringBuilder result = new("\"");
-        foreach (Rune rune in value.EnumerateRunes())
+        public override ParsedTraceDuration Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            CustomTimeDurationConverter.ReadDuration(ref reader);
+
+        public override void Write(Utf8JsonWriter writer, ParsedTraceDuration value, JsonSerializerOptions options)
         {
-            string? escape = rune.Value switch
-            {
-                '"' => "\\\"",
-                '\\' => "\\\\",
-                '\a' => "\\a",
-                '\b' => "\\b",
-                '\f' => "\\f",
-                '\n' => "\\n",
-                '\r' => "\\r",
-                '\t' => "\\t",
-                '\v' => "\\v",
-                _ => null
-            };
-            if (escape is not null) result.Append(escape);
-            else if (rune.Value < 32 || rune.Value == 127) result.Append("\\x").Append(rune.Value.ToString("x2", CultureInfo.InvariantCulture));
-            else if (rune.Value == 32 || Rune.IsLetter(rune) || Rune.IsNumber(rune) || Rune.IsPunctuation(rune) || Rune.IsSymbol(rune)
-                || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark)
-                result.Append(rune.ToString());
-            else result.Append(rune.Value < 65536 ? "\\u" : "\\U").Append(rune.Value.ToString(rune.Value < 65536 ? "x4" : "x8", CultureInfo.InvariantCulture));
+            if (value.RawText is { } rawText) writer.WriteStringValue(rawText);
+            else if (value.Value is { } duration) CustomTimeDurationConverter.WriteFormatted(writer, duration);
+            else writer.WriteNullValue();
         }
-        return result.Append('"').ToString();
     }
-    private static FormatException Invalid(string text) => new($"time: invalid duration {Quote(text)}");
 }

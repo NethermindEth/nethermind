@@ -95,8 +95,11 @@ public class HealingTreeTests
         if (successfullyRecovered)
         {
             // Recovered code is persisted, so the next read no longer hits the network.
-            Assert.That(db[_key.Bytes], Is.EqualTo(_rlp));
-            Assert.That(codeDb.Get(_key.Bytes), Is.EqualTo(_rlp));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(db[_key.Bytes], Is.EqualTo(_rlp));
+                Assert.That(codeDb.Get(_key.Bytes), Is.EqualTo(_rlp));
+            }
             recovery.Received(1).Recover(_key.ValueHash256, Arg.Any<CancellationToken>());
         }
     }
@@ -160,12 +163,13 @@ public class HealingTreeTests
     }
 
     /// <summary>The read members of <see cref="IKeyValueStoreWithBatching"/> a code DB can be asked through.</summary>
-    public enum CodeRead { Get, Indexer, GetSpan, GetIntoSpan, GetOwnedMemory, KeyExists }
+    public enum CodeRead { Get, Indexer, GetSpan, GetIntoSpan, GetOwnedMemory, KeyExists, NativeSlice, NativeSliceOverNativeStore }
 
     [Test]
     public void code_recovery_reaches_every_read_member([Values] CodeRead read)
     {
-        using TestMemDb db = new();
+        // Execution reads code through the native slice, so that read must heal like the rest.
+        using TestMemDb db = read == CodeRead.NativeSliceOverNativeStore ? new NativeTestMemDb() : new TestMemDb();
         (HealingCodeDb codeDb, ICodeRecovery recovery) = HealingCodeDbOver(db);
         recovery.Recover(_key.ValueHash256, Arg.Any<CancellationToken>()).Returns(Task.FromResult<byte[]?>(_rlp));
 
@@ -207,6 +211,7 @@ public class HealingTreeTests
         CodeRead.GetIntoSpan => ReadIntoSpan(codeDb),
         CodeRead.GetOwnedMemory => ReadOwnedMemory(codeDb),
         CodeRead.KeyExists => codeDb.KeyExists(_key.Bytes) ? db[_key.Bytes] : null,
+        CodeRead.NativeSlice or CodeRead.NativeSliceOverNativeStore => ReadNativeSlice(codeDb),
         _ => throw new ArgumentOutOfRangeException(nameof(read), read, null)
     };
 
@@ -220,6 +225,19 @@ public class HealingTreeTests
         finally
         {
             codeDb.DangerousReleaseMemory(span);
+        }
+    }
+
+    private static byte[]? ReadNativeSlice(HealingCodeDb codeDb)
+    {
+        ReadOnlySpan<byte> slice = codeDb.GetNativeSlice(_key.Bytes, out nint handle);
+        try
+        {
+            return slice.IsNull() ? null : slice.ToArray();
+        }
+        finally
+        {
+            codeDb.DangerousReleaseHandle(handle);
         }
     }
 
@@ -310,6 +328,8 @@ public class HealingTreeTests
         ISyncPeerPool clientSyncPeerPool = client.Resolve<ISyncPeerPool>();
         clientSyncPeerPool.Start();
         clientSyncPeerPool.AddPeer(server.Resolve<SyncPeerMock>());
+        // Each missing node gets a fixed 3 s to be recovered, which must not be spent waiting for the peer to initialize.
+        Assert.That(() => clientSyncPeerPool.InitializedPeersCount, Is.EqualTo(1).After(10_000, 10));
 
         // Make sure that the client have the same data.
         AssertStorage(client);
@@ -393,13 +413,19 @@ public class HealingTreeTests
             for (ulong i = 0; i < 100; i++)
             {
                 Address address = new(Keccak.Compute(i.ToString()));
-                Assert.That(mainWorldState.GetBalance(address), Is.EqualTo((UInt256)i));
-                Assert.That(mainWorldState.GetNonce(address), Is.EqualTo(i));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(mainWorldState.GetBalance(address), Is.EqualTo((UInt256)i));
+                    Assert.That(mainWorldState.GetNonce(address), Is.EqualTo(i));
+                }
             }
 
             Address storageAddress = new(Keccak.Compute("storage"));
-            Assert.That(mainWorldState.GetBalance(storageAddress), Is.EqualTo((UInt256)100));
-            Assert.That(mainWorldState.GetNonce(storageAddress), Is.EqualTo(100ul));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(mainWorldState.GetBalance(storageAddress), Is.EqualTo((UInt256)100));
+                Assert.That(mainWorldState.GetNonce(storageAddress), Is.EqualTo(100ul));
+            }
             for (int i = 1; i < 100; i++)
             {
                 mainWorldState.Get(new StorageCell(storageAddress, (UInt256)i), out UInt256 storageValue1);
@@ -408,7 +434,7 @@ public class HealingTreeTests
 
             if (keyScheme == INodeStorage.KeyScheme.HalfPath)
             {
-                Assert.That(mainWorldState.GetCode(_codeAddress), Is.EqualTo(_code));
+                Assert.That(mainWorldState.GetCode(_codeAddress), Is.SequenceEqualTo(_code));
             }
         }
     }

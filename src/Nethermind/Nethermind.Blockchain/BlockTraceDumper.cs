@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.Tracing;
@@ -29,20 +30,20 @@ public static class BlockTraceDumper
     {
         if (toFile || toLog)
         {
-            Rlp rlp = Rlp.Encode(block, RlpBehaviors.AllowExtraBytes);
-            Hash256 blockHash = block.Hash;
+            using ArrayPoolSpan<byte> rlp = Rlp.GetDecoderOrThrow<Block>().EncodeToArrayPoolSpan(block, RlpBehaviors.AllowExtraBytes);
+            Hash256? blockHash = block.Hash;
             if (toFile)
             {
                 string fileName = $"block_{blockHash}.rlp";
                 using FileStream diagnosticFile = GetFileStream(fileName);
-                diagnosticFile.Write(rlp.Bytes);
+                diagnosticFile.Write(rlp);
                 if (logger.IsInfo)
-                    logger.Info($"Created a RLP dump of invalid block {blockHash} in file {diagnosticFile.Name}");
+                    logger.Info($"Created a RLP dump of invalid block {blockHash} in file {diagnosticFile.Name:hide}");
             }
 
             if (toLog)
             {
-                if (logger.IsInfo) logger.Info($"RLP dump of invalid block {blockHash} is {rlp.Bytes.ToHexString()}");
+                if (logger.IsInfo) logger.Info($"RLP dump of invalid block {blockHash} is {rlp.AsReadOnlyMemory().ToHexString()}");
             }
         }
     }
@@ -65,7 +66,7 @@ public static class BlockTraceDumper
                 TxReceipt[] receipts = receiptsTracer.TxReceipts.ToArray();
                 EthereumJsonSerializer.SerializeToStream(diagnosticFile, receipts, true);
                 if (logger.IsInfo)
-                    logger.Info($"Created a Receipts trace of {logCondition} block {blockHash} in file {diagnosticFile.Name}");
+                    logger.Info($"Created a Receipts trace of {logCondition} block {blockHash} in file {diagnosticFile.Name:hide}");
             }
 
             if (blockTracer is GethLikeBlockMemoryTracer gethTracer)
@@ -75,7 +76,7 @@ public static class BlockTraceDumper
                 IReadOnlyCollection<GethLikeTxTrace> trace = gethTracer.BuildResult();
                 EthereumJsonSerializer.SerializeToStream(diagnosticFile, trace, true);
                 if (logger.IsInfo)
-                    logger.Info($"Created a Geth-style trace of {logCondition} block {blockHash} in file {diagnosticFile.Name}");
+                    logger.Info($"Created a Geth-style trace of {logCondition} block {blockHash} in file {diagnosticFile.Name:hide}");
             }
 
             if (blockTracer is ParityLikeBlockTracer parityTracer)
@@ -85,26 +86,26 @@ public static class BlockTraceDumper
                 IReadOnlyCollection<ParityLikeTxTrace> trace = parityTracer.BuildResult();
                 EthereumJsonSerializer.SerializeToStream(diagnosticFile, trace, true);
                 if (logger.IsInfo)
-                    logger.Info($"Created a Parity-style trace of {logCondition} block {blockHash} in file {diagnosticFile.Name}");
+                    logger.Info($"Created a Parity-style trace of {logCondition} block {blockHash} in file {diagnosticFile.Name:hide}");
             }
         }
         catch (IOException e)
         {
             if (logger.IsError)
-                logger.Error($"Cannot save trace of {logCondition} block {blockHash} in file {fileName}", e);
+                logger.Error($"Cannot save trace of {logCondition} block {blockHash} in file {fileName:hide}", SensitiveLogMasking.Enabled ? null : e);
         }
     }
 
     private static bool GetConditionAndHashString(Either<Hash256, IList<Block>> blocksOrHash, out string condition, out string blockHash)
     {
-        if (blocksOrHash.Is(out Hash256 failedBlockHash))
+        if (blocksOrHash.Is(out Hash256? failedBlockHash))
         {
             condition = "invalid";
             blockHash = failedBlockHash.ToString();
             return false;
         }
 
-        if (blocksOrHash.Is(out IList<Block> blocks))
+        if (blocksOrHash.Is(out IList<Block>? blocks))
         {
             condition = "valid on rerun";
 

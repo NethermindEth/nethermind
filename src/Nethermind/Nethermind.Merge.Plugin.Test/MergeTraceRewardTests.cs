@@ -48,8 +48,8 @@ public class MergeTraceRewardTests
             .AddSingleton<ISpecProvider>(specProvider)
             .AddSingleton<IBlockTree>(blockTree)
             .AddSingleton<IPoSSwitcher>(poSSwitcher)
-            .AddSingleton<IRewardCalculatorSource>(new RewardCalculator(specProvider))
-            .AddDecorator<IRewardCalculatorSource, MergeRewardCalculatorSource>()
+            .AddSingleton<IRewardCalculator>(new RewardCalculator(specProvider))
+            .AddDecorator<IRewardCalculator, MergeRewardCalculator>()
             .Build();
 
         await container.Resolve<PseudoNethermindRunner>().StartBlockProcessing(default);
@@ -58,6 +58,8 @@ public class MergeTraceRewardTests
 
         Block block = Build.A.Block.WithParent(blockTree.Head!).TestObject;
         Assert.That(await blockTree.SuggestBlockAsync(block, BlockTreeSuggestOptions.None), Is.EqualTo(AddBlockResult.Added));
+        // trace_filter rejects a range past the head.
+        blockTree.ForceMainChainForTest([block], forceUpdateHeadBlock: true);
 
         string response = method == "trace_block"
             ? await RpcTest.TestSerializedRequest(traceRpcModule, method, "0x1")

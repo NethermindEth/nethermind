@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Core;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 
 namespace Nethermind.TxPool.Comparison
@@ -14,7 +13,7 @@ namespace Nethermind.TxPool.Comparison
     /// <see cref="Transaction"/>s compete with each other if they have same <see cref="Transaction.SenderAddress"/> and <see cref="Transaction.Nonce"/>. In that case only one transaction can go into chain.
     /// </summary>
     /// <remarks>EIP-8250 replaces the account nonce with keyed sequences, so a keyed transaction's slot is <c>(sender, nonce_keys, nonce_seq)</c>.</remarks>
-    public class CompetingTransactionEqualityComparer : IEqualityComparer<Transaction?>
+    public class CompetingTransactionEqualityComparer : IEqualityComparer<Transaction?>, IEqualityComparer<MempoolTransaction?>
     {
         public static readonly CompetingTransactionEqualityComparer Instance = new();
 
@@ -47,6 +46,10 @@ namespace Nethermind.TxPool.Comparison
             return hash.ToHashCode();
         }
 
+        public bool Equals(MempoolTransaction? newTx, MempoolTransaction? oldTx) => Equals(newTx?.Transaction, oldTx?.Transaction);
+
+        public int GetHashCode(MempoolTransaction? obj) => GetHashCode(obj?.Transaction);
+
         /// <summary>Whether two of a sender's transactions consume the same nonce domain, so their sequences
         /// order against each other.</summary>
         /// <remarks>Sequences in different domains advance independently, so comparing them numerically —
@@ -55,9 +58,7 @@ namespace Nethermind.TxPool.Comparison
             SameNonceDomain(KeyedDomain(newTx), KeyedDomain(oldTx));
 
         /// <summary>The keys whose sequences <paramref name="tx"/> consumes, or an empty span when it consumes the account nonce.</summary>
-        /// <remarks>The set <c>[0]</c> aliases the account nonce, so it must compare as the account-nonce domain or it stops competing with plain transactions.</remarks>
-        private static ReadOnlySpan<UInt256> KeyedDomain(Transaction tx) =>
-            tx.NonceKeys is { } nonceKeys && KeyedNonceManager.UsesKeyedDomain(nonceKeys) ? nonceKeys : default;
+        private static ReadOnlySpan<UInt256> KeyedDomain(Transaction tx) => tx.NonceKeys;
 
         private static bool SameNonceDomain(ReadOnlySpan<UInt256> newKeys, ReadOnlySpan<UInt256> oldKeys) =>
             newKeys.SequenceEqual(oldKeys);

@@ -10,6 +10,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
@@ -40,6 +41,8 @@ public class CodeInfoRepository : ICodeInfoRepository
     /// 257 slots, and anything outside the range falls back to the dictionary.</remarks>
     private const int MaxIndexedNumber = 0x100;
 
+    private readonly CodeInfo _emptyCodeInfo = CodeInfo.Empty;
+
     public CodeInfoRepository(IWorldState worldState, IPrecompileProvider precompileProvider)
     {
         _localPrecompiles = precompileProvider.GetPrecompiles();
@@ -64,6 +67,8 @@ public class CodeInfoRepository : ICodeInfoRepository
         return byIndex;
     }
 
+    internal FrozenDictionary<AddressAsKey, CodeInfo> Precompiles => _localPrecompiles;
+
     public bool IsCodeOverridable => false;
 
     public CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress)
@@ -78,7 +83,7 @@ public class CodeInfoRepository : ICodeInfoRepository
 
         CodeInfo codeInfo = InternalGetCodeInfo(codeSource);
 
-        delegationAddress = codeInfo.DelegatedAddress;
+        delegationAddress = codeInfo.GetDelegatedAddress(vmSpec);
         if (delegationAddress is not null)
         {
             if (followDelegation)
@@ -91,7 +96,18 @@ public class CodeInfoRepository : ICodeInfoRepository
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
-        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile : null;
+        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile
+        : ProtocolVerifiers.IsActive(codeSource, vmSpec) ? _localPrecompiles.GetValueOrDefault(codeSource)?.Precompile
+        : null;
+
+    public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec)
+    {
+        if (!vmSpec.IsPrecompile(target) && !ProtocolVerifiers.IsActive(target, vmSpec))
+            return InternalGetCodeInfo(target);
+
+        _worldState.RecordAccountAccess(target);
+        return _emptyCodeInfo;
+    }
 
     /// <summary>Resolves a precompile's <see cref="CodeInfo"/> from its number, then from the map.</summary>
     /// <remarks>The map still has to answer for a number above <see cref="MaxIndexedNumber"/>, which the
@@ -115,15 +131,17 @@ public class CodeInfoRepository : ICodeInfoRepository
     /// <summary>Resolves the code stored under <paramref name="codeHash"/> for <paramref name="address"/>.</summary>
     /// <remarks>Overridden by a repository that serves code from a cache instead of the world state.</remarks>
     protected virtual CodeInfo LoadCodeInfo(Address address, in ValueHash256 codeHash) =>
-        codeHash == ValueKeccak.OfAnEmptyString ? CodeInfo.Empty : GetCodeInfo(_worldState, address, in codeHash);
+        codeHash == ValueKeccak.OfAnEmptyString ? _emptyCodeInfo : GetCodeInfo(_worldState, address, in codeHash);
 
+    [SkipLocalsInit]
     internal static CodeInfo GetCodeInfo(IWorldState worldState, Address address, in ValueHash256 codeHash)
     {
         // The one chokepoint where code is resolved by hash; record here so the witness also captures the account's trie path.
         worldState.RecordBytecodeAccess(address);
-        // When executing in parallel must get by address
-        byte[]? code = worldState.GetCode(in codeHash) ?? worldState.GetCode(address);
-        if (code is null)
+        // When executing in parallel must get by address. Null, not empty, means not served: empty code is real.
+        ReadOnlyMemory<byte> code = worldState.GetCode(in codeHash);
+        if (code.IsNull()) code = worldState.GetCode(address);
+        if (code.IsNull())
         {
             MissingCode(in codeHash);
         }
@@ -142,8 +160,8 @@ public class CodeInfoRepository : ICodeInfoRepository
     }
 
 
-    public void InsertCode(ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
-        InsertCode(_worldState, code, codeOwner, spec, out _);
+    public void InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
+        InsertCode(worldState, code, codeOwner, spec, out _);
 
     public static bool InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec, out ValueHash256 codeHash)
     {
@@ -151,8 +169,14 @@ public class CodeInfoRepository : ICodeInfoRepository
         return worldState.InsertCode(codeOwner, in codeHash, code, spec);
     }
 
-    public void SetDelegation(Address codeSource, Address authority, IReleaseSpec spec) =>
-        SetDelegation(_worldState, codeSource, authority, spec, out _, out _);
+    public void InsertTransientCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec)
+    {
+        ValueHash256 codeHash = code.Length == 0 ? ValueKeccak.OfAnEmptyString : ValueKeccak.Compute(code.Span);
+        worldState.InsertTransientCode(codeOwner, in codeHash, code, spec);
+    }
+
+    public void SetDelegation(IWorldState worldState, Address codeSource, Address authority, IReleaseSpec spec) =>
+        SetDelegation(worldState, codeSource, authority, spec, out _, out _);
 
     public static bool SetDelegation(
         IWorldState worldState,
@@ -199,7 +223,10 @@ public class CodeInfoRepository : ICodeInfoRepository
             return false;
         }
 
-        delegatedAddress = InternalGetCodeInfo(address).DelegatedAddress;
+        // An EIP-7851 ECDSA-disabled delegation is no EIP-7702 delegation here: its authority signs neither
+        // transactions nor authorizations, which is what callers of this method decide.
+        CodeInfo codeInfo = InternalGetCodeInfo(address);
+        delegatedAddress = codeInfo.IsEcdsaDisabledDelegation ? null : codeInfo.DelegatedAddress;
         return delegatedAddress is not null;
     }
 }

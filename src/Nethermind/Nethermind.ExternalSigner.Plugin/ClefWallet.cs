@@ -20,13 +20,13 @@ namespace Nethermind.ExternalSigner.Plugin
     {
         private readonly HeaderDecoder _headerDecoder = new();
 
-        public event EventHandler<AccountLockedEventArgs> AccountLocked
+        public event EventHandler<AccountLockedEventArgs>? AccountLocked
         {
             add { }
             remove { }
         }
 
-        public event EventHandler<AccountUnlockedEventArgs> AccountUnlocked
+        public event EventHandler<AccountUnlockedEventArgs>? AccountUnlocked
         {
             add { }
             remove { }
@@ -150,7 +150,7 @@ namespace Nethermind.ExternalSigner.Plugin
             throw new NotSupportedException($"Clef remote signer does not support '{member}'");
 
 
-        private class SignTransactionResponse
+        internal class SignTransactionResponse
         {
             public string? Raw { get; set; }
             public LegacyTransactionForRpc? Tx { get; set; }

@@ -13,6 +13,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -22,6 +23,7 @@ using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
+using Nethermind.State;
 using Nethermind.Synchronization.Peers;
 
 namespace Nethermind.Merge.Plugin.Handlers;
@@ -49,7 +51,9 @@ public class ForkchoiceUpdatedHandler(
     IMergeConfig mergeConfig,
     ILogManager logManager,
     IBlockProcessingPauseControl pauseControl,
-    BlockTreeMutationLock mutationLock) : IForkchoiceUpdatedHandler
+    BlockTreeMutationLock mutationLock,
+    IStateReader stateReader,
+    TimeProvider? timeProvider = null) : IForkchoiceUpdatedHandler
 {
     /// <summary>How long a forkchoice update gives the head block's commit after its verdict before answering SYNCING.</summary>
     /// <remarks>
@@ -133,6 +137,14 @@ public class ForkchoiceUpdatedHandler(
 
         if (invalidChainTracker.IsOnKnownInvalidChain(forkchoiceState.HeadBlockHash, out Hash256? lastValidHash))
         {
+            // A queued ancestor can still fail execution and move latestValidHash backwards.
+            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
+            {
+                return ForkchoiceUpdatedV1Result.Syncing;
+            }
+
+            // Queue removal publishes invalidation before completing, so refresh the earlier snapshot.
+            invalidChainTracker.IsOnKnownInvalidChain(forkchoiceState.HeadBlockHash, out lastValidHash);
             if (_logger.IsWarn) _logger.Warn($"Received Invalid {forkchoiceState} {payloadAttributes} - {forkchoiceState.HeadBlockHash} is known to be a part of an invalid chain.");
             return ForkchoiceUpdatedV1Result.Invalid(lastValidHash);
         }
@@ -152,11 +164,17 @@ public class ForkchoiceUpdatedHandler(
             if (headBlockHeader is null)
             {
                 if (_logger.IsDebug) _logger.Debug($"Attempting to fetch header from peer: {simpleRequestStr}.");
-                headBlockHeader = await syncPeerPool.FetchHeaderFromPeer(forkchoiceState.HeadBlockHash);
+                headBlockHeader = await syncPeerPool.FetchHeaderFromPeer(forkchoiceState.HeadBlockHash, logger: _logger);
             }
 
             if (headBlockHeader is not null)
             {
+                if (headBlockHeader.IsGenesis && forkchoiceState.HeadBlockHash != _blockTree.Genesis?.Hash)
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid {simpleRequestStr} - head is numbered 0 but is not the genesis.");
+                    return ForkchoiceUpdatedV1Result.Invalid(null, "Invalid head: block number 0 is reserved for genesis.");
+                }
+
                 StartNewBeaconHeaderSync(forkchoiceState, headBlockHeader, simpleRequestStr);
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
@@ -170,11 +188,7 @@ public class ForkchoiceUpdatedHandler(
             // The cache does not survive a restart, so persist the hashes like the resolved-head paths do.
             // Safe while the finalized header is unknown: finalized blocks cannot reorg, TryUpdateSyncPivot
             // no-ops on an unresolvable hash, and OnForkChoiceUpdated briefly reports finalized/safe as 0.
-            // A zero finalized hash must not overwrite one already persisted that a restart relies on.
-            if (forkchoiceState.FinalizedBlockHash != Keccak.Zero)
-            {
-                _blockTree.ForkChoiceUpdated(forkchoiceState.FinalizedBlockHash, forkchoiceState.SafeBlockHash);
-            }
+            _blockTree.ForkChoiceUpdated(forkchoiceState.FinalizedBlockHash, forkchoiceState.SafeBlockHash);
 
             if (_logger.IsInfo) _logger.Info($"Syncing Unknown ForkChoiceState head hash Request: {simpleRequestStr}.");
             return ForkchoiceUpdatedV1Result.Syncing;
@@ -205,7 +219,8 @@ public class ForkchoiceUpdatedHandler(
                 return errorResult;
             }
 
-            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, blockNumber: newHeadHeader.Number - 1);
+            // A lookup must not write a level: a level without beacon data hides a gap from beacon sync.
+            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, newHeadHeader.Number - 1);
             if (blockParent is null)
             {
                 if (_logger.IsInfo) _logger.Info($"Parent of block {newHeadHeader} not available. Starting new beacon header sync.");
@@ -263,9 +278,9 @@ public class ForkchoiceUpdatedHandler(
             return ForkchoiceUpdatedV1Result.Error(safeBlockErrorMsg, MergeErrorCodes.InvalidForkchoiceState);
         }
 
-        if ((newHeadHeader.TotalDifficulty ?? 0) != 0 && (_poSSwitcher.MisconfiguredTerminalTotalDifficulty() || _poSSwitcher.BlockBeforeTerminalTotalDifficulty(newHeadHeader)))
+        if (_blockTree.GetTotalDifficulty(newHeadHeader) is { IsZero: false } newHeadTotalDifficulty && (_poSSwitcher.MisconfiguredTerminalTotalDifficulty() || _poSSwitcher.BlockBeforeTerminalTotalDifficulty(newHeadTotalDifficulty)))
         {
-            if (_logger.IsWarn) _logger.Warn($"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, NewHeadBlock TD: {newHeadHeader.TotalDifficulty}. Request: {requestStr}.");
+            if (_logger.IsWarn) _logger.Warn($"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, NewHeadBlock TD: {newHeadTotalDifficulty}. Request: {requestStr}.");
 
             // https://github.com/ethereum/execution-apis/blob/main/src/engine/specification.md#specification
             // {status: INVALID, latestValidHash: 0x0000000000000000000000000000000000000000000000000000000000000000, validationError: errorMessage | null} if terminal block conditions are not satisfied
@@ -293,6 +308,13 @@ public class ForkchoiceUpdatedHandler(
 
         bool newHeadTheSameAsCurrentHead = _blockTree.Head!.Hash == newHeadHeader.Hash;
         bool shouldUpdateHead = !newHeadTheSameAsCurrentHead;
+        // A processed block whose state was pruned cannot be built on; a re-execution restoring it was waited for above.
+        if (shouldUpdateHead && !stateReader.HasStateForBlock(newHeadHeader))
+        {
+            if (_logger.IsInfo) _logger.Info($"Syncing... State of new head {newHeadHeader.ToString(BlockHeader.Format.Short)} is unavailable (pruned), head not moved. Request: {requestStr}.");
+            return ForkchoiceUpdatedV1Result.Syncing;
+        }
+
         // TryUpdateMainChain walks back to the current main chain itself, loading blocks one at a time, and
         // returns false (without mutating) if a predecessor is missing - the same gate the old TryGetBranch gave.
         if (shouldUpdateHead && !_blockTree.TryUpdateMainChain(newHeadHeader, wereProcessed: true, forceUpdateHeadBlock: true))
@@ -411,12 +433,17 @@ public class ForkchoiceUpdatedHandler(
     /// once and it gets the SYNCING it always got; blocks queued behind a committing head, another copy of it included,
     /// do not delay its commit, so the wait is for that copy alone.
     /// </summary>
+    /// <remarks>
+    /// A block re-executed because its state was pruned keeps the processed flag from its first run, so for a processed
+    /// head the missing state, not the flag, says a commit may still be due.
+    /// </remarks>
     private async Task WaitForHeadCommitAsync(BlockHeader newHeadHeader)
     {
         Hash256 hash = newHeadHeader.GetOrCalculateHash();
-        if (_blockTree.GetInfo(newHeadHeader.Number, hash).Info is not { WasProcessed: false }) return;
+        if (_blockTree.GetInfo(newHeadHeader.Number, hash).Info is not { } info
+            || (info.WasProcessed && stateReader.HasStateForBlock(newHeadHeader))) return;
 
-        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait);
+        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait, timeProvider);
     }
 
     private BlockHeader? GetBlockHeader(Hash256 headBlockHash)

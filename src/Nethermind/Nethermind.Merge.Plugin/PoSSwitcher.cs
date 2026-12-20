@@ -14,6 +14,7 @@ using Nethermind.Consensus;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 
@@ -138,7 +139,7 @@ namespace Nethermind.Merge.Plugin
                 return true;
 
             // Head is processed and durable, so it remains valid evidence after restart.
-            return _blockTree.Head?.Header.TotalDifficulty >= terminalTotalDifficulty;
+            return _blockTree.Head?.Header is { } head && _blockTree.GetTotalDifficulty(head) >= terminalTotalDifficulty;
         }
 
         private bool HasPostTerminalTotalDifficultyPivot(UInt256 terminalTotalDifficulty) =>
@@ -173,7 +174,7 @@ namespace Nethermind.Merge.Plugin
             BlockHeader? header = _blockTree.Head?.Header;
             for (int depth = 0; depth < MaxTerminalReconcileDepth; depth++)
             {
-                if (header?.TotalDifficulty is null || header.TotalDifficulty < terminalTotalDifficulty)
+                if (header is null || _blockTree.GetTotalDifficulty(header) is not { } totalDifficulty || totalDifficulty < terminalTotalDifficulty)
                     return;
 
                 if (TryUpdateTerminalBlock(header))
@@ -199,15 +200,16 @@ namespace Nethermind.Merge.Plugin
                 // metadata for it is wrong on a MergeConfig or command-line override too.
                 if (_terminalBlockExplicitSpecified || _finalizedBlockHash != Keccak.Zero
                     || header.IsGenesis && TerminalTotalDifficulty?.IsZero == true
-                    || !header.IsTerminalBlock(_specProvider))
+                    || !header.IsTerminalBlock(_blockTree.GetTotalDifficulty(header), _specProvider))
                 {
                     return false;
                 }
 
+                Span<byte> buffer = stackalloc byte[Rlp.LengthOfKeccakRlp];
                 using (IWriteBatch batch = _metadataDb.StartWriteBatch())
                 {
-                    batch.Set((long)MetadataDbKeys.TerminalPoWNumber, Rlp.Encode(header.Number).Bytes);
-                    batch.Set((long)MetadataDbKeys.TerminalPoWHash, Rlp.Encode(header.Hash).Bytes);
+                    batch.PutSpan(MetadataDbKeys.TerminalPoWNumber, Rlp.Encode(header.Number, buffer));
+                    batch.PutSpan(MetadataDbKeys.TerminalPoWHash, Rlp.Encode(header.Hash, buffer));
                 }
 
                 _terminalBlockNumber = header.Number;
@@ -267,9 +269,10 @@ namespace Nethermind.Merge.Plugin
         {
             if (_logger.IsTrace)
                 _logger.Trace(
-                    $"GetBlockConsensusInfo {header.ToString(BlockHeader.Format.FullHashAndNumber)} header.IsPostMerge: {header.IsPostMerge} header.TotalDifficulty {header.TotalDifficulty} header.Difficulty {header.Difficulty} TTD: {_specProvider.TerminalTotalDifficulty} MergeBlockNumber {_specProvider.MergeBlockNumber}, TransitionFinished: {TransitionFinished}");
+                    $"GetBlockConsensusInfo {header.ToString(BlockHeader.Format.FullHashAndNumber)} header.IsPostMerge: {header.IsPostMerge} header.Difficulty {header.Difficulty} TTD: {_specProvider.TerminalTotalDifficulty} MergeBlockNumber {_specProvider.MergeBlockNumber}, TransitionFinished: {TransitionFinished}");
 
             bool isTerminal = false, isPostMerge;
+            UInt256? totalDifficulty = null;
             if (_specProvider.TerminalTotalDifficulty is null)
             {
                 isTerminal = false;
@@ -281,7 +284,7 @@ namespace Nethermind.Merge.Plugin
                 isTerminal = false;
                 isPostMerge = true;
             }
-            else if (header.TotalDifficulty is not null && header.TotalDifficulty < _specProvider.TerminalTotalDifficulty)
+            else if ((totalDifficulty = _blockTree.GetTotalDifficulty(header)) is not null && totalDifficulty < _specProvider.TerminalTotalDifficulty)
             {
                 // In a hive test, a block is requested from EL with total difficulty < TTD. so IsPostMerge does not work.
                 isTerminal = false;
@@ -292,7 +295,7 @@ namespace Nethermind.Merge.Plugin
                 isTerminal = false;
                 isPostMerge = true;
             }
-            else if (header.TotalDifficulty is null || (header.TotalDifficulty == 0 && !header.IsGenesis)) // we don't know header TD, so we consider header.Difficulty
+            else if (totalDifficulty is null || (totalDifficulty == 0 && !header.IsGenesis)) // we don't know header TD, so we consider header.Difficulty
             {
                 isPostMerge = header.Difficulty == 0;
                 isTerminal = false; // we can't say if block isTerminal if we don't have TD
@@ -300,7 +303,7 @@ namespace Nethermind.Merge.Plugin
             else
             {
                 bool theMergeEnabled = (ForkActivation)header.Number >= _specProvider.MergeBlockNumber;
-                bool isTerminalBlock = header.IsTerminalBlock(_specProvider);
+                bool isTerminalBlock = header.IsTerminalBlock(totalDifficulty, _specProvider);
                 bool terminalSelectionOpen = !_terminalBlockExplicitSpecified &&
                                               Volatile.Read(ref _finalizedBlockHash) == Keccak.Zero;
 
@@ -324,7 +327,7 @@ namespace Nethermind.Merge.Plugin
             header.IsPostMerge = isPostMerge;
             if (_logger.IsTrace)
                 _logger.Trace(
-                    $"GetBlockConsensusInfo Result: IsTerminal: {isTerminal}, IsPostMerge: {isPostMerge}, {header.ToString(BlockHeader.Format.FullHashAndNumber)} header.IsPostMerge: {header.IsPostMerge} header.TotalDifficulty {header.TotalDifficulty} header.Difficulty {header.Difficulty} TTD: {_specProvider.TerminalTotalDifficulty} MergeBlockNumber {_specProvider.MergeBlockNumber}, TransitionFinished: {TransitionFinished}");
+                    $"GetBlockConsensusInfo Result: IsTerminal: {isTerminal}, IsPostMerge: {isPostMerge}, {header.ToString(BlockHeader.Format.FullHashAndNumber)} header.IsPostMerge: {header.IsPostMerge} TotalDifficulty {totalDifficulty} header.Difficulty {header.Difficulty} TTD: {_specProvider.TerminalTotalDifficulty} MergeBlockNumber {_specProvider.MergeBlockNumber}, TransitionFinished: {TransitionFinished}");
             return (isTerminal, isPostMerge);
         }
 
@@ -389,10 +392,10 @@ namespace Nethermind.Merge.Plugin
                 {
                     byte[]? hashFromDb = _metadataDb.Get(MetadataDbKeys.TerminalPoWNumber);
                     RlpReader ctx = new(hashFromDb);
-                    return ctx.DecodeULong();
+                    return ctx.DecodeULong<OffFlag>();
                 }
             }
-            catch (RlpException)
+            catch (RlpReaderException)
             {
                 if (_logger.IsWarn) _logger.Warn($"Cannot decode terminal block number");
             }
@@ -411,7 +414,7 @@ namespace Nethermind.Merge.Plugin
                     return ctx.DecodeKeccak();
                 }
             }
-            catch (RlpException)
+            catch (RlpReaderException)
             {
                 if (_logger.IsWarn) _logger.Warn($"Cannot decode hash with metadata key: {key}");
             }

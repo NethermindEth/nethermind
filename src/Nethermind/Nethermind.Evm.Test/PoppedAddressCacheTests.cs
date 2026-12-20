@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Linq;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Int256;
 using NUnit.Framework;
 
@@ -24,7 +25,7 @@ public class PoppedAddressCacheTests
         Address second = cache.GetOrCreate(AddressA);
 
         Assert.That(second, Is.SameAs(first));
-        Assert.That(first.Bytes.ToArray(), Is.EqualTo(AddressA));
+        Assert.That(first.Bytes, Is.SequenceEqualTo(AddressA));
     }
 
     [Test]
@@ -36,8 +37,8 @@ public class PoppedAddressCacheTests
         Address second = cache.GetOrCreate(AddressB);
 
         Assert.That(second, Is.Not.SameAs(first));
-        Assert.That(first.Bytes.ToArray(), Is.EqualTo(AddressA));
-        Assert.That(second.Bytes.ToArray(), Is.EqualTo(AddressB));
+        Assert.That(first.Bytes, Is.SequenceEqualTo(AddressA));
+        Assert.That(second.Bytes, Is.SequenceEqualTo(AddressB));
     }
 
     [Test]
@@ -49,7 +50,7 @@ public class PoppedAddressCacheTests
         {
             byte[] expected = (i & 1) == 0 ? AddressA : AddressB;
             Address address = cache.GetOrCreate(expected);
-            Assert.That(address.Bytes.ToArray(), Is.EqualTo(expected));
+            Assert.That(address.Bytes, Is.SequenceEqualTo(expected));
         }
     }
 
@@ -62,8 +63,11 @@ public class PoppedAddressCacheTests
 
         for (int i = 0; i < 4; i++)
         {
-            Assert.That(cache.GetOrCreate(AddressA), Is.SameAs(firstA));
-            Assert.That(cache.GetOrCreate(AddressB), Is.SameAs(firstB));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.GetOrCreate(AddressA), Is.SameAs(firstA));
+                Assert.That(cache.GetOrCreate(AddressB), Is.SameAs(firstB));
+            }
         }
     }
 
@@ -105,20 +109,31 @@ public class PoppedAddressCacheTests
     }
 
     [Test]
-    public void GetOrCreate_SlotCollision_ReplacesTheOlderAddress()
+    public void GetOrCreate_SlotCollision_ReusesTwoAddressesThenEvictsTheOldest()
     {
         PoppedAddressCache cache = new();
-        byte[] colliding = Enumerable.Range(1, 100_000)
+        byte[][] colliding = Enumerable.Range(1, 100_000)
             .Select(n => Address.FromNumber((UInt256)(ulong)n).Bytes.ToArray())
-            .First(bytes => SlotOf(bytes) == SlotOf(AddressA) && !bytes.AsSpan().SequenceEqual(AddressA));
-        Address firstA = cache.GetOrCreate(AddressA);
+            .Where(bytes => SlotOf(bytes) == SlotOf(AddressA) && !bytes.AsSpan().SequenceEqual(AddressA))
+            .Take(2).ToArray();
+        Address first = cache.GetOrCreate(AddressA);
+        Address second = cache.GetOrCreate(colliding[0]);
+        Assert.That(cache.GetOrCreate(AddressA), Is.SameAs(first));
 
-        Address other = cache.GetOrCreate(colliding);
-        Address secondA = cache.GetOrCreate(AddressA);
+        Address third = cache.GetOrCreate(colliding[1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(third.Bytes, Is.SequenceEqualTo(colliding[1]));
+            Assert.That(cache.GetOrCreate(colliding[0]), Is.SameAs(second));
+        }
 
-        Assert.That(other.Bytes.ToArray(), Is.EqualTo(colliding));
-        Assert.That(secondA, Is.Not.SameAs(firstA));
-        Assert.That(secondA.Bytes.ToArray(), Is.EqualTo(AddressA));
+        Address reloaded = cache.GetOrCreate(AddressA);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reloaded, Is.Not.SameAs(first));
+            Assert.That(reloaded.Bytes, Is.SequenceEqualTo(AddressA));
+            Assert.That(cache.GetOrCreate(colliding[1]), Is.SameAs(third));
+        }
     }
 
     private static int SlotOf(byte[] bytes) => PoppedAddressCache.Slot(
@@ -157,7 +172,7 @@ public class PoppedAddressCacheTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(actual, Is.Not.SameAs(zero));
-            Assert.That(actual.Bytes.ToArray(), Is.EqualTo(expected));
+            Assert.That(actual.Bytes, Is.SequenceEqualTo(expected));
             Assert.That(cache.GetOrCreate(expected), Is.SameAs(actual));
         }
     }

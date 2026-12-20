@@ -9,14 +9,14 @@ using Nethermind.Evm;
 
 namespace Nethermind.Core.Test
 {
-    public class TestBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider
+    public class TestBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(TestBlockhashProvider);
+
         public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number)
             => GetBlockhash(currentBlock, number, specProvider.GetSpec(currentBlock));
 
-        public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec) => Keccak.Compute(spec.IsBlockHashInStateAvailable
-                ? (Eip2935Constants.RingBufferSize + number).ToString()
-                : number.ToString());
+        public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec) => Keccak.Compute(number.ToString());
 
         public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => Task.CompletedTask;
     }

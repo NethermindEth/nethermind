@@ -25,24 +25,21 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
         _frameTx?.ReportFrameEnd(frameIndex, error);
 
     /// <inheritdoc/>
+    void IFrameTxReceiptTracer.ReportFrameCodelessTarget() =>
+        _frameTx?.ReportFrameCodelessTarget();
+
+    /// <inheritdoc/>
     void IFrameTxReceiptTracer.ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts) =>
         _frameTx?.ReportFrameTxReceipt(frameReceipts);
-
-    /// <summary>Called as an EIP-8141 frame enters the VM, before its own vmTrace frame opens.</summary>
-    private protected virtual void OnEnterFrame(ParityTraceAction frame) => _frameTx!.AddFrameOperation(frame);
-
-    /// <summary>Called once an EIP-8141 frame has left the VM with <paramref name="gasLeft"/> unspent.</summary>
-    private protected virtual void OnLeaveFrame(ulong gasLeft) => _frameTx!.CloseFrameOperation(gasLeft);
-
-    /// <summary>Called once the frame at <paramref name="frameIndex"/> completes, whether or not it entered the VM.</summary>
-    private protected virtual void OnFrameEnd(int frameIndex) => _frameTx!.PlaceFrameOperation(frameIndex);
 
     /// <summary>Roots an EIP-8141 frame transaction's trace in one synthetic transaction call whose children are its frames.</summary>
     /// <remarks>
     /// A frame transaction has no single top-level call: each frame is its own top-level invocation. Frame <c>i</c> sits
     /// at trace address <c>[i]</c>; frames that never entered the VM are rebuilt from the transaction once the receipts
     /// are reported, with a frame's gas and gasUsed being its limit and its receipt's spend, as in callTracer. In the
-    /// vmTrace, each frame that ran hangs off a synthetic operation of the root, as a callee hangs off its CALL.
+    /// vmTrace, each frame that ran hangs off a synthetic operation of the root, as a callee hangs off its CALL: its
+    /// <c>pc</c> is the frame index, its <c>cost</c> the frame's gas limit and its <c>ex.used</c> that limit less the
+    /// receipt's gasUsed, per the execution-apis frame transaction trace profile.
     /// </remarks>
     private sealed class FrameTxTraceBuilder(ParityLikeTxTracer tracer, Transaction tx)
     {
@@ -55,10 +52,12 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
         private ParityTraceAction? _root;
         private ParityTraceAction? _lastFrameAction;
         private ParityVmOperationTrace? _lastFrameOperation;
+        private ParityVmOperationTrace?[]? _frameOperations;
         private ParityTraceAction?[]? _frameActions;
         private EvmExceptionType?[]? _frameErrors;
         private TxFrameReceipt[]? _frameReceipts;
         private bool _framesOrdered;
+        private bool _targetCodeless;
 
         public void EnsureRoot()
         {
@@ -107,41 +106,51 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             _lastFrameAction = child;
             if (tracer.IsTracingInstructions)
             {
-                tracer.OnEnterFrame(child);
+                AddFrameOperation(child);
             }
         }
 
         public void OnPopped(ParityTraceAction action)
         {
             if (!IsFrame(action) || !tracer.IsTracingInstructions) return;
-            // A frame that halted exceptionally has no result and consumed all its gas; a reverted one keeps its result.
-            tracer.OnLeaveFrame(action.Result is null ? 0 : action.Gas - action.Result.GasUsed);
+            // A frame is not an operation of its caller, so no call's gas carries over to the next frame's first one.
+            tracer._treatGasParityStyle = false;
+            if (_targetCodeless)
+            {
+                _targetCodeless = false;
+                DropLastFrameOperation();
+                return;
+            }
+
+            // The gas the VM left until a receipt reports the frame's spend: a frame that halted exceptionally has no
+            // result and consumed all its gas; a reverted one keeps its result.
+            _lastFrameOperation?.Used = action.Result is null ? 0 : action.Gas - action.Result.GasUsed;
         }
 
         private bool IsFrame(ParityTraceAction action) => _root is not null && action.TraceAddress.Length == 1;
 
-        public void AddFrameOperation(ParityTraceAction frame)
+        /// <summary>A frame whose target has no code has no operation; one that delegates to an account without code
+        /// or halts on its first instruction keeps it.</summary>
+        public void ReportFrameCodelessTarget() => _targetCodeless = true;
+
+        private void DropLastFrameOperation()
         {
-            _lastFrameOperation = new ParityVmOperationTrace { Pc = frame.TraceAddress.AsSpan()[0], Cost = frame.Gas };
+            List<ParityVmOperationTrace> ops = tracer._currentVmTrace.Ops;
+            ops.Remove(_lastFrameOperation!);
+            _lastFrameOperation = null;
+            tracer._currentOperation = ops.Count == 0 ? null : ops[^1];
+        }
+
+        private void AddFrameOperation(ParityTraceAction frame)
+        {
+            _lastFrameOperation = new ParityVmOperationTrace { Pc = frame.TraceAddress.AsSpan()[0], Cost = frame.Gas, Push = [] };
             tracer._currentVmTrace.Ops.Add(_lastFrameOperation);
             tracer._currentOperation = _lastFrameOperation;
         }
 
-        public void CloseFrameOperation(ulong gasLeft)
-        {
-            _lastFrameOperation!.Used = gasLeft;
-            tracer._treatGasParityStyle = false;
-        }
-
-        public void PlaceFrameOperation(int frameIndex)
-        {
-            if (_lastFrameOperation is null) return;
-            _lastFrameOperation.Pc = frameIndex;
-            _lastFrameOperation = null;
-        }
-
         public void ReportFrameEnd(int frameIndex, EvmExceptionType? error)
         {
+            _targetCodeless = false;
             if ((uint)frameIndex >= (uint)_frames.Length) return;
 
             _frameActions ??= new ParityTraceAction?[_frames.Length];
@@ -149,7 +158,15 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             _frameActions[frameIndex] = _lastFrameAction;
             _frameErrors[frameIndex] = error;
             _lastFrameAction = null;
-            tracer.OnFrameEnd(frameIndex);
+            if (_lastFrameOperation is not null)
+            {
+                _lastFrameOperation.Pc = frameIndex;
+                _lastFrameOperation.Cost = _frames[frameIndex].ExecutionGasLimit;
+                _lastFrameOperation.Op = _frames[frameIndex].IsStatic ? Instruction.STATICCALL : Instruction.CALL;
+                _frameOperations ??= new ParityVmOperationTrace?[_frames.Length];
+                _frameOperations[frameIndex] = _lastFrameOperation;
+                _lastFrameOperation = null;
+            }
         }
 
         public void ReportFrameTxReceipt(TxFrameReceipt[] frameReceipts)
@@ -162,12 +179,17 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             EnsureRoot();
             int frameCount = Math.Min(frameReceipts.Length, _frames.Length);
             // The processor reports every frame's end before the receipts, so each dispatched frame is claimed here.
-            List<ParityTraceAction> ordered = new(frameCount);
+            List<ParityTraceAction> ordered = [with(frameCount)];
             for (int i = 0; i < frameCount; i++)
             {
                 ParityTraceAction action = _frameActions?[i] ?? BuildUndispatchedFrameAction(_frames[i], frameReceipts[i], _frameErrors?[i]);
-                action.Gas = _frames[i].GasLimit;
-                action.Result?.GasUsed = frameReceipts[i].GasUsed;
+                action.Gas = _frames[i].ExecutionGasLimit;
+                action.Result?.GasUsed = frameReceipts[i].ExecutionGasUsed;
+                if (_frameOperations?[i] is { } operation)
+                {
+                    operation.Used = operation.Cost > frameReceipts[i].ExecutionGasUsed ? operation.Cost - frameReceipts[i].ExecutionGasUsed : 0;
+                }
+
                 MoveToFramePosition(action, i);
                 ordered.Add(action);
             }
@@ -195,11 +217,11 @@ public partial class ParityLikeTxTracer : IFrameTxReceiptTracer
             ParityTraceAction action = tracer.RentAction();
             action.TraceAddress = tracer.RentTraceAddress(1);
             action.Type = "call";
-            action.CallType = frame.Mode is FrameMode.Verify or FrameMode.PostTx ? "staticcall" : "call";
+            action.CallType = frame.IsStatic ? "staticcall" : "call";
             action.From = frame.Mode == FrameMode.Sender ? tx.SenderAddress : Eip8141Constants.EntryPointAddress;
             action.To = frame.Target ?? tx.SenderAddress;
             action.Value = frame.Value;
-            action.Input = tracer.CopyInput(frame.Data);
+            action.Input = tracer.CopyActionInput(frame.Data);
             action.Error = receipt.Status switch
             {
                 TxFrameReceipt.StatusSuccess => null,

@@ -29,6 +29,8 @@ namespace Nethermind.Consensus.Producers
             .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.BlockProductionTransactionsExecutor>()
             .AddDecorator<IWithdrawalProcessor, BlockProductionWithdrawalProcessor>()
             .AddScoped<IBlockchainProcessor, MainStateBlockBuildingChainProcessor>()
+            .AddDecorator<IBlockchainProcessor, TracingProducedBlockProcessor>()
+            .AddDecorator<IBlockchainProcessor, BlockBuildingTrackingProcessor>()
             .AddScoped<IBlockProducerEnv, BlockProducerEnv>();
 
         private static ITransactionProcessorAdapter CreateBuildUpAdapter(ITransactionProcessor transactionProcessor)
@@ -52,7 +54,7 @@ namespace Nethermind.Consensus.Producers
         private ILifetimeScope BeginScope(out IBlockProducerEnv blockProducerEnv)
         {
             IWorldStateScopeProvider worldState = CreateWorldState();
-            ILifetimeScope scope = rootLifetime.BeginLifetimeScope(builder => ConfigureBuilder(builder).AddScoped(worldState));
+            ILifetimeScope scope = rootLifetime.BeginLifetimeScope(builder => ConfigureBuilder(builder).AddSingleton(worldState, takeOwnership: worldState is PayloadFinalizationScopeProvider));
             blockProducerEnv = scope.Resolve<IBlockProducerEnv>();
             return scope;
         }

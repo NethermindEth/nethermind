@@ -30,7 +30,7 @@ public class TxPoolInfoProviderTests
         _txPool = Substitute.For<ITxPool>();
         _txPool.GetPendingTransactionsBySender(Arg.Any<Address>()).Returns([]);
         _txPool.GetPendingLightBlobTransactionsBySender(Arg.Any<Address>()).Returns([]);
-        _txPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>());
+        _txPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]>());
         _infoProvider = new TxPoolInfoProvider(_stateReader, _txPool);
     }
 
@@ -39,25 +39,34 @@ public class TxPoolInfoProviderTests
     {
         uint nonce = 3;
         _stateReader.GetNonce(_address).Returns(nonce);
-        Transaction[] transactions = GetTransactions();
+        MempoolTransaction[] transactions = GetTransactions();
 
         _txPool.GetPendingTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, transactions } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, transactions } });
         TxPoolInfo info = _infoProvider.GetInfo();
 
-        Assert.That(info.Pending.Count, Is.EqualTo(1));
-        Assert.That(info.Queued.Count, Is.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.Pending.Count, Is.EqualTo(1));
+            Assert.That(info.Queued.Count, Is.EqualTo(1));
+        }
 
         KeyValuePair<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> pending = info.Pending.First();
-        Assert.That(pending.Key.Value, Is.EqualTo(_address));
-        Assert.That(pending.Value.Count, Is.EqualTo(3));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pending.Key.Value, Is.EqualTo(_address));
+            Assert.That(pending.Value.Count, Is.EqualTo(3));
+        }
         VerifyNonceAndTransactions(pending.Value, 3);
         VerifyNonceAndTransactions(pending.Value, 4);
         VerifyNonceAndTransactions(pending.Value, 5);
 
         KeyValuePair<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> queued = info.Queued.First();
-        Assert.That(queued.Key.Value, Is.EqualTo(_address));
-        Assert.That(queued.Value.Count, Is.EqualTo(4));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(queued.Key.Value, Is.EqualTo(_address));
+            Assert.That(queued.Value.Count, Is.EqualTo(4));
+        }
         VerifyNonceAndTransactions(queued.Value, 1);
         VerifyNonceAndTransactions(queued.Value, 2);
         VerifyNonceAndTransactions(queued.Value, 8);
@@ -68,19 +77,22 @@ public class TxPoolInfoProviderTests
     public void GetInfo_WhenSenderHasStandardAndBlobTransactions_OmitsBlobs()
     {
         _stateReader.GetNonce(_address).Returns(0UL);
-        Transaction[] standard = BuildTransactions([0, 2]);
-        Transaction[] blobs = BuildTransactions([1, 3]);
+        MempoolTransaction[] standard = BuildTransactions([0, 2]);
+        MempoolTransaction[] blobs = BuildTransactions([1, 3]);
         _txPool.GetPendingTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, standard } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, standard } });
         // Blob bucket is populated to make the exclusion semantics explicit; GetInfo does not
         // consult the blob pool, so these nonces must not appear in the output.
         _txPool.GetPendingLightBlobTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, blobs } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, blobs } });
 
         TxPoolInfo info = _infoProvider.GetInfo();
 
-        Assert.That(info.Pending[_address].Keys, Is.EqualTo(new[] { Key(0) }));
-        Assert.That(info.Queued[_address].Keys, Is.EqualTo(new[] { Key(2) }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.Pending[_address].Keys, Is.EqualTo(new[] { Key(0) }));
+            Assert.That(info.Queued[_address].Keys, Is.EqualTo(new[] { Key(2) }));
+        }
     }
 
     [Test]
@@ -92,14 +104,17 @@ public class TxPoolInfoProviderTests
         // BlobPool.Content() empty-stub behaviour), so the address is absent because the
         // standard-pool dictionary has no entry for it.
         _stateReader.GetNonce(_address).Returns(0UL);
-        Transaction[] blobs = BuildTransactions([0, 1]);
+        MempoolTransaction[] blobs = BuildTransactions([0, 1]);
         _txPool.GetPendingLightBlobTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, blobs } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, blobs } });
 
         TxPoolInfo info = _infoProvider.GetInfo();
 
-        Assert.That(info.Pending.ContainsKey(_address), Is.False);
-        Assert.That(info.Queued.ContainsKey(_address), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(info.Pending.ContainsKey(_address), Is.False);
+            Assert.That(info.Queued.ContainsKey(_address), Is.False);
+        }
     }
 
     // Inputs are always nonce-sorted: TxDistinctSortedPool's group comparer puts
@@ -131,8 +146,11 @@ public class TxPoolInfoProviderTests
 
         TxPoolSenderInfo senderInfo = _infoProvider.GetSenderInfo(_address);
 
-        Assert.That(senderInfo.Pending.Keys, Is.EqualTo(Keys(scenario.ExpectedPending)), "pending nonces are those continuous with the account nonce");
-        Assert.That(senderInfo.Queued.Keys, Is.EqualTo(Keys(scenario.ExpectedQueued)), "queued nonces are those beyond a gap from the account nonce");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(senderInfo.Pending.Keys, Is.EqualTo(Keys(scenario.ExpectedPending)), "pending nonces are those continuous with the account nonce");
+            Assert.That(senderInfo.Queued.Keys, Is.EqualTo(Keys(scenario.ExpectedQueued)), "queued nonces are those beyond a gap from the account nonce");
+        }
     }
 
     [Test]
@@ -154,8 +172,11 @@ public class TxPoolInfoProviderTests
 
         TxPoolSenderInfo senderInfo = _infoProvider.GetSenderInfo(_address);
 
-        Assert.That(senderInfo.Pending.Keys, Is.EqualTo(new[] { Key(0) }));
-        Assert.That(senderInfo.Queued.Keys, Is.EqualTo(new[] { Key(2) }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(senderInfo.Pending.Keys, Is.EqualTo(new[] { Key(0) }));
+            Assert.That(senderInfo.Queued.Keys, Is.EqualTo(new[] { Key(2) }));
+        }
     }
 
     [Test]
@@ -205,12 +226,15 @@ public class TxPoolInfoProviderTests
     {
         _stateReader.GetNonce(_address).Returns(scenario.AccountNonce);
         _txPool.GetPendingTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, BuildTransactions(scenario.TxNonces) } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, BuildTransactions(scenario.TxNonces) } });
 
         TxPoolCounts counts = _infoProvider.GetCounts();
 
-        Assert.That(counts.Pending, Is.EqualTo(scenario.ExpectedPending.Length), "pending count must match the split");
-        Assert.That(counts.Queued, Is.EqualTo(scenario.ExpectedQueued.Length), "queued count must match the split");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(counts.Pending, Is.EqualTo(scenario.ExpectedPending.Length), "pending count must match the split");
+            Assert.That(counts.Queued, Is.EqualTo(scenario.ExpectedQueued.Length), "queued count must match the split");
+        }
     }
 
     [Test]
@@ -218,14 +242,17 @@ public class TxPoolInfoProviderTests
     {
         _stateReader.GetNonce(_address).Returns(0UL);
         _txPool.GetPendingTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, BuildTransactions([0, 2]) } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, BuildTransactions([0, 2]) } });
         _txPool.GetPendingLightBlobTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, BuildTransactions([1, 5]) } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, BuildTransactions([1, 5]) } });
 
         TxPoolCounts counts = _infoProvider.GetCounts();
 
-        Assert.That(counts.Pending, Is.EqualTo(3), "nonces 0, 1, 2 form a continuous run from account nonce 0");
-        Assert.That(counts.Queued, Is.EqualTo(1), "nonce 5 is queued behind the gap");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(counts.Pending, Is.EqualTo(3), "nonces 0, 1, 2 form a continuous run from account nonce 0");
+            Assert.That(counts.Queued, Is.EqualTo(1), "nonce 5 is queued behind the gap");
+        }
     }
 
     /// <summary>EIP-8250 keyed sequences are unrelated, so all such transactions are includable; keying the map by
@@ -233,10 +260,9 @@ public class TxPoolInfoProviderTests
     [Test]
     public void Keyed_transactions_of_one_sender_are_all_pending_and_listed_separately()
     {
-        Transaction[] keyed = [KeyedTransaction([1]), KeyedTransaction([2]), KeyedTransaction([3])];
-        _stateReader.GetNonce(_address).Returns(7UL);
+        MempoolTransaction[] keyed = [KeyedTransaction([1]), KeyedTransaction([2]), KeyedTransaction([3])];
         _txPool.GetPendingTransactionsBySender()
-            .Returns(new Dictionary<AddressAsKey, Transaction[]> { { _address, keyed } });
+            .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, keyed } });
 
         TxPoolInfo info = _infoProvider.GetInfo();
         TxPoolCounts counts = _infoProvider.GetCounts();
@@ -248,6 +274,7 @@ public class TxPoolInfoProviderTests
             Assert.That(counts.Pending, Is.EqualTo(keyed.Length));
             Assert.That(counts.Queued, Is.Zero);
         }
+        _stateReader.DidNotReceive().GetNonce(_address);
     }
 
     private Transaction KeyedTransaction(UInt256[] nonceKeys) =>
@@ -262,12 +289,12 @@ public class TxPoolInfoProviderTests
     private void VerifyNonceAndTransactions(IDictionary<TxPoolTxKey, Transaction> transactionNonce, ulong nonce) =>
         Assert.That(transactionNonce[Key(nonce)].Nonce, Is.EqualTo(nonce));
 
-    private Transaction[] GetTransactions() =>
+    private MempoolTransaction[] GetTransactions() =>
         BuildTransactions([1, 2, 3, 4, 5, 8, 9]);
 
-    private Transaction[] BuildTransactions(ulong[] nonces)
+    private MempoolTransaction[] BuildTransactions(ulong[] nonces)
     {
-        Transaction[] result = new Transaction[nonces.Length];
+        MempoolTransaction[] result = new MempoolTransaction[nonces.Length];
         for (int i = 0; i < nonces.Length; i++)
             result[i] = Build.A.Transaction.WithNonce(nonces[i]).WithSenderAddress(_address).TestObject;
         return result;

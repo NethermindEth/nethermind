@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text.Json;
 using System.Threading;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
@@ -37,7 +38,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     private readonly PipeWriter? _pipeWriter;
     private readonly CancellationToken _cancellationToken;
     private readonly bool _fillVmTraceSlot;
-    private readonly bool _streamVmTrace;
+    private bool _streamVmTrace;
+    private bool _wroteVmFrame;
     private readonly int _flushIntervalEntries;
 
     private bool _hasPendingOp;
@@ -59,16 +61,21 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     private int _storageValueByteCount;
     private bool _hasStorage;
 
-    private readonly ArrayPoolList<(byte[] Buffer, int Length)> _pushItems = new(4);
+    // The words an operation pushes, packed into one buffer that is reused across operations.
+    private readonly ArrayPoolList<(int Offset, int Length)> _pushItems = [with(4)];
+    private byte[]? _pushBytes;
+    private int _pushBytesUsed;
 
-    private readonly ArrayPoolList<VmFrame> _streamingFrames = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<VmFrame> _framePool = new(InitialFrameStackCapacity);
+    private readonly ArrayPoolList<VmFrame> _streamingFrames = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<VmFrame> _framePool = [with(InitialFrameStackCapacity)];
 
-    private readonly ArrayPoolList<ParityTraceAction> _actionPool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<ParityAccountStateChange> _accountStateChangePool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<Dictionary<UInt256, ParityStateChange<byte[]>>> _storageDictPool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<ParityStateChange<byte[]>> _byteStateChangePool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<ParityStateChange<UInt256?>> _uint256StateChangePool = new(InitialFrameStackCapacity);
+    private readonly ArrayPoolList<ParityTraceAction> _actionPool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<ParityAccountStateChange> _accountStateChangePool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<Dictionary<UInt256, ParityStateChange<byte[]>?>> _storageDictPool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<ParityStateChange<byte[]>> _byteStateChangePool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<ParityStateChange<UInt256?>> _uint256StateChangePool = [with(InitialFrameStackCapacity)];
+    private readonly RetainingArrayPool<byte> _inputPool = new();
+    private readonly RetainingArrayPool<int> _traceAddressPool = new();
 
     private int _entriesSinceLastFlush;
     private bool _disposed;
@@ -88,13 +95,13 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         : base(block, tx, parityTraceTypes, spec)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        if (flushIntervalEntries <= 0) throw new ArgumentOutOfRangeException(nameof(flushIntervalEntries));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(flushIntervalEntries);
 
         _writer = writer;
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
         _fillVmTraceSlot = fillVmTraceSlot;
-        _streamVmTrace = fillVmTraceSlot && IsTracingInstructions;
+        _streamVmTrace = StreamsVmTraceOf(tx);
         _flushIntervalEntries = flushIntervalEntries;
 
         if (fillVmTraceSlot && !IsTracingInstructions)
@@ -111,6 +118,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         if (_trace.StateChanges is not null) ReturnStateChanges(_trace.StateChanges);
 
         ResetTracerState(block, tx);
+        _wroteVmFrame = false;
+        _streamVmTrace = StreamsVmTraceOf(tx);
 
         _hasPendingOp = false;
         _pushAssigned = false;
@@ -152,6 +161,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         ReturnByteBuffer(ref _storageKeyBuffer);
         ReturnByteBuffer(ref _storageValueBuffer);
         ReleasePushBuffers();
+        ReturnByteBuffer(ref _pushBytes);
 
         while (_streamingFrames.Count > 0)
         {
@@ -170,6 +180,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         _byteStateChangePool.Dispose();
         _uint256StateChangePool.Dispose();
         _pushItems.Dispose();
+        _inputPool.Clear();
+        _traceAddressPool.Clear();
     }
 
     private static T PopLast<T>(ArrayPoolList<T> list)
@@ -193,14 +205,14 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     protected override CappedArray<int> RentTraceAddress(int length)
     {
         if (length == 0) return CappedArray<int>.Empty;
-        return new CappedArray<int>(ArrayPool<int>.Shared.Rent(length), length);
+        return new CappedArray<int>(_traceAddressPool.Rent(length), length);
     }
 
-    private static void ReturnTraceAddress(CappedArray<int> address)
+    private void ReturnTraceAddress(CappedArray<int> address)
     {
         if (address.IsNotNull && address.UnderlyingLength > 0)
         {
-            ArrayPool<int>.Shared.Return(address.UnderlyingArray!);
+            _traceAddressPool.Return(address.UnderlyingArray!);
         }
     }
 
@@ -210,7 +222,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         return PopLast(_accountStateChangePool);
     }
 
-    protected override Dictionary<UInt256, ParityStateChange<byte[]>> RentStorageDictionary()
+    protected override Dictionary<UInt256, ParityStateChange<byte[]>?> RentStorageDictionary()
     {
         if (_storageDictPool.Count == 0) return [];
         return PopLast(_storageDictPool);
@@ -237,7 +249,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     protected override CappedArray<byte> CopyInput(ReadOnlyMemory<byte> input)
     {
         if (input.IsEmpty) return CappedArray<byte>.Empty;
-        byte[] rented = ArrayPool<byte>.Shared.Rent(input.Length);
+        byte[] rented = _inputPool.Rent(input.Length);
         input.Span.CopyTo(rented);
         return new CappedArray<byte>(rented, input.Length);
     }
@@ -246,9 +258,15 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     {
         if (input.IsNotNull && input.UnderlyingLength > 0)
         {
-            ArrayPool<byte>.Shared.Return(input.UnderlyingArray!);
+            _inputPool.Return(input.UnderlyingArray!);
         }
     }
+
+    protected override void ReturnExcludedAction(ParityTraceAction action) => ReturnActionTree(action);
+
+    /// <summary>Returns an action tree that left this tracer via <see cref="BuildResult"/> so a later
+    /// replacement (for example attaching a reward) does not leak pooled nodes.</summary>
+    internal void ReturnBuiltActionTree(ParityTraceAction action) => ReturnActionTree(action);
 
     private void ReturnActionTree(ParityTraceAction action)
     {
@@ -269,12 +287,12 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         {
             if (account.Storage is not null)
             {
-                foreach (KeyValuePair<UInt256, ParityStateChange<byte[]>> kv in account.Storage)
+                foreach (KeyValuePair<UInt256, ParityStateChange<byte[]>?> kv in account.Storage)
                 {
-                    _byteStateChangePool.Add(kv.Value);
+                    if (kv.Value is not null) _byteStateChangePool.Add(kv.Value);
                 }
                 account.Storage.Clear();
-                _storageDictPool.Add((Dictionary<UInt256, ParityStateChange<byte[]>>)account.Storage);
+                _storageDictPool.Add(account.Storage);
                 account.Storage = null;
             }
             if (account.Balance is not null) { _uint256StateChangePool.Add(account.Balance); account.Balance = null; }
@@ -288,9 +306,9 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     {
         if (!_streamVmTrace) { base.StartOperation(pc, opcode, gas, env); return; }
 
-        FinalizePendingOp(closeWithNullSub: true);
-
         VmFrame frame = PeekLast(_streamingFrames);
+        FinalizePendingOp(frame, closeWithNullSub: true);
+
         if (!frame.JsonObjectOpened)
         {
             OpenFrameJson(frame);
@@ -323,7 +341,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     {
         if (!_streamVmTrace) { base.ReportOperationError(error); return; }
 
-        if (error is EvmExceptionType.NotEnoughBalance or EvmExceptionType.CallDepthExceeded or EvmExceptionType.NonceOverflow || !_hasPendingOp) return;
+        if (error is EvmExceptionType.NotEnoughBalance or EvmExceptionType.CallDepthExceeded || !_hasPendingOp) return;
 
         if (IsRejectedBeforeExecution(_pendingOpcode, error))
         {
@@ -340,15 +358,23 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     {
         if (!_streamVmTrace) { base.ReportStackPush(stackItem); return; }
 
-        if (stackItem.IsEmpty)
+        int offset = _pushBytesUsed;
+        int used = offset + stackItem.Length;
+        if (_pushBytes is null || _pushBytes.Length < used)
         {
-            _pushItems.Add((Array.Empty<byte>(), 0));
-            return;
+            byte[] grown = ArrayPool<byte>.Shared.Rent(Math.Max(used, 2 * (_pushBytes?.Length ?? 0)));
+            if (_pushBytes is not null)
+            {
+                _pushBytes.AsSpan(0, offset).CopyTo(grown);
+                ArrayPool<byte>.Shared.Return(_pushBytes);
+            }
+
+            _pushBytes = grown;
         }
 
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(stackItem.Length);
-        stackItem.CopyTo(buffer);
-        _pushItems.Add((buffer, stackItem.Length));
+        stackItem.CopyTo(_pushBytes.AsSpan(offset));
+        _pushBytesUsed = used;
+        _pushItems.Add((offset, stackItem.Length));
     }
 
     public override void ReportMemoryChange(long offset, in ReadOnlySpan<byte> data)
@@ -416,7 +442,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
     }
 
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to,
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to,
         ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
         // Mirrors the base tracer, which adds the gas made available to a rejected creation to the operation's cost.
@@ -463,8 +489,9 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
             return;
         }
 
-        FinalizePendingOp(closeWithNullSub: true);
+        FinalizePendingOp(frame, closeWithNullSub: true);
 
+        _wroteVmFrame = true;
         if (frame.JsonObjectOpened)
         {
             _writer.WriteEndArray();
@@ -498,69 +525,47 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         MaybeFlushToWire();
     }
 
-    private protected override void OnEnterFrame(ParityTraceAction frame)
-    {
-        if (!_streamVmTrace) { base.OnEnterFrame(frame); return; }
-
-        FinalizePendingOp(closeWithNullSub: true);
-        VmFrame root = PeekLast(_streamingFrames);
-        if (!root.JsonObjectOpened)
-        {
-            OpenFrameJson(root);
-        }
-
-        // Pending, so the frame's vmTrace is written as its sub, as a callee's is under its CALL.
-        ReleaseOpBuffers();
-        _hasPendingOp = true;
-        _pushAssigned = false;
-        _pendingPc = frame.TraceAddress.AsSpan()[0];
-        _pendingCost = frame.Gas;
-        _pendingUsed = 0;
-    }
-
-    private protected override void OnLeaveFrame(ulong gasLeft)
-    {
-        if (!_streamVmTrace) { base.OnLeaveFrame(gasLeft); return; }
-
-        _pendingUsed = gasLeft;
-        _treatGasParityStyle = false;
-    }
-
-    private protected override void OnFrameEnd(int frameIndex)
-    {
-        if (!_streamVmTrace) { base.OnFrameEnd(frameIndex); return; }
-
-        if (_hasPendingOp && _outerOpHasSubWritten)
-        {
-            _pendingPc = frameIndex;
-            FinalizePendingOp(closeWithNullSub: true);
-        }
-    }
+    /// <summary>Whether <paramref name="tx"/>'s vmTrace is written as it executes.</summary>
+    /// <remarks>
+    /// An EIP-8141 frame transaction's is buffered and written once it ends: each frame's operation carries
+    /// the frame's gas limit and its receipt's gasUsed, which only the end of the transaction reports.
+    /// A null transaction is the reward placeholder: it never runs the EVM, so the slot is filled with
+    /// <c>null</c> from <see cref="BuildResult"/> rather than left open for streaming opcodes.
+    /// </remarks>
+    private bool StreamsVmTraceOf(Transaction? tx) =>
+        tx is not null && _fillVmTraceSlot && IsTracingInstructions && tx.Type != TxType.FrameTx;
 
     public override ParityLikeTxTrace BuildResult()
     {
         if (_streamVmTrace)
         {
-            FinalizePendingOp(closeWithNullSub: true);
+            FinalizePendingOp(_streamingFrames.Count > 0 ? PeekLast(_streamingFrames) : null, closeWithNullSub: true);
         }
+        if (_streamVmTrace && !_wroteVmFrame) _writer.WriteNullValue();
         ParityTraceAction? action = _trace.Action;
         ParityLikeTxTrace result = base.BuildResult();
+        if (_fillVmTraceSlot && IsTracingInstructions && !_streamVmTrace)
+        {
+            TypeInfoJsonSerializer.Serialize(_writer, result.VmTrace, EthereumJsonSerializer.JsonOptions);
+        }
+
         if (action is not null && result.Action is null) ReturnActionTree(action);
         return result;
     }
 
-    private void FinalizePendingOp(bool closeWithNullSub)
+    /// <param name="frame">The frame the pending operation runs in, whose code names it.</param>
+    private void FinalizePendingOp(VmFrame? frame, bool closeWithNullSub)
     {
         if (!_hasPendingOp) return;
 
         if (_outerOpHasSubWritten)
         {
-            EmitOuterOpTail();
+            EmitOuterOpTail(frame);
             _outerOpHasSubWritten = false;
         }
         else
         {
-            EmitPendingOpUpToSub();
+            EmitPendingOpUpToSub(frame);
             if (closeWithNullSub)
             {
                 _writer.WriteNullValue();
@@ -574,21 +579,31 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         MaybeFlushToWire();
     }
 
-    private void EmitOuterOpTail()
+    private void EmitOuterOpTail(VmFrame? frame)
     {
         _writer.WriteNumber("cost"u8, _pendingCost);
         WritePendingEx();
+        WritePendingOpName(frame);
         _writer.WriteNumber("pc"u8, _pendingPc);
         _writer.WriteEndObject();
     }
 
-    private void EmitPendingOpUpToSub()
+    private void EmitPendingOpUpToSub(VmFrame? frame)
     {
         _writer.WriteStartObject();
         _writer.WriteNumber("cost"u8, _pendingCost);
         WritePendingEx();
+        WritePendingOpName(frame);
         _writer.WriteNumber("pc"u8, _pendingPc);
         _writer.WritePropertyName("sub"u8);
+    }
+
+    private void WritePendingOpName(VmFrame? frame)
+    {
+        if (frame is not null && (uint)_pendingPc < (uint)frame.CodeLength)
+        {
+            _writer.WriteString("op"u8, OpcodeJsonNames.Get((Instruction)frame.CodeBuffer![_pendingPc]));
+        }
     }
 
     private void WritePendingEx()
@@ -622,8 +637,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
             _writer.WriteStartArray();
             for (int i = 0; i < _pushItems.Count; i++)
             {
-                (byte[] buf, int len) = _pushItems[i];
-                ByteArrayConverter.Convert(_writer, buf.AsSpan(0, len), skipLeadingZeros: true);
+                (int offset, int length) = _pushItems[i];
+                ByteArrayConverter.Convert(_writer, _pushBytes.AsSpan(offset, length), skipLeadingZeros: true);
             }
             _writer.WriteEndArray();
         }
@@ -696,13 +711,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
 
     private void ReleasePushBuffers()
     {
-        Span<(byte[] Buffer, int Length)> span = _pushItems.AsSpan();
-        for (int i = 0; i < span.Length; i++)
-        {
-            byte[] buffer = span[i].Buffer;
-            if (buffer.Length > 0) ArrayPool<byte>.Shared.Return(buffer);
-        }
         _pushItems.Clear();
+        _pushBytesUsed = 0;
     }
 
     private static void EnsureBuffer(ref byte[]? buffer, int requiredLength)

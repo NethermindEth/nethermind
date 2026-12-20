@@ -5,7 +5,6 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.Specs;
-using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.GnosisForks;
 using Nethermind.Stateless.Execution.IO;
@@ -21,13 +20,25 @@ namespace Nethermind.Stateless.Execution;
 /// Merge transition metadata (<see cref="MergeBlockNumber"/>, <see cref="TerminalTotalDifficulty"/>)
 /// stays delegated to the base provider, describing the underlying chain rather than the pinned fork.
 /// </remarks>
-internal sealed class StatelessSpecProvider(
+internal sealed partial class StatelessSpecProvider(
     ISpecProvider baseProvider,
     ulong chainId,
     ForkActivation payloadActivation,
     IReleaseSpec payloadSpec)
     : ISpecProvider
 {
+    private static AmsterdamGnosis GnosisAmsterdam => field ??= new()
+    {
+        FeeCollector = GnosisSpecProvider.FeeCollector,
+        DepositContractAddress = Eip6110Constants.GnosisDepositContractAddress
+    };
+
+    private static AmsterdamGnosis ChiadoAmsterdam => field ??= new()
+    {
+        FeeCollector = ChiadoSpecProvider.FeeCollector,
+        DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress
+    };
+
     public ForkActivation? MergeBlockNumber => baseProvider.MergeBlockNumber;
 
     public ulong TimestampFork => baseProvider.TimestampFork;
@@ -35,6 +46,8 @@ internal sealed class StatelessSpecProvider(
     public UInt256? TerminalTotalDifficulty => baseProvider.TerminalTotalDifficulty;
 
     public IReleaseSpec GenesisSpec => baseProvider.GenesisSpec;
+
+    public bool GenesisStateUnavailable => baseProvider.GenesisStateUnavailable;
 
     public ulong? DaoBlockNumber => baseProvider.DaoBlockNumber;
 
@@ -62,7 +75,7 @@ internal sealed class StatelessSpecProvider(
     /// <param name="payloadActivation">The activation of the payload's own block.</param>
     public static StatelessSpecProvider Create(ulong chainId, ProtocolFork protocolFork, ForkActivation payloadActivation)
     {
-        ChainSpecBasedSpecProvider.KnownProvidersByChainId.TryGetValue(chainId, out IForkAwareSpecProvider? baseProvider);
+        IForkAwareSpecProvider? baseProvider = GetKnownProvider(chainId);
 
         // Unknown chains (e.g. devnets) fall back to Mainnet — for ProtocolFork.Current, to its schedule too.
         baseProvider ??= MainnetSpecProvider.Instance;
@@ -95,7 +108,8 @@ internal sealed class StatelessSpecProvider(
 
         return (chainId, protocolFork) switch
         {
-            (BlockchainIds.Gnosis or BlockchainIds.Chiado, ProtocolFork.Amsterdam) => AmsterdamGnosis.Instance,
+            (BlockchainIds.Gnosis, ProtocolFork.Amsterdam) => GnosisAmsterdam,
+            (BlockchainIds.Chiado, ProtocolFork.Amsterdam) => ChiadoAmsterdam,
             (_, ProtocolFork.Amsterdam) => Amsterdam.Instance,
             _ => throw new ArgumentException($"Unknown fork: {protocolFork}", nameof(protocolFork))
         };

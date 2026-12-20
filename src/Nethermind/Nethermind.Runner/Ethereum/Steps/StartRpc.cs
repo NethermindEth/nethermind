@@ -13,18 +13,18 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Authentication;
-using Nethermind.Core.Memory;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Hive;
 using Nethermind.Init;
 using Nethermind.Init.Modules;
 using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;
-using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.WebSockets;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.Synchronization;
+using Nethermind.Network;
 using Nethermind.Runner.JsonRpc;
 using Nethermind.Sockets;
 using Nethermind.Specs.ChainSpecStyle;
@@ -32,8 +32,8 @@ using Nethermind.Specs.ChainSpecStyle;
 namespace Nethermind.Runner.Ethereum.Steps;
 
 [RunnerStepDependencies(typeof(InitializeNetwork), typeof(RegisterRpcModules), typeof(HiveStep))]
-public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceConfigurers, IWebSocketsManager webSocketsManager, IJsonRpcLocalStats jsonRpcLocalStats, GCKeeper gcKeeper,
-    Lazy<FlatStateActivationPolicy> flatStateActivationPolicy, IRpcAuthentication? authentication = null) : IStep
+public class StartRpc(INethermindApi api, Lazy<IJsonRpcServiceConfigurer[]> serviceConfigurers, IWebSocketsManager webSocketsManager, IJsonRpcLocalStats jsonRpcLocalStats, Lazy<IJsonRpcService> lazyJsonRpcService,
+    Lazy<FlatStateActivationPolicy> flatStateActivationPolicy, IBatchConcurrencyStrategy[] batchConcurrencyStrategies, IRpcAuthentication? authentication = null) : IStep
 {
     public async Task Execute(CancellationToken cancellationToken)
     {
@@ -54,16 +54,14 @@ public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceCon
         IJsonRpcUrlCollection jsonRpcUrlCollection =
             new JsonRpcUrlCollection(api.LogManager, jsonRpcConfig, initConfig.WebSocketsEnabled);
 
-        IRpcModuleProvider rpcModuleProvider = api.RpcModuleProvider!;
-
-        JsonRpcService jsonRpcService = new(rpcModuleProvider, api.LogManager, jsonRpcConfig, gcKeeper);
+        IJsonRpcService jsonRpcService = lazyJsonRpcService.Value;
         IRpcAuthentication auth = authentication ??
             (jsonRpcConfig.UnsecureDevNoRpcAuthentication || !jsonRpcUrlCollection.Values.Any(u => u.IsAuthenticated)
                 ? NoAuthentication.Instance
                 : JwtAuthentication.FromFile(jsonRpcConfig.JwtSecretFile, api.Timestamper, logger));
 
         // Added before the warmup, whose own RPC host would otherwise claim this entry.
-        ThisNodeInfo.AddInfo("JSON RPC     :", string.Join(" ; ", jsonRpcUrlCollection.Urls));
+        ThisNodeInfo.AddInfo("JSON RPC     :", string.Join(" ; ", jsonRpcUrlCollection.Urls), sensitive: true);
         if (GetPipelineWarmupSkipReason(api) is { } skipReason)
         {
             if (logger.IsDebug) logger.Debug($"Skipping startup payload pipeline warmup: {skipReason}");
@@ -81,7 +79,8 @@ public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceCon
             jsonRpcConfig,
             api.FileSystem,
             api.LogManager,
-            api.ProcessExit);
+            api.ProcessExit,
+            batchConcurrencyStrategies);
 
         if (initConfig.WebSocketsEnabled)
         {
@@ -94,7 +93,12 @@ public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceCon
                 jsonRpcUrlCollection,
                 auth,
                 jsonRpcConfig.MaxBatchResponseBodySize,
-                jsonRpcConfig.WebSocketsProcessingConcurrency);
+                jsonRpcConfig.WebSocketsProcessingConcurrency,
+                jsonRpcConfig.MaxRequestBodySize,
+                jsonRpcConfig.MaxUnsentWebSocketResponseSize,
+                jsonRpcConfig.Timeout,
+                // No logger: Startup already warns about invalid TrustedProxyNetworks entries.
+                Startup.CreateClientAddressResolver(jsonRpcConfig, default));
 
             webSocketsManager!.AddModule(webSocketsModule, true);
         }
@@ -112,7 +116,7 @@ public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceCon
             api.ConfigProvider,
             auth,
             api.LogManager,
-            serviceConfigurers,
+            serviceConfigurers.Value,
             api.TxPool,
             api.SpecProvider,
             api.ReceiptFinder,
@@ -125,7 +129,7 @@ public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceCon
         {
             await jsonRpcRunner.Start(cancellationToken);
         }
-        catch (Exception e) when (authentication is null && logger.IsError)
+        catch (Exception e) when (e is not ListenerBindException && authentication is null && logger.IsError)
         {
             if (logger.IsError) logger.Error("Error during jsonRpc runner start", e);
         }
@@ -153,33 +157,61 @@ public class StartRpc(INethermindApi api, IJsonRpcServiceConfigurer[] serviceCon
             }
         }
         if (!mergeEnabled) return "the standard Merge plugin is not enabled.";
-        if (api.MainProcessingContext?.BlockProcessor is not (StandardBlockProcessor or WitnessCapturingBlockProcessor or InlineCaptureBlockProcessor)
-            || api.MainProcessingContext.TransactionProcessor is not EthereumTransactionProcessor)
+        IBlockProcessor? blockProcessor = api.MainProcessingContext?.BlockProcessor;
+        if (blockProcessor is FinalizedBlockAccessListProcessor finalizedCatchUp) blockProcessor = finalizedCatchUp.Inner;
+        if (blockProcessor is not (StandardBlockProcessor or WitnessCapturingBlockProcessor or InlineCaptureBlockProcessor)
+            || api.MainProcessingContext!.TransactionProcessor is not EthereumTransactionProcessor)
             return "the chain uses a custom processing pipeline.";
         return null;
     }
 
-    private static void ConfigureJwtSecret(IKeyStoreConfig keyStoreConfig, IJsonRpcConfig jsonRpcConfig, ILogger logger)
+    internal static void ConfigureJwtSecret(IKeyStoreConfig keyStoreConfig, IJsonRpcConfig jsonRpcConfig, ILogger logger)
     {
-        string newPath = Path.GetFullPath(Path.Join(keyStoreConfig.KeyStoreDirectory, "jwt-secret"));
+        string keyStoreDirectory = keyStoreConfig.KeyStoreDirectory;
         string oldPath = Path.GetFullPath("keystore/jwt-secret");
+        bool sharedWorkingDirectory = IsWritableByOthers(Environment.CurrentDirectory);
+        if (sharedWorkingDirectory)
+            keyStoreDirectory = GetAppKeyStoreDirectory(keyStoreDirectory, oldPath, logger);
+
+        string newPath = Path.GetFullPath(Path.Join(keyStoreDirectory, "jwt-secret"));
         jsonRpcConfig.JwtSecretFile = newPath;
 
         // check if jwt-secret file already exists in previous default directory
-        if (!File.Exists(newPath) && File.Exists(oldPath))
+        if (!File.Exists(newPath) && !sharedWorkingDirectory && File.Exists(oldPath))
         {
             try
             {
                 File.Move(oldPath, newPath);
 
-                if (logger.IsWarn) logger.Warn($"Moved JWT secret from {oldPath} to {newPath}");
+                if (logger.IsWarn) logger.Warn($"Moved JWT secret from {oldPath:hide} to {newPath:hide}");
             }
             catch (Exception ex)
             {
-                if (logger.IsError) logger.Error($"Failed moving JWT secret to {newPath}.", ex);
+                if (logger.IsError) logger.Error($"Failed moving JWT secret to {newPath:hide}.", SensitiveLogMasking.Enabled ? null : ex);
 
                 jsonRpcConfig.JwtSecretFile = oldPath;
             }
         }
+        // Existing secrets keep their working-directory paths, which consensus clients are configured with.
+        else if (!File.Exists(newPath))
+        {
+            jsonRpcConfig.JwtSecretFile = Path.GetFullPath("jwt-secret".GetApplicationResourcePath(keyStoreDirectory));
+        }
     }
+
+    private static string GetAppKeyStoreDirectory(string keyStoreDirectory, string oldPath, ILogger logger)
+    {
+        string appKeyStoreDirectory = Path.GetFullPath(keyStoreDirectory, PathUtils.ExecutingDirectory);
+        string appSecretPath = Path.GetFullPath(Path.Join(appKeyStoreDirectory, "jwt-secret"));
+        string workingDirectorySecretPath = Path.GetFullPath(Path.Join(keyStoreDirectory, "jwt-secret"));
+        if (logger.IsWarn && (SecretMovedAway(workingDirectorySecretPath, appSecretPath) || SecretMovedAway(oldPath, appSecretPath)))
+            logger.Warn($"The working directory can be written by its group or by other users, so the JWT secret path changed to {appSecretPath:hide}. Set JsonRpc.JwtSecretFile to keep the previous path.");
+        return appKeyStoreDirectory;
+    }
+
+    private static bool SecretMovedAway(string previousPath, string newPath) =>
+        previousPath != newPath && File.Exists(previousPath);
+
+    private static bool IsWritableByOthers(string directory) =>
+        !OperatingSystem.IsWindows() && (File.GetUnixFileMode(directory) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0;
 }

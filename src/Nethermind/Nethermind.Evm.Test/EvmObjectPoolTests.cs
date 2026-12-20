@@ -34,14 +34,23 @@ public class EvmObjectPoolTests
     private sealed class ChurnItem(int id) : Item(id);
     private sealed class GuardItem(int id) : Item(id);
     private sealed class OrderItem(int id) : Item(id);
+    private sealed class SharedItem(int id) : Item(id);
+    private sealed class BatchOrderItem(int id) : Item(id);
+    private sealed class BatchModelItem(int id) : Item(id);
+    private sealed class BatchBoundItem(int id) : Item(id);
+    private sealed class BatchCrossThreadItem(int id) : Item(id);
+    private sealed class BatchChurnItem(int id) : Item(id);
 
     [Test]
     public void Empty_pool_reports_no_item()
     {
         EvmObjectPool<EmptyItem> pool = new(localCapacity: 4);
 
-        Assert.That(pool.TryDequeue(out EmptyItem? item), Is.False);
-        Assert.That(item, Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.TryDequeue(out EmptyItem? item), Is.False);
+            Assert.That(item, Is.Null);
+        }
     }
 
     [Test]
@@ -56,7 +65,9 @@ public class EvmObjectPoolTests
 
         // LIFO: the local free list hands back the most recently returned item first, which is what
         // keeps a call frame's stack hot in cache across the rent/return cycle.
+#pragma warning disable NUnit2045 // Each operation advances state required by the following check.
         Assert.That(pool.TryDequeue(out LocalItem? a), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(a, Is.SameAs(second));
         Assert.That(pool.TryDequeue(out LocalItem? b), Is.True);
         Assert.That(b, Is.SameAs(first));
@@ -78,34 +89,136 @@ public class EvmObjectPoolTests
         HashSet<int> seen = [];
         for (int i = 0; i < returned; i++)
         {
+#pragma warning disable NUnit2045 // Each operation advances state required by the following check.
             Assert.That(pool.TryDequeue(out OverflowItem? item), Is.True, $"item {i} was lost");
+#pragma warning restore NUnit2045
             Assert.That(seen.Add(item!.Id), Is.True, $"item {item.Id} was handed out twice");
         }
 
-        Assert.That(pool.TryDequeue(out OverflowItem? _), Is.False);
-        Assert.That(seen, Has.Count.EqualTo(returned));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.TryDequeue(out OverflowItem? _), Is.False);
+            Assert.That(seen, Has.Count.EqualTo(returned));
+        }
     }
 
     [Test]
-    public void Shared_tier_stops_retaining_at_its_bound()
+    public void Shared_tier_stops_retaining_at_its_bound() =>
+        AssertRetainsUpToItsBound(localCapacity: 1, maxShared: 3, returned: 50, static id => new BoundItem(id));
+
+    // The shared tier is given four items at a time here, and its bound is not a whole number of those
+    // batches: the last items it has room for go in one by one. The returns past the local tier are a
+    // whole number of them, so that none is left in the thread's hand.
+    [Test]
+    public void Shared_tier_filled_in_batches_stops_retaining_at_its_bound() =>
+        AssertRetainsUpToItsBound(localCapacity: 8, maxShared: 10, returned: 52, static id => new BatchBoundItem(id));
+
+    private static void AssertRetainsUpToItsBound<TItem>(int localCapacity, int maxShared, int returned, Func<int, TItem> create)
     {
-        const int localCapacity = 1;
-        const int maxShared = 3;
-        EvmObjectPool<BoundItem> pool = new(localCapacity, maxShared);
+        EvmObjectPool<TItem> pool = new(localCapacity, maxShared);
 
-        for (int i = 0; i < 50; i++)
+        // Twice: the second pass only retains as much if renting the first one's items gave their room back.
+        for (int pass = 0; pass < 2; pass++)
         {
-            pool.Enqueue(new BoundItem(i));
-        }
+            for (int i = 0; i < returned; i++)
+            {
+                pool.Enqueue(create(i));
+            }
 
-        int drained = 0;
-        while (pool.TryDequeue(out BoundItem? _))
+            int drained = 0;
+            while (pool.TryDequeue(out TItem? _))
+            {
+                drained++;
+            }
+
+            // The local tier plus the shared tier and nothing more: excess returns are dropped for the GC.
+            Assert.That(drained, Is.EqualTo(localCapacity + maxShared), $"pass {pass}");
+        }
+    }
+
+    [Test]
+    public void Overflow_in_batches_comes_back_oldest_first()
+    {
+        // A local tier large enough to trade with the shared one in batches.
+        const int localCapacity = 8;
+        EvmObjectPool<BatchOrderItem> pool = new(localCapacity);
+
+        // From a tier that never overflows to one that overflows several batches and a part of one, all on
+        // one pool, so that a pass reuses the batch arrays of the ones before it.
+        for (int returned = 1; returned <= localCapacity * 4; returned++)
         {
-            drained++;
-        }
+            for (int id = 0; id < returned; id++)
+            {
+                pool.Enqueue(new BatchOrderItem(id));
+            }
 
-        // The local tier plus the shared tier and nothing more: excess returns are dropped for the GC.
-        Assert.That(drained, Is.EqualTo(localCapacity + maxShared));
+            // The local tier answers first, newest first. What overflowed it follows in the order it was
+            // returned, as from the shared queue item by item: a call chain reuses its frames in the order
+            // it last touched them.
+            List<int> expected = [];
+            for (int id = Math.Min(returned, localCapacity) - 1; id >= 0; id--)
+            {
+                expected.Add(id);
+            }
+
+            for (int id = localCapacity; id < returned; id++)
+            {
+                expected.Add(id);
+            }
+
+            List<int> seen = [];
+            while (pool.TryDequeue(out BatchOrderItem? item))
+            {
+                seen.Add(item.Id);
+            }
+
+            Assert.That(seen, Is.EqualTo(expected), $"{returned} items returned");
+        }
+    }
+
+    [Test]
+    public void Single_threaded_use_in_batches_matches_a_free_list_in_front_of_a_queue()
+    {
+        const int localCapacity = 8;
+        EvmObjectPool<BatchModelItem> pool = new(localCapacity);
+
+        // What the pool is to one thread, whatever it batches: a bounded free list, and a queue for the
+        // returns that find it full.
+        Stack<int> local = new();
+        Queue<int> shared = new();
+
+        Random random = new(8);
+        List<BatchModelItem> rented = [];
+        int created = 0;
+        for (int step = 0; step < 20_000; step++)
+        {
+            // Long runs one way and the other, as call chains descend and unwind, with the odd reversal.
+            bool rent = (step / 97 % 2 == 0) ^ (random.Next(8) == 0);
+            if (rent)
+            {
+                int? expected = local.Count > 0 ? local.Pop() : shared.Count > 0 ? shared.Dequeue() : null;
+                bool pooled = pool.TryDequeue(out BatchModelItem? item);
+                Assert.That(pooled ? item!.Id : (int?)null, Is.EqualTo(expected), $"step {step}");
+                rented.Add(item ?? new BatchModelItem(created++));
+            }
+            else if (rented.Count > 0)
+            {
+                // Not always the newest, though a call chain would return that one.
+                int index = random.Next(4) == 0 ? random.Next(rented.Count) : rented.Count - 1;
+                BatchModelItem item = rented[index];
+                rented.RemoveAt(index);
+                if (local.Count < localCapacity)
+                {
+                    local.Push(item.Id);
+                }
+                else
+                {
+                    shared.Enqueue(item.Id);
+                }
+
+                pool.Enqueue(item);
+            }
+        }
     }
 
     [Test]
@@ -133,6 +246,59 @@ public class EvmObjectPoolTests
     }
 
     [Test]
+    public void Batch_overflowed_on_one_thread_is_rentable_on_another()
+    {
+        const int localCapacity = 8;
+        EvmObjectPool<BatchCrossThreadItem> pool = new(localCapacity);
+        List<int> seen = [];
+
+        RunOnNewThread(() =>
+        {
+            // A batch and one item more than the producer's local tier holds.
+            for (int id = 0; id <= localCapacity + localCapacity / 2; id++)
+            {
+                pool.Enqueue(new BatchCrossThreadItem(id));
+            }
+        });
+
+        RunOnNewThread(() =>
+        {
+            while (pool.TryDequeue(out BatchCrossThreadItem? item))
+            {
+                seen.Add(item.Id);
+            }
+        });
+
+        // The returns past the local tier reach the shared one half a tier at a time, oldest first. The last
+        // one stays with the producer, as its local tier does, until there is a batch of them.
+        Assert.That(seen, Is.EqualTo(new[] { 8, 9, 10, 11 }));
+    }
+
+    [Test]
+    public void Item_enqueued_to_the_shared_tier_skips_the_local_one()
+    {
+        EvmObjectPool<SharedItem> pool = new(localCapacity: 4);
+        SharedItem kept = new(1);
+        SharedItem shared = new(2);
+        SharedItem? seen = null;
+
+        RunOnNewThread(() =>
+        {
+            pool.Enqueue(kept);
+            // The local tier has room, yet the item goes where every thread can rent it.
+            pool.EnqueueShared(shared);
+        });
+
+        RunOnNewThread(() =>
+        {
+            pool.TryDequeue(out SharedItem? item);
+            seen = item;
+        });
+
+        Assert.That(seen, Is.SameAs(shared));
+    }
+
+    [Test]
     public void Local_tier_is_preferred_over_a_non_empty_shared_tier()
     {
         const int localCapacity = 2;
@@ -146,7 +312,9 @@ public class EvmObjectPoolTests
             pool.Enqueue(new OrderItem(id));
         }
 
+#pragma warning disable NUnit2045 // Each operation advances state required by the following check.
         Assert.That(pool.TryDequeue(out OrderItem? first), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(pool.TryDequeue(out OrderItem? second), Is.True);
         using (Assert.EnterMultipleScope())
         {
@@ -156,7 +324,9 @@ public class EvmObjectPoolTests
         }
 
         // Only now does the shared tier answer, oldest first.
+#pragma warning disable NUnit2045 // Each operation advances state required by the following check.
         Assert.That(pool.TryDequeue(out OrderItem? fromShared), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(fromShared!.Id, Is.EqualTo(2), "shared tier answers once the local tier is dry");
     }
 
@@ -172,19 +342,26 @@ public class EvmObjectPoolTests
     }
 
     [Test]
-    public void Concurrent_churn_never_duplicates_or_loses_an_item()
+    public void Concurrent_churn_never_duplicates_or_loses_an_item() =>
+        AssertChurnKeepsEveryItem(localCapacity: 4, static id => new ChurnItem(id));
+
+    // A local tier large enough for the threads to trade with the shared one in batches.
+    [Test]
+    public void Concurrent_churn_in_batches_never_duplicates_or_loses_an_item() =>
+        AssertChurnKeepsEveryItem(localCapacity: 16, static id => new BatchChurnItem(id));
+
+    private static void AssertChurnKeepsEveryItem<TItem>(int localCapacity, Func<int, TItem> create) where TItem : Item
     {
         const int threads = 8;
         const int itemsPerThread = 64;
         const int rounds = 500;
-        const int localCapacity = 4;
         const int maxShared = threads * itemsPerThread;
 
-        EvmObjectPool<ChurnItem> pool = new(localCapacity, maxShared);
+        EvmObjectPool<TItem> pool = new(localCapacity, maxShared);
 
         // A rented item is marked for as long as it is held, so a second concurrent hand-out of the
         // same instance finds the mark already set.
-        ConcurrentDictionary<ChurnItem, byte> rented = new();
+        ConcurrentDictionary<TItem, byte> rented = new();
         int duplicates = 0;
         int allocated = 0;
         ConcurrentQueue<Exception> failures = new();
@@ -199,14 +376,14 @@ public class EvmObjectPoolTests
             {
                 try
                 {
-                    ChurnItem[] held = new ChurnItem[itemsPerThread];
+                    TItem[] held = new TItem[itemsPerThread];
                     for (int round = 0; round < rounds; round++)
                     {
                         for (int i = 0; i < itemsPerThread; i++)
                         {
-                            if (!pool.TryDequeue(out ChurnItem? item))
+                            if (!pool.TryDequeue(out TItem? item))
                             {
-                                item = new ChurnItem(Interlocked.Increment(ref allocated));
+                                item = create(Interlocked.Increment(ref allocated));
                             }
 
                             if (!rented.TryAdd(item!, 0))
@@ -242,31 +419,37 @@ public class EvmObjectPoolTests
             Assert.That(worker.Join(TimeSpan.FromSeconds(60)), Is.True, "worker thread did not finish");
         }
 
-        Assert.That(failures, Is.Empty, "a worker thread threw");
-        Assert.That(duplicates, Is.Zero, "the same instance was rented twice concurrently");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failures, Is.Empty, "a worker thread threw");
+            Assert.That(duplicates, Is.Zero, "the same instance was rented twice concurrently");
+        }
 
         // A draining thread reaches the shared tier plus its own local list; the other threads' local
         // lists are private to them by design, so this is an upper bound, not an exact count.
         int drained = 0;
-        while (pool.TryDequeue(out ChurnItem? _))
+        while (pool.TryDequeue(out TItem? _))
         {
             drained++;
         }
 
-        Assert.That(drained, Is.LessThanOrEqualTo(maxShared + localCapacity));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(drained, Is.LessThanOrEqualTo(maxShared + localCapacity));
 
-        // Without recycling this workload would allocate threads * itemsPerThread * rounds = 256,000
-        // instances. The bound is deliberately loose: a starved worker can find its local list empty
-        // and the shared tier transiently drained while the other workers hold the whole working set,
-        // so post-warm-up allocation is legitimate and its rate tracks scheduling, not correctness.
-        // What is asserted is that recycling happens at all - a pool that stopped would miss by 100x.
-        // Exact per-instance behaviour is pinned by the single-threaded tests above.
-        Assert.That(Volatile.Read(ref allocated), Is.GreaterThan(0), "no item was ever allocated");
+            // Without recycling this workload would allocate threads * itemsPerThread * rounds = 256,000
+            // instances. The bound is deliberately loose: a starved worker can find its local list empty
+            // and the shared tier transiently drained while the other workers hold the whole working set,
+            // so post-warm-up allocation is legitimate and its rate tracks scheduling, not correctness.
+            // What is asserted is that recycling happens at all - a pool that stopped would miss by 100x.
+            // Exact per-instance behaviour is pinned by the single-threaded tests above.
+            Assert.That(Volatile.Read(ref allocated), Is.GreaterThan(0), "no item was ever allocated");
+        }
         Assert.That(Volatile.Read(ref allocated), Is.LessThan(threads * itemsPerThread * 4),
             "the pool stopped recycling and kept allocating fresh instances");
     }
 
-    private static void RunOnNewThread(ThreadStart body)
+    internal static void RunOnNewThread(ThreadStart body)
     {
         Thread thread = new(body) { IsBackground = true };
         thread.Start();

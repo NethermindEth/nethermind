@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-#nullable enable
 using System;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
@@ -54,6 +53,11 @@ public sealed class NethermindKestrelMetricServer(KestrelMetricServerOptions opt
             if (options.ConfigureExporter is not null)
                 options.ConfigureExporter(settings);
         };
+
+    private readonly TaskCompletionSource _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once the server listens, or faults when it fails to start, e.g. its port is taken.</summary>
+    public Task Listening => _listening.Task;
 
     protected override Task StartServer(CancellationToken cancel)
     {
@@ -108,6 +112,25 @@ public sealed class NethermindKestrelMetricServer(KestrelMetricServerOptions opt
             })
             .Build();
 
-        return host.RunAsync(cancel);
+        return RunAsync(host, cancel);
+    }
+
+    private async Task RunAsync(IHost host, CancellationToken cancel)
+    {
+        using (host)
+        {
+            try
+            {
+                await host.StartAsync(cancel);
+            }
+            catch (Exception ex)
+            {
+                _listening.TrySetException(ex);
+                throw;
+            }
+
+            _listening.TrySetResult();
+            await host.WaitForShutdownAsync(cancel);
+        }
     }
 }
