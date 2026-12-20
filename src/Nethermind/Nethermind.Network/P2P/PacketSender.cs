@@ -182,6 +182,9 @@ public class PacketSender : ChannelHandlerAdapter, IPacketSender
         }
         catch (Exception exception)
         {
+            // Stay behind the prior submission even when this delay fails, so a later
+            // packet cannot write first while the earlier one is still in flight.
+            await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             buffer.Release();
             HandleSendFailure(exception);
             return;
