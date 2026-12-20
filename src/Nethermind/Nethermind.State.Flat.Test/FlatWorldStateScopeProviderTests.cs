@@ -3196,10 +3196,9 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void HintWarmSlot_RejectedByAFullSharedQueue_LeavesTheSlotForTheWriteToQueue()
+    public void HintWarmSlot_MarksTheSlotOnlyWhenTheSharedQueueAcceptsIt([Values] bool sharedQueueAccepts)
     {
-        // Both push kinds are rejected, so no warm-up stays outstanding past the asserts.
-        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: sharedQueueAccepts);
         using TestContext ctx = new(trieWarmer: warmer);
         // The slot hints warm only an account whose storage trie is not empty.
         ctx.PersistenceReader.GetAccount(TestItem.AddressA).Returns(new Account(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString));
@@ -3210,10 +3209,13 @@ public class FlatWorldStateScopeProviderTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(2), "the hint and the write each try the shared queue");
-            Assert.That(warmer.SlotJobPushes, Is.EqualTo(1), "the write tries its own queue after the hint was rejected");
-            Assert.That(scope.OutstandingWarmups, Is.Zero);
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 1 : 2), "the write tries the shared queue only when the hint was rejected");
+            Assert.That(warmer.SlotJobPushes, Is.EqualTo(sharedQueueAccepts ? 0 : 1), "the write tries its own queue only when the hint was rejected");
+            Assert.That(scope.OutstandingWarmups, Is.EqualTo(sharedQueueAccepts ? 1 : 0));
         }
+
+        // The recording warmer runs no job, so complete the accepted one before the scope is disposed.
+        if (sharedQueueAccepts) scope.DecrementOutstandingWarmups();
     }
 
     [Test]

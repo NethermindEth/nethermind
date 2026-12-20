@@ -94,7 +94,11 @@ internal sealed class MempoolFootprints(BlockHeader head)
         // Hints can read state, and block processing takes only the runs stored when it reaches them, so no store waits for them.
         if (mainScope is not null)
         {
-            foreach (TransactionFootprint footprint in stored) HintWrites(mainScope, footprint, cancellationToken);
+            foreach (TransactionFootprint footprint in stored)
+            {
+                if (cancellationToken.IsCancellationRequested) break;
+                HintWrites(mainScope, footprint, cancellationToken);
+            }
         }
 
         return stored.Count;
