@@ -17,8 +17,8 @@
   },
   "Sync": {
     "SnapSync": true,
-    "PivotNumber": 34180000,
-    "PivotHash": "0x56ee8edc3bcc4142b3187f953e086a8735e8848d36bc2997487916f6f79688a8",
+    "PivotNumber": 34340000,
+    "PivotHash": "0x7de922f5f3c30822138a0eea9e84a2dc64012dc45939206a8a453383e7b132b6",
     "PivotTotalDifficulty": "0",
     "HeaderStateDistance": 6
   },
