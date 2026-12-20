@@ -12,6 +12,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Core.Test.Threading;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
@@ -223,7 +224,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             int? inboundMessageQueueCapacity = null,
             int? inboundMessageWorkerCount = null,
             IMessageSerializationService? messageSerializationService = null,
-            ILogManager? logManager = null)
+            ILogManager? logManager = null,
+            TimeProvider? inboundMessageTimeProvider = null)
         {
             IKademliaAdapter adapter = Substitute.For<IKademliaAdapter>();
             adapter.OnIncomingMsg(Arg.Any<DiscoveryMsg>()).Returns(Task.CompletedTask);
@@ -236,7 +238,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4
                 nodeFilter,
                 globalInboundMessageBurst,
                 inboundMessageQueueCapacity,
-                inboundMessageWorkerCount);
+                inboundMessageWorkerCount,
+                inboundMessageTimeProvider);
             List<byte[]> forwarded = [];
             handler.InitializeChannel(Substitute.For<IDatagramSocket>(), datagram =>
             {
@@ -396,7 +399,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
         [Test]
         public async Task DefaultInboundRateLimiter_Drops_Message_AboveBurstLimit()
         {
-            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler();
+            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler(inboundMessageTimeProvider: new ManualTimeProvider());
 
             byte[] data = SerializePing(service);
 

@@ -10,12 +10,12 @@ internal sealed class AddressBurstLimiter
     private readonly NodeFilter _first;
     private readonly Lazy<NodeFilter>[] _burstFilters;
 
-    public AddressBurstLimiter(int burstPerAddress, int filterSize, TimeSpan window)
+    public AddressBurstLimiter(int burstPerAddress, int filterSize, TimeSpan window, TimeProvider? timeProvider = null)
     {
-        _first = NodeFilter.CreateExact(Math.Max(1, filterSize), window);
+        Func<NodeFilter> createFilter = () => new NodeFilter(Math.Max(1, filterSize), exactMatchOnly: true, currentIp: null, (long)window.TotalMilliseconds, timeProvider);
+        _first = createFilter();
         int remaining = Math.Max(1, burstPerAddress) - 1;
         _burstFilters = remaining == 0 ? [] : new Lazy<NodeFilter>[remaining];
-        Func<NodeFilter> createFilter = () => NodeFilter.CreateExact(Math.Max(1, filterSize), window);
         for (int i = 0; i < _burstFilters.Length; i++)
         {
             _burstFilters[i] = new Lazy<NodeFilter>(createFilter);
