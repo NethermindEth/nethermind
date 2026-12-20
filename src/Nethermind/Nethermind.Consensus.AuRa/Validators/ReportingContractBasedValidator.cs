@@ -11,6 +11,7 @@ using Nethermind.Consensus.AuRa.Transactions;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
@@ -142,7 +143,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 _ => TxHandlingOptions.ManagedNonce
             };
 
-            txSender.SendTransaction(transaction, handlingOptions);
+            txSender.SendTransaction(transaction, handlingOptions).Forget();
         }
 
         private ITxSender SetSender(ulong blockNumber)

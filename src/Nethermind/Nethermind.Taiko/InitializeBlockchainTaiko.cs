@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics.CodeAnalysis;
+using Nethermind.Api;
 using Nethermind.Init.Steps;
 
 namespace Nethermind.Taiko;
 
 public class InitializeBlockchainTaiko(
-    TaikoNethermindApi api,
+    INethermindApi api,
     TaikoBeaconHeadAdvancer headAdvancer)
     : InitializeBlockchain(api)
 {

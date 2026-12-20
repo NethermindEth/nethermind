@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-#nullable enable annotations
-
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -75,6 +74,11 @@ namespace Nethermind.KeyStore
         private const long MaxScryptWork = 1L << 24;
         private const string ScryptLimits = "scrypt may use at most 2 GiB of memory and n * r * p of at most 16777216";
 
+        // Work limit for pbkdf2 on read. pbkdf2 runs c iterations per started 32-byte block of derived key; the limit
+        // leaves headroom above eth-keyfile's default of 1000000 iterations for 32 bytes.
+        private const long MaxPbkdf2Work = 1L << 24;
+        private const string Pbkdf2Limits = "pbkdf2 may run at most 16777216 iterations, c for every 32 bytes of dklen";
+
         private readonly PrivateKeyGenerator _privateKeyGenerator;
         private readonly IKeyStoreConfig _config;
         private readonly IJsonSerializer _jsonSerializer;
@@ -138,10 +142,14 @@ namespace Nethermind.KeyStore
                 return (null, Result.Fail("Cannot deserialize key"));
             }
 
-            Result validationResult = Validate(keyStoreItem);
-            if (validationResult.ResultType != ResultType.Success)
+            if (keyStoreItem.Crypto is not { MAC: not null, CipherText: not null, Cipher: not null, CipherParams.IV: not null, KDFParams.Salt: not null })
             {
-                return (null, validationResult);
+                return (null, Result.Fail("Incorrect key"));
+            }
+
+            if (keyStoreItem.Version != Version)
+            {
+                return (null, Result.Fail("KeyStore version mismatch"));
             }
 
             byte[] mac = Bytes.FromHexString(keyStoreItem.Crypto.MAC);
@@ -182,6 +190,11 @@ namespace Nethermind.KeyStore
                         return (null, Result.Fail("Incorrect key: pbkdf2 requires a positive c"));
                     }
 
+                    if (!IsWithinPbkdf2Limits(c, dkLen))
+                    {
+                        return (null, Result.Fail($"Unsupported pbkdf2 parameters: c {c}, dklen {dkLen}; {Pbkdf2Limits}"));
+                    }
+
                     derivedKey = Rfc2898DeriveBytes.Pbkdf2(passBytes, salt, c, HashAlgorithmName.SHA256, dkLen);
                     break;
                 default:
@@ -204,7 +217,7 @@ namespace Nethermind.KeyStore
                 decryptKey = derivedKey.Slice(0, 16);
             }
 
-            byte[] key = _symmetricEncrypter.Decrypt(cipher, decryptKey, iv, cipherType);
+            byte[]? key = _symmetricEncrypter.Decrypt(cipher, decryptKey, iv, cipherType);
             if (key is null)
             {
                 return (null, Result.Fail("Error during decryption"));
@@ -315,7 +328,7 @@ namespace Nethermind.KeyStore
             byte[] encryptContent = keyContent;
             byte[] iv = _cryptoRandom.GenerateRandomBytes(_config.IVSize);
 
-            byte[] cipher = _symmetricEncrypter.Encrypt(encryptContent, encryptKey, iv, cipherType);
+            byte[]? cipher = _symmetricEncrypter.Encrypt(encryptContent, encryptKey, iv, cipherType);
             if (cipher is null)
             {
                 return Result.Fail("Error during encryption");
@@ -360,7 +373,7 @@ namespace Nethermind.KeyStore
             try
             {
                 string[] files = Directory.GetFiles(_keyStoreIOSettingsProvider.StoreDirectory, "UTC--*--*");
-                Address[] addresses = files.Select(Path.GetFileName).Select(static fn => fn.Split("--").LastOrDefault()).Where(static x => Address.IsValidAddress(x, false)).Select(static x => new Address(x)).ToArray();
+                Address[] addresses = files.Select(static file => Path.GetFileName(file).Split("--")[^1]).Where(static x => Address.IsValidAddress(x, false)).Select(static x => new Address(x)).ToArray();
                 return (addresses, Result.Success);
             }
             catch (Exception e)
@@ -388,21 +401,7 @@ namespace Nethermind.KeyStore
             }
         }
 
-        private Result Validate(KeyStoreItem keyStoreItem)
-        {
-            if (keyStoreItem.Crypto?.CipherParams is null || keyStoreItem.Crypto.KDFParams is null)
-            {
-                return Result.Fail("Incorrect key");
-            }
-
-            if (keyStoreItem.Version != Version)
-            {
-                return Result.Fail("KeyStore version mismatch");
-            }
-
-            return Result.Success;
-        }
-
+        [return: NotNullIfNotNull(nameof(name))]
         private static string? ToCanonicalName(string? name) => name?.Trim().ToLowerInvariant();
 
         // Scrypt needs a cost above 1.
@@ -417,6 +416,10 @@ namespace Nethermind.KeyStore
         /// <remarks>Expects positive <paramref name="r"/> and <paramref name="p"/>. Divides the limits, so nothing overflows.</remarks>
         internal static bool IsWithinScryptLimits(int n, int r, int p) =>
             n + 2L * p + 3 <= MaxScryptMemory / (128L * r) && (long)n * r <= MaxScryptWork / p;
+
+        /// <summary>Whether pbkdf2 with these parameters stays within the work a key file may ask for.</summary>
+        /// <remarks>Expects positive <paramref name="c"/> and <paramref name="dkLen"/>. Computes in long, so nothing overflows.</remarks>
+        internal static bool IsWithinPbkdf2Limits(int c, int dkLen) => (long)c * ((dkLen + 31L) / 32) <= MaxPbkdf2Work;
 
         // Accepts the MAC key of the Web3 Secret Storage definition, derived bytes 16..31, and, for a dklen other than 32,
         // the last 16 derived bytes, which Nethermind key files with such a dklen use.

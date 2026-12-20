@@ -30,9 +30,9 @@
   "Sync": {
     "FastSync": true,
     "SnapSync": false,
-    "PivotNumber": 85670000,
-    "PivotHash": "0xaca4259f3a5934d510560b598b1b58242e5c6810abc72d8ef257304d5724f0d5",
-    "PivotTotalDifficulty": "342007235",
+    "PivotNumber": 86550000,
+    "PivotHash": "0xb0dea1dad4f76da8395d6db26c90296d80a710147641f27e0922bf6d110adf32",
+    "PivotTotalDifficulty": "342887235",
     "AncientReceiptsBarrier": 56828700,
     "AncientBodiesBarrier": 56828700
   },

@@ -273,7 +273,7 @@ public class BlockProductionTransactionPickerTests
     /// <summary>A subscriber such as AuRa's permission check vetoes a candidate by setting <c>Skip</c> on the args it is
     /// raised with; the caller gets that action and reason on that same object.</summary>
     [Test]
-    public void A_subscriber_s_veto_reaches_the_caller_on_the_args_it_was_raised_with()
+    public void A_subscriber_s_veto_reaches_the_caller_on_the_args_it_was_raised_with([Values] bool production)
     {
         using FundedSender sender = new(1.Ether);
         Block block = BlockWithoutBaseFee();
@@ -286,7 +286,10 @@ public class BlockProductionTransactionPickerTests
         };
 
         Transaction candidate = Tx();
-        BlockProcessor.AddingTxEventArgs args = picker.CanAddTransaction(block, candidate, new HashSet<Transaction>(), sender.State, 0, 0);
+        BlockProcessor.AddingTxEventArgs args = production
+            ? picker.CheckTransaction(block, candidate, new HashSet<Transaction>(), sender.State, 0, 0, Osaka.Instance,
+                requireArgs: false, explainRejection: false)!
+            : picker.CanAddTransaction(block, candidate, new HashSet<Transaction>(), sender.State, 0, 0);
 
         using (Assert.EnterMultipleScope())
         {

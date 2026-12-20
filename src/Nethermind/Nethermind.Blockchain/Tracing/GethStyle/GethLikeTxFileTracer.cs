@@ -209,7 +209,7 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
         _errorDetails = error;
     }
 
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to,
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to,
         ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
         base.ReportRejectedAction(gas, gasLeft, value, from, to, input, callType, error, isPrecompileCall);
@@ -225,6 +225,9 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
 
     /// <inheritdoc/>
     public override void ReportCodeDepositError(string error) => _codeDepositError = error;
+
+    /// <inheritdoc/>
+    protected override bool ReportsRefundAfterOperation => true;
 
     /// <inheritdoc/>
     /// <remarks>

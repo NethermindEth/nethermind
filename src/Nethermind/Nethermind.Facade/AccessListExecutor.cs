@@ -21,13 +21,13 @@ namespace Nethermind.Facade;
 
 internal static class AccessListExecutor
 {
-    // Convergence loop: mirrors Geth's AccessList() — run with the current AL, discover touched
-    // slots, repeat until the AL stabilizes. Gas and error come from the final (warm) run, so
-    // cold-read overcounting is eliminated and OOG due to AL intrinsic cost is surfaced.
-    // Starts from the caller-supplied AL so user-provided entries are preserved and counted.
+    private const int MaxIterations = 32;
+
+    // Start with the caller's access list and add touched slots until the list stabilizes or MaxIterations is reached.
+    // On convergence, the final warm run reports gas and errors, including out-of-gas from the access list's intrinsic cost.
     internal static (CallOutput Output, EvmExceptionType Failure) Create(IWorldState nonceSource, BlockHeader header, Transaction tx, IReleaseSpec spec,
         IEthereumEcdsa ecdsa, ulong chainId, bool optimize, Func<ITxTracer, TransactionResult> run,
-        CancellationToken cancellationToken, int maxIterations = int.MaxValue)
+        CancellationToken cancellationToken)
     {
         // Loop-invariant: the addresses to filter from the discovered AL depend only on header
         // and tx, neither of which change between iterations. Compute once and reuse.
@@ -37,9 +37,8 @@ internal static class AccessListExecutor
         int addressCount = FillAddressesToOptimize(addressBuffer, nonceSource, header, tx, optimize, precompiles, ecdsa, chainId);
         if (addressCount < addressBuffer.Length) Array.Resize(ref addressBuffer, addressCount);
 
-        // Tracing access charges every account and slot a run touches as warm, so a branch that depends on gas can
-        // go another way than in a transaction carrying the list. The optimized list is instead collected, as Geth
-        // does, from what opcodes name in runs that pay the real access costs.
+        // The optimized list is collected from what opcodes name, so it leaves out the accounts the EVM warms
+        // without an opcode naming them, such as delegation targets and created contracts.
         AccessTxTracer? accessTracer = optimize ? null : new(addressBuffer);
         OpcodeAccessListTracer? opcodeTracer = optimize ? new(addressBuffer) : null;
         AccessList? previousAccessList = tx.AccessList;
@@ -57,7 +56,7 @@ internal static class AccessListExecutor
         do
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (iterations++ == maxIterations)
+            if (iterations++ == MaxIterations)
                 return (new() { Error = "Access list did not converge within the iteration limit.", InputError = true }, default);
             accessTracer?.Reset();
             opcodeTracer?.Reset(previousAccessList);

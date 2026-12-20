@@ -34,6 +34,13 @@ namespace Nethermind.Synchronization.FastSync
 
         private const StateSyncBatch EmptyBatch = null;
 
+        /// <summary>The deepest path below a state leaf at which healing removes a node an earlier root left.</summary>
+        /// <remarks>
+        /// A node deeper on the path of an account needs two account hashes sharing 16 bytes, which takes about 2^64
+        /// hashes to find, so checking all 64 nibbles would only cost reads.
+        /// </remarks>
+        private const int DeepestStateLeafPathChecked = 32;
+
         private static readonly AccountDecoder AccountDecoder = new();
 
         private readonly DetailedProgress _data;
@@ -48,10 +55,10 @@ namespace Nethermind.Synchronization.FastSync
         private DateTime _lastResetRoot = DateTime.UtcNow - TimeSpan.FromHours(1);
         private readonly TimeSpan _minTimeBetweenReset = TimeSpan.FromMinutes(2);
 
+        // Serialize state/storage writes with cleanup. Plain existence checks stay outside the lock, while a
+        // recheck and the mismatched-node removal take the read side so they cannot overlap a write.
         private readonly ReaderWriterLockSlim _stateDbLock = new();
         private readonly ReaderWriterLockSlim _codeDbLock = new();
-
-        private long _handleWatch = new();
 
         private Hash256 _rootNode = Keccak.EmptyTreeHash;
         private int _rootSaved;
@@ -305,9 +312,7 @@ namespace Nethermind.Synchronization.FastSync
                                 $"Handle watch {elapsedTime:N0}, DB reads {_data.DbChecks - _data.LastDbReads}, ratio {(decimal)elapsedTime / Math.Max(1, _data.DbChecks - _data.LastDbReads)}");
                     }
 
-                    Interlocked.Add(ref _handleWatch, (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds);
                     _data.LastDbReads = _data.DbChecks;
-                    _data.AverageTimeInHandler = _handleWatch / (decimal)_data.ProcessedRequestsCount;
 
                     Interlocked.Add(ref _data.HandledNodesCount, nonEmptyResponses);
                     return result;
@@ -326,6 +331,8 @@ namespace Nethermind.Synchronization.FastSync
 
         public bool IsSyncRoundFinished()
         {
+            if (_stateSyncPivot.CheckForInvalidTarget() is not null) return true;
+
             if (_rootSaved == 1)
             {
                 if (_logger.IsInfo) _logger.Info("StateNode sync: falling asleep - root saved");
@@ -353,7 +360,6 @@ namespace Nethermind.Synchronization.FastSync
             }
 
             bool rootNodeKeyExists;
-            _stateDbLock.EnterReadLock();
             try
             {
                 // it finished downloading
@@ -362,10 +368,6 @@ namespace Nethermind.Synchronization.FastSync
             catch (ObjectDisposedException)
             {
                 return true;
-            }
-            finally
-            {
-                _stateDbLock.ExitReadLock();
             }
 
             if (rootNodeKeyExists)
@@ -377,6 +379,15 @@ namespace Nethermind.Synchronization.FastSync
         }
 
         public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
+
+        public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
+
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => _store.PublishVerifiedRoot(pivotHeader);
+
+        public void ReleaseVerifiedRoot() => _store.ReleaseVerifiedRoot();
+
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            _store.VerifyState(pivotHeader, cancellationToken);
 
         public void ResetStateRoot() => ResetStateRoot(_blockNumber, _rootNode);
 
@@ -494,45 +505,57 @@ namespace Nethermind.Synchronization.FastSync
                     return AddNodeResult.AlreadySaved;
                 }
 
-                ReaderWriterLockSlim lockToTake = syncItem.NodeDataType == NodeDataType.Code ? _codeDbLock : _stateDbLock;
-                lockToTake.EnterReadLock();
-                try
+                // Keep the common existence check outside the lock: queueing every lookup behind each node write made
+                // healing run about one request at a time. Stores that report a possible mismatch recheck below under
+                // the read lock, where cleanup is serialized with writes.
+                bool keyExists;
+                bool mayHaveMismatchedNode = false;
+                Interlocked.Increment(ref _data.DbChecks);
+                if (syncItem.NodeDataType == NodeDataType.Code)
                 {
-                    bool keyExists;
-                    Interlocked.Increment(ref _data.DbChecks);
+                    keyExists = _codeDb.KeyExists(syncItem.Hash);
+                }
+                else
+                {
+                    keyExists = _store.NodeExists(syncItem.Address, syncItem.Path, syncItem.Hash, out mayHaveMismatchedNode);
+                }
+
+                if (!keyExists && syncItem.NodeDataType != NodeDataType.Code && mayHaveMismatchedNode)
+                {
+                    // A node is saved only once its children are, so a round that moves on to a new root in between
+                    // leaves the node of an earlier root over children it changed, which a store keyed by path keeps
+                    // at the same path. Removing it makes a later root that has it again go down through it. Keep the
+                    // protected recheck and cleanup together so a node saved after the fast-path check is retained.
+                    _stateDbLock.EnterReadLock();
+                    try
+                    {
+                        keyExists = _store.NodeExistsOrRemoveMismatchedNode(syncItem.Address, syncItem.Path, syncItem.Hash);
+                    }
+                    finally
+                    {
+                        _stateDbLock.ExitReadLock();
+                    }
+                }
+
+                if (keyExists)
+                {
+                    if (_logger.IsTrace) _logger.Trace($"Node already in the DB - skipping {syncItem.Hash}");
+
                     if (syncItem.NodeDataType == NodeDataType.Code)
                     {
-                        keyExists = _codeDb.KeyExists(syncItem.Hash);
+                        _alreadySavedCode.Set(syncItem.Hash);
                     }
                     else
                     {
-                        keyExists = _store.NodeExists(syncItem.Address, syncItem.Path, syncItem.Hash);
+                        _alreadySavedNode.Set(syncItem.Key);
                     }
 
-                    if (keyExists)
-                    {
-                        if (_logger.IsTrace) _logger.Trace($"Node already in the DB - skipping {syncItem.Hash}");
-
-                        if (syncItem.NodeDataType == NodeDataType.Code)
-                        {
-                            _alreadySavedCode.Set(syncItem.Hash);
-                        }
-                        else
-                        {
-                            _alreadySavedNode.Set(syncItem.Key);
-                        }
-
-                        Interlocked.Increment(ref _data.StateWasThere);
-                        _branchProgress.ReportSynced(syncItem, NodeProgressState.AlreadySaved);
-                        return AddNodeResult.AlreadySaved;
-                    }
-
-                    Interlocked.Increment(ref _data.StateWasNotThere);
+                    Interlocked.Increment(ref _data.StateWasThere);
+                    _branchProgress.ReportSynced(syncItem, NodeProgressState.AlreadySaved);
+                    return AddNodeResult.AlreadySaved;
                 }
-                finally
-                {
-                    lockToTake.ExitReadLock();
-                }
+
+                Interlocked.Increment(ref _data.StateWasNotThere);
 
                 bool isAlreadyRequested;
                 lock (_dependencies)
@@ -870,6 +893,7 @@ namespace Nethermind.Synchronization.FastSync
 
                         // Add nibbles to StateSyncItem.PathNibbles
                         TreePath childPath = currentStateSyncItem.Path.Append(trieNode.Key);
+                        RemoveSkippedNodes(currentStateSyncItem, childPath);
 
                         AddNodeResult addResult = AddNodeToPending(
                             new StateSyncItem(
@@ -906,12 +930,14 @@ namespace Nethermind.Synchronization.FastSync
                         _pendingItems.MaxStateLevel = 64;
                         DependentItem dependentItem = new(currentStateSyncItem, currentResponseItem, 2, true);
                         bool isAccountComplete = false;
+                        bool waitsForCode = false;
                         RlpReader ctx = new(trieNode.Value.AsSpan());
                         (Hash256 codeHash, Hash256 storageRoot) = AccountDecoder.DecodeHashesOnly(ref ctx);
                         if (codeHash != Keccak.OfAnEmptyString)
                         {
                             AddNodeResult addCodeResult = AddNodeToPending(new StateSyncItem(codeHash, null, TreePath.Empty, NodeDataType.Code, 0, currentStateSyncItem.Rightness), dependentItem, "code");
                             if (addCodeResult == AddNodeResult.AlreadySaved) isAccountComplete |= dependentItem.ResolveDependency();
+                            else waitsForCode = true;
                         }
                         else
                         {
@@ -926,6 +952,7 @@ namespace Nethermind.Synchronization.FastSync
                             Debug.Assert(finalStorageRoot.Length == 64);
 
                             Hash256 address = finalStorageRoot.Path.ToCommitment();
+                            RemoveSkippedNodes(currentStateSyncItem, finalStorageRoot.Truncate(DeepestStateLeafPathChecked + 1));
 
                             AddNodeResult addStorageNodeResult = AddNodeToPending(new StateSyncItem(storageRoot, address, TreePath.Empty, NodeDataType.Storage, 0, currentStateSyncItem.Rightness), dependentItem, "storage");
                             if (addStorageNodeResult == AddNodeResult.AlreadySaved)
@@ -936,6 +963,12 @@ namespace Nethermind.Synchronization.FastSync
                         else
                         {
                             TreePath finalPath = currentStateSyncItem.Path.Append(trieNode.Key);
+                            // A leaf that waits for its code can be left unsaved by a round that moves on. A leaf of the
+                            // account that an earlier root left deeper on its path would then stay over the storage
+                            // cleared here, and a later root that has that leaf again would find it saved. So the nodes
+                            // on that path go first, down to the depth checked below a leaf with storage. Once saved,
+                            // this leaf removes what is left under it itself.
+                            if (waitsForCode) RemoveSkippedNodes(currentStateSyncItem, finalPath.Truncate(DeepestStateLeafPathChecked + 1));
                             _store.EnsureStorageEmpty(finalPath.Path);
                             isAccountComplete |= dependentItem.ResolveDependency();
                         }
@@ -961,6 +994,33 @@ namespace Nethermind.Synchronization.FastSync
                     if (_logger.IsError) _logger.Error($"Unknown value {currentStateSyncItem.NodeDataType} of {nameof(NodeDataType)} at {currentStateSyncItem.Hash}");
                     invalidNodes++;
                     break;
+            }
+        }
+
+        /// <summary>
+        /// Removes the nodes stored at the paths between <paramref name="node"/> and <paramref name="next"/>, where this
+        /// root has no node.
+        /// </summary>
+        /// <remarks>
+        /// Healing goes from an extension straight to its child, and from a state leaf straight to its storage, so it never
+        /// checks those paths. A node an earlier root left there would stop a later root that has it again above the
+        /// child, which this round may remove or replace. This runs before the child is added, so a round that moves on in
+        /// between leaves no node above a removed child.
+        /// </remarks>
+        private void RemoveSkippedNodes(StateSyncItem node, in TreePath next)
+        {
+            _stateDbLock.EnterReadLock();
+            try
+            {
+                // No node hashes to zero, so this removes whichever node is stored.
+                for (int length = node.Path.Length + 1; length < next.Length; length++)
+                {
+                    _store.RemoveMismatchedNode(node.Address, next.Truncate(length), ValueKeccak.Zero);
+                }
+            }
+            finally
+            {
+                _stateDbLock.ExitReadLock();
             }
         }
 

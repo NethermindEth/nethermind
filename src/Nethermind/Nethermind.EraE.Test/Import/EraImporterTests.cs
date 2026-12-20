@@ -21,12 +21,14 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Caching;
 using Nethermind.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
 using Nethermind.EraE.Import;
 using NSubstitute;
 using NUnit.Framework;
+using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography;
 using Nethermind.Blockchain.Headers;
@@ -85,6 +87,48 @@ public class EraImporterTests
         Assert.That(
             () => env.Sut.Import(env.ExportPath, 0, ulong.MaxValue, accumulatorPath),
             Throws.Nothing);
+    }
+
+    [Test]
+    public async Task Import_WhenRangeEndsAtEraBoundary_ImportsAllBlocks()
+    {
+        const int chainLength = 17;
+        await using ImportEnvironment env = await CreateImportEnvironment(chainLength,
+            b => b.AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true }));
+
+        await env.Sut.Import(env.ExportPath, 0, ulong.MaxValue, null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong i = 1; i < chainLength; i++)
+            {
+                Assert.That(env.TargetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i}");
+            }
+        }
+    }
+
+    [TestCase(1L << 62)]
+    [TestCase(-1L)]
+    [TestCase(17L)]
+    public async Task Import_WhenEraFileStartsOutsideItsEpoch_Throws(long startBlock)
+    {
+        await using ImportEnvironment env = await CreateImportEnvironment();
+
+        string lastEraFile = System.IO.Directory.GetFiles(env.ExportPath)
+            .Where(static f => System.IO.Path.GetExtension(f) is ".erae" or ".ere")
+            .Order(StringComparer.Ordinal)
+            .Last();
+        byte[] bytes = await System.IO.File.ReadAllBytesAsync(lastEraFile);
+        int blockCount = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(bytes.Length - sizeof(long)));
+        int componentCount = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(bytes.Length - 2 * sizeof(long)));
+        int startBlockOffset = bytes.Length - 2 * sizeof(long) - blockCount * componentCount * sizeof(long) - sizeof(long);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(startBlockOffset), startBlock);
+        await System.IO.File.WriteAllBytesAsync(lastEraFile, bytes);
+
+        Assert.That(
+            () => env.Sut.Import(env.ExportPath, 0, ulong.MaxValue, null),
+            startBlock < 0 ? Throws.InstanceOf<EraException>().With.Message.Contains("Invalid starting block number") : Throws.TypeOf<EraVerificationException>().With.Message.Contains("outside the epoch"));
+        Assert.That(() => System.IO.File.Open(lastEraFile, System.IO.FileMode.Open, System.IO.FileAccess.ReadWrite, System.IO.FileShare.None).Dispose(), Throws.Nothing);
     }
 
     [Test]
@@ -240,15 +284,18 @@ public class EraImporterTests
 
         await using IContainer targetCtx = EraETestModule.BuildContainerBuilder()
             .AddSingleton<IBlockTree>(targetTree)
+            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true })
             .Build();
 
         await targetCtx.Resolve<IEraImporter>().Import(exportPath, 0, ulong.MaxValue, null);
 
         for (ulong i = 1; i < chainLength; i++)
         {
-            Block? imported = targetTree.FindBlock(i, BlockTreeLookupOptions.None);
-            Assert.That(imported, Is.Not.Null, $"block {i} should exist");
-            Assert.That(imported!.TotalDifficulty, Is.Not.Null, $"block {i} should have TotalDifficulty after import");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should exist");
+                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.Not.Null.And.Not.EqualTo(UInt256.Zero), $"block {i} should have TotalDifficulty after import");
+            }
         }
     }
 
@@ -350,11 +397,7 @@ public class EraImporterTests
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(targetTree.FindHeader(parent.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.TotalDifficulty, Is.Null);
-                Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
-            }
+            Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)
@@ -457,30 +500,6 @@ public class EraImporterTests
                 Throws.TypeOf<EraVerificationException>());
             Assert.That(MainChainHashes(targetTree, chainLength), Is.EqualTo(mainBefore));
             AssertNoArchiveBodies(targetTree, sourceTree, chainLength);
-        }
-    }
-
-    [Test]
-    public async Task Import_PreMergeArchiveWithForeignTotalDifficulty_KeepsLocalTotalDifficulty()
-    {
-        const int chainLength = 32;
-        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv(chainLength);
-        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
-        await using IContainer targetCtx = CreateHeaderSyncTarget(sourceTree, static (_, block) =>
-        {
-            block.Header.TotalDifficulty += 1000;
-            return block;
-        });
-        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
-        InsertArchiveHeaders(targetTree, sourceTree, 1, chainLength, BlockTreeInsertHeaderOptions.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(
-                () => targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 0, ulong.MaxValue, null),
-                Throws.TypeOf<EraVerificationException>());
-            for (ulong i = 1; i < chainLength; i++)
-                Assert.That(targetTree.FindLevel(i)!.BlockInfos[0].TotalDifficulty, Is.EqualTo(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!.TotalDifficulty), $"total difficulty {i}");
         }
     }
 
@@ -588,7 +607,7 @@ public class EraImporterTests
                     {
                         archiveReads++;
                         cts.Cancel();
-                        return Task.FromResult(sourceTree.FindBlock(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded));
+                        return Task.FromResult<(Block?, UInt256?)>((sourceTree.FindBlock(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded), null));
                     },
                     cts.Token),
                 Throws.InstanceOf<OperationCanceledException>());
@@ -770,10 +789,10 @@ public class EraImporterTests
             return (block is null ? null : rewrite(number, block), receipts);
         }
 
-        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
         {
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
-            return (block is null ? null : rewrite(number, block), body, receipts);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
+            return (block is null ? null : rewrite(number, block), body, receipts, totalDifficulty);
         }
     }
 

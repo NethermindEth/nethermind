@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
-using Microsoft.IO;
 using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -16,7 +18,6 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Memory;
-using Nethermind.Core.Resettables;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
@@ -266,7 +267,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
        ulong maxBytesPerTxList, Address[]? localAccounts, int maxTransactionsLists, ulong minTip)
     {
         // Fetch all the pending transactions except transactions from the GoldenTouchAccount
-        IEnumerable<KeyValuePair<AddressAsKey, Transaction[]>> pendingTxs = txPool.GetPendingTransactionsBySender()
+        IEnumerable<KeyValuePair<AddressAsKey, MempoolTransaction[]>> pendingTxs = txPool.GetPendingTransactionsBySender()
             .Where(txs => !txs.Key.Value.Equals(TaikoBlockValidator.GoldenTouchAccount));
 
         if (localAccounts is not null)
@@ -274,7 +275,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             pendingTxs = pendingTxs.OrderBy(txs => !localAccounts.Contains(txs.Key.Value));
         }
 
-        IEnumerable<Transaction> allTxs = pendingTxs.SelectMany(txs => txs.Value).Where(tx => !tx.SupportsBlobs && tx.CanPayBaseFee(baseFee));
+        IEnumerable<Transaction> allTxs = pendingTxs.SelectMany(txs => txs.Value).Select(static tx => tx.Transaction).Where(tx => !tx.SupportsBlobs && tx.CanPayBaseFee(baseFee));
 
         if (minTip is not 0)
         {
@@ -320,12 +321,13 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         }
 
         List<PreBuiltTxList> Batches = [];
+        using ZLibEncoder encoder = new();
 
         void CommitAndDisposeBatch(Batch batch)
         {
             Batches.Add(new PreBuiltTxList(batch.Transactions.Select(tx => TransactionForRpc.FromTransaction(tx)).ToArray(),
                                             blockHeader.GasUsed,
-                                            batch.GetCompressedTxsLength()));
+                                            batch.GetCompressedTxsLength(encoder)));
             blockHeader.GasUsed = 0;
             batch.Dispose();
         }
@@ -393,7 +395,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
 
                 if (!ReferenceEquals(estimatedTx, tx))
                 {
-                    estimatedLength = Batch.EstimateTxLength(tx, txDecoder);
+                    estimatedLength = Batch.EstimateTxLength(tx, txDecoder, encoder);
                     estimatedTx = tx;
                 }
 
@@ -456,7 +458,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
 
         private readonly int GetTxLength(Transaction tx) => txDecoder.GetLength(tx, RlpBehaviors.None);
 
-        public readonly ulong GetCompressedTxsLength()
+        public readonly ulong GetCompressedTxsLength(ZLibEncoder encoder)
         {
             int contentLength = Transactions.Sum(GetTxLength);
             using ArrayPoolSpan<byte> data = new(Rlp.LengthOfSequence(contentLength));
@@ -469,10 +471,10 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             }
             writer.EndSequence(sequence);
 
-            return GetCompressedLength(data.Slice(0, writer.Length));
+            return GetCompressedLength(data.Slice(0, writer.Length), encoder);
         }
 
-        public static ulong EstimateTxLength(Transaction tx, IRlpDecoder<Transaction> txDecoder)
+        public static ulong EstimateTxLength(Transaction tx, IRlpDecoder<Transaction> txDecoder, ZLibEncoder encoder)
         {
             int contentLength = txDecoder.GetLength(tx, RlpBehaviors.None);
             using ArrayPoolSpan<byte> data = new(Rlp.LengthOfSequence(contentLength));
@@ -482,17 +484,49 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             txDecoder.Encode(ref writer, tx);
             writer.EndSequence(sequence);
 
-            return GetCompressedLength(data.Slice(0, writer.Length));
+            return GetCompressedLength(data.Slice(0, writer.Length), encoder);
         }
 
-        private static ulong GetCompressedLength(ReadOnlySpan<byte> data)
+        [SkipLocalsInit]
+        private static ulong GetCompressedLength(ReadOnlySpan<byte> data, ZLibEncoder encoder)
         {
-            using RecyclableMemoryStream stream = RecyclableStream.GetStream(nameof(Batch));
-            using ZLibStream compressingStream = new(stream, CompressionMode.Compress, false);
+            encoder.Reset();
+            Span<byte> scratch = stackalloc byte[4096];
+            ulong total = 0;
 
-            compressingStream.Write(data);
-            compressingStream.Flush();
-            return (ulong)stream.Position;
+            ReadOnlySpan<byte> remaining = data;
+            while (!remaining.IsEmpty)
+            {
+                OperationStatus status = encoder.Compress(remaining, scratch, out int consumed, out int written, isFinalBlock: false);
+                remaining = remaining[consumed..];
+                total += (ulong)written;
+                if (status == OperationStatus.Done)
+                {
+                    break;
+                }
+
+                if (status != OperationStatus.DestinationTooSmall && status != OperationStatus.NeedMoreData)
+                {
+                    throw new InvalidDataException($"Unexpected zlib compression status: {status}.");
+                }
+            }
+
+            while (true)
+            {
+                OperationStatus status = encoder.Flush(scratch, out int written);
+                total += (ulong)written;
+                if (status == OperationStatus.Done)
+                {
+                    break;
+                }
+
+                if (status != OperationStatus.DestinationTooSmall)
+                {
+                    throw new InvalidDataException($"Unexpected zlib flush status: {status}.");
+                }
+            }
+
+            return total;
         }
 
         public readonly void Dispose() => Transactions.Dispose();

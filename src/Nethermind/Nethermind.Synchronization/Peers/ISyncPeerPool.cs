@@ -162,11 +162,8 @@ namespace Nethermind.Synchronization.Peers
                     requests.Add(FetchHeader(syncPeerPool, peer, hash, logger, cts.Token));
                 }
 
-                while (requests.Count > 0)
+                await foreach (Task<BlockHeader?> completedRequest in Task.WhenEach(requests))
                 {
-                    Task<BlockHeader?> completedRequest = await Task.WhenAny(requests);
-                    requests.Remove(completedRequest);
-
                     BlockHeader? header = await completedRequest;
                     if (header is not null)
                     {

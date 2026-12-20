@@ -91,7 +91,7 @@ public class BeaconChainStoreDataColumnScanTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(store.FindIncompleteDataColumnSlot(0, slot, null, Required, out _), Is.Null, "a Deneb/Electra block's blobs are blob sidecars, not columns");
-        Assert.That(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()).FindIncompleteDataColumnSlot(0, 0, null, Required, out _), Is.Null, "an empty store");
+        Assert.That(BeaconTestServices.CreateBeaconChainStore().FindIncompleteDataColumnSlot(0, 0, null, Required, out _), Is.Null, "an empty store");
     }
 
     [Test]

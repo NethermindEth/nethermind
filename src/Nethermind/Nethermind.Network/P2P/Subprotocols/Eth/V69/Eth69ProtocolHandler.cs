@@ -72,7 +72,7 @@ public class Eth69ProtocolHandler(
         switch (message.PacketType)
         {
             case Eth69MessageCode.Status:
-                StatusMessage69 statusMsg = Deserialize<StatusMessage69>(message);
+                StatusMessage69 statusMsg = DeserializeStatus<StatusMessage69>(message);
                 ReportIn(statusMsg, size);
                 Handle(statusMsg);
                 return true;

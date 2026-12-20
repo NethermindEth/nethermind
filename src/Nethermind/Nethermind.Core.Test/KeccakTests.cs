@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -21,6 +22,34 @@ namespace Nethermind.Core.Test
     {
         [OneTimeSetUp]
         public void Check_instruction_set_expectations() => VectorIsaExpectations.AssertPinnedInstructionSet();
+
+        [TestCase(0, 40)]
+        [TestCase(32, 32)]
+        [TestCase(135, 40)]
+        [TestCase(136, 40)]
+        [TestCase(137, 136)]
+        [TestCase(500, 1)]
+        public void ComputeShake256_MatchesFips202(int inputLength, int outputLength)
+        {
+            Assume.That(System.Security.Cryptography.Shake256.IsSupported);
+            byte[] input = new byte[inputLength];
+            for (int i = 0; i < input.Length; i++) input[i] = (byte)(i * 31 + 7);
+            byte[] output = new byte[outputLength];
+
+            KeccakHash.ComputeShake256(input, output);
+
+            Assert.That(output, Is.EqualTo(System.Security.Cryptography.Shake256.HashData(input, outputLength)));
+        }
+
+        [Test]
+        public void ComputeShake256_Empty_MatchesKnownDigest()
+        {
+            byte[] output = new byte[40];
+
+            KeccakHash.ComputeShake256([], output);
+
+            Assert.That(output, Is.EqualTo(Bytes.FromHexString("0x46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200")));
+        }
 
         [Test]
         public void ToUInt256_preserves_big_endian_limb_order([Values] bool zero)
@@ -212,11 +241,11 @@ namespace Nethermind.Core.Test
         }
 
         [Test]
-        public void Avx512VL_permutation_matches_scalar()
+        public void Hardware_permutation_matches_scalar()
         {
-            if (!Avx512F.VL.IsSupported)
+            if (!Sha3.IsSupported && !Avx512F.VL.IsSupported)
             {
-                Assert.Ignore("AVX-512VL intrinsics are not supported on this machine.");
+                Assert.Ignore("Requires ARM SHA3 or AVX-512VL.");
             }
 
             const int stateLength = 25;
@@ -238,7 +267,10 @@ namespace Nethermind.Core.Test
                 actual.CopyTo(expected, 0);
 
                 KeccakHash.KeccakF1600Scalar(ref expected[0]);
-                KeccakHash.KeccakF1600Avx512VL(ref actual[0]);
+                if (Sha3.IsSupported)
+                    KeccakHash.KeccakF1600ArmSha3(ref actual[0]);
+                else
+                    KeccakHash.KeccakF1600Avx512VL(ref actual[0]);
 
                 Assert.That(actual, Is.EqualTo(expected), $"Permutation mismatch for test case {testCase}.");
             }
@@ -273,12 +305,12 @@ namespace Nethermind.Core.Test
             => AssertBatchedHashMatchesIndividualHashes(inputLength, 8);
 
         [Test]
-        public void Four_way_padded_hash_matches_individual_hashes([Values(136, 272, 408, 544, 1088, 2176)] int inputLength)
-            => AssertBatchedHashMatchesIndividualHashes(inputLength, 4);
+        public void Padded_hash_matches_individual_hashes([Values(136, 272, 408, 544, 1088, 2176)] int inputLength, [Values(2, 4)] int batchSize)
+            => AssertBatchedHashMatchesIndividualHashes(inputLength, batchSize);
 
         private static void AssertBatchedHashMatchesIndividualHashes(int inputLength, int batchSize)
         {
-            if (batchSize == 8 ? !Avx512F.IsSupported : !Avx2.IsSupported)
+            if (batchSize switch { 2 => !Sha3.IsSupported, 4 => !Avx2.IsSupported, _ => !Avx512F.IsSupported })
             {
                 Assert.Ignore("The required batch intrinsics are not supported on this machine.");
             }
@@ -287,6 +319,8 @@ namespace Nethermind.Core.Test
             const int hashLength = 32;
             byte[] input = new byte[inputLength * batchSize];
             byte[] output = new byte[hashLength * batchSize];
+            byte[] expected = new byte[hashLength];
+            Org.BouncyCastle.Crypto.Digests.KeccakDigest reference = new(hashLength * 8);
 
             Random random = new(42);
             for (int iteration = 0; iteration < 136 / batchSize; iteration++)
@@ -302,14 +336,7 @@ namespace Nethermind.Core.Test
                         block[length] = 0x01;
                         block[^1] |= 0x80;
                     }
-                    if (inputLength > 136 && batchSize == 8)
-                        KeccakHash.ComputePaddedMultiBlocks8Avx512(ref input[0], inputLength, ref output[0]);
-                    else if (batchSize == 8)
-                        KeccakHash.ComputePaddedBlocks8Avx512(ref input[0], ref output[0]);
-                    else if (inputLength > 136)
-                        KeccakHash.ComputePaddedMultiBlocks4Avx2(ref input[0], inputLength, ref output[0]);
-                    else
-                        KeccakHash.ComputePaddedBlocks4Avx2(ref input[0], ref output[0]);
+                    KeccakHash.ComputePaddedBatch(ref input[0], inputLength, batchSize, ref output[0]);
                 }
                 else if (inputLength == 32)
                 {
@@ -323,8 +350,9 @@ namespace Nethermind.Core.Test
                 for (int i = 0; i < batchSize; i++)
                 {
                     int length = padded ? inputLength - 136 + iteration * batchSize + i : inputLength;
-                    ValueHash256 expected = ValueKeccak.Compute(input.AsSpan(i * inputLength, length));
-                    Assert.That(output.AsSpan(i * hashLength, hashLength).SequenceEqual(expected.Bytes), Is.True,
+                    reference.BlockUpdate(input, i * inputLength, length);
+                    reference.DoFinal(expected, 0);
+                    Assert.That(output.AsSpan(i * hashLength, hashLength).SequenceEqual(expected), Is.True,
                         $"Hash mismatch at iteration {iteration}, batch index {i}.");
                 }
             }
@@ -433,6 +461,23 @@ namespace Nethermind.Core.Test
             byte[] bytes = Bytes.FromHexString(hexString);
             ValueHash256 h = ValueKeccak.Compute(bytes);
             Assert.That(h.Bytes.ToHexString(), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void Hash256_writes_only_the_digest_when_input_and_output_overlap(
+            [Values(20, 32, 135, 136, 137, 272, 532)] int inputLength)
+        {
+            const int inputOffset = 1;
+            const int outputOffset = 3;
+            byte[] buffer = FilledInput(Math.Max(inputOffset + inputLength, outputOffset + Hash256.Size) + 1);
+            byte[] expected = (byte[])buffer.Clone();
+            Org.BouncyCastle.Crypto.Digests.KeccakDigest reference = new(256);
+            reference.BlockUpdate(buffer, inputOffset, inputLength);
+            reference.DoFinal(expected, outputOffset);
+
+            KeccakHash.ComputeHash(buffer.AsSpan(inputOffset, inputLength), buffer.AsSpan(outputOffset, Hash256.Size));
+
+            Assert.That(buffer, Is.EqualTo(expected));
         }
 
         [Test]

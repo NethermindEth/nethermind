@@ -13,7 +13,7 @@ on:
   workflow_call:
     inputs:
       test_types:
-        description: Comma-separated test types to run (engineTest, blockTest, stateTest, syncTest, txTest)
+        description: Comma-separated test types to run (engineTest, engineXTest, blockTest, stateTest, syncTest, engineReorgTest, txTest)
         required: false
         default: engineTest
         type: string
@@ -65,7 +65,7 @@ on:
         default: ''
         type: string
       test_types:
-        description: Comma-separated test types (engineTest, blockTest, stateTest, syncTest, txTest)
+        description: Comma-separated test types (engineTest, engineXTest, blockTest, stateTest, syncTest, engineReorgTest, txTest)
         required: false
         default: engineTest
         type: string
@@ -275,6 +275,17 @@ jobs:
                   fi
                 fi
                 ;;
+              engineXTest)
+                # Each pre-allocation group runs on one client, which reorgs back to genesis for every test, so
+                # the BAL toggles add nothing over the engine lanes; only the state layout is varied. Chunks split
+                # by file, so a group a chunk splits runs its share of tests on a client of its own.
+                if run_sequential; then
+                  emit "$type" sequential full '' false false 4 6
+                fi
+                if run_flat; then
+                  emit "$type" flat_sequential full 1 false false 4 6
+                fi
+                ;;
               stateTest)
                 # State tests execute a single tx via the tx processor - the block-level
                 # parallel/batch-read toggles do not apply, only the state layout does.
@@ -295,6 +306,16 @@ jobs:
                 fi
                 if run_flat; then
                   emit "$type" flat_sequential full 1 false false 4 1
+                fi
+                ;;
+              engineReorgTest)
+                # Reorgs roll the state back and forth, so both layouts run, with the client's default BAL
+                # execution. One chunk runs the whole set in about a minute.
+                if run_sequential; then
+                  emit "$type" sequential full '' '' '' 4 1
+                fi
+                if run_flat; then
+                  emit "$type" flat_sequential full 1 '' '' 4 1
                 fi
                 ;;
               txTest)
@@ -470,10 +491,13 @@ jobs:
           # extracted and cached: the full v21 archive unpacks to about 15 GB.
           case "$TEST_TYPE" in
             engineTest) FIXTURE_NAME=blockchain_tests_engine; RUNNER_FLAG=--engineTest ;;
+            # Engine fixtures grouped by pre-allocation, whose tests run in turn on one client per group.
+            engineXTest) FIXTURE_NAME=blockchain_tests_engine_x; RUNNER_FLAG=--engineXTest ;;
             blockTest)  FIXTURE_NAME=blockchain_tests;        RUNNER_FLAG=--blockTest ;;
             stateTest)  FIXTURE_NAME=state_tests;             RUNNER_FLAG=--stateTest ;;
             # Sync fixtures use the engine-payload format; run them through the engine harness.
             syncTest)   FIXTURE_NAME=blockchain_tests_sync;   RUNNER_FLAG=--engineTest ;;
+            engineReorgTest) FIXTURE_NAME=blockchain_tests_engine_reorg; RUNNER_FLAG=--engineReorgTest ;;
             txTest)     FIXTURE_NAME=transaction_tests;       RUNNER_FLAG=--txTest ;;
             # The zkEVM archive ships blockchain-test-shaped fixtures with stateless bytes.
             zkevmTest)  FIXTURE_NAME=blockchain_tests;        RUNNER_FLAG=--zkevmTest ;;
@@ -582,7 +606,12 @@ jobs:
               find "$FIXTURE_DIR" -maxdepth 3 -type d | head -30
               exit 1
             fi
-            FIXTURE_DIR="$SCOPED_DIR"
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            FRAMES_DIR="$RUNNER_TMP/nethtest-frames-scope"
+            rm -rf "$FRAMES_DIR"
+            mkdir -p "$FRAMES_DIR"
+            find "$SCOPED_DIR" -mindepth 1 -maxdepth 1 ! -name 'eip8298_setcodefrom' -exec ln -s {} "$FRAMES_DIR/" \;
+            FIXTURE_DIR="$FRAMES_DIR"
             # This archive's fixtures declare fork "Bogota" meaning the bogota-devnet-2 fork, which is
             # BogotaDevnet2 here; the FOCIL archive gives the same name a different meaning.
             echo "fork_alias=Bogota=BogotaDevnet2" >> "$GITHUB_OUTPUT"
@@ -624,6 +653,68 @@ jobs:
                 'test_tx_total_gas_limit_cap\[fork_Bogota-tx_type_3-blockchain_test_engine_inclusion_list_from_state_test-at_cap\]$'
               )
             fi
+          fi
+          if [ "$SCOPE" = "frames" ] && [ "$RESOLVED_EEST_VERSION" = "tests-bogota-devnet@v2.0.0" ]; then
+            KNOWN_FAILURES+=(
+              # v2.0.0 predates ethereum/execution-specs#4154, which lowers the EIP-8151 ecRecover base gas
+              # from 3000 to 2800; these cases still expect 3000. Drop once a bogota-devnet release carries #4154.
+              'test_access_oog_preserves_prior_warmth\['
+              'test_authorization_warms_signer\['
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-balance-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-access-minus-one\]$'
+              'test_bal_after_oog\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-access-minus-one\]$'
+              'test_bal_records_recovered_signer\['
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-balance-only-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-balance-only-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-contract-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-contract-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-only-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-balance-only-exact\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-contract-access-minus-one\]$'
+              'test_cold_signer_warmed_only_when_access_paid\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-contract-exact\]$'
+              'test_delegation_target_not_read\['
+              'test_delegation_target_stays_cold\['
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-base\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-base\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-access-list-contract-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test-cold-contract-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-balance-only-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-balance-only-exact\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-contract-access-minus-one\]$'
+              'test_exact_gas_boundary\[fork_Bogota-call_opcode_[A-Z]+-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-contract-exact\]$'
+              'test_failed_recovery_gas_boundary\['
+              'test_frame_signer_warmth\['
+              'test_invalid_v_leaves_signer_cold\['
+              'test_invalid_v_reads_no_account\['
+              'test_permitted_code\['
+              'test_rejected_code\['
+              'test_repeated_recovery\['
+              'test_returndatasize_after_rejection\['
+              'test_signature_entry_ignores_signer_code\['
+              'test_signer_warmed_by_transaction\['
+              'test_transaction_to_ecrecover\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-v-29\]$'
+              'test_transaction_to_ecrecover\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-valid\]$'
+              'test_verify_frame_recovers_owner\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-balance-only\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-invalid\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-access-list-success\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test-cold-success\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-revert\]$'
+              'test_warmth_after_recovering_frame\[fork_Bogota-blockchain_test(?:_engine)?_from_state_test_frame_tx-cold-success\]$'
+            )
+          fi
+          if [ "$SCOPE" = "frames" ]; then
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            KNOWN_FAILURES+=('test_adopted_code_replaces_delegation\[')
           fi
           if [ "${#KNOWN_FAILURES[@]}" -gt 0 ]; then
             EXCLUSIONS="$(IFS='|'; echo "${KNOWN_FAILURES[*]}")"
@@ -669,7 +760,7 @@ jobs:
             SETUP_ARGS="$SETUP_ARGS --batchRead $BATCHREAD"
           fi
           # These lanes read only .pass, so they keep nethtest's check of the reason a payload was rejected for.
-          if [ "$RUNNER_FLAG" = "--engineTest" ]; then
+          if [ "$RUNNER_FLAG" = "--engineTest" ] || [ "$RUNNER_FLAG" = "--engineXTest" ]; then
             SETUP_ARGS="$SETUP_ARGS --match-exceptions"
           fi
 

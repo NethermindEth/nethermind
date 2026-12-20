@@ -120,24 +120,22 @@ public class TransactionTraceBoundaryTests
         }
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public void WrapAtStoredIndex_reads_no_stored_index_for_a_reward_trace(bool tracesRewards)
+    [TestCase(-1, 0)]
+    [TestCase(0, 0)]
+    [TestCase(1, 1)]
+    [TestCase(2, 0)]
+    public void Completion_uses_the_known_position_for_duplicate_hashes(int knownIndex, int expectedIndex)
     {
-        Block block = Build.A.Block.WithTransactions(Decode()).TestObject;
-        IReceiptFinder receipts = Substitute.For<IReceiptFinder>();
-        receipts.FindTransactionIndex(block, TestItem.KeccakA).Returns(7);
-        IPrefixStateSeedSource seeds = Substitute.For<IPrefixStateSeedSource>();
-        seeds.MayCover(block).Returns(true);
-        IBlockTracer tracer = Substitute.For<IBlockTracer>();
-        tracer.IsTracingRewards.Returns(tracesRewards);
-
-        IBlockTracer wrapped = TransactionTraceBoundary.WrapAtStoredIndex(tracer, receipts, seeds, block, TestItem.KeccakA);
-
-        using (Assert.EnterMultipleScope())
+        Transaction[] transactions = [Rlp.Decode<Transaction>(Encoded[0], RlpBehaviors.SkipTypedWrapping), Rlp.Decode<Transaction>(Encoded[0], RlpBehaviors.SkipTypedWrapping)];
+        Block block = Build.A.Block.WithTransactions(transactions).TestObject;
+        TransactionTraceBoundary boundary = (TransactionTraceBoundary)TransactionTraceBoundary.WrapAt(NullBlockTracer.Instance, transactions[0].Hash!, knownIndex);
+        Assert.That(boundary.IndexOf(block), Is.EqualTo(expectedIndex));
+        boundary.StartNewBlockTrace(block);
+        for (int i = 0; i < transactions.Length; i++)
         {
-            Assert.That(wrapped is TransactionTraceBoundary, Is.EqualTo(!tracesRewards));
-            receipts.Received(tracesRewards ? 0 : 1).FindTransactionIndex(block, TestItem.KeccakA);
+            boundary.StartNewTxTrace(transactions[i]);
+            boundary.EndTxTrace();
+            Assert.That(boundary.IsComplete, Is.EqualTo(i >= expectedIndex));
         }
     }
 

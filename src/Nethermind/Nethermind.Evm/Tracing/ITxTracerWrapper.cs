@@ -7,4 +7,9 @@ namespace Nethermind.Evm.Tracing
     {
         ITxTracer InnerTracer { get; }
     }
+
+    internal interface IStackSlabForwardingTxTracer : ITxTracerWrapper
+    {
+        bool IsPureForwarder { get; }
+    }
 }

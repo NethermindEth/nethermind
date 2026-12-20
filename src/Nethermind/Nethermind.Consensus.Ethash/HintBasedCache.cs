@@ -55,11 +55,8 @@ namespace Nethermind.Consensus.Ethash
                 throw new InvalidOperationException($"Hint epoch {endEpoch} exceeds the maximum supported epoch {Ethash.MaxEpoch}");
             }
 
-            ref HashSet<uint>? value = ref CollectionsMarshal.GetValueRefOrAddDefault(_epochsPerGuid, guid, out bool exists);
-            if (!exists)
-            {
-                value = [];
-            }
+            ref HashSet<uint>? value = ref CollectionsMarshal.GetValueRefOrAddDefault(_epochsPerGuid, guid, out _);
+            value ??= [];
 
             HashSet<uint> epochForGuid = value;
             uint currentMin = uint.MaxValue;
@@ -88,8 +85,11 @@ namespace Nethermind.Consensus.Ethash
                     if (_epochRefs[alreadyCachedEpoch] == 0)
                     {
                         // _logger.Warn($"Removing data set for epoch {alreadyCachedEpoch}");
-                        _cachedSets.TryRemove(alreadyCachedEpoch, out Task<IEthashDataSet> removed);
-                        _recent[alreadyCachedEpoch] = new DataSetWithTime(DateTimeOffset.UtcNow, removed);
+                        if (_cachedSets.TryRemove(alreadyCachedEpoch, out Task<IEthashDataSet>? removed))
+                        {
+                            _recent[alreadyCachedEpoch] = new DataSetWithTime(DateTimeOffset.UtcNow, removed);
+                        }
+
                         Interlocked.Decrement(ref _cachedEpochsCount);
                     }
                 }
@@ -136,9 +136,9 @@ namespace Nethermind.Consensus.Ethash
             }
         }
 
-        public IEthashDataSet Get(uint epoch)
+        public IEthashDataSet? Get(uint epoch)
         {
-            _cachedSets.TryGetValue(epoch, out Task<IEthashDataSet> dataSetTask);
+            _cachedSets.TryGetValue(epoch, out Task<IEthashDataSet>? dataSetTask);
             return dataSetTask?.Result;
         }
     }

@@ -48,6 +48,7 @@ using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -207,6 +208,25 @@ public class SyncServerTests
     }
 
     [Test]
+    public void Stops_block_gossip_subscriptions_on_new_head_when_policy_forbids_block_gossip()
+    {
+        Context ctx = new(Policy.NoBlockGossip);
+        BlockEventArgs newHead = new(Build.A.Block.WithNumber(1).TestObject);
+
+        ctx.BlockTree.NewHeadBlock += Raise.EventWith(newHead);
+
+        using (Assert.EnterMultipleScope())
+        {
+            ctx.BlockTree.Received(1).NewHeadBlock -= Arg.Any<EventHandler<BlockEventArgs>>();
+            ctx.PeerPool.Received(1).NotifyPeerBlock -= Arg.Any<EventHandler<PeerBlockNotificationEventArgs>>();
+            _ = ctx.BlockTree.DidNotReceive().BestSuggestedHeader;
+        }
+
+        ctx.SyncServer.Dispose();
+        ctx.PeerPool.Received(1).NotifyPeerBlock -= Arg.Any<EventHandler<PeerBlockNotificationEventArgs>>();
+    }
+
+    [Test]
     public void Finds_stored_block_rlp_by_its_block_number([Values] bool headerKnown)
     {
         Context ctx = new();
@@ -263,11 +283,11 @@ public class SyncServerTests
 
         if (!accepted)
         {
-            Assert.Throws<EthSyncException>(() => ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock));
+            Assert.Throws<EthSyncException>(() => ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, ctx.NodeWhoSentTheBlock));
         }
         else
         {
-            ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+            ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, ctx.NodeWhoSentTheBlock);
         }
 
         if (accepted)
@@ -280,7 +300,6 @@ public class SyncServerTests
         }
     }
 
-    [TestCase(SyncMode.FastSync, false)]
     [TestCase(SyncMode.StateNodes, false)]
     [TestCase(SyncMode.Full, true)]
     public void Should_accept_or_not_blocks_depends_on_sync_mode(SyncMode syncMode, bool expectBlockAccepted)
@@ -290,7 +309,6 @@ public class SyncServerTests
         BlockTree localBlockTree = Build.A.BlockTree().OfChainLength(9).TestObject;
         StaticSelector staticSelector = syncMode switch
         {
-            SyncMode.FastSync => StaticSelector.FastSync,
             SyncMode.StateNodes => StaticSelector.StateNodesWithFastBlocks,
             _ => StaticSelector.Full,
         };
@@ -298,7 +316,7 @@ public class SyncServerTests
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
 
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, ctx.NodeWhoSentTheBlock);
 
         Assert.That(block.Header.Equals(localBlockTree.BestSuggestedHeader), Is.EqualTo(expectBlockAccepted));
     }
@@ -367,11 +385,12 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             testSpecProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
 
         Block? remoteBestBlock = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None);
 
-        ctx.SyncServer.AddNewBlock(remoteBestBlock!, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(remoteBestBlock!, remoteBlockTree.GetTotalDifficulty(remoteBestBlock!.Header)!.Value, ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(localBlockTree.BestSuggestedHeader!.Hash, Is.EqualTo(newBestLocalBlock.Header.Hash));
@@ -386,13 +405,11 @@ public class SyncServerTests
         Context ctx = CreateMergeContext(9, (UInt256)ttd);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
-        block.Header.TotalDifficulty = block.Header.TotalDifficulty * 2;
-
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value * 2, ctx.NodeWhoSentTheBlock);
         Assert.That(block.Header.Hash, Is.EqualTo(ctx.LocalBlockTree.BestSuggestedHeader!.Hash));
 
         Block parentBlock = remoteBlockTree.FindBlock(8, BlockTreeLookupOptions.None)!;
-        Assert.That(ctx.LocalBlockTree.BestSuggestedHeader.TotalDifficulty, Is.EqualTo(parentBlock.TotalDifficulty + block.Difficulty));
+        Assert.That(ctx.LocalBlockTree.GetTotalDifficulty(ctx.LocalBlockTree.BestSuggestedHeader), Is.EqualTo(remoteBlockTree.GetTotalDifficulty(parentBlock.Header) + block.Difficulty));
     }
 
     [TestCase(9000000, true)]
@@ -404,9 +421,9 @@ public class SyncServerTests
         Context ctx = CreateMergeContext(9, (UInt256)ttd);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
-        ApplyFakeTotalDifficulty(block, sendFakeTd);
+        UInt256 totalDifficulty = FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd);
 
-        Assert.Throws<EthSyncException>(() => ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock));
+        Assert.Throws<EthSyncException>(() => ctx.SyncServer.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock));
         Assert.That(ctx.LocalBlockTree.BestSuggestedHeader!.Number, Is.EqualTo(8));
     }
 
@@ -419,16 +436,13 @@ public class SyncServerTests
         Block postMergeBlock = Build.A.Block
             .WithDifficulty(0)
             .WithParent(remoteBlockTree.Head!)
-            .WithTotalDifficulty(remoteBlockTree.Head!.TotalDifficulty)
             .WithNonce(0u)
             .TestObject;
         remoteBlockTree.SuggestBlock(postMergeBlock);
         Context ctx = CreateMergeContext(9, (UInt256)ttd);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
-        ApplyFakeTotalDifficulty(block, sendFakeTd);
-
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd), ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.LocalBlockTree.BestSuggestedHeader!.Number, Is.EqualTo(8));
@@ -447,16 +461,13 @@ public class SyncServerTests
             .WithDifficulty((UInt256)difficulty)
             .WithParent(remoteBlockTree.Head!)
             .WithGasLimit(remoteBlockTree.Head!.GasLimit + 1)
-            .WithTotalDifficulty(remoteBlockTree.Head.TotalDifficulty + (UInt256)difficulty)
             .TestObject;
         remoteBlockTree.SuggestBlock(terminalBlockWithLowerDifficulty);
         Context ctx = CreateMergeContext(10, (UInt256)ttd);
-        Assert.That(terminalBlockWithLowerDifficulty.IsTerminalBlock(ctx.SpecProvider), Is.True);
+        Assert.That(terminalBlockWithLowerDifficulty.Header.IsTerminalBlock(remoteBlockTree.GetTotalDifficulty(terminalBlockWithLowerDifficulty.Header), ctx.SpecProvider), Is.True);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
-        ApplyFakeTotalDifficulty(block, sendFakeTd);
-
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd), ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.LocalBlockTree.BestSuggestedHeader!.Number, Is.EqualTo(9));
@@ -473,16 +484,13 @@ public class SyncServerTests
         Block terminalBlockWithHigherTotalDifficulty = Build.A.Block
             .WithDifficulty(1000010)
             .WithParent(remoteBlockTree.Head!)
-            .WithTotalDifficulty(remoteBlockTree.Head!.TotalDifficulty + 1000010)
             .TestObject;
         remoteBlockTree.SuggestBlock(terminalBlockWithHigherTotalDifficulty);
         Context ctx = CreateMergeContext(10, (UInt256)ttd);
-        Assert.That(terminalBlockWithHigherTotalDifficulty.IsTerminalBlock(ctx.SpecProvider), Is.True);
+        Assert.That(terminalBlockWithHigherTotalDifficulty.Header.IsTerminalBlock(remoteBlockTree.GetTotalDifficulty(terminalBlockWithHigherTotalDifficulty.Header), ctx.SpecProvider), Is.True);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
-        ApplyFakeTotalDifficulty(block, sendFakeTd);
-
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, FakeTotalDifficulty(remoteBlockTree, block, sendFakeTd), ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.LocalBlockTree.BestSuggestedHeader!.Number, Is.EqualTo(9));
@@ -499,7 +507,6 @@ public class SyncServerTests
         Block poWBlockPostMerge = Build.A.Block
             .WithDifficulty(1000010)
             .WithParent(remoteBlockTree.Head!)
-            .WithTotalDifficulty(remoteBlockTree.Head!.TotalDifficulty + 1000010)
             .TestObject;
         remoteBlockTree.SuggestBlock(poWBlockPostMerge);
 
@@ -507,14 +514,13 @@ public class SyncServerTests
         Block newPostMergeBlock = Build.A.Block
             .WithDifficulty(0)
             .WithParent(ctx.LocalBlockTree.Head!)
-            .WithTotalDifficulty(ctx.LocalBlockTree.Head!.TotalDifficulty)
             .TestObject;
         ctx.LocalBlockTree.SuggestBlock(newPostMergeBlock);
         ctx.LocalBlockTree.TryUpdateMainChain(newPostMergeBlock.Header, true, true, preloadedBlocks: new[] { newPostMergeBlock });
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
 
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, ctx.NodeWhoSentTheBlock);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.LocalBlockTree.BestSuggestedHeader!.Number, Is.EqualTo(10));
@@ -595,6 +601,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             testSpecProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
         ctx.SpecProvider = testSpecProvider;
         ctx.LocalBlockTree = localBlockTree;
@@ -626,13 +633,30 @@ public class SyncServerTests
         ctx.SyncServer = ctx.CreateSyncServer(localBlockTree, blockValidator);
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
-        block.Header.TotalDifficulty = block.Header.TotalDifficulty * 2;
-
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value * 2, ctx.NodeWhoSentTheBlock);
         Assert.That(block.Header.Hash, Is.EqualTo(localBlockTree.BestSuggestedHeader!.Hash));
 
         Block? parentBlock = remoteBlockTree.FindBlock(8, BlockTreeLookupOptions.None);
-        Assert.That(localBlockTree.BestSuggestedHeader.TotalDifficulty, Is.EqualTo(parentBlock!.TotalDifficulty + block.Difficulty));
+        Assert.That(localBlockTree.GetTotalDifficulty(localBlockTree.BestSuggestedHeader), Is.EqualTo(remoteBlockTree.GetTotalDifficulty(parentBlock!.Header) + block.Difficulty));
+    }
+
+    [Test]
+    public void Early_block_can_be_suggested_again_when_due()
+    {
+        Context ctx = new();
+        BlockTree local = Build.A.BlockTree().OfChainLength(9).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        Block block = remote.Head!;
+        UInt256 totalDifficulty = remote.GetTotalDifficulty(block.Header)!.Value;
+        IBlockAdmissionDelay admission = Substitute.For<IBlockAdmissionDelay>();
+        admission.ShouldDefer(block.Header).Returns(true, false);
+        using SyncServer server = ctx.CreateSyncServer(local, admissionDelay: admission);
+
+        server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
+        Assert.That(local.BestSuggestedHeader!.Hash, Is.EqualTo(block.ParentHash));
+
+        server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
+        Assert.That(local.BestSuggestedHeader.Hash, Is.EqualTo(block.Hash));
     }
 
     [Test]
@@ -647,7 +671,7 @@ public class SyncServerTests
 
         Block block = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None)!;
 
-        ctx.SyncServer.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
+        ctx.SyncServer.AddNewBlock(block, remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, ctx.NodeWhoSentTheBlock);
 
         sealValidator.DidNotReceive().ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>());
     }
@@ -667,13 +691,13 @@ public class SyncServerTests
         SyncPeerMock syncPeerMock2 = CreateSyncPeerMock(remoteBlockTree, remoteServer2, TestItem.PublicKeyB);
         PeerInfo peer2 = new(syncPeerMock2);
         ConfigurePeers(ctx, [peer1, peer2]);
-        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, peer1.SyncPeer);
-        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, peer2.SyncPeer);
+        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, remoteBlockTree.GetTotalDifficulty(remoteBlockTree.Head!.Header)!.Value, peer1.SyncPeer);
+        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, remoteBlockTree.GetTotalDifficulty(remoteBlockTree.Head!.Header)!.Value, peer2.SyncPeer);
         // Notifications fire on a separate task, and one that starts after Close() is dropped, so wait for the delivery.
         await Wait.ForCondition(() => remoteServer2.ReceivedCalls().Any(static c => c.GetMethodInfo().Name == nameof(ISyncServer.AddNewBlock)), TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(10));
         await Task.WhenAll(syncPeerMock1.Close(), syncPeerMock2.Close());
-        remoteServer1.DidNotReceive().AddNewBlock(remoteBlockTree.Head!, Arg.Any<ISyncPeer>());
-        remoteServer2.Received().AddNewBlock(Arg.Is<Block>(b => b.Hash == remoteBlockTree.Head!.Hash), Arg.Any<ISyncPeer>());
+        remoteServer1.DidNotReceive().AddNewBlock(remoteBlockTree.Head!, Arg.Any<UInt256>(), Arg.Any<ISyncPeer>());
+        remoteServer2.Received().AddNewBlock(Arg.Is<Block>(b => b.Hash == remoteBlockTree.Head!.Hash), Arg.Any<UInt256>(), Arg.Any<ISyncPeer>());
     }
 
     [Test]
@@ -691,11 +715,11 @@ public class SyncServerTests
         PeerInfo peer2 = new(syncPeerMock2);
         ConfigurePeers(ctx, [peer1, peer2]);
         Block head = blockTree.Head!;
-        ctx.SyncServer.AddNewBlock(head, peer1.SyncPeer);
+        ctx.SyncServer.AddNewBlock(head, blockTree.GetTotalDifficulty(head.Header)!.Value, peer1.SyncPeer);
         await Task.Delay(100); // notifications fire on separate task
         await Task.WhenAll(syncPeerMock1.Close(), syncPeerMock2.Close());
-        remoteServer1.DidNotReceive().AddNewBlock(head, Arg.Any<ISyncPeer>());
-        remoteServer2.DidNotReceive().AddNewBlock(head, Arg.Any<ISyncPeer>());
+        remoteServer1.DidNotReceive().AddNewBlock(head, Arg.Any<UInt256>(), Arg.Any<ISyncPeer>());
+        remoteServer2.DidNotReceive().AddNewBlock(head, Arg.Any<UInt256>(), Arg.Any<ISyncPeer>());
         Assert.That(blockTree.FindLevel(head.Number)!.BlockInfos.Length, Is.EqualTo(1));
     }
 
@@ -713,7 +737,7 @@ public class SyncServerTests
         int count = 0;
         CountdownEvent received = expectedPeers > 0 ? new CountdownEvent(expectedPeers) : null!;
         remoteServer
-            .When(r => r.AddNewBlock(Arg.Is<Block>(b => b.Hash == remoteBlockTree.Head!.Hash), Arg.Any<ISyncPeer>()))
+            .When(r => r.AddNewBlock(Arg.Is<Block>(b => b.Hash == remoteBlockTree.Head!.Hash), Arg.Any<UInt256>(), Arg.Any<ISyncPeer>()))
             .Do(_ =>
             {
                 int n = Interlocked.Increment(ref count);
@@ -721,7 +745,7 @@ public class SyncServerTests
             });
         PeerInfo[] peers = CreatePeerInfos(peerCount, remoteBlockTree, remoteServer);
         ConfigurePeers(ctx, peers);
-        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, peers[0].SyncPeer);
+        ctx.SyncServer.AddNewBlock(remoteBlockTree.Head!, remoteBlockTree.GetTotalDifficulty(remoteBlockTree.Head!.Header)!.Value, peers[0].SyncPeer);
 
         if (received is not null)
         {
@@ -884,6 +908,7 @@ public class SyncServerTests
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance,
             Substitute.For<ISyncPointers>());
 
@@ -1025,6 +1050,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
 
         Hash256 nodeKey = TestItem.KeccakA;
@@ -1137,13 +1163,8 @@ public class SyncServerTests
             .WithBlockAccessListHash(blockAccessListHash)
             .TestObject;
 
-    private static void ApplyFakeTotalDifficulty(Block block, bool sendFakeTd)
-    {
-        if (sendFakeTd)
-        {
-            block.Header.TotalDifficulty = block.Header.TotalDifficulty * 2;
-        }
-    }
+    private static UInt256 FakeTotalDifficulty(BlockTree blockTree, Block block, bool sendFakeTd) =>
+        blockTree.GetTotalDifficulty(block.Header)!.Value * (sendFakeTd ? 2u : 1u);
 
     [Test]
     public void OnNewRange_is_thread_safe_under_concurrent_head_and_oldest_updates()
@@ -1177,6 +1198,7 @@ public class SyncServerTests
             Policy.FullGossip,
             historyPruner,
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance))
         {
             BlockHeader oldest = blockTree.Genesis!;
@@ -1247,15 +1269,29 @@ public class SyncServerTests
         }
     }
 
+    [Test]
+    public void FindHeadersRlp_in_reverse_with_a_skip_from_a_side_block_finds_only_that_block([Values(1, 2)] int skip, [Values] bool batched)
+    {
+        BlockTreeBuilder builder = BuildBlockTree(out CountingChainLevelInfoRepository levels);
+        BlockTree tree = builder.TestObject;
+        Block sideBlock = Build.A.Block.WithParent(tree.FindBlock(SideBlockNumber - 1, BlockTreeLookupOptions.None)!).WithDifficulty(1).TestObject;
+        tree.SuggestBlock(sideBlock);
+
+        using IOwnedReadOnlyList<byte> rlp = FindHeadersRlp(builder, levels, batched, sideBlock.Hash!, 3, skip, true);
+
+        Assert.That(rlp.AsSpan().ToArray(), Is.EqualTo(new HeaderDecoder().Encode(sideBlock.Header)));
+    }
+
     /// <remarks>
-    /// A forward walk stops at a level without a main chain block, so the batched read answers it alone. A reverse walk
-    /// takes the best block of such a level, so the walk answers it.
+    /// A forward walk stops at a level without a main chain block, so the batched read answers it alone. Before the
+    /// merge a reverse walk takes the best block of such a level and goes on, so the walk answers it.
     /// </remarks>
     [Test]
     public void FindHeadersRlp_with_a_skip_answers_as_the_walk_at_a_level_without_a_main_chain_block([Values] bool reverse)
     {
         BlockTreeBuilder builder = BuildBlockTree(out CountingChainLevelInfoRepository levels);
         BlockTree tree = builder.TestObject;
+        BlockHeader[] mainChain = [.. Enumerable.Range(0, 20).Select(number => tree.FindHeader((ulong)number, BlockTreeLookupOptions.None)!)];
         ulong holeNumber;
         if (reverse)
         {
@@ -1274,8 +1310,13 @@ public class SyncServerTests
         using IOwnedReadOnlyList<byte> rlp = FindHeadersRlp(builder, levels, batched: true, startHash, 5, 2, reverse);
         int walkLevelReads = levels.LevelReads;
 
+        ulong[] expectedNumbers = reverse ? [19, 16, 13, 10, 7] : [14, 17];
+        HeaderDecoder decoder = new();
+        byte[] expected = [.. expectedNumbers.SelectMany(number => decoder.Encode(mainChain[number]))];
+
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(rlp.AsSpan().ToArray(), Is.EqualTo(expected));
             Assert.That(rlp.AsSpan().ToArray(), Is.EqualTo(EncodeHeadersTheTreeFinds(tree, startHash, 5, 2, reverse)));
             Assert.That(levels.BatchedReads, Is.Positive);
             Assert.That(walkLevelReads, reverse ? Is.Positive : Is.Zero, "levels read by the walk");
@@ -1310,6 +1351,30 @@ public class SyncServerTests
         {
             Assert.That(tree.FindHash(10), Is.Not.EqualTo(start.Hash), "reorg ran");
             Assert.That(rlp.AsSpan().ToArray(), Is.EqualTo(EncodeHeadersTheTreeFinds(tree, start.Hash!, 1, 0, false)));
+        }
+    }
+
+    /// <remarks>
+    /// The walk reads level 16 once to find the second header and again to recheck it before it takes 13. The second
+    /// read finds another main chain block at 16, as a reorg between the two reads would leave it, so the reply ends at 16.
+    /// </remarks>
+    [Test]
+    public void FindHeadersRlp_in_reverse_with_a_skip_stops_at_a_header_that_left_the_main_chain_during_the_walk()
+    {
+        BlockTreeBuilder builder = BuildBlockTree(out CountingChainLevelInfoRepository levels);
+        BlockTree tree = builder.TestObject;
+        BlockHeader start = tree.FindHeader(19, BlockTreeLookupOptions.None)!;
+        BlockHeader second = tree.FindHeader(16, BlockTreeLookupOptions.None)!;
+        levels.MainChainChangeOnRead = (16, 2, TestItem.KeccakA);
+
+        using IOwnedReadOnlyList<byte> rlp = FindHeadersRlp(builder, levels, batched: false, start.Hash!, 3, 2, true);
+
+        HeaderDecoder decoder = new();
+        byte[] expected = [.. decoder.Encode(start), .. decoder.Encode(second)];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(levels.MainChainChanged, Is.True, "level 16 changed on its second read");
+            Assert.That(rlp.AsSpan().ToArray(), Is.EqualTo(expected));
         }
     }
 
@@ -1352,7 +1417,20 @@ public class SyncServerTests
         public int BatchedLevels { get; private set; }
         public int LevelReads { get; private set; }
 
-        public void ResetCounts() => BatchedReads = BatchedLevels = LevelReads = 0;
+        /// <summary>
+        /// A level whose main chain block is <c>Hash</c> on its <c>Read</c>-th single level read since
+        /// <see cref="ResetCounts"/>, as a reorg between two reads of it would leave it.
+        /// </summary>
+        public (ulong Number, int Read, Hash256 Hash)? MainChainChangeOnRead { get; set; }
+        public bool MainChainChanged { get; private set; }
+        private int _readsOfChangedLevel;
+
+        public void ResetCounts()
+        {
+            BatchedReads = BatchedLevels = LevelReads = _readsOfChangedLevel = 0;
+            MainChainChanged = false;
+        }
+
         public void ClearCache() => ((IClearableCache)inner).ClearCache();
 
         public void Delete(ulong number, BatchWrite? batch = null) => inner.Delete(number, batch);
@@ -1362,7 +1440,11 @@ public class SyncServerTests
         public ChainLevelInfo? LoadLevel(ulong number)
         {
             LevelReads++;
-            return inner.LoadLevel(number);
+            ChainLevelInfo? level = inner.LoadLevel(number);
+            if (level is null || MainChainChangeOnRead is not { } change || change.Number != number || ++_readsOfChangedLevel != change.Read) return level;
+
+            MainChainChanged = true;
+            return new ChainLevelInfo(true, new BlockInfo(change.Hash, level.BlockInfos[0].TotalDifficulty));
         }
 
         public ChainLevelInfo? LoadLevelWithoutCaching(ulong number)
@@ -1447,7 +1529,7 @@ public class SyncServerTests
 
     private class Context
     {
-        public Context()
+        public Context(IGossipPolicy? gossipPolicy = null)
         {
             NodeWhoSentTheBlock = Substitute.For<ISyncPeer>();
             NodeWhoSentTheBlock.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
@@ -1475,9 +1557,10 @@ public class SyncServerTests
                 PeerPool,
                 selector,
                 new TestSyncConfig(),
-                Policy.FullGossip,
+                gossipPolicy ?? Policy.FullGossip,
                 HistoryPruner,
                 MainnetSpecProvider.Instance,
+                NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance,
                 SyncPointers);
         }
@@ -1506,7 +1589,8 @@ public class SyncServerTests
             IReceiptFinder? receiptFinder = null,
             IHeaderStore? headerStore = null,
             IChainLevelInfoRepository? chainLevelInfoRepository = null,
-            IBlockStore? blockStore = null) =>
+            IBlockStore? blockStore = null,
+            IBlockAdmissionDelay? admissionDelay = null) =>
 
             new(
                 WorldStateManager,
@@ -1525,6 +1609,7 @@ public class SyncServerTests
                 Policy.FullGossip,
                 HistoryPruner,
                 specProvider ?? MainnetSpecProvider.Instance,
+                admissionDelay ?? NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance,
                 chainLevelInfoRepository: chainLevelInfoRepository);
 
@@ -1546,6 +1631,7 @@ public class SyncServerTests
                 Policy.FullGossip,
                 HistoryPruner,
                 MainnetSpecProvider.Instance,
+                NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance);
     }
 }

@@ -21,12 +21,14 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.Config;
+using Nethermind.Network.Discovery;
 using Nethermind.Network.Enr;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
@@ -112,7 +114,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             _subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
         _adminRpcModule.Context = new JsonRpcContext(RpcEndpoint.Ws, _jsonRpcDuplexClient);
 
         _serializer = new EthereumJsonSerializer();
@@ -165,7 +168,7 @@ public class AdminModuleTests
             Assert.That(nodeInfo.Ports.Listener, Is.EqualTo(_networkConfig.P2PPort), "listener port comes from network config");
 
             Assert.That(nodeInfo.Protocols, Has.Count.EqualTo(1), "only the eth protocol is registered in this test setup");
-            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(_blockTree.Head?.TotalDifficulty ?? 0), "difficulty mirrors the head total difficulty");
+            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(_blockTree.GetTotalDifficulty(_blockTree.Head!.Header)), "difficulty mirrors the head total difficulty");
             Assert.That(nodeInfo.Protocols["eth"].HeadHash, Is.EqualTo(_blockTree.HeadHash), "head hash mirrors the block tree head");
             Assert.That(nodeInfo.Protocols["eth"].GenesisHash, Is.EqualTo(_blockTree.GenesisHash), "genesis hash mirrors the block tree genesis");
             Assert.That(nodeInfo.Protocols["eth"].NetworkId, Is.EqualTo(_blockTree.NetworkId), "network id mirrors the block tree network id");
@@ -384,6 +387,46 @@ public class AdminModuleTests
     }
 
     [Test]
+    public async Task AdminPeerMethods_ReturnTimeoutSourceToPool(
+        [Values("admin_addPeer", "admin_removePeer", "admin_addTrustedPeer", "admin_removeTrustedPeer")] string method)
+    {
+        TaskCompletionSource<bool> write = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IStaticNodesManager staticNodesManager = Substitute.For<IStaticNodesManager>();
+        staticNodesManager.AddAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        staticNodesManager.RemoveAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
+        trustedNodesManager.AddAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        trustedNodesManager.RemoveAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(staticNodesManager, trustedNodesManager);
+
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        try
+        {
+            Task<ResultWrapper<bool>> call = method switch
+            {
+                "admin_addPeer" => adminRpcModule.admin_addPeer(_enodeString),
+                "admin_removePeer" => adminRpcModule.admin_removePeer(_enodeString),
+                "admin_addTrustedPeer" => adminRpcModule.admin_addTrustedPeer(_enodeString),
+                _ => adminRpcModule.admin_removeTrustedPeer(_enodeString),
+            };
+
+            Assert.That(TimeoutTestHelper.WasReturned(timeout), Is.False, "the pending write still holds the token");
+            write.SetResult(true);
+            await call;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(timeout.DisposeCount, Is.Zero);
+                Assert.That(TimeoutTestHelper.WasReturned(timeout), Is.True);
+            }
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
+    }
+
+    [Test]
     public async Task AdminUnsubscribe_AfterSubscribe_ReturnsTrue()
     {
         string serializedSub = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_subscribe", "peerEvents");
@@ -403,6 +446,15 @@ public class AdminModuleTests
 
         string expectedResult = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"message\":\"missing value for required argument 0\"},\"id\":67}";
         Assert.That(expectedResult, Is.EqualTo(serialized), "missing required argument is a JSON-RPC InvalidParams error");
+    }
+
+    [Test]
+    public async Task AdminSubscribe_WithUnknownName_ReturnsMethodNotFound()
+    {
+        string serialized = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_subscribe", "bogusType");
+
+        string expectedResult = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"no \\\"bogusType\\\" subscription in admin namespace\"},\"id\":67}";
+        Assert.That(serialized, Is.EqualTo(expectedResult));
     }
 
     [Test]
@@ -930,7 +982,7 @@ public class AdminModuleTests
     }
 
     [Test]
-    public async Task AdminNodeInfo_WithoutNodeRecordProvider_OmitsEnr()
+    public async Task AdminNodeInfo_WithNullNodeRecordProvider_OmitsEnr()
     {
         IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith();
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_nodeInfo");
@@ -971,17 +1023,18 @@ public class AdminModuleTests
     [Test]
     public async Task AdminNodeInfo_PairsTheHeadHashWithItsTotalDifficulty()
     {
-        Block head = Build.A.Block.WithNumber(7).WithDifficulty(5).WithTotalDifficulty(42L).TestObject;
+        Block head = Build.A.Block.WithNumber(7).WithDifficulty(5).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(head);
         blockTree.HeadHash.Returns(TestItem.KeccakA);
+        blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == head.Hash)).Returns((UInt256?)42);
 
         NodeInfo nodeInfo = (await BuildAdminRpcModuleWith(blockTree: blockTree).admin_nodeInfo()).Data;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(nodeInfo.Protocols["eth"].HeadHash, Is.EqualTo(head.Hash), "the hash of the head read");
-            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(head.TotalDifficulty), "that head's total difficulty");
+            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo((UInt256)42), "that head's total difficulty");
         }
     }
 
@@ -1008,7 +1061,7 @@ public class AdminModuleTests
             _subscriptionManager,
             new JsonRpcConfig(),
             blockProcessingPauseControl ?? Substitute.For<IBlockProcessingPauseControl>(),
-            nodeRecordProvider);
+            nodeRecordProvider ?? NullNodeRecordProvider.Instance);
     }
 
     private JsonRpcResult RaisePeerEventAndCapture(Action raiseEvent, out string subscriptionId, bool disposeSubscription = false, bool shouldReceive = true)
@@ -1073,7 +1126,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
     }
 
     private static IPeerPool CreatePeerPool(Peer peer)

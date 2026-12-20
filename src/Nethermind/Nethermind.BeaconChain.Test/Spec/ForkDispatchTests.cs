@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
-using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -125,7 +124,7 @@ public class ForkDispatchTests
         [BeaconFork.Gloas] = (static spec => spec.GloasForkVersion, null),
     };
 
-    private static IEnumerable<BeaconFork> Forks() => Enum.GetValues<BeaconFork>();
+    private static IEnumerable<BeaconFork> Forks() => BeaconFork.All;
 
     [Test]
     public void Fork_schedule_resolves_each_fork_at_its_own_epoch([ValueSource(nameof(Forks))] BeaconFork fork) =>
@@ -133,7 +132,7 @@ public class ForkDispatchTests
 
     [Test]
     public void Api_consensus_version_header_names_each_fork([ValueSource(nameof(Forks))] BeaconFork fork) =>
-        Assert.That(ResponseEnvelope.ForkName(fork), Is.EqualTo(Expect(ConsensusVersionHeaders, fork)));
+        Assert.That(fork.Name, Is.EqualTo(Expect(ConsensusVersionHeaders, fork)));
 
     [Test]
     public void Block_codec_decodes_each_fork_in_its_shape([ValueSource(nameof(Forks))] BeaconFork fork)
@@ -175,7 +174,7 @@ public class ForkDispatchTests
     public async Task Checkpoint_sync_takes_each_fork_label_or_refuses_it_by_name([ValueSource(nameof(Forks))] BeaconFork fork)
     {
         string? refusal = Expect(CheckpointHeaderRefusals, fork);
-        await using WebApplication provider = await StartCheckpointProviderAsync(ResponseEnvelope.ForkName(fork));
+        await using WebApplication provider = await StartCheckpointProviderAsync(fork.Name);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = provider.Urls.First() }, GloasCheckpointFiles.Spec, store, LimboLogs.Instance);
 
@@ -198,11 +197,9 @@ public class ForkDispatchTests
     {
         (Func<BeaconChainSpec, byte[]> version, string? refusal) = Expect(CheckpointStateVersions, fork);
         BeaconChainSpec spec = CheckpointSpec();
-        BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
-        state.Fork = new Fork { PreviousVersion = state.Fork!.PreviousVersion, CurrentVersion = version(spec), Epoch = state.Fork.Epoch };
-        using GloasCheckpointFiles files = GloasCheckpointFiles.Write(state, new ForkedSignedBeaconBlock.OfGloas(ForkCrossingChain.Instance.First.Block));
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
-        using CheckpointSync sync = new(new BeaconChainConfig { CheckpointStateFile = files.StateFile }, spec, store, LimboLogs.Instance);
+        (CheckpointSync sync, BeaconChainStore store, GloasCheckpointFiles files) = CheckpointSyncWithStateVersion(spec, version(spec));
+        using GloasCheckpointFiles checkpointFiles = files;
+        using CheckpointSync checkpointSync = sync;
 
         if (refusal is null)
         {
@@ -215,6 +212,25 @@ public class ForkDispatchTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ex.Message, Does.Contain(refusal));
+            Assert.That(store.TryGetAnchor(out _, out _), Is.False);
+        }
+    }
+
+    [TestCase(0UL)]
+    [TestCase(1UL)]
+    public async Task Checkpoint_state_version_of_a_fork_after_gloas_is_refused_by_name(ulong epochsAfterGloas)
+    {
+        byte[] laterVersion = Bytes.FromHexString("0x08000000");
+        BeaconChainSpec spec = CheckpointSpec();
+        spec = spec with { Forks = [.. spec.Forks, new(laterVersion, spec.GloasForkEpoch + epochsAfterGloas)] };
+        (CheckpointSync sync, BeaconChainStore store, GloasCheckpointFiles files) = CheckpointSyncWithStateVersion(spec, laterVersion);
+        using GloasCheckpointFiles checkpointFiles = files;
+        using CheckpointSync checkpointSync = sync;
+
+        NotSupportedException ex = (await Assert.ThrowsAsync<NotSupportedException>(() => sync.RunAsync(CancellationToken.None)))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex.Message, Does.Contain("scheduled after Gloas"));
             Assert.That(store.TryGetAnchor(out _, out _), Is.False);
         }
     }
@@ -271,12 +287,12 @@ public class ForkDispatchTests
     {
         (byte[] version, bool gloasShapes) = Expect(Digests, fork);
         ulong epoch = Expect(ForkEpochs, fork);
-        byte[] digest = ForkDigest.Compute(Spec, epoch);
+        ForkDigest digest = ForkDigest.Compute(Spec, epoch);
 
-        (byte[] Digest, bool Gloas)[] window = GossipTopics.DigestsAround(Spec, epoch);
+        (ForkDigest Digest, bool Gloas)[] window = GossipTopics.DigestsAround(Spec, epoch);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(Spec.VersionForEpoch(epoch), Is.EqualTo(version), "fork version");
-        Assert.That(window.Single(d => d.Digest.AsSpan().SequenceEqual(digest)).Gloas, Is.EqualTo(gloasShapes), "gossip message shapes");
+        Assert.That(window.Single(d => d.Digest == digest).Gloas, Is.EqualTo(gloasShapes), "gossip message shapes");
         Assert.That(Forks().Where(other => other != fork).Select(other => ForkDigest.Compute(Spec, Expect(ForkEpochs, other))), Has.None.EqualTo(digest), "digest is unique to the fork");
     }
 
@@ -312,6 +328,28 @@ public class ForkDispatchTests
         };
     }
 
+    [Test]
+    public void Fork_at_epoch_refuses_a_live_fork_scheduled_after_gloas()
+    {
+        BeaconChainSpec spec = CheckpointSpec();
+        spec = spec with { Forks = [.. spec.Forks, new(Bytes.FromHexString("0x08000000"), spec.GloasForkEpoch + 1)] };
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.ForkAtEpoch(spec.GloasForkEpoch), Is.EqualTo(BeaconFork.Gloas));
+            Assert.Throws<NotSupportedException>(() => spec.ForkAtEpoch(spec.GloasForkEpoch + 1));
+        }
+    }
+
+    private static (CheckpointSync Sync, BeaconChainStore Store, GloasCheckpointFiles Files) CheckpointSyncWithStateVersion(BeaconChainSpec spec, byte[] version)
+    {
+        BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
+        state.Fork = new Fork { PreviousVersion = state.Fork!.PreviousVersion, CurrentVersion = version, Epoch = state.Fork.Epoch };
+        GloasCheckpointFiles files = GloasCheckpointFiles.Write(state, new ForkedSignedBeaconBlock.OfGloas(ForkCrossingChain.Instance.First.Block));
+        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
+        return (new CheckpointSync(new BeaconChainConfig { CheckpointStateFile = files.StateFile }, spec, store, LimboLogs.Instance), store, files);
+    }
+
     private static BlockImporter CreateImporter()
     {
         SignedGloasChain chain = new();
@@ -328,7 +366,7 @@ public class ForkDispatchTests
     // The codec reads only the slot to pick a layout, so any well-formed state of the fork's layout at the fork's first slot will do.
     private static byte[] CreateStateAt(BeaconFork fork)
     {
-        SszValueGenerator generator = new(new Random((int)fork + 1));
+        SszValueGenerator generator = new(new Random(BeaconFork.All.IndexOf(fork) + 1));
         ulong slot = FirstSlot(fork);
         if (Expect(ForkedStateLayouts, fork) == typeof(ForkedBeaconState.OfGloas))
         {

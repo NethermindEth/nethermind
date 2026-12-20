@@ -13,6 +13,7 @@ concurrency:
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_dispatch:
@@ -31,6 +32,8 @@ permissions:
 
 jobs:
   build:
+    # Draft pull requests run only the light checks; ready_for_review starts this workflow.
+    if: github.event.pull_request.draft != true
     uses: ./.github/workflows/build-test-artifacts.yml
     with:
       matrix: >-
@@ -60,7 +63,6 @@ jobs:
               Nethermind.Db.Test
               Nethermind.Init.Test
               Nethermind.Network.Dns.Test
-              Nethermind.Optimism.Test
               Nethermind.State.Test
               Nethermind.Wallet.Test
           - name: Nethermind tests 2
@@ -69,11 +71,11 @@ jobs:
               Nethermind.Api.Test
               Nethermind.Core.Test
               Nethermind.Ethash.Test
-              Nethermind.Shutter.Test
               Nethermind.Sockets.Test
               Nethermind.Specs.Test
               Nethermind.State.Test.Runner.Test
               Nethermind.Trie.Test
+              Nethermind.Trie.PruningTrieStore.Test
           - name: Nethermind tests 3
             list: >-
               Nethermind.BalRecorder.Test
@@ -278,9 +280,10 @@ jobs:
           retention-days: 3
 
   tests-summary:
-    name: Tests summary
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Tests summary` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Tests summary (draft)' || 'Tests summary' }}
     needs: [tests, tests-spec, tests-chunked]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check result

@@ -12,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -1012,6 +1013,40 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     }
 
     [Test]
+    public void Create_frame_owns_its_padded_initcode([Values(0, EvmPooledMemory.InlineCapacity - 64, EvmPooledMemory.InlineCapacity)] int offset)
+    {
+        using EvmFrameMemory owner = new();
+        EvmPooledMemory memory = new(owner);
+        byte[] written = CreatePattern(32, 0x31);
+        byte[] expected = new byte[96];
+        written.CopyTo(expected, 0);
+        try
+        {
+            bool saved = memory.TrySave((UInt256)offset, written);
+            memory.CalculateMemoryCost((UInt256)offset, (ulong)expected.Length, out bool outOfGas);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1, out byte[]? buffer);
+            CodeInfo code = CodeInfo.ForInitCode(initCode, 1, buffer);
+            bool overwritten = memory.TrySaveByte((UInt256)offset, (byte)~expected[0]);
+            Assert.That(MemoryMarshal.TryGetArray(code.Code, out ArraySegment<byte> ownedCode), Is.True);
+            ReadOnlySpan<byte> execution = code.ExecutionCodeSpan;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(saved && !outOfGas && overwritten, Is.True);
+                Assert.That(buffer is not null, Is.EqualTo(offset + expected.Length <= EvmPooledMemory.InlineCapacity));
+                Assert.That(execution.SequenceEqual(expected), Is.True);
+                Assert.That(Unsafe.AreSame(ref MemoryMarshal.GetReference(execution), ref MemoryMarshal.GetReference(ownedCode.AsSpan())), Is.True);
+                Assert.That(ownedCode.Array!.AsSpan(ownedCode.Offset + ownedCode.Count, CodeInfo.ExecutionPadding).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
+                if (buffer is not null)
+                    Assert.That(ownedCode.Array, Is.SameAs(buffer));
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [Test]
     public void VmState_owned_load_survives_inline_memory_reuse()
     {
         VmState<EthereumGasPolicy> owner = new();
@@ -1278,6 +1313,94 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
 
             AssertDirtyTailWasReused(ref memory);
             Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    public enum MemoryBacking
+    {
+        Array,
+        ReusedInline,
+        FreshInline
+    }
+
+    [Test]
+    public void GetActiveInitializedByte_changes_only_its_byte_and_rejects_past_size(
+        [Values] MemoryBacking backing, [Values(0, 512, 2048)] int start)
+    {
+        const int length = 3 * EvmPooledMemory.WordSize;
+        byte[] pattern = CreatePattern(length, 0x31);
+        byte[] expected = new byte[start + length];
+        pattern.CopyTo(expected, start);
+
+        using EvmFrameMemory owner = new();
+        bool fresh = backing == MemoryBacking.FreshInline;
+        if (fresh) owner.GetSpan().Clear(); else owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = backing == MemoryBacking.Array ? default : new(owner, fresh);
+        try
+        {
+            for (int i = 0; i < length; i += EvmPooledMemory.WordSize)
+            {
+                UInt256 wordLocation = (UInt256)(start + i);
+                memory.CalculateMemoryCost(in wordLocation, (ulong)EvmPooledMemory.WordSize, out bool outOfGas);
+                Assert.That(outOfGas, Is.False);
+                StoreWord(ref memory, in wordLocation, pattern[i..(i + EvmPooledMemory.WordSize)], nativeWord: false);
+            }
+
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)(start + length))), Is.True);
+
+            for (int i = 0; i < length; i++)
+            {
+                byte value = (byte)~expected[start + i];
+                expected[start + i] = value;
+                ref byte target = ref memory.GetActiveInitializedByte((ulong)(start + i));
+                Assert.That(Unsafe.IsNullRef(ref target), Is.False, $"byte {i}");
+                target = value;
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected), $"byte {i}");
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [TestCase(0, 5)]
+    [TestCase(0, 31)]
+    [TestCase(40, 50)]
+    public void Byte_store_into_partly_initialized_word_keeps_both_bytes(int first, int second)
+    {
+        using EvmFrameMemory owner = new();
+        owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = new(owner, isFresh: false);
+        try
+        {
+            UInt256 firstLocation = (UInt256)first;
+            memory.CalculateMemoryCost(in firstLocation, 1, out bool outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in firstLocation, 0x11);
+
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)second)), Is.True);
+
+            UInt256 secondLocation = (UInt256)second;
+            memory.CalculateMemoryCost(in secondLocation, 1, out outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in secondLocation, 0x22);
+
+            ref byte firstByte = ref memory.GetActiveInitializedByte((ulong)first);
+            ref byte secondByte = ref memory.GetActiveInitializedByte((ulong)second);
+            byte[] expected = new byte[AlignToWord(second + 1)];
+            expected[first] = 0x11;
+            expected[second] = 0x22;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Unsafe.IsNullRef(ref firstByte), Is.False);
+                Assert.That(Unsafe.IsNullRef(ref secondByte), Is.False);
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            }
         }
         finally
         {

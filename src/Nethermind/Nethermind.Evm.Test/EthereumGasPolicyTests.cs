@@ -4,6 +4,7 @@
 using System.Linq;
 using System.Reflection;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -18,12 +19,6 @@ namespace Nethermind.Evm.Test;
 public class EthereumGasPolicyTests
 {
     /// <summary>A cell warmed after a snapshot must read cold again once that snapshot is restored.</summary>
-    /// <remarks>
-    /// <see cref="StackAccessTracker.IsCold(in StorageCell)"/> remembers the last cell it found warm, so a
-    /// repeated read answers without probing the set. Only a restore or the pooled reset can take a cell
-    /// back out, and this pins that the memo is dropped there — were it not, a reverted warm-up would keep
-    /// reporting warm and the next access would be charged warm gas instead of cold.
-    /// </remarks>
     [Test]
     public void Reverted_warm_up_is_cold_again()
     {
@@ -47,11 +42,67 @@ public class EthereumGasPolicyTests
         }
     }
 
+    [Test]
+    public void Slot_cache_tracks_removals_through_the_exposed_journal([Values(0, 1, 17)] int index)
+    {
+        using StackAccessTracker tracker = new();
+        JournalSet<StorageCell> cells = tracker.AccessedStorageCells;
+        StorageCell cell = new(TestItem.AddressA, (UInt256)index);
+        StorageCell collision = new(TestItem.AddressA, new UInt256((ulong)index, 1, 0, 0));
+        tracker.WarmUp(new StorageCell(TestItem.AddressB, UInt256.One));
+        int snapshot = cells.TakeSnapshot();
+        tracker.WarmUp(in cell);
+        Assert.That(tracker.WarmUp(in collision), Is.True);
+        tracker.WarmUp(in cell);
+        cells.Restore(snapshot);
+        Assert.That(tracker.IsCold(in cell), Is.True);
+        tracker.WarmUp(in cell);
+        cells.Clear();
+        Assert.That(tracker.WarmUp(in cell), Is.True);
+    }
+
+    [Test]
+    public void Wrapped_slot_positions_fall_back_to_the_live_journal()
+    {
+        using StackAccessTracker tracker = new();
+        JournalSet<StorageCell> cells = tracker.AccessedStorageCells;
+        for (int i = 0; i <= ushort.MaxValue; i++) cells.Add(new StorageCell(TestItem.AddressA, (UInt256)i));
+        int snapshot = cells.TakeSnapshot();
+        StorageCell first = new(TestItem.AddressA, new UInt256(0, 1, 0, 0));
+        StorageCell second = new(TestItem.AddressA, new UInt256(0, 2, 0, 0));
+        foreach ((StorageCell cell, bool expected) in new[] { (first, true), (second, true), (first, false) })
+            Assert.That(tracker.WarmUp(in cell), Is.EqualTo(expected));
+        cells.Restore(snapshot);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracker.IsCold(in first), Is.True);
+            Assert.That(tracker.IsCold(in second), Is.True);
+        }
+    }
+
+    [Test]
+    public void Address_hints_respect_journal_removals_and_value_equal_addresses()
+    {
+        using StackAccessTracker tracker = new();
+        Address first = Address.FromNumber(1);
+        Address collision = Address.FromNumber(17);
+        JournalSet<AddressAsKey> addresses = tracker.AccessedAddresses;
+        tracker.WarmUp(first);
+        int snapshot = addresses.TakeSnapshot();
+        foreach (bool expected in new[] { true, false })
+            Assert.That(tracker.WarmUp(collision), Is.EqualTo(expected));
+        addresses.Restore(snapshot);
+        Assert.That(tracker.WarmUp(collision), Is.True);
+        Address alias = Address.FromNumber(1);
+        Assert.That(tracker.WarmUp(alias), Is.False);
+        addresses.Clear();
+        Assert.That(tracker.WarmUp(first), Is.True);
+    }
+
     /// <summary>Returning a tracker to the pool must drop the remembered warm cell, or the next rental
     /// serves a cold cell as warm across a transaction boundary — a genuinely cold SLOAD charged 100
     /// instead of 2100.</summary>
-    /// <remarks>The pool's localCapacity is 1, so a same-thread dispose-then-rent reuses the one state
-    /// deterministically; this pins the Clear() -> ForgetWarm() path that Restore()'s test does not.</remarks>
+    /// <remarks>The thread-local pool reuses the same tracking state on the next rental.</remarks>
     [Test]
     public void Pooled_reset_drops_the_remembered_cell()
     {
@@ -214,7 +265,6 @@ public class EthereumGasPolicyTests
         [Values] bool eip8038,
         [Values] bool hotAndCold,
         [Values] bool prewarm,
-        [Values] bool tracingAccess,
         [Values(AccountAccessKind.Default, AccountAccessKind.SelfDestructBeneficiary)] AccountAccessKind kind,
         [Values(0UL, 100UL, 2600UL, 10000UL)] ulong availableGas)
     {
@@ -228,15 +278,15 @@ public class EthereumGasPolicyTests
         }
         EthereumGasPolicy dynamicGas = EthereumGasPolicy.FromULong(availableGas);
         EthereumGasPolicy specializedGas = EthereumGasPolicy.FromULong(availableGas);
-        bool expected = EthereumGasPolicy.TryConsumeAccountAccessGas(ref dynamicGas, spec, in dynamicTracker, tracingAccess, TestItem.AddressC, kind);
+        bool expected = EthereumGasPolicy.TryConsumeAccountAccessGas(ref dynamicGas, spec, in dynamicTracker, TestItem.AddressC, kind);
         spec.ClearReceivedCalls();
 
         bool actual = (hotAndCold, eip8038) switch
         {
-            (true, true) => EthereumGasPolicy.TryConsumeAccountAccessGas<OnFlag, OnFlag>(ref specializedGas, spec, in specializedTracker, tracingAccess, TestItem.AddressC, kind),
-            (true, false) => EthereumGasPolicy.TryConsumeAccountAccessGas<OnFlag, OffFlag>(ref specializedGas, spec, in specializedTracker, tracingAccess, TestItem.AddressC, kind),
-            (false, true) => EthereumGasPolicy.TryConsumeAccountAccessGas<OffFlag, OnFlag>(ref specializedGas, spec, in specializedTracker, tracingAccess, TestItem.AddressC, kind),
-            (false, false) => EthereumGasPolicy.TryConsumeAccountAccessGas<OffFlag, OffFlag>(ref specializedGas, spec, in specializedTracker, tracingAccess, TestItem.AddressC, kind),
+            (true, true) => EthereumGasPolicy.TryConsumeAccountAccessGas<OnFlag, OnFlag>(ref specializedGas, spec, in specializedTracker, TestItem.AddressC, kind),
+            (true, false) => EthereumGasPolicy.TryConsumeAccountAccessGas<OnFlag, OffFlag>(ref specializedGas, spec, in specializedTracker, TestItem.AddressC, kind),
+            (false, true) => EthereumGasPolicy.TryConsumeAccountAccessGas<OffFlag, OnFlag>(ref specializedGas, spec, in specializedTracker, TestItem.AddressC, kind),
+            (false, false) => EthereumGasPolicy.TryConsumeAccountAccessGas<OffFlag, OffFlag>(ref specializedGas, spec, in specializedTracker, TestItem.AddressC, kind),
         };
 
         using (Assert.EnterMultipleScope())
@@ -254,7 +304,6 @@ public class EthereumGasPolicyTests
         [Values] bool eip8038,
         [Values] bool hotAndCold,
         [Values] bool prewarm,
-        [Values] bool tracingAccess,
         [Values(StorageAccessType.SLOAD, StorageAccessType.SSTORE)] StorageAccessType kind,
         [Values(0UL, 100UL, 2099UL, 2100UL)] ulong availableGas)
     {
@@ -269,15 +318,15 @@ public class EthereumGasPolicyTests
         }
         EthereumGasPolicy dynamicGas = EthereumGasPolicy.FromULong(availableGas);
         EthereumGasPolicy specializedGas = EthereumGasPolicy.FromULong(availableGas);
-        bool expected = EthereumGasPolicy.TryConsumeStorageAccessGas(ref dynamicGas, in dynamicTracker, tracingAccess, in cell, kind, spec);
+        bool expected = EthereumGasPolicy.TryConsumeStorageAccessGas(ref dynamicGas, in dynamicTracker, in cell, kind, spec);
         spec.ClearReceivedCalls();
 
         bool actual = (hotAndCold, eip8038) switch
         {
-            (true, true) => EthereumGasPolicy.TryConsumeStorageAccessGas<OnFlag, OnFlag>(ref specializedGas, in specializedTracker, tracingAccess, in cell, kind, spec),
-            (true, false) => EthereumGasPolicy.TryConsumeStorageAccessGas<OnFlag, OffFlag>(ref specializedGas, in specializedTracker, tracingAccess, in cell, kind, spec),
-            (false, true) => EthereumGasPolicy.TryConsumeStorageAccessGas<OffFlag, OnFlag>(ref specializedGas, in specializedTracker, tracingAccess, in cell, kind, spec),
-            (false, false) => EthereumGasPolicy.TryConsumeStorageAccessGas<OffFlag, OffFlag>(ref specializedGas, in specializedTracker, tracingAccess, in cell, kind, spec),
+            (true, true) => EthereumGasPolicy.TryConsumeStorageAccessGas<OnFlag, OnFlag>(ref specializedGas, in specializedTracker, in cell, kind, spec),
+            (true, false) => EthereumGasPolicy.TryConsumeStorageAccessGas<OnFlag, OffFlag>(ref specializedGas, in specializedTracker, in cell, kind, spec),
+            (false, true) => EthereumGasPolicy.TryConsumeStorageAccessGas<OffFlag, OnFlag>(ref specializedGas, in specializedTracker, in cell, kind, spec),
+            (false, false) => EthereumGasPolicy.TryConsumeStorageAccessGas<OffFlag, OffFlag>(ref specializedGas, in specializedTracker, in cell, kind, spec),
         };
 
         using (Assert.EnterMultipleScope())

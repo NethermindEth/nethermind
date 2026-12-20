@@ -5,6 +5,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -12,6 +13,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -285,9 +287,9 @@ namespace Nethermind.Blockchain.Test
             IBlockTree blockTree = Substitute.For<IBlockTree>();
 
             TransactionComparerProvider transactionComparerProvider = new(specProvider, blockTree);
-            IComparer<Transaction> defaultComparer = transactionComparerProvider.GetDefaultComparer();
-            IComparer<Transaction> comparer = CompareTxByNonce.Instance.ThenBy(defaultComparer);
-            Transaction[] txArray = testCase.Transactions.Where(t => t?.SenderAddress is not null).OrderBy(t => t, comparer).ToArray();
+            IComparer<MempoolTransaction> defaultComparer = transactionComparerProvider.GetDefaultComparer();
+            IComparer<MempoolTransaction> comparer = CompareTxByNonce.Instance.ForMempool().ThenBy(defaultComparer);
+            Transaction[] txArray = testCase.Transactions.Where(t => t?.SenderAddress is not null).OrderBy(t => (MempoolTransaction)t, comparer).ToArray();
 
             Block block = Build.A.Block
                 .WithNumber(0)
@@ -295,7 +297,7 @@ namespace Nethermind.Blockchain.Test
                 .WithGasLimit(testCase.GasLimit)
                 .WithTransactions(txArray)
                 .TestObject;
-            BlockToProduce blockToProduce = new(block.Header, block.Transactions, block.Uncles);
+            BlockToProduce blockToProduce = new(block.Header, Array.ConvertAll(block.Transactions, static tx => (MempoolTransaction)tx), block.Uncles);
             blockTree.Head.Returns(blockToProduce);
 
             void SetAccountStates(IEnumerable<Address> missingAddresses)
@@ -332,21 +334,21 @@ namespace Nethermind.Blockchain.Test
         [Test]
         public void BlockProductionTransactionsExecutor_calculates_block_size_using_proper_tx_form()
         {
-            Transaction transactionInMempoolForm = Build.A.Transaction
+            MempoolTransaction transactionInMempoolForm = Build.A.Transaction
                 .WithShardBlobTxTypeAndFields(1, true, Osaka.Instance)
                 .SignedAndResolved()
-                .TestObject;
+                .MempoolTestObject;
 
-            int payloadLength = TxPool.TransactionExtensions.GetLength(transactionInMempoolForm, false);
-            int mempoolLength = TxPool.TransactionExtensions.GetLength(transactionInMempoolForm, true);
+            int payloadLength = TxPool.TransactionExtensions.GetLength(transactionInMempoolForm.Transaction);
+            int mempoolLength = TxPool.TransactionExtensions.GetLength(transactionInMempoolForm);
 
             Block block = Build.A.Block
                 .WithExcessBlobGas(0)
                 .WithGasLimit(GasCostOf.Transaction)
-                .WithTransactions([transactionInMempoolForm])
+                .WithTransactions([transactionInMempoolForm.Transaction])
                 .TestObject;
 
-            BlockToProduce blockToProduce = new(block.Header, block.Transactions, block.Uncles);
+            BlockToProduce blockToProduce = new(block.Header, new[] { transactionInMempoolForm }, block.Uncles);
 
             ITransactionProcessorAdapter transactionProcessor = Substitute.For<ITransactionProcessorAdapter>();
 
@@ -362,7 +364,11 @@ namespace Nethermind.Blockchain.Test
             txExecutor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, spec));
             txExecutor.ProcessTransactions(blockToProduce, ProcessingOptions.ProducingBlock, new());
 
-            Assert.That(blockToProduce.TxByteLength, Is.EqualTo(payloadLength));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blockToProduce.TxByteLength, Is.EqualTo(payloadLength));
+                Assert.That(blockToProduce.Transactions, Is.EqualTo(new[] { transactionInMempoolForm }));
+            }
         }
 
         [Test]
@@ -420,9 +426,10 @@ namespace Nethermind.Blockchain.Test
         // The middle transaction passes the picker but the processor rejects it, either before its receipt is
         // written (intrinsic gas too low, as every real failure does today) or, simulated, after it.
         [Test]
-        public void BlockProductionTransactionsExecutor_discarded_transaction_leaves_no_trace_in_receipts_or_gas_used(
+        public void BlockProductionTransactionsExecutor_discarded_transaction_leaves_no_trace_in_state_receipts_or_gas_used(
             [Values] bool amsterdam,
-            [Values] bool failsAfterReceipt)
+            [Values] bool failsAfterReceipt,
+            [Values] bool improvePayload)
         {
             IReleaseSpec spec = amsterdam ? Amsterdam.Instance : Osaka.Instance;
             ISpecProvider specProvider = new TestSingleReleaseSpecProvider(spec);
@@ -446,33 +453,71 @@ namespace Nethermind.Blockchain.Test
                 .WithGasLimit(30_000_000)
                 .WithTransactions(first, discarded, last)
                 .TestObject;
-            BlockToProduce blockToProduce = new(block.Header, block.Transactions, block.Uncles);
+            BlockToProduce blockToProduce = new(block.Header, Array.ConvertAll(block.Transactions, static tx => (MempoolTransaction)tx), block.Uncles);
 
             EthereumVirtualMachine virtualMachine = new(new TestBlockhashProvider(specProvider), specProvider, LimboLogs.Instance);
-            ITransactionProcessorAdapter adapter = new BuildUpTransactionProcessorAdapter(new EthereumTransactionProcessor(
+            ITransactionProcessorAdapter CreateAdapter(ITransactionProcessor processor)
+            {
+                BuildUpTransactionProcessorAdapter adapter = new(processor);
+                return failsAfterReceipt ? new LateFailureTxProcessorAdapter(adapter, discarded) : adapter;
+            }
+
+            ITransactionProcessorAdapter adapter = CreateAdapter(new EthereumTransactionProcessor(
                 BlobBaseFeeCalculator.Instance, specProvider, stateProvider, virtualMachine,
                 new EthereumCodeInfoRepository(stateProvider), LimboLogs.Instance));
-            if (failsAfterReceipt) adapter = new LateFailureTxProcessorAdapter(adapter, discarded);
+            using BlockAccessListManager balManager = new(stateProvider, LimboLogs.Instance,
+                new BlocksConfig { ParallelExecution = false }, Substitute.For<IWithdrawalProcessorFactory>(),
+                new BalTxProcessorFactory(new TestBlockhashProvider(specProvider), specProvider, LimboLogs.Instance,
+                    txProcessorAdapterFactory: CreateAdapter));
+            balManager.PrepareForProcessing(blockToProduce, spec, ProcessingOptions.ProducingBlock);
+            Assert.That(balManager.Enabled, Is.EqualTo(amsterdam));
 
             BlockProcessor.BlockProductionTransactionsExecutor txExecutor = new(
                 adapter,
                 stateProvider,
                 new BlockProcessor.BlockProductionTransactionPicker(specProvider),
                 LimboLogs.Instance,
-                NullBlockAccessListManager.Instance,
+                balManager,
                 NullTxPool.Instance);
 
-            BlockReceiptsTracer receiptsTracer = new();
+            using CancellationTokenSource? cancellation = improvePayload ? new() : null;
+            using BlockReceiptsTracer receiptsTracer = new();
+            if (cancellation is not null)
+            {
+                SharedCancellationTokenSource round = new(cancellation);
+                blockToProduce.PayloadRound = round;
+                receiptsTracer.SetOtherTracer(new PayloadImprovementTracer(new(null, 0), round));
+            }
+
             receiptsTracer.StartNewBlockTrace(blockToProduce);
             txExecutor.SetBlockExecutionContext(new BlockExecutionContext(blockToProduce.Header, spec));
+            balManager.Setup(blockToProduce);
             TxReceipt[] receipts = txExecutor.ProcessTransactions(blockToProduce, ProcessingOptions.ProducingBlock, receiptsTracer);
+
+            if (improvePayload)
+            {
+                BlockBuildingSession session = txExecutor.OpenSession(blockToProduce, receiptsTracer.OtherTracer)
+                    ?? throw new AssertionException("Expected a payload session.");
+                Assert.That(session.Entries.Length, Is.EqualTo(1));
+                Assert.That(session.Entries[0].Hash, Is.EqualTo(first.Hash));
+            }
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(blockToProduce.Transactions, Is.EqualTo(new[] { first, last }));
+                Assert.That(blockToProduce.Transactions.Select(static tx => tx.Transaction), Is.EqualTo(new[] { first, last }));
                 Assert.That(receipts.Select(static r => r.TxHash), Is.EqualTo(new[] { first.Hash, last.Hash }));
                 Assert.That(receipts.Select(static r => r.Index), Is.EqualTo(new[] { 0, 1 }));
                 Assert.That(blockToProduce.Header.GasUsed, Is.EqualTo(2 * GasCostOf.Transaction));
+                Assert.That(stateProvider.GetNonce(TestItem.AddressA), Is.EqualTo(1UL));
+                Assert.That(stateProvider.GetNonce(TestItem.AddressC), Is.EqualTo(1UL));
+                Assert.That(stateProvider.GetNonce(TestItem.AddressB), Is.Zero);
+                Assert.That(stateProvider.GetBalance(TestItem.AddressB), Is.EqualTo(1.Ether));
+                if (amsterdam)
+                {
+                    Assert.That(balManager.GeneratedBlockAccessList.HasAccount(TestItem.AddressA), Is.True);
+                    Assert.That(balManager.GeneratedBlockAccessList.HasAccount(TestItem.AddressC), Is.True);
+                    Assert.That(balManager.GeneratedBlockAccessList.HasAccount(TestItem.AddressB), Is.False);
+                }
             }
 
             static Transaction BuildTransfer(PrivateKey sender, ulong gasLimit) => Build.A.Transaction
@@ -519,7 +564,6 @@ namespace Nethermind.Blockchain.Test
                 GasPrice = 1,
                 DecodedMaxFeePerGas = 1,
                 Frames = txType == TxType.FrameTx ? [] : null,
-                FrameSignatures = txType == TxType.FrameTx ? [] : null,
             };
 
             Block block = Build.A.Block.WithGasLimit(GasCostOf.Transaction * 2).TestObject;
@@ -561,7 +605,7 @@ namespace Nethermind.Blockchain.Test
         }
 
         [TestCase(100_000UL, 0, false)]
-        [TestCase(118_000UL, 0, true)]
+        [TestCase(121_000UL, 0, true)]
         [TestCase(10_000UL, 4000, true)]
         public void Frame_transaction_is_gated_on_its_max_gas(ulong frameGasLimit, int frameDataLength, bool expectedSkipped)
         {
@@ -576,7 +620,6 @@ namespace Nethermind.Blockchain.Test
                 Nonce = 0,
                 SenderAddress = TestItem.AddressA,
                 Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, frameGasLimit, UInt256.Zero, frameData)],
-                FrameSignatures = [],
                 GasLimit = frameGasLimit,
                 GasPrice = 1,
                 DecodedMaxFeePerGas = 1,
@@ -622,7 +665,6 @@ namespace Nethermind.Blockchain.Test
                 .TestObject;
             // The picker prices a frame tx through its frames, so it needs at least one to be priceable.
             frameBlobTx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: GasCostOf.Transaction, UInt256.Zero, default)];
-            frameBlobTx.FrameSignatures = [];
 
             Block block = Build.A.Block
                 .WithNumber(1)
@@ -668,7 +710,6 @@ namespace Nethermind.Blockchain.Test
                 Nonce = 0,
                 SenderAddress = TestItem.AddressA,
                 Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, verifyGas, UInt256.Zero, default)],
-                FrameSignatures = [],
                 GasLimit = verifyGas,
                 GasPrice = 1,
                 DecodedMaxFeePerGas = 1,
@@ -760,7 +801,7 @@ namespace Nethermind.Blockchain.Test
             txExecutor.SetBlockExecutionContext(new BlockExecutionContext(blockToProduce.Header, spec));
             txExecutor.ProcessTransactions(blockToProduce, ProcessingOptions.ProducingBlock, receiptsTracer);
 
-            return blockToProduce.Transactions.ToArray();
+            return blockToProduce.Transactions.Select(static tx => tx.Transaction).ToArray();
         }
 
         private static Transaction[] RunBlockProduction(
@@ -769,7 +810,7 @@ namespace Nethermind.Blockchain.Test
             Block block,
             IReleaseSpec spec)
         {
-            BlockToProduce blockToProduce = new(block.Header, block.Transactions, block.Uncles);
+            BlockToProduce blockToProduce = new(block.Header, Array.ConvertAll(block.Transactions, static tx => (MempoolTransaction)tx), block.Uncles);
             return RunBlockProduction(transactionProcessor, stateProvider, new TestSingleReleaseSpecProvider(spec), blockToProduce, spec);
         }
     }

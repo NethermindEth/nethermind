@@ -131,6 +131,11 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// <inheritdoc cref="IWorldStateScopeProvider.IScope.SupportsPrefetch"/>
     bool SupportsPrefetch => false;
 
+    void IReadOnlyStateProvider.PrefetchAccounts(Span<Address> accounts)
+    {
+        if (SupportsPrefetch) Prefetch(accounts, [], default);
+    }
+
     /// <summary>
     /// <c>false</c> when the current scope is trie-less: it rehashes neither storage nor the state trie, so
     /// <see cref="IReadOnlyStateProvider.StateRoot"/> stays at the base block's root.
@@ -140,6 +145,9 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// scope leaves storage roots stale.
     /// </remarks>
     bool IsTrieBacked => true;
+
+    /// <summary>Whether this account may have slot writes or clears that its account storage root does not reflect.</summary>
+    bool MayHavePendingStorage(Address address) => true;
 
     /// <summary>Applies prefix account changes to block-start caches. False leaves state unchanged and requires ordinary replay.</summary>
     bool TryApplyAccountOverlay(IStateReadOverlay overlay) => false;
@@ -251,6 +259,15 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     ArrayPoolList<AddressAsKey>? GetAccountChanges();
 
     void ResetTransient();
+
+    /// <summary>Deletes the accounts that the changes after <paramref name="snapshot"/> left empty.</summary>
+    /// <remarks>
+    /// EIP-161: a commit at the end of a transaction does the same. Block building commits once per block, so it calls
+    /// this to keep these accounts and their storage absent for the next transactions. A restore to
+    /// <paramref name="snapshot"/> or earlier undoes the deletions.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The implementation only validates blocks and does not build them.</exception>
+    void RemoveEmptyAccounts(in Snapshot snapshot);
 
     public void AddAccountRead(Address address) { }
 

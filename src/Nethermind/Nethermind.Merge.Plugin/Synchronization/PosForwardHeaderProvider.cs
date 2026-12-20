@@ -18,7 +18,7 @@ using Nethermind.Synchronization.Reporting;
 
 namespace Nethermind.Merge.Plugin.Synchronization;
 
-public class PosForwardHeaderProvider : PowForwardHeaderProvider
+public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
 {
     private const int CacheBatchMultiplier = 4;
 
@@ -93,7 +93,7 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider
         int fetchSize = Math.Max(maxHeader * CacheBatchMultiplier, MinCachedHeaderBatchSize);
         // Forward `skipLastN` so `ChainLevelHelper` enforces the same chain-tip exclusion as the
         // pre-cache implementation; trim the slice tail again at serve time to honour per-call values.
-        BlockHeader[]? fresh = _chainLevelHelper.GetNextHeaders(fetchSize, long.MaxValue, skipLastBlockCount: skipLastN);
+        BlockHeader[]? fresh = _chainLevelHelper.GetNextHeaders(fetchSize, skipLastBlockCount: skipLastN);
         if (fresh is null || fresh.Length <= 1)
         {
             if (_logger.IsTrace) _logger.Trace("Chain level helper got no headers suggestion");
@@ -195,8 +195,16 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider
         _poSSwitcher.TryUpdateTerminalBlock(currentHeader);
 
     // Used only in get block header in pre merge forward header provider, this hook stops pre merge forward header provider.
-    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || bestPeer.TotalDifficulty > (_blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero)) &&
+    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || bestPeer.TotalDifficulty > ((_blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero)) &&
             !_poSSwitcher.HasEverReachedTerminalBlock();
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Classifies the header with the call <see cref="MergeSealValidator.ValidateSeal"/> uses to accept a post-merge
+    /// seal without the pre-merge validator, so a post-merge header needs no hint (with Ethash, a hint for an epoch
+    /// without a cache starts a build). The terminal PoW block is not post-merge, so it is still hinted.
+    /// </remarks>
+    protected override bool NeedsSealHint(BlockHeader header) => !_poSSwitcher.GetBlockConsensusInfo(header).IsPostMerge;
 
     protected override IOwnedReadOnlyList<BlockHeader> FilterPosHeader(IOwnedReadOnlyList<BlockHeader> response)
     {
@@ -246,5 +254,5 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider
         }
     }
 
-    internal void UnsubscribeForTest() => _blockTree.OnUpdateMainChain -= BlockTreeOnUpdateMainChain;
+    public void Dispose() => _blockTree.OnUpdateMainChain -= BlockTreeOnUpdateMainChain;
 }

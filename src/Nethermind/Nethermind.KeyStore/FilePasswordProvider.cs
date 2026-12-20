@@ -13,10 +13,10 @@ namespace Nethermind.KeyStore
     {
         private readonly Func<Address, string> _addressToFileMapper = addressToFileMapper ?? throw new ArgumentNullException(nameof(addressToFileMapper));
 
-        public override SecureString GetPassword(Address address)
+        public override SecureString? GetPassword(Address address)
         {
             string fileName = _addressToFileMapper(address);
-            SecureString password = null;
+            SecureString? password = null;
             if (!string.IsNullOrWhiteSpace(fileName) && File.Exists(fileName))
             {
                 password = GetPasswordFromFile(fileName);

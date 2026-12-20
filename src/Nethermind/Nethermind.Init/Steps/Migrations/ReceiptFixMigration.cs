@@ -26,10 +26,11 @@ namespace Nethermind.Init.Steps.Migrations
 {
     public class ReceiptFixMigration(
         IBlockTree blockTree,
-        IReceiptStorage receiptStorage,
+        IReceiptMigrationStore receiptStorage,
         ISyncPeerPool syncPeerPool,
         ISyncConfig syncConfig,
         ISpecProvider specProvider,
+        IReceiptsRootCalculator receiptsRootCalculator,
         ILogManager logManager) : IDatabaseMigration
     {
         private readonly ILogger _logger = logManager.GetClassLogger<ReceiptFixMigration>();
@@ -55,6 +56,7 @@ namespace Nethermind.Init.Steps.Migrations
                     logManager,
                     syncPeerPool,
                     specProvider,
+                    receiptsRootCalculator,
                     blockTree,
                     cancellationToken
                 );
@@ -77,15 +79,16 @@ namespace Nethermind.Init.Steps.Migrations
         private class MissingReceiptsFixVisitor(
             ulong startLevel,
             ulong endLevel,
-            IReceiptStorage receiptStorage,
+            IReceiptMigrationStore receiptStorage,
             ILogManager logManager,
             ISyncPeerPool syncPeerPool,
             ISpecProvider specProvider,
+            IReceiptsRootCalculator receiptsRootCalculator,
             IBlockTree blockTree,
             CancellationToken cancellationToken
             ) : ReceiptsVerificationVisitor(startLevel, endLevel, receiptStorage, logManager)
         {
-            private readonly IReceiptStorage _receiptStorage = receiptStorage;
+            private readonly IReceiptMigrationStore _receiptStorage = receiptStorage;
             private readonly TimeSpan _delay = TimeSpan.FromSeconds(5);
 
             public override async Task<BlockVisitOutcome> VisitBlock(Block block, CancellationToken ct)
@@ -166,7 +169,7 @@ namespace Nethermind.Init.Steps.Migrations
                 IReleaseSpec spec = specProvider.GetSpec(block.Header);
                 // Same rule as the fast-sync receipts feed: EIP-7668 roots ignore blooms, otherwise recompute all-zero blooms from logs.
                 if (!spec.IsEip7668Enabled) ReceiptsSyncFeed.NormalizeZeroBlooms(receipts);
-                return ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, spec, block.ReceiptsRoot) == block.ReceiptsRoot;
+                return receiptsRootCalculator.GetReceiptsRoot(receipts, spec, block.ReceiptsRoot) == block.ReceiptsRoot;
             }
         }
     }

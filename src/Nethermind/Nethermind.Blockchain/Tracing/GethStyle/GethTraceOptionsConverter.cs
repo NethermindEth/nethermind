@@ -60,12 +60,13 @@ internal sealed class GethTraceOptionsConverter : JsonConverter<GethTraceOptions
 
         public bool? DisableMemory { get => !_enableMemory; set { if (value is { } v) _enableMemory = !v; } }
         public bool? EnableMemory { get => _enableMemory; set { if (value is { } v) _enableMemory = v; } }
-        public string Tracer { get; set; }
+        public string? Tracer { get; set; }
         public Hash256? TxHash { get; set; }
 
         [JsonConverter(typeof(GethTraceOptions.TransactionIndexConverter))]
         public ulong? TxIndex { get; set; }
 
+        [JsonConverter(typeof(GethTraceOptions.TracerConfigConverter))]
         public JsonElement? TracerConfig { get; set; }
         public Dictionary<Address, AccountOverride>? StateOverrides { get; set; }
         public BlockOverride? BlockOverrides { get; set; }

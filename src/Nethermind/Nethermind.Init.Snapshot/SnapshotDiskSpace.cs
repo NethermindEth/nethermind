@@ -22,6 +22,7 @@ internal static class SnapshotDiskSpace
         if (drives is [IDriveInfo drive, ..] && drive.AvailableFreeSpace < required)
             throw new IOException(
                 $"Insufficient disk space on '{drive.RootDirectory.FullName}' to {operation} the snapshot: " +
-                $"need at least {required} bytes, {drive.AvailableFreeSpace} available.");
+                $"need at least {required} bytes, {drive.AvailableFreeSpace} available. " +
+                "Free up disk space, or set Snapshot.Enabled to false to start without restoring the snapshot.");
     }
 }

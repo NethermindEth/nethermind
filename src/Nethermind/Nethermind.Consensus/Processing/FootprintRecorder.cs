@@ -41,7 +41,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
     private int _effectCount;
     private StateEffect _unrecordedEffect;
 
-    private (Snapshot Snapshot, int Effects)[] _frames = new (Snapshot, int)[16];
+    private (Snapshot Snapshot, int Effects, bool Ambiguous)[] _frames = new (Snapshot, int, bool)[16];
     private int _frameCount;
 
     private BalanceMerge[] _merges = new BalanceMerge[32];
@@ -93,7 +93,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         }
         if (_merges.Length > RetainedCapacity) _merges = new BalanceMerge[32];
         if (_lastWrites.Length > RetainedCapacity) _lastWrites = new int[64];
-        if (_frames.Length > RetainedCapacity) _frames = new (Snapshot, int)[16];
+        if (_frames.Length > RetainedCapacity) _frames = new (Snapshot, int, bool)[16];
         Outcome.Reset(progress, txIndex, token);
 
         // As in block processing: empty transient storage, and originals (EIP-2200) taken at the transaction's start.
@@ -131,7 +131,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         if ((sender.Fields & AccountFields.Nonce) == 0 || sender.Nonce != tx.Nonce || !sender.Exists) return null;
 
         // Before the accounts are copied: merging balance changes can raise an account's minimum balance.
-        StateEffect[] effects = CompactEffects();
+        StateEffect[] effects = CompactEffects(out int storageWrites);
 
         int accountCount = 0;
         for (int i = 0; i < _accountCount; i++)
@@ -154,13 +154,22 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         }
 
         SlotPrecondition[] slots = slotCount == 0 ? [] : new SlotPrecondition[slotCount];
+        int accountIndex = 0;
+        int retainedAccounts = 0;
         for (int i = 0, j = 0; i < _slotCount; i++)
         {
-            if (_slots[i].Read) slots[j++] = _slots[i];
+            ref readonly SlotPrecondition slot = ref _slots[i];
+            if (!slot.Read) continue;
+            while (accountIndex < slot.AccountsBefore)
+            {
+                if (_accounts[accountIndex++].Fields != AccountFields.None) retainedAccounts++;
+            }
+            slots[j] = slot;
+            slots[j++].AccountsBefore = retainedAccounts;
         }
 
         FootprintReceipt receipt = new(Outcome.Success, Outcome.Recipient!, Outcome.Gas, Outcome.Logs, Outcome.Error);
-        return new TransactionFootprint(tx, accounts, slots, effects, in receipt, in result, in _counts.Value)
+        return new TransactionFootprint(tx, accounts, slots, effects, storageWrites, in receipt, in result, in _counts.Value)
         {
             Refreshed = refreshed,
             ContextReads = Machine?.BlockContextReads ?? AllContextReads
@@ -177,8 +186,9 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
     /// account's storage is not reset. A zero-value debit changes nothing, and neither does a zero-value credit to an
     /// account that cannot be empty.
     /// </remarks>
-    private StateEffect[] CompactEffects()
+    private StateEffect[] CompactEffects(out int storageWrites)
     {
+        storageWrites = 0;
         int effectCount = _effectCount;
         if (effectCount == 0) return [];
 
@@ -231,7 +241,12 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
                 int slot = owners[e];
                 if (lastWrites[slot] != e) continue;
                 ref readonly SlotPrecondition read = ref _slots[slot];
-                if (read.Read && effect.Value == read.Value && !ResetsStorage(effect.Address, merges)) continue;
+                if (read.Read)
+                {
+                    effect.ChangesReadSlot = effect.Value != read.Value;
+                    if (!effect.ChangesReadSlot && !ResetsStorage(effect.Address, merges)) continue;
+                }
+                storageWrites++;
             }
             else if (effect.Kind is EffectKind.AddToBalance or EffectKind.SubtractFromBalance && effect.Value.IsZero)
             {
@@ -334,6 +349,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
             ref SlotPrecondition slot = ref _slots[index];
             slot = default;
             slot.Cell = cell;
+            slot.AccountsBefore = _accountCount;
             if (currentKnown) slot.Value = currentValue;
             else State.Get(in cell, out slot.Value);
         }
@@ -373,8 +389,16 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
 
     private void PushFrame(in Snapshot snapshot)
     {
+        if (_frameCount > 0 && SamePositions(in _frames[_frameCount - 1].Snapshot, in snapshot))
+        {
+            ref (Snapshot Snapshot, int Effects, bool Ambiguous) previous = ref _frames[_frameCount - 1];
+            previous.Ambiguous = previous.Ambiguous || !IsUnambiguous(previous.Effects);
+            previous.Effects = _effectCount;
+            return;
+        }
+
         if (_frameCount == _frames.Length) Array.Resize(ref _frames, _frames.Length * 2);
-        _frames[_frameCount++] = (snapshot, _effectCount);
+        _frames[_frameCount++] = (snapshot, _effectCount, false);
     }
 
     private static bool SamePositions(in Snapshot left, in Snapshot right) =>
@@ -397,7 +421,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
 
         int i = _frameCount - 1;
         while (i >= 0 && !SamePositions(in _frames[i].Snapshot, in snapshot)) i--;
-        if (i < 0 || !IsUnambiguous(i))
+        if (i < 0 || _frames[i].Ambiguous)
         {
             _opaque = true;
             return;
@@ -412,11 +436,9 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
     /// Snapshots with the same positions cannot tell which frame a revert undoes. That is harmless only when the
     /// effects between them are zero-value balance changes, which leave a live account as it is.
     /// </remarks>
-    private bool IsUnambiguous(int index)
+    private bool IsUnambiguous(int firstEffect)
     {
-        int first = index;
-        while (first > 0 && SamePositions(in _frames[first - 1].Snapshot, in _frames[index].Snapshot)) first--;
-        for (int e = _frames[first].Effects; e < _frames[index].Effects; e++)
+        for (int e = firstEffect; e < _effectCount; e++)
         {
             ref readonly StateEffect effect = ref _effects[e];
             if (!effect.Value.IsZero
@@ -732,7 +754,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         public bool Merged;
     }
 
-    internal sealed class OutcomeTracer : TxTracer, ITxTracer
+    internal sealed class OutcomeTracer : TxTracer, ITxTracer, IStackIndependentCancellationPoll
     {
         private IBlockProcessingProgress? _progress;
         private int _txIndex;

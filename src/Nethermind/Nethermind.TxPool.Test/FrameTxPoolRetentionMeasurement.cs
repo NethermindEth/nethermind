@@ -191,7 +191,6 @@ public class FrameTxPoolRetentionMeasurement
             Nonce = nonce,
             SenderAddress = TestItem.AddressA,
             Frames = frames,
-            FrameSignatures = [],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
@@ -205,7 +204,7 @@ public class FrameTxPoolRetentionMeasurement
         ChainHeadInfoProvider headInfo = new(
             new ChainHeadSpecProvider(_specProvider, _blockTree),
             _blockTree,
-            _stateProvider);
+            _stateProvider, new());
 
         TxPoolConfig config = new() { GasLimit = 30_000_000 };
         return new TxPool(

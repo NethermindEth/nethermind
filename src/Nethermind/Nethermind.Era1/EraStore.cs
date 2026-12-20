@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Era1.Exceptions;
 using NonBlocking;
+using Nethermind.Int256;
 
 namespace Nethermind.Era1;
 
@@ -152,7 +153,23 @@ public class EraStore : IEraStore
     private EraReader GetReader(long epoch)
     {
         GuardMissingEpoch(epoch);
-        return new EraReader(new E2StoreReader(_epochs[epoch]));
+        EraReader reader = new(new E2StoreReader(_epochs[epoch]));
+        try
+        {
+            ulong firstBlock = reader.FirstBlock;
+            if (epoch == FirstEpoch) return reader;
+
+            ulong expectedFirstBlock = FirstBlock + (ulong)(epoch - FirstEpoch) * _maxEraFile;
+            if (firstBlock != expectedFirstBlock)
+                throw new EraVerificationException($"Era file of epoch {epoch} starts at block {firstBlock}, expected {expectedFirstBlock}.");
+
+            return reader;
+        }
+        catch
+        {
+            reader.Dispose();
+            throw;
+        }
     }
 
     private async ValueTask EnsureEpochVerified(long epoch, EraReader reader, CancellationToken cancellation)
@@ -206,11 +223,11 @@ public class EraStore : IEraStore
     }
 
     /// <inheritdoc/>
-    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
     {
         long partOfEpoch = GetEpochNumber(number);
         if (!_epochs.ContainsKey(partOfEpoch))
-            return (null, null, null);
+            return (null, null, null, null);
 
         using EraRenter _ = RentReader(partOfEpoch, out EraReader reader);
         if (ensureValidated) await EnsureEpochVerified(partOfEpoch, reader, cancellation);

@@ -479,11 +479,12 @@ public class MetricsTests
     }
 
     [Test]
-    public void Register_and_update_metrics_should_not_throw_exception()
+    public void Register_and_update_metrics_should_not_throw_exception([Values] bool enableDetailedMetric)
     {
         MetricsConfig metricsConfig = new()
         {
-            Enabled = true
+            Enabled = true,
+            EnableDetailedMetric = enableDetailedMetric
         };
         List<Type> knownMetricsTypes =
         [
@@ -494,11 +495,11 @@ public class MetricsTests
             typeof(JsonRpc.Metrics),
             typeof(Db.Metrics),
             typeof(Network.Metrics),
+            typeof(Network.Discovery.Metrics),
             typeof(Init.Metrics),
             typeof(Synchronization.Metrics),
             typeof(Trie.Metrics),
             typeof(Trie.Pruning.Metrics),
-            typeof(Shutter.Metrics),
             typeof(History.Metrics)
         ];
         TestErrorLogManager logManager = new();

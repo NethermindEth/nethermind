@@ -60,7 +60,7 @@ public class CanonicalIndexReorgServingTests
         CanonicalReorgFixture fixture = CanonicalReorgFixture.Create();
         UnsignedChain.ChainBlock[] chainA = fixture.ImportLongerChainA();
         CanonicalReorgFixture.Reorg reorg = fixture.ReorgToSkippingChainB();
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         pool.Add(reorg.B1.Root, 1, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot: 1, blobCount: 1, seed: 0x31));
         pool.Add(chainA[1].Root, 2, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot: 2, blobCount: 1, seed: 0x32));
         pool.Add(chainA[2].Root, 3, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot: 3, blobCount: 1, seed: 0x33));

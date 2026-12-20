@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -30,8 +29,9 @@ public sealed class BeaconBlocksByRangeProtocolV2(BeaconChainSpec spec, BeaconCh
         BeaconBlocksByRangeRequest request = dial.Request;
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
         RequestTiming? timing = exchange.Timing;
-        Stream stream = new ChannelStreamAdapter(downChannel);
-        await WriteRequestAndEofAsync(downChannel, stream, BeaconBlocksByRangeRequest.Encode(request), RespTimeout);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
+        await WriteRequestAndEofAsync(downChannel, stream, BeaconBlocksByRangeRequest.Encode(request), RespTimeout, invocation);
 
         // Checked per chunk, so every block handed to OnBlock is inside the requested range and in slot order.
         ulong? previousSlot = null;
@@ -45,21 +45,22 @@ public sealed class BeaconBlocksByRangeProtocolV2(BeaconChainSpec spec, BeaconCh
 
             previousSlot = slot;
             dial.OnBlock?.Invoke(block);
-        });
+        }, invocation: invocation);
     }
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
     {
-        Stream stream = new ChannelStreamAdapter(downChannel);
+        using ChannelStreamAdapter stream = new(downChannel);
+        CancellationToken invocation = InvocationCancellation(context);
         await using InboundRequest? inboundSlot = TryEnterInbound(context, Id);
         if (inboundSlot is null)
         {
-            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout);
+            using CancellationTokenSource refusal = StartTimeout(TtfbTimeout, invocation);
             await ReqRespFraming.WriteErrorChunkAsync(stream, ReqRespFraming.ResponseCode.RateLimited, "Too many concurrent requests", refusal.Token);
             return;
         }
 
-        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxBlocksResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(RespTimeout, MaxBlocksResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -89,7 +90,7 @@ public sealed class BeaconBlocksByRangeProtocolV2(BeaconChainSpec spec, BeaconCh
             for (ulong offset = 0; offset < count && offset <= ulong.MaxValue - request.StartSlot; offset++)
             {
                 ulong slot = request.StartSlot + offset;
-                if (store.TryGetCanonicalRoot(slot, out Hash256? root) && store.TryGetForkedBlock(root, out ForkedSignedBeaconBlock? block))
+                if (store.TryGetCanonicalRoot(slot, out Hash256? root) && store.TryGetStoredBlock(root, out StoredBlock block))
                 {
                     // BeaconBlocksByRange: each parent_root MUST match the preceding block, so a reorg mid-reply ends the reply.
                     if (previousRoot is not null && block.ParentRoot != previousRoot)
@@ -97,7 +98,7 @@ public sealed class BeaconBlocksByRangeProtocolV2(BeaconChainSpec spec, BeaconCh
                         break;
                     }
 
-                    await WriteBlockChunkAsync(stream, block, cts);
+                    await WriteBlockChunkAsync(stream, block.Slot, block.Ssz, cts);
                     previousRoot = root;
                 }
             }
@@ -109,7 +110,7 @@ public sealed class BeaconBlocksByRangeProtocolV2(BeaconChainSpec spec, BeaconCh
         }
         catch (OperationCanceledException)
         {
-            RecordFailure(Id, ReqRespFailureReason.Timeout);
+            if (!invocation.IsCancellationRequested) RecordFailure(Id, ReqRespFailureReason.Timeout);
         }
     }
 }

@@ -5,7 +5,10 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Precompiles;
+using Nethermind.Evm;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.State;
 using Nethermind.Xdc.RPC;
 using Nethermind.Xdc.Test.Helpers;
 using NUnit.Framework;
@@ -49,6 +52,27 @@ internal class XdcTestBlockchainTests
     }
 
     [Test]
+    public async Task FirstPragueBlockInstallsMulticall3()
+    {
+        _blockchain.ChangeReleaseSpec(spec => spec.IsEip2935Enabled = true);
+
+        await _blockchain.AddBlock();
+
+        BlockHeader head = _blockchain.BlockTree.Head!.Header;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_blockchain.StateReader.GetCode(head, XdcMulticall3Installer.Address), Is.EqualTo(XdcMulticall3Installer.RuntimeCode));
+            Assert.That(_blockchain.StateReader.GetNonce(head, XdcMulticall3Installer.Address), Is.EqualTo(1UL));
+        }
+    }
+
+    [Test]
+    public void PointEvaluationResolvesToTheStub() =>
+        Assert.That(
+            _blockchain.Container.Resolve<IPrecompileProvider>().GetPrecompiles()[PrecompiledAddresses.PointEvaluation].Precompile,
+            Is.SameAs(XdcKzgStubPrecompile.Instance));
+
+    [Test]
     public async Task SetupXdcChainAndValidateAllHeaders([Values(180, 91)] int count)
     {
         //Shorten the epoch length so we can run the test faster
@@ -59,6 +83,7 @@ internal class XdcTestBlockchainTests
         });
 
         await _blockchain.AddBlocks(count);
+        _blockchain.Timestamper.Set(DateTimeOffset.FromUnixTimeSeconds((long)_blockchain.BlockTree.Head!.Timestamp).UtcDateTime);
         IHeaderValidator headerValidator = _blockchain.Container.Resolve<IHeaderValidator>();
         BlockHeader parent = _blockchain.BlockTree.Genesis!;
         for (ulong i = 1; i < _blockchain.BlockTree.Head!.Number; i++)

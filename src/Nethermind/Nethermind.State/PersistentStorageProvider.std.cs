@@ -158,6 +158,7 @@ internal sealed partial class PersistentStorageProvider
         if (!exists)
         {
             slot = value;
+            TrackOriginal(in cell, in value);
         }
         return slot;
     }
@@ -227,7 +228,7 @@ internal sealed partial class PersistentStorageProvider
             // Deletes are likely rare, so start with zero capacity; the pooled array is rented only on first Add.
             using ArrayPoolListRef<UInt256> deferredDeletes = new(0);
 
-            foreach (KeyValuePair<SlotKey, StorageChangeTrace> kvp in BlockChange)
+            foreach (KeyValuePair<StorageSlotKey, StorageChangeTrace> kvp in BlockChange)
             {
                 if (!kvp.Value.IsPendingWrite)
                 {

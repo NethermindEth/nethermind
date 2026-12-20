@@ -148,6 +148,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
             ResultWrapper<PayloadStatusV1> result = await detector.InnerEngine.engine_newPayloadV4(payload, versionedHashes, message.ParentRoot, requests);
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             Interlocked.Add(ref Metrics.NewPayloadMillisecondsCount, (ulong)elapsed.TotalMilliseconds);
+            Metrics.BeaconChainNewPayloadMicros.Observe(elapsed.TotalMicroseconds);
             return (Unwrap(result.Result, result.Data, "newPayloadV4"), elapsed);
         }, body.Graffiti, payload.BlockNumber);
     }
@@ -197,13 +198,16 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
             Task<(PayloadStatusV1 Status, TimeSpan Elapsed)> pending = Task.Run(async () =>
             {
                 using (call)
-                    return await SendForkchoiceUpdatedAsync(state);
+                {
+                    (PayloadStatusV1 Status, TimeSpan Elapsed) result = await SendForkchoiceUpdatedAsync(state);
+                    Metrics.BeaconChainForkchoiceUpdatedMicros.Observe(result.Elapsed.TotalMicroseconds);
+                    return result;
+                }
             });
             _pendingForkchoice = pending;
             _ = pending.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            (PayloadStatusV1 status, TimeSpan elapsed) = await pending.WaitAsync(ForkchoiceTimeout);
-            return (status, elapsed);
+            return await pending.WaitAsync(ForkchoiceTimeout);
         }, blockNumber: headNumber);
     }
 
@@ -272,11 +276,17 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     /// returns the execution layer's verdict. Unlike <see cref="NewPayload(SignedBeaconBlock)"/> it
     /// needs no <see cref="CurrentBlock"/>: the envelope carries its own parent beacon block root.
     /// </summary>
-    public async Task<PayloadStatusV1> NewPayload(ExecutionPayloadGloas payload, Hash256?[] versionedHashes, Hash256 parentBeaconBlockRoot, ExecutionRequestsGloas executionRequests)
+    public Task<PayloadStatusV1> NewPayload(ExecutionPayloadGloas payload, Hash256?[] versionedHashes, Hash256 parentBeaconBlockRoot, ExecutionRequestsGloas executionRequests) =>
+        NewPayload(payload, versionedHashes, parentBeaconBlockRoot, PayloadConverter.ToExecutionRequestsList(executionRequests));
+
+    /// <summary>
+    /// Submits a Gloas execution payload via <c>engine_newPayloadV5</c> with an execution request
+    /// list that is already encoded as EIP-7685 <c>request_type ++ request_data</c> entries.
+    /// </summary>
+    internal async Task<PayloadStatusV1> NewPayload(ExecutionPayloadGloas payload, Hash256?[] versionedHashes, Hash256 parentBeaconBlockRoot, byte[][] requests)
     {
         Interlocked.Increment(ref Metrics.NewPayloadCallsCount);
         ExecutionPayloadV4 converted = PayloadConverter.ToExecutionPayloadV4(payload);
-        byte[][] requests = PayloadConverter.ToExecutionRequestsList(executionRequests);
         return await CallEngineAsync("newPayloadV5", _logger.IsInfo ? $"{converted.BlockNumber} ({converted.BlockHash?.ToShortString()})" : null, async () =>
         {
             using IDisposable call = detector.EnterEmbeddedCall("newPayloadV5");
@@ -285,6 +295,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
             ResultWrapper<PayloadStatusV1> result = await detector.InnerEngine.engine_newPayloadV5(converted, versionedHashes, parentBeaconBlockRoot, requests);
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             Interlocked.Add(ref Metrics.NewPayloadMillisecondsCount, (ulong)elapsed.TotalMilliseconds);
+            Metrics.BeaconChainNewPayloadMicros.Observe(elapsed.TotalMicroseconds);
             return (Unwrap(result.Result, result.Data, "newPayloadV5"), elapsed);
         }, blockNumber: converted.BlockNumber);
     }
@@ -295,7 +306,11 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
         NotifyNewPayload(payload, versionedHashes, parentBeaconBlockRoot, executionRequests, out _);
 
     /// <inheritdoc/>
-    public ExecutionStatus NotifyNewPayload(ExecutionPayloadGloas payload, Hash256?[] versionedHashes, Hash256 parentBeaconBlockRoot, ExecutionRequestsGloas executionRequests, out Hash256? latestValidHash)
+    public ExecutionStatus NotifyNewPayload(ExecutionPayloadGloas payload, Hash256?[] versionedHashes, Hash256 parentBeaconBlockRoot, ExecutionRequestsGloas executionRequests, out Hash256? latestValidHash) =>
+        NotifyNewPayload(payload, versionedHashes, parentBeaconBlockRoot, PayloadConverter.ToExecutionRequestsList(executionRequests), out latestValidHash);
+
+    /// <summary>Same as the <see cref="ExecutionRequestsGloas"/> overload, with an already encoded execution request list.</summary>
+    internal ExecutionStatus NotifyNewPayload(ExecutionPayloadGloas payload, Hash256?[] versionedHashes, Hash256 parentBeaconBlockRoot, byte[][] executionRequests, out Hash256? latestValidHash)
     {
         PayloadStatusV1 status = NewPayload(payload, versionedHashes, parentBeaconBlockRoot, executionRequests).GetAwaiter().GetResult();
         latestValidHash = status.LatestValidHash;

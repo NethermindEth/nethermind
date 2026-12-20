@@ -59,13 +59,14 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         IPAddress? remoteAddress = null,
         StringValues forwardedFor = default,
         long maxUnsentResponseSize = 0,
-        int sendTimeout = 0)
+        int sendTimeout = 0,
+        ClientAddressResolver? clientResolver = null)
         : base(clientName, stream, jsonSerializer, RequestSizeLimit(maxRequestBodySize))
     {
         _jsonRpcProcessor = jsonRpcProcessor;
         _jsonRpcLocalStats = jsonRpcLocalStats;
         _maxBatchResponseBodySize = maxBatchResponseBodySize;
-        _jsonRpcContext = new JsonRpcContext(endpointType, this, url) { RemoteAddress = remoteAddress, ForwardedFor = forwardedFor };
+        _jsonRpcContext = new JsonRpcContext(endpointType, this, url) { RemoteAddress = remoteAddress, ForwardedFor = forwardedFor, ClientResolver = clientResolver };
         _sendLock = _jsonRpcContext.IsAuthenticated ? new SocketSendLock() : new SocketSendLock(maxUnsentResponseSize, sendTimeout);
         _processChannel = Channel.CreateBounded<ProcessRequest>(new BoundedChannelOptions(concurrency)
         {
@@ -103,7 +104,17 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         data.AsSpan().CopyTo(memoryOwner.Memory.Span);
         Memory<byte> memory = memoryOwner.Memory[..data.Count];
 
-        await _processChannel.Writer.WriteAsync(new ProcessRequest(memory, memoryOwner), cancellationToken);
+        ProcessRequest request = new(memory, memoryOwner);
+        try
+        {
+            await _processChannel.Writer.WriteAsync(request, cancellationToken);
+        }
+        catch
+        {
+            // Not handed off to a worker (e.g. cancelled while the channel is full), so return the rental here.
+            await request.DisposeAsync();
+            throw;
+        }
     }
 
     public override async Task ReceiveLoopAsync(CancellationToken cancellationToken)

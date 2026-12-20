@@ -115,7 +115,7 @@ namespace Nethermind.Network
             if (_syncPeers.TryRemove(session.SessionId, out SyncPeerProtocolHandlerBase? removed) && removed is not null)
             {
                 _syncPool.RemovePeer(removed);
-                if (removed.IncludeInTxPool) _txPool.RemovePeer(removed);
+                _txPool.RemovePeer(removed);
             }
         }
 
@@ -161,27 +161,29 @@ namespace Nethermind.Network
         private void InitHandler(ISession session, IProtocolHandler handler)
         {
             session.AddProtocolHandler(handler);
-            handler.RegisterWith(session, this);
-            handler.Init();
+            switch (handler)
+            {
+                case P2PProtocolHandler p2pProtocolHandler:
+                    RegisterP2PProtocol(session, p2pProtocolHandler);
+                    break;
+                case SyncPeerProtocolHandlerBase syncPeerProtocolHandler:
+                    session.Node.EthDetails = syncPeerProtocolHandler.Name;
+                    break;
+            }
+
+            handler.Init(this);
         }
 
-        void IProtocolRegistrar.Register(ISession session, ProtocolHandlerBase handler)
-        {
-        }
-
-        void IProtocolRegistrar.Register(ISession session, P2PProtocolHandler handler)
+        private void RegisterP2PProtocol(ISession session, P2PProtocolHandler handler)
         {
             session.PingSender = handler;
 
             Capability[] capabilities = GetAdvertisedCapabilities();
             for (int i = 0; i < capabilities.Length; i++)
             {
-                session.AddSupportedCapability(capabilities[i]);
+                handler.AddSupportedCapability(capabilities[i]);
             }
         }
-
-        void IProtocolRegistrar.Register(ISession session, SyncPeerProtocolHandlerBase handler) =>
-            session.Node.EthDetails = handler.Name;
 
         void IProtocolRegistrar.OnProtocolInitialized(ISession session, ProtocolHandlerBase handler, ProtocolInitializedEventArgs args)
         {
@@ -241,16 +243,6 @@ namespace Nethermind.Network
         {
             if (!RunBasicChecks(session, Protocol.P2P, handler.ProtocolVersion)) return;
 
-            if (handler.ProtocolVersion >= 5)
-            {
-                if (_logger.IsTrace) _logger.Trace($"{handler.ProtocolCode}.{handler.ProtocolVersion} established on {session:hide} - enabling snappy");
-                session.EnableSnappy();
-            }
-            else
-            {
-                if (_logger.IsTrace) _logger.Trace($"{handler.ProtocolCode}.{handler.ProtocolVersion} established on {session:hide} - disabling snappy");
-            }
-
             _stats.ReportP2PInitializationEvent(session.Node, new P2PNodeDetails
             {
                 ClientId = args.ClientId,
@@ -298,7 +290,7 @@ namespace Nethermind.Network
                     }
 
                     _syncPool.AddPeer(handler);
-                    if (handler.IncludeInTxPool) _txPool.AddPeer(handler);
+                    _txPool.AddPeer(handler);
                     if (_logger.IsTrace) _logger.Trace($"{handler.ClientId:hide} sync peer {session:hide} created.");
                 }
                 else

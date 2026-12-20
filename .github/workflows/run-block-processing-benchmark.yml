@@ -17,6 +17,8 @@ permissions:
   pull-requests: write
 
 env:
+  # The runner service enables invariant globalization, under which the culture-bound [GeneratedRegex] in Nethermind.Core fails to compile.
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
   TERM: xterm
   BENCHMARK_PROJECT: src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj
@@ -76,7 +78,7 @@ jobs:
   benchmark:
     needs: resolve-inputs
     if: needs.resolve-inputs.outputs.should_run == 'true'
-    runs-on: benchmark
+    runs-on: [gcp-broker, "id=block-processing-benchmark-${{ github.run_id }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=1h, zones=listed]
     timeout-minutes: 30
     steps:
       # Sibling checkouts, so neither tree picks up the other's Directory.*.props and both build at once.

@@ -118,11 +118,12 @@ public partial class FrameTxFloodMeasurement
 
     private byte[] _frameCalldataPrefix = [];
 
-    private TxFrameSignature[] _frameSignatures = [];
+    private TxFrame[] _proofFrames = [];
 
     private ulong _frameExecutionGasLimit;
 
     private FloodTestBlockchain _chain = null!;
+    private BlockProcessingTracker _processingTracker = null!;
     private BlockHeader _parent = null!;
     private Block _workloadBlock = null!;
     private Transaction[] _floodTxs = null!;
@@ -169,7 +170,7 @@ public partial class FrameTxFloodMeasurement
         s_blockProcessingSignal = false;
         _chain = null!;
         _frameCalldataPrefix = [];
-        _frameSignatures = [];
+        _proofFrames = [];
     }
 
     [TearDown]
@@ -184,7 +185,7 @@ public partial class FrameTxFloodMeasurement
         await BuildChain(shape, ceiling, configuredBudget: configuredBudget);
 
         long simulationFailuresBefore = Volatile.Read(ref Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSimulationFailed);
-        long signatureFailuresBefore = Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid;
+        long signatureFailuresBefore = Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid;
         AcceptTxResult result = _chain.TxPool.SubmitTx(FloodFrameTx(0), TxHandlingOptions.None);
 
         using (Assert.EnterMultipleScope())
@@ -193,7 +194,7 @@ public partial class FrameTxFloodMeasurement
             {
                 Assert.That(result, Is.Not.EqualTo(AcceptTxResult.Accepted),
                     $"the transaction must be refused, not admitted (got {result})");
-                Assert.That(Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid,
+                Assert.That(Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid,
                     Is.GreaterThan(signatureFailuresBefore),
                     "the signature-failure counter did not move, so the refusal was not attributed to the signature filter");
             }
@@ -285,15 +286,13 @@ public partial class FrameTxFloodMeasurement
         public void ResetMaxLag() => Volatile.Write(ref _maxLagUs, 0);
 
         /// <summary>A copy made at submission, as a node holds a gossiped transaction it has just decoded.</summary>
-        /// <remarks>Pool entries are built ahead and age into the oldest generation, and a signature entry caches its
-        /// recovered signer. Submitting them directly would attach that young cache to old objects and promote it,
-        /// filling the oldest generation with work a node never does. A copy with its own entries dies young, and
-        /// pays every recovery itself.</remarks>
+        /// <remarks>Pool entries are built ahead and age into the oldest generation. Submitting them directly would
+        /// attach young caches to old objects and promote them, filling the oldest generation with work a node never
+        /// does. A copy dies young.</remarks>
         private static Transaction AsDecoded(Transaction pooled)
         {
             Transaction decoded = new();
             pooled.CopyTo(decoded, copyHash: true);
-            if (pooled.FrameSignatures is { Length: > 0 } signatures) decoded.FrameSignatures = FrameTxTestFrames.Fresh(signatures);
             return decoded;
         }
 
@@ -340,7 +339,7 @@ public partial class FrameTxFloodMeasurement
 
     private static Func<long>? RejectionCounterFor(string shape) =>
         shape == "signature-stuffed"
-            ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid
+            ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid
             : null;
 
     private void RunFor(TimeSpan window)
@@ -353,18 +352,18 @@ public partial class FrameTxFloodMeasurement
     private void ProcessOnce() => ProcessImport(_workloadBlock);
 
     /// <summary>Processes <paramref name="block"/> on the main branch processor the way the import loop does: with the
-    /// block tree's processing flag raised, unless the arm measures a node without that signal.</summary>
+    /// block processing flag raised, unless the arm measures a node without that signal.</summary>
     private void ProcessImport(Block block)
     {
         bool signal = s_blockProcessingSignal;
-        if (signal) _chain.BlockTree.IsProcessingBlock = true;
+        if (signal) _processingTracker.IsProcessingBlock = true;
         try
         {
             _chain.BranchProcessor.Process(_parent, [block], ProcessingOptions.NoValidation, NullBlockTracer.Instance);
         }
         finally
         {
-            if (signal) _chain.BlockTree.IsProcessingBlock = false;
+            if (signal) _processingTracker.IsProcessingBlock = false;
         }
     }
 
@@ -486,6 +485,7 @@ public partial class FrameTxFloodMeasurement
                 }));
         });
 
+        _processingTracker = _chain.Container.Resolve<BlockProcessingTracker>();
         _parent = _chain.BlockTree.Head!.Header;
         _workloadBlock = BuildWorkloadBlock();
         if (computeVictim) _computeBlock = BuildComputeBlock();
@@ -568,9 +568,7 @@ public partial class FrameTxFloodMeasurement
             ChainId = TestBlockchainIds.ChainId,
             Nonce = 0,
             SenderAddress = Attacker,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
-            // Shared here; the generator gives each submission its own entries as it submits.
-            FrameSignatures = _frameSignatures,
+            Frames = [.. _proofFrames, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: _frameExecutionGasLimit, UInt256.Zero, data)],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
@@ -586,12 +584,9 @@ public partial class FrameTxFloodMeasurement
 
         bool stuffed = shape == "signature-stuffed";
 
-        // Block production does not set ExecutionOptions.FrameSignaturesPreValidated, so every attempt
+        // Block production does not set ExecutionOptions.FrameProofsPreVerified, so every attempt
         // re-runs the recoveries. Validation rejects before the frame loop, so the prefix never runs.
-        TxFrameSignature[] signatures = stuffed
-            ? FrameTxTestFrames.RecoveredSecp256k1Signatures(
-                new EthereumEcdsa(TestBlockchainIds.ChainId), FrameTxPrefixShapes.StuffedSignatureCount(ceiling))
-            : [];
+        TxFrame[] proofs = stuffed ? FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling)) : [];
 
         Transaction tx = new()
         {
@@ -599,8 +594,7 @@ public partial class FrameTxFloodMeasurement
             ChainId = TestBlockchainIds.ChainId,
             Nonce = 0,
             SenderAddress = Attacker,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: stuffed ? FrameTxPrefixShapes.MinimalFrameGas : ceiling, UInt256.Zero, data)],
-            FrameSignatures = signatures,
+            Frames = [.. proofs, new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: stuffed ? FrameTxPrefixShapes.MinimalFrameGas : ceiling, UInt256.Zero, data)],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
@@ -616,7 +610,7 @@ public partial class FrameTxFloodMeasurement
         {
             byte[] verifierCode = Groth16Artifact(sweep, "verifier.hex");
             _frameCalldataPrefix = Groth16Artifact(sweep, "calldata-invalid.hex");
-            _frameSignatures = [];
+            _proofFrames = [];
             _frameExecutionGasLimit = sweep.FrameGasLimit;
             return verifierCode;
         }
@@ -624,14 +618,13 @@ public partial class FrameTxFloodMeasurement
         if (shape == "signature-stuffed")
         {
             _frameCalldataPrefix = [];
-            _frameSignatures = FrameTxTestFrames.RecoveredSecp256k1Signatures(
-                new EthereumEcdsa(TestBlockchainIds.ChainId), FrameTxPrefixShapes.StuffedSignatureCount(ceiling));
+            _proofFrames = FrameTxTestFrames.RecoveredSecp256k1Proofs(FrameTxPrefixShapes.StuffedSignatureCount(ceiling));
             _frameExecutionGasLimit = FrameTxPrefixShapes.MinimalFrameGas;
             return FrameTxPrefixShapes.Code("banned-opcode");
         }
 
         _frameCalldataPrefix = [];
-        _frameSignatures = [];
+        _proofFrames = [];
         _frameExecutionGasLimit = ceiling;
         return FrameTxPrefixShapes.Code(shape);
     }

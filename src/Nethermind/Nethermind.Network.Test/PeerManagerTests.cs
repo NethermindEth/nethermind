@@ -603,7 +603,15 @@ namespace Nethermind.Network.Test
 
             if (genuineDirection == ConnectionDirection.In)
             {
+                // The IN session adds its peer to the pool before it makes the peer active, so the update loop
+                // can dial the peer in that window. Spend the address's filter entry to keep that OUT session out.
+                ctx.RlpxPeer.UseRecentIpFilter();
+                Assert.That(ctx.RlpxPeer.ShouldContact(IPAddress.Parse(template.RemoteHost)), Is.True);
+                int callsOnThread = RlpxMock.ShouldContactCallsOnThread;
                 ctx.RlpxPeer.CreateIncoming(template);
+                // The spend also refuses the pool-add dial, which runs on this thread, so check that dial is not tried at all.
+                Assert.That(RlpxMock.ShouldContactCallsOnThread, Is.EqualTo(callsOnThread),
+                    "the pool-add handler tried to dial the peer that is connecting in");
             }
             else
             {
@@ -1396,11 +1404,21 @@ namespace Nethermind.Network.Test
             }
         }
 
+        // One method per case: the assertion reads the process-wide Metrics.PeerCount, which any other active peer in the
+        // assembly changes, and a [NonParallelizable] on a parameterized method does not isolate it (nunit/nunit#3371).
         [Test]
-        public async Task Will_connect_and_disconnect_on_peer_management()
+        [NonParallelizable]
+        public Task Will_connect_and_disconnect_on_peer_management() => AssertConnectAndDisconnectOnPeerManagement(false);
+
+        [Test]
+        [NonParallelizable]
+        public Task Will_connect_and_disconnect_on_peer_management_with_reconnect_during_removal() => AssertConnectAndDisconnectOnPeerManagement(true);
+
+        private static async Task AssertConnectAndDisconnectOnPeerManagement(bool reconnectDuringRemoval)
         {
             await using Context ctx = new();
             int disconnections = 0;
+            long peerCountBefore = Interlocked.Read(ref Metrics.PeerCount);
             ctx.PeerPool.Start();
             ctx.PeerManager.Start();
             NetworkNode node = new(ctx.GenerateEnode());
@@ -1411,12 +1429,29 @@ namespace Nethermind.Network.Test
             Assert.That(ctx.PeerManager.ActivePeers.Select(p => p.Node.Id), Is.EqualTo(new[] { node.NodeId }));
 
             ctx.Sessions.ForEach(s => s.Disconnected += DisconnectHandler);
+            // An IN session admitted after the removed session is marked closing, but before its disconnect handlers run.
+            if (reconnectDuringRemoval)
+            {
+                Session removedSession = ctx.Sessions.Single();
+                removedSession.Disconnecting += (_, _) => ctx.RlpxPeer.CreateIncoming(new Session(30303, Substitute.For<IRlpxConnection>(), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance)
+                {
+                    RemoteHost = removedSession.RemoteHost,
+                    RemotePort = removedSession.RemotePort,
+                    RemoteNodeId = removedSession.RemoteNodeId
+                });
+            }
 
 #pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
             Assert.That(ctx.PeerPool.TryRemove(node.NodeId, out _), Is.True);
 #pragma warning restore NUnit2045
-            Assert.That(ctx.PeerManager.ActivePeers, Is.Empty);
-            Assert.That(disconnections, Is.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ctx.PeerManager.ActivePeers, Is.Empty);
+                Assert.That(disconnections, Is.EqualTo(1));
+                Assert.That(Interlocked.Read(ref Metrics.PeerCount), Is.EqualTo(peerCountBefore));
+                Assert.That(ctx.Sessions, Has.Count.EqualTo(reconnectDuringRemoval ? 2 : 1));
+                Assert.That(ctx.Sessions.Select(s => s.State), Has.All.GreaterThanOrEqualTo(SessionState.Disconnecting));
+            }
         }
 
         [Test]
@@ -1767,9 +1802,15 @@ namespace Nethermind.Network.Test
             /// <summary>Replaces the accept-everything default with the production recent-IP filter.</summary>
             public void UseRecentIpFilter() => _nodeFilter = NodeFilter.CreateExact(size: 256, timeout: TimeSpan.FromMinutes(5));
 
+            [ThreadStatic] private static int _shouldContactCallsOnThread;
+
+            /// <summary><see cref="ShouldContact"/> calls made on the current thread, by any mock instance.</summary>
+            public static int ShouldContactCallsOnThread => _shouldContactCallsOnThread;
+
             public bool ShouldContact(IPAddress ip, bool exactOnly = false)
             {
                 Interlocked.Increment(ref _shouldContactCallsCount);
+                _shouldContactCallsOnThread++;
                 if (!_nodeFilter.TryAccept(ip, exactOnly)) return false;
 
                 ContactedIps.Add(ip);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Int256;
 
@@ -15,10 +16,9 @@ public class GetPayloadV2Result<TVersionedExecutionPayload>(Block block, UInt256
 
     public UInt256 BlockValue { get; } = blockFees;
 
+    // Created on demand, never null, so always written
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public virtual TVersionedExecutionPayload ExecutionPayload => _executionPayload ??= TVersionedExecutionPayload.Create(Block);
-
-    public TPayload CreateExecutionPayload<TPayload>()
-        where TPayload : ExecutionPayload, IExecutionPayloadParams, IExecutionPayloadFactory<TPayload> => TPayload.Create(Block);
 
     public override string ToString() => $"{{ExecutionPayload: {ExecutionPayload}, Fees: {BlockValue}}}";
 }

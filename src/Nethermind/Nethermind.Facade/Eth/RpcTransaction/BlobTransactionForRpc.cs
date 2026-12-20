@@ -50,8 +50,11 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         base.Populate(transaction, extraData);
         MaxFeePerBlobGas = transaction.MaxFeePerBlobGas ?? 0;
         BlobVersionedHashes = transaction.BlobVersionedHashes ?? [];
+    }
 
-        ShardBlobNetworkWrapper? wrapper = transaction.NetworkWrapper as ShardBlobNetworkWrapper;
+    /// <summary>Fills the sidecar fields from the blob sidecar the transaction travels with in the mempool.</summary>
+    public void PopulateSidecar(ShardBlobNetworkWrapper? wrapper)
+    {
         Blobs = wrapper?.Blobs;
         Commitments = wrapper?.Commitments;
         Proofs = wrapper?.SplitProofs();
@@ -104,6 +107,13 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
     internal override string? GetTraceCallUnsupportedField(IReleaseSpec spec) =>
         base.GetTraceCallUnsupportedField(spec)
         ?? (!spec.IsEip4844Enabled && (MaxFeePerBlobGas is not null || BlobVersionedHashes is not null) ? "blob" : null);
+
+    // Geth's message precheck reports an empty hash list after the fee and fork checks that conversion would skip.
+    internal override string? GetTraceCallForkError(IReleaseSpec spec, UInt256 baseFee) =>
+        BlobVersionedHashes is { Length: 0 }
+            ? GetTraceCallPrecheckError(GetTraceCallUnsupportedField(spec), spec, baseFee)
+                ?? RpcTransactionErrors.DebugTrace(TxErrorMessages.BlobTxMissingBlobVersionedHashes)
+            : base.GetTraceCallForkError(spec, baseFee);
 
     internal override string? GetTraceCallRecipientError() =>
         To is null && BlobVersionedHashes is not null ? TxErrorMessages.TxMissingTo : null;
@@ -202,12 +212,13 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
     }
 
     /// <summary>
-    /// Validates the blob sidecar fields and attaches a <see cref="ShardBlobNetworkWrapper"/>
-    /// to the given <see cref="Transaction"/>. Returns an error string on failure, or
+    /// Validates the blob sidecar fields against the given <see cref="Transaction"/> and builds its
+    /// <see cref="ShardBlobNetworkWrapper"/>. Returns an error string on failure, or
     /// <c>null</c> on success.
     /// </summary>
-    public string? TryAttachSidecar(Transaction tx, ProofVersion version)
+    public string? TryAttachSidecar(Transaction tx, ProofVersion version, out ShardBlobNetworkWrapper? sidecar)
     {
+        sidecar = null;
         string? fieldError = this switch
         {
             { Blobs: null or { Length: 0 } } => "blob transaction requires non-empty blobs",
@@ -225,7 +236,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         if (tx.BlobVersionedHashes is not null && !manager.ValidateHashes(wrapper, tx.BlobVersionedHashes))
             return "blob commitments do not match the supplied blobVersionedHashes";
 
-        tx.NetworkWrapper = wrapper;
+        sidecar = wrapper;
         return null;
     }
 }

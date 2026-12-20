@@ -106,6 +106,7 @@ public class JsonRpcProcessorTests
     [TestCase(ErrorCodes.ResourceUnavailable, false, TestName = "ResourceUnavailable (-32002) is not WARN")]
     [TestCase(ErrorCodes.LimitExceeded, false, TestName = "LimitExceeded (-32005) without suppression is not WARN")]
     [TestCase(ErrorCodes.PrunedHistoryUnavailable, false, TestName = "PrunedHistoryUnavailable (4444) is not WARN")]
+    [TestCase(ErrorCodes.ExecutionReverted, false, TestName = "ExecutionReverted (3) is not WARN")]
     public async Task Error_response_log_level_follows_error_class(int errorCode, bool expectWarn)
     {
         IJsonRpcService service = CreateService(request => new JsonRpcErrorResponse
@@ -140,6 +141,7 @@ public class JsonRpcProcessorTests
     [TestCase(ErrorCodes.InvalidParams, TestName = "InvalidParams (-32602) keeps WARN when authenticated")]
     [TestCase(ErrorCodes.InvalidRequest, TestName = "InvalidRequest (-32600) keeps WARN when authenticated")]
     [TestCase(ErrorCodes.ParseError, TestName = "ParseError (-32700) keeps WARN when authenticated")]
+    [TestCase(ErrorCodes.ExecutionReverted, TestName = "ExecutionReverted (3) keeps WARN when authenticated")]
     public async Task Engine_api_request_errors_keep_warn(int errorCode)
     {
         IJsonRpcService service = CreateService(request => new JsonRpcErrorResponse
@@ -154,6 +156,37 @@ public class JsonRpcProcessorTests
 
         Assert.That(warnLogger.LogList.Where(l => l.Contains($"Code: {errorCode} Message: test message")), Is.Not.Empty,
             $"WARN/ERROR lines: {string.Join(" | ", warnLogger.LogList)}");
+    }
+
+    // A rejected transaction carries the server code -32000 but is the caller's fault, so it follows the request-error
+    // rule above: Debug for unauthenticated callers, WARN when authenticated.
+    [TestCase(true, false, false, TestName = "Rejected transaction is not WARN for an unauthenticated caller")]
+    [TestCase(true, true, true, TestName = "Rejected transaction keeps WARN when authenticated")]
+    [TestCase(false, false, true, TestName = "Server error with the same code keeps WARN")]
+    public async Task Request_error_flag_follows_request_error_log_level(bool requestError, bool isAuthenticated, bool expectWarn)
+    {
+        IJsonRpcService service = CreateService(request => new JsonRpcErrorResponse
+        {
+            Id = request.Id,
+            Error = new Error { Code = ErrorCodes.TransactionRejected, Message = "already known", RequestError = requestError }
+        });
+        string request = CreateRequest("1", "eth_sendRawTransaction", """["0x00"]""");
+        JsonRpcContext context = isAuthenticated ? CreateEngineContext() : CreateHttpContext();
+
+        TestLogger warnLogger = new() { IsInfo = false, IsDebug = false, IsTrace = false };
+        await ProcessAsync(CreateProcessorWithLogger(service, warnLogger), request, context);
+
+        TestLogger debugLogger = new();
+        await ProcessAsync(CreateProcessorWithLogger(service, debugLogger), request, context);
+
+        string expectedFragment = $"Code: {ErrorCodes.TransactionRejected} Message: already known";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warnLogger.LogList.Where(l => l.Contains(expectedFragment)), expectWarn ? Is.Not.Empty : Is.Empty,
+                $"WARN/ERROR lines: {string.Join(" | ", warnLogger.LogList)}");
+            Assert.That(debugLogger.LogList.Where(l => l.Contains(expectedFragment)), Is.Not.Empty,
+                "the rejection must stay available at Debug");
+        }
     }
 
     // The two tests above cover errors a module produced. Bytes that never decode into a request never reach one, so

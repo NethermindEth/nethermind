@@ -15,8 +15,10 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing;
 
-public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, ITxTracer, IJournal<int>, ITxTracerWrapper, IFrameTxReceiptTracer, IInstructionTracingFilter, ITxDiscardAwareTracer, ITxOutputTracingFilter
+public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, ITxTracer, IJournal<int>, IStackSlabForwardingTxTracer, IFrameTxReceiptTracer, IInstructionTracingFilter, ITxDiscardAwareTracer, ITxOutputTracingFilter
 {
+    bool IStackSlabForwardingTxTracer.IsPureForwarder => GetType() == typeof(BlockReceiptsTracer);
+
     private IBlockTracer _otherTracer = NullBlockTracer.Instance;
 
     // EIP-8141: reported by the transaction processor before MarkAsSuccess/MarkAsFailed and
@@ -63,7 +65,9 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public bool IsCancelable => _currentTxTracer.IsCancelable;
     public bool IsCancelled => _currentTxTracer.IsCancelled;
     public bool IsTracingReceipt => true;
-    public bool IsTracingOutput => !IsTracingOnlyReceipts;
+    public bool IsTracingOutput => !IsTracingOnlyReceipts &&
+        (_otherTracer is not ITxOutputTracingFilter { IsTracingOutput: false } ||
+         _currentTxTracer is not ITxOutputTracingFilter { IsTracingOutput: false });
     public bool IsCollectingLogs => BuildsReceipts || _currentTxTracer.IsCollectingLogs || _otherTracer is ITxTracer { IsCollectingLogs: true };
     public bool IsTracingActions => _currentTxTracer.IsTracingActions;
     public bool IsTracingOpLevelStorage => _currentTxTracer.IsTracingOpLevelStorage;
@@ -147,7 +151,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         }
     }
 
-    protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string error, Hash256? stateRoot)
+    protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string? error, Hash256? stateRoot)
     {
         // EIP-7906: a failed assertion discards the body but keeps the validation prefix, whose logs
         // stay in the surviving frame receipts and so in the transaction's log set and bloom.
@@ -419,6 +423,15 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public ITxTracer InnerTracer => _currentTxTracer;
 
     public int TakeSnapshot() => _txReceipts.Count;
+
+    internal void AppendExecutedReceipt(TxReceipt receipt, ulong execution, ulong state)
+    {
+        _cumulativeReceiptGas += receipt.GasUsed;
+        _txReceipts.Add(new TxReceipt(receipt) { GasUsedTotal = _cumulativeReceiptGas });
+        _cumulativeBlockGasPerTx.Add((execution, state));
+        Block.Header.GasUsed = EthereumGasPolicy.CombineBlockGas(execution, state);
+        Block.Header.GasUsedPerDimension = (execution, state);
+    }
 
     public void Restore(int snapshot)
     {

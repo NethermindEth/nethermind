@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Config;
 using Nethermind.Consensus.Comparers;
@@ -46,35 +47,37 @@ namespace Nethermind.Consensus.Producers
         private readonly ITxValidator _specChangeTxValidator = specChangeTxValidator ?? throw new ArgumentNullException(nameof(specChangeTxValidator));
         protected readonly ILogger _logger = logManager?.GetClassLogger<TxPoolTxSource>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public IEnumerable<Transaction> GetTransactions(
+        public IEnumerable<MempoolTransaction> GetTransactions(
             BlockHeader parent,
             BlockHeader targetBlock,
             ulong gasLimit,
             PayloadAttributes? payloadAttributes = null,
-            bool filterSource = false)
+            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null);
+
+        internal IEnumerable<MempoolTransaction> GetTransactions(
+            BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark, HashSet<(AddressAsKey, ulong)>? includedNonces = null)
         {
             IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
             UInt256 baseFee = BaseFeeCalculator.Calculate(parent, spec);
             PendingTransactionsView pending = _transactionPool.GetPendingForProduction(targetBlock, filterSource, baseFee);
             bool isRevalidatedForTarget = pending.IsRevalidated;
-            IReadOnlyDictionary<AddressAsKey, Transaction[]> pendingTransactions = pending.Transactions;
-            IReadOnlyDictionary<AddressAsKey, Transaction[]> pendingBlobTransactionsEquivalences = pending.BlobTransactions;
-            IComparer<Transaction> comparer = GetComparer(parent, new BlockPreparationContext(baseFee, targetBlock.Number))
-                .ThenBy(ByHashTxComparer.Instance); // in order to sort properly and not lose transactions we need to differentiate on their identity which provided comparer might not be doing
+            IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions = pending.Transactions;
+            IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingBlobTransactionsEquivalences = pending.BlobTransactions;
+            IComparer<MempoolTransaction> comparer = GetComparer(parent, new BlockPreparationContext(baseFee, targetBlock.Number));
+            comparer = comparer is ProducerComparer producer ? producer with { IncludeHash = true } : comparer.ThenBy(ByHashTxComparer.Instance.ForMempool());
 
             TxFilterContext filterContext = new(parent, spec, baseFee);
             // EIP-8141: the pool ranks a max_fee by a per-gas view that leaves out intrinsic gas, so the budget the
             // processor checks is checked here too, rather than failing at execution in every block built.
             Func<Transaction, bool> filter = tx => _txFilterPipeline.Execute(tx, in filterContext)
                 && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, UInt256.Zero);
-            bool BlobFilter(Transaction tx) => HasFullBlobData(tx) && filter(tx);
             // A revalidated pool has already rejected everything whose validity changes with the target spec.
             Func<Transaction, bool> pendingTxFilter = isRevalidatedForTarget
                 ? filter
                 : tx => filter(tx) && IsForkSensitiveStateValid(tx, spec);
 
             ulong maxBlobCount = spec.MaxProductionBlobCount(blocksConfig.BlockProductionBlobLimit);
-            IEnumerable<Transaction> transactions = GetOrderedTransactions(
+            IEnumerable<MempoolTransaction> transactions = GetOrderedTransactions(
                 pendingTransactions,
                 comparer,
                 pendingTxFilter,
@@ -85,22 +88,26 @@ namespace Nethermind.Consensus.Producers
             int checkedTransactions = 0;
             int selectedTransactions = 0;
 
-            using ArrayPoolList<Transaction> selectedBlobTxs = new((int)maxBlobCount);
+            using ArrayPoolList<MempoolTransaction> selectedBlobTxs = new((int)maxBlobCount);
 
-            Dictionary<Hash256, Transaction>? fullBlobTxs = null;
-            if (pendingBlobTransactionsEquivalences.Count > 0)
+            Dictionary<Hash256, MempoolTransaction>? fullBlobTxs = null;
+            if (pendingBlobTransactionsEquivalences.Count > 0 && TryUpdateFeePerBlobGas(parent, spec, out UInt256 feePerBlobGas))
             {
-                IEnumerable<(Transaction tx, ulong blobChain)> blobTransactions = GetOrderedBlobTransactions(
-                    pendingBlobTransactionsEquivalences,
-                    comparer,
-                    BlobFilter,
-                    maxBlobCount,
-                    spec);
-                fullBlobTxs = SelectBlobTransactions(blobTransactions, parent, spec, baseFee, selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget);
+                // Keyed nonces can share a sender bucket with an independent account nonce.
+                bool checkBlobFeeAfterOrdering = spec.IsEip8250Enabled;
+                UInt256 orderingBlobFee = checkBlobFeeAfterOrdering ? UInt256.Zero : feePerBlobGas;
+                bool BlobFilter(Transaction tx) => !(orderingBlobFee > tx.MaxFeePerBlobGas)
+                    && tx is LightTransaction { BlobCellMask.IsFull: true } light && light.ProofVersion == spec.BlobProofVersion
+                    && _txFilterPipeline.Execute(tx, in filterContext) && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, orderingBlobFee);
+
+                IEnumerable<MempoolTransaction> blobTransactions = GetOrderedBlobTransactions(
+                    pendingBlobTransactionsEquivalences, comparer, BlobFilter, maxBlobCount, spec, includedNonces);
+                fullBlobTxs = SelectBlobTransactions(blobTransactions, spec, baseFee, feePerBlobGas,
+                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, pendingBlobTransactionsEquivalences, watermark);
             }
 
             int selectedBlobIndex = 0;
-            foreach (Transaction tx in transactions)
+            foreach (MempoolTransaction tx in transactions)
             {
                 checkedTransactions++;
 
@@ -113,10 +120,12 @@ namespace Nethermind.Consensus.Producers
 
                 while (selectedBlobIndex < selectedBlobTxs.Count && comparer.Compare(selectedBlobTxs[selectedBlobIndex], tx) < Equal)
                 {
-                    Transaction blobTx = selectedBlobTxs[selectedBlobIndex++];
-                    if (TryResolveSelectedBlob(blobTx, out Transaction? fullBlobTx))
+                    Transaction blobTx = selectedBlobTxs[selectedBlobIndex++].Transaction;
+                    if (TryResolveSelectedBlob(blobTx, out MempoolTransaction? fullBlobTx))
                     {
                         yield return fullBlobTx;
+                        // The consumer has executed the full transaction by now; the light record the next build scores keeps its measured gas.
+                        blobTx.SpentGas = fullBlobTx.Transaction.SpentGas;
                     }
                 }
 
@@ -128,16 +137,17 @@ namespace Nethermind.Consensus.Producers
 
             while (selectedBlobIndex < selectedBlobTxs.Count)
             {
-                Transaction blobTx = selectedBlobTxs[selectedBlobIndex++];
-                if (TryResolveSelectedBlob(blobTx, out Transaction? fullBlobTx))
+                Transaction blobTx = selectedBlobTxs[selectedBlobIndex++].Transaction;
+                if (TryResolveSelectedBlob(blobTx, out MempoolTransaction? fullBlobTx))
                 {
                     yield return fullBlobTx;
+                    blobTx.SpentGas = fullBlobTx.Transaction.SpentGas;
                 }
             }
 
             if (_logger.IsTrace) _logger.Trace($"Potentially selected {selectedTransactions} out of {checkedTransactions} pending transactions checked.");
 
-            bool TryResolveSelectedBlob(Transaction blobTx, [NotNullWhen(true)] out Transaction? fullBlobTx)
+            bool TryResolveSelectedBlob(Transaction blobTx, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
             {
                 if (fullBlobTxs is not null
                     && blobTx.Hash is Hash256 hash
@@ -150,21 +160,17 @@ namespace Nethermind.Consensus.Producers
             }
         }
 
-        private static bool HasFullBlobData(Transaction tx) => tx switch
-        {
-            LightTransaction lightTx => lightTx.BlobCellMask.IsFull,
-            { NetworkWrapper: ShardBlobNetworkWrapper wrapper } => wrapper.HasFullBlobs(),
-            _ => false
-        };
-
-        private Dictionary<Hash256, Transaction>? SelectBlobTransactions(
-            IEnumerable<(Transaction tx, ulong blobChain)> blobTransactions,
-            BlockHeader parent,
+        private Dictionary<Hash256, MempoolTransaction>? SelectBlobTransactions(
+            IEnumerable<MempoolTransaction> blobTransactions,
             IReleaseSpec spec,
             in UInt256 baseFee,
-            ArrayPoolList<Transaction> selectedBlobTxs,
+            in UInt256 feePerBlobGas,
+            ArrayPoolList<MempoolTransaction> selectedBlobTxs,
             ulong maxBlobs,
-            bool validateForkSensitiveState)
+            bool validateForkSensitiveState,
+            bool checkBlobFeeAfterOrdering,
+            IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> buckets,
+            BlockMarginalWatermark? watermark)
         {
             // Allow more rejected sidecar loads than valid candidates, but keep storage work bounded. Light-only
             // rejections do no I/O and are bounded by the pool size instead, so they do not consume this budget.
@@ -173,60 +179,71 @@ namespace Nethermind.Consensus.Producers
             ulong countOfRemainingBlobs = 0UL;
             ulong consideredBlobCount = 0UL;
             ulong rejectedBlobCount = 0UL;
-            Dictionary<Hash256, Transaction>? fullBlobTxs = null;
+            Dictionary<Hash256, MempoolTransaction>? fullBlobTxs = null;
             ILightTxValidator? lightTxValidator = _specChangeTxValidator as ILightTxValidator;
 
-            if (!TryUpdateFeePerBlobGas(parent, spec, out UInt256 feePerBlobGas))
+            ArrayPoolList<MempoolTransaction>? candidates = null;
+            HashSet<AddressAsKey>? declined = null;
+
+            void Decline(Transaction tx)
             {
-                if (_logger.IsTrace) _logger.Trace($"Declining blobs, failed to calculate gas price.");
-                return null;
+                if (tx.NonceKeys is not { Length: > 0 })
+                {
+                    (declined ??= []).Add(tx.SenderAddress!);
+                }
             }
 
-            ArrayPoolList<(Transaction tx, ulong blobChain)>? candidates = null;
             try
             {
-                foreach ((Transaction blobTx, ulong blobChain) in blobTransactions)
+                foreach (MempoolTransaction lightBlobTx in blobTransactions)
                 {
+                    Transaction blobTx = lightBlobTx.Transaction;
+                    if (declined is not null && blobTx.NonceKeys is not { Length: > 0 } && declined.Contains(blobTx.SenderAddress!)) continue;
+
                     ulong txBlobCount = (ulong)blobTx.GetBlobCount();
                     if (txBlobCount > maxBlobs)
                     {
                         if (_logger.IsTrace) _logger.Trace($"Declining {blobTx.ToShortString()}, not enough blob space.");
+                        Decline(blobTx);
                         continue;
                     }
 
-                    if (feePerBlobGas > blobTx.MaxFeePerBlobGas)
+                    if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
+                        || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas)))
                     {
-                        if (_logger.IsTrace) _logger.Trace($"Declining {blobTx.ToShortString()}, data gas fee is too low.");
-                        continue;
-                    }
-
-                    if (!FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas))
-                    {
-                        if (_logger.IsTrace) _logger.Trace($"Declining {blobTx.ToShortString()}, max fee is below the required max fee.");
+                        Decline(blobTx);
                         continue;
                     }
 
                     // A frameless record only bounds max_gas from below, so a max_fee is checked exactly on the full tx.
-                    if (validateForkSensitiveState || (blobTx.SupportsFrames && blobTx.Frames is null))
+                    // Fork revalidation does not pin sidecars. Keep the full predecessor before
+                    // allowing another transaction in this bucket to compete for space.
+                    if (validateForkSensitiveState || (blobTx.SupportsFrames && blobTx.Frames is null)
+                        || (blobTx.SenderAddress is { } sender && buckets.TryGetValue(sender, out MempoolTransaction[]? bucket) && bucket.Length > 1))
                     {
                         if (validateForkSensitiveState
                             && blobTx is LightTransaction lightTransaction
                             && lightTxValidator is not null
                             && !lightTxValidator.IsWellFormedLight(lightTransaction, spec))
                         {
+                            Decline(blobTx);
                             continue;
                         }
 
-                        if (!TryResolveBlob(blobTx, spec, out Transaction? fullBlobTx)
-                            || (validateForkSensitiveState && !IsForkSensitiveStateValid(fullBlobTx, spec))
-                            || !FrameTxValidation.CoversRequiredMaxFee(fullBlobTx, spec, baseFee, feePerBlobGas))
+                        if (!TryResolveBlob(blobTx, spec, out MempoolTransaction? fullBlobTx)
+                            || (validateForkSensitiveState && !IsForkSensitiveStateValid(fullBlobTx.Transaction, spec)))
                         {
                             rejectedBlobCount += txBlobCount;
-                            if (rejectedBlobCount > maxRejectedBlobsToConsider)
-                            {
-                                break;
-                            }
+                            if (rejectedBlobCount > maxRejectedBlobsToConsider) break;
+                            Decline(blobTx);
+                            continue;
+                        }
 
+                        if (!FrameTxValidation.CoversRequiredMaxFee(fullBlobTx.Transaction, spec, baseFee, feePerBlobGas))
+                        {
+                            rejectedBlobCount += txBlobCount;
+                            if (rejectedBlobCount > maxRejectedBlobsToConsider) break;
+                            Decline(blobTx);
                             continue;
                         }
 
@@ -241,7 +258,7 @@ namespace Nethermind.Consensus.Producers
 
                     if (txBlobCount == 1UL && candidates is null)
                     {
-                        selectedBlobTxs.Add(blobTx);
+                        selectedBlobTxs.Add(lightBlobTx);
                         if ((ulong)selectedBlobTxs.Count == maxBlobs)
                         {
                             // Early exit, have complete set of 1 blob txs with maximal priority fees
@@ -253,7 +270,7 @@ namespace Nethermind.Consensus.Producers
                     {
                         candidates ??= [with(16)];
 
-                        candidates.Add((blobTx, blobChain));
+                        candidates.Add(lightBlobTx);
                         countOfRemainingBlobs += txBlobCount;
                     }
 
@@ -279,31 +296,31 @@ namespace Nethermind.Consensus.Producers
                 ulong leftoverCapacity = maxBlobs - (ulong)selectedBlobTxs.Count;
                 if (countOfRemainingBlobs <= leftoverCapacity)
                 {
-                    foreach ((Transaction tx, ulong blobChain) tx in candidates.AsSpan())
+                    foreach (MempoolTransaction tx in candidates.AsSpan())
                     {
-                        selectedBlobTxs.Add(tx.tx);
+                        selectedBlobTxs.Add(tx);
                     }
                 }
                 else
                 {
-                    ChooseBestBlobTransactions(candidates, (int)leftoverCapacity, baseFee, selectedBlobTxs);
+                    ChooseBestBlobTransactions(candidates, (int)leftoverCapacity, baseFee, selectedBlobTxs, watermark);
                 }
             }
 
             return GetSelectedFullBlobTransactions();
 
-            Dictionary<Hash256, Transaction>? GetSelectedFullBlobTransactions()
+            Dictionary<Hash256, MempoolTransaction>? GetSelectedFullBlobTransactions()
             {
                 if (fullBlobTxs is null || fullBlobTxs.Count == selectedBlobTxs.Count)
                 {
                     return fullBlobTxs;
                 }
 
-                Dictionary<Hash256, Transaction> selectedFullBlobTxs = [with(selectedBlobTxs.Count)];
-                foreach (Transaction selectedBlobTx in selectedBlobTxs)
+                Dictionary<Hash256, MempoolTransaction> selectedFullBlobTxs = [with(selectedBlobTxs.Count)];
+                foreach (MempoolTransaction selectedBlobTx in selectedBlobTxs)
                 {
                     if (selectedBlobTx.Hash is Hash256 hash
-                        && fullBlobTxs.TryGetValue(hash, out Transaction? fullBlobTx))
+                        && fullBlobTxs.TryGetValue(hash, out MempoolTransaction? fullBlobTx))
                     {
                         selectedFullBlobTxs[hash] = fullBlobTx;
                     }
@@ -327,126 +344,116 @@ namespace Nethermind.Consensus.Producers
         /// Existing entries remain untouched; chosen ones are appended at the end.
         /// </param>
         private static void ChooseBestBlobTransactions(
-            ArrayPoolList<(Transaction tx, ulong blobChain)> candidateTxs,
+            ArrayPoolList<MempoolTransaction> candidateTxs,
             int leftoverCapacity,
             in UInt256 baseFee,
-            ArrayPoolList<Transaction> selectedBlobTxs)
+            ArrayPoolList<MempoolTransaction> selectedBlobTxs,
+            BlockMarginalWatermark? watermark)
         {
             int maxCapacity = leftoverCapacity + 1;
             // The maximum total fee achievable with capacity
-            using ArrayPoolListRef<ulong> dpFeesPooled = new(maxCapacity, maxCapacity);
-            Span<ulong> dpFees = dpFeesPooled.AsSpan();
+            using ArrayPoolListRef<UInt256> dpFeesPooled = new(maxCapacity, maxCapacity);
+            Span<UInt256> dpFees = dpFeesPooled.AsSpan();
 
-            using ArrayPoolBitMap isChosen = new(candidateTxs.Count * maxCapacity);
+            int count = candidateTxs.Count;
+            using ArrayPoolSpan<(int Previous, int Blobs, UInt256 Fee)> prefixBuffer = new(count);
+            Span<(int Previous, int Blobs, UInt256 Fee)> prefixes = prefixBuffer;
+            int tailCount = count;
+            using ArrayPoolBitMap hasSuccessor = new(count);
+            Dictionary<AddressAsKey, int>? tails = null;
 
-            // Build up the DP table to find the maximum total fee for each capacity.
-            // Outer loop: go through each transaction (1-based index).
-            // Inner loop: iterate capacity in descending order to avoid overwriting data needed for the calculation.
-            for (int i = 0; i < candidateTxs.Count; i++)
+            for (int i = 0; i < count; i++)
             {
-                (Transaction tx, ulong blobChain) = candidateTxs[i];
+                Transaction tx = candidateTxs[i].Transaction;
+                int previous = -1;
+                if (tx.NonceKeys is not { Length: > 0 })
+                {
+                    ref int tail = ref CollectionsMarshal.GetValueRefOrAddDefault(tails ??= [with(count)], tx.SenderAddress!, out bool found);
+                    if (found)
+                    {
+                        previous = tail;
+                        hasSuccessor[tail] = true;
+                        tailCount--;
+                    }
+                    tail = i;
+                }
 
+                int blobs = tx.GetBlobCount();
+                ulong spentGas = tx.SpentGas;
                 if (!tx.TryCalculatePremiumPerGas(baseFee, out UInt256 premiumPerGas))
                 {
-                    // Skip any tx where tx can't cover the premium per gas.
+                    prefixes[i] = (previous, maxCapacity, 0);
                     continue;
                 }
 
-                // How many blobs does this tx actually consume?
-                int blobCount = tx.GetBlobCount();
-                // If this tx has explicit dependencies (i.e. it requires k prior blobs
-                // from the *same address* to be in the block before it), include them here.
-                // We'll need a capacity of blobDependenciesCount slots *plus* its own blobCount.
-                int blobCapacityNeeded = (int)blobChain + blobCount;
-                // Compute the total fee this tx contributes (premium * gas used).
-                // Use actual gas used (SpentGas) when available as the tx may be using over-estimated gaslimit
-                ulong feeValue = (ulong)premiumPerGas * tx.SpentGas;
-
-                int dependencyIndex = -1;
-                // If dependencies, look back for the one direct predecessor tx.
-                // if blobDependenciesCount > 0, then we require *the* previous
-                // nonce from the same address to also be chosen in order to
-                // include this tx's extra blob-dependency slots.
-                if (blobCapacityNeeded > blobCount)
+                watermark?.RecordBlobScore(tx.Hash, spentGas);
+                if (UInt256.MultiplyOverflow(premiumPerGas, spentGas, out UInt256 fee)) fee = UInt256.MaxValue;
+                if (previous >= 0)
                 {
-                    // scan backward from i–1 until you hit a tx from the same address
-                    // this ensures we only link to the immediate prior-nonce.
-                    for (int j = i - 1; j >= 0; j--)
+                    blobs += prefixes[previous].Blobs;
+                    if (UInt256.AddOverflow(fee, prefixes[previous].Fee, out UInt256 total)) total = UInt256.MaxValue;
+                    fee = total;
+                }
+                prefixes[i] = (previous, blobs, fee);
+            }
+
+            int size = checked(tailCount * maxCapacity);
+            using ArrayPoolListRef<int> choices = new(size, size);
+            Span<int> chosen = choices.AsSpan();
+            int row = 0;
+            for (int tail = 0; tail < count; tail++)
+            {
+                if (hasSuccessor[tail]) continue;
+                Span<int> current = chosen.Slice(row++ * maxCapacity, maxCapacity);
+
+                for (int capacity = leftoverCapacity; capacity > 0; capacity--)
+                {
+                    for (int end = tail; end >= 0; end = prefixes[end].Previous)
                     {
-                        Transaction required = candidateTxs[j].tx;
-                        if (required.SenderAddress == tx.SenderAddress)
+                        int blobs = prefixes[end].Blobs;
+                        if (blobs > capacity) continue;
+
+                        if (UInt256.AddOverflow(dpFees[capacity - blobs], prefixes[end].Fee, out UInt256 fee)) fee = UInt256.MaxValue;
+                        if (fee > dpFees[capacity] || (fee == dpFees[capacity] && current[capacity] == 0))
                         {
-                            if (required.Nonce + 1 == tx.Nonce)
-                            {
-                                // only a match if it's exactly nonce–1
-                                dependencyIndex = j;
-                            }
-                            // Stop as soon as we found the prior same sender tx
-                            break;
+                            dpFees[capacity] = fee;
+                            current[capacity] = end + 1;
                         }
                     }
-
-                    if (dependencyIndex < 0)
-                    {
-                        // if we didn't find an immediate matching address with the prior nonce,
-                        // so we *cannot* include this tx
-                        continue;
-                    }
-                }
-
-                // Iterate backward from maxBlobCapacity down to blobCount (from high to low to avoid overwrite)
-                // so we only compute for valid capacities that can fit this transaction.
-                for (int capacity = leftoverCapacity; capacity >= blobCapacityNeeded; capacity--)
-                {
-                    int previousCapacity = capacity - blobCount;
-                    // We subtract only tx's own blobCount from capacity,
-                    // because the dpFees index represents total blobs used;
-                    // dependencies are "paid for" by only allowing this path
-                    // if dependencyIndex was chosen at the smaller capacity.
-                    ulong candidateFee = dpFees[previousCapacity] + feeValue;
-                    // If this improves the max fee at [capacity], record it
-                    if (candidateFee >= dpFees[capacity])
-                    {
-                        dpFees[capacity] = candidateFee;
-
-                        isChosen[i * maxCapacity + capacity] = dependencyIndex < 0 ||
-                            // with a dependency: only mark this tx as chosen
-                            // if *its* predecessor was also marked in the smaller capacity.
-                            isChosen[dependencyIndex * maxCapacity + previousCapacity];
-                    }
                 }
             }
 
-            int start = selectedBlobTxs.Count;
-            // Backtrack through 'choices' to find which transactions were actually chosen.
-            int remainingCapacity = leftoverCapacity;
-            for (int i = candidateTxs.Count - 1; i >= 0; i--)
+            using ArrayPoolBitMap selected = new(count);
+            int remaining = leftoverCapacity;
+            for (int tail = count - 1; tail >= 0; tail--)
             {
-                if (isChosen[i * maxCapacity + remainingCapacity])
+                if (hasSuccessor[tail]) continue;
+                int end = chosen[--row * maxCapacity + remaining] - 1;
+                if (end < 0) continue;
+
+                remaining -= prefixes[end].Blobs;
+                for (int i = end; i >= 0; i = prefixes[i].Previous)
                 {
-                    Transaction tx = candidateTxs[i].tx;
-                    int blobCount = tx.GetBlobCount();
-                    selectedBlobTxs.Add(tx);
-                    remainingCapacity -= blobCount;
+                    selected[i] = true;
                 }
             }
 
-            // The newly added items were added in reverse
-            // restore original picking order.
-            selectedBlobTxs.AsSpan()[start..].Reverse();
+            for (int i = 0; i < count; i++)
+            {
+                if (selected[i]) selectedBlobTxs.Add(candidateTxs[i]);
+            }
         }
 
-        private bool TryResolveBlob(Transaction blobTx, IReleaseSpec spec, [NotNullWhen(true)] out Transaction? fullBlobTx)
+        private bool TryResolveBlob(Transaction blobTx, IReleaseSpec spec, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
         {
-            fullBlobTx = blobTx;
-            if (blobTx.NetworkWrapper is null
-                && (blobTx.Hash is null || !_transactionPool.TryGetPendingBlobTransaction(blobTx.Hash, out fullBlobTx)))
+            fullBlobTx = null;
+            if (blobTx.Hash is null || !_transactionPool.TryGetPendingBlobTransaction(blobTx.Hash, out MempoolTransaction? mempoolBlobTx))
             {
                 if (_logger.IsTrace) _logger.Trace($"Declining {blobTx.ToShortString()}, failed to get full version of this blob tx from TxPool.");
                 return false;
             }
 
-            if (fullBlobTx.NetworkWrapper is not ShardBlobNetworkWrapper wrapper)
+            if (mempoolBlobTx.NetworkWrapper is not ShardBlobNetworkWrapper wrapper)
             {
                 if (_logger.IsTrace) _logger.Trace($"Declining {blobTx.ToShortString()}, missing blob data.");
                 return false;
@@ -470,6 +477,7 @@ namespace Nethermind.Consensus.Producers
                 return false;
             }
 
+            fullBlobTx = mempoolBlobTx;
             return true;
         }
 
@@ -496,30 +504,30 @@ namespace Nethermind.Consensus.Producers
             return true;
         }
 
-        protected virtual IEnumerable<Transaction> GetOrderedTransactions(IReadOnlyDictionary<AddressAsKey, Transaction[]> pendingTransactions, IComparer<Transaction> comparer, Func<Transaction, bool> filter, ulong gasLimit, IReleaseSpec spec) =>
+        protected virtual IEnumerable<MempoolTransaction> GetOrderedTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong gasLimit, IReleaseSpec spec) =>
             Order(pendingTransactions, comparer, filter, gasLimit, spec);
 
-        private static IEnumerable<(Transaction tx, ulong blobChain)> GetOrderedBlobTransactions(IReadOnlyDictionary<AddressAsKey, Transaction[]> pendingTransactions, IComparer<Transaction> comparer, Func<Transaction, bool> filter, ulong maxBlobs, IReleaseSpec spec) =>
-            OrderCore<(Transaction tx, ulong resource), BlobOrdering>(pendingTransactions, comparer, filter, maxBlobs, spec);
+        private static IEnumerable<MempoolTransaction> GetOrderedBlobTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong maxBlobs, IReleaseSpec spec, HashSet<(AddressAsKey, ulong)>? includedNonces) =>
+            OrderCore<MempoolTransaction, BlobOrdering>(pendingTransactions, comparer, filter, maxBlobs, spec, includedNonces);
 
-        protected virtual IComparer<Transaction> GetComparer(BlockHeader parent, BlockPreparationContext blockPreparationContext)
+        protected virtual IComparer<MempoolTransaction> GetComparer(BlockHeader parent, BlockPreparationContext blockPreparationContext)
             => _transactionComparerProvider.GetDefaultProducerComparer(blockPreparationContext);
 
-        internal static IEnumerable<Transaction> Order(IReadOnlyDictionary<AddressAsKey, Transaction[]> pendingTransactions, IComparer<Transaction> comparer, Func<Transaction, bool> filter, ulong gasLimit, IReleaseSpec spec) =>
-            OrderCore<Transaction, TransactionOrdering>(pendingTransactions, comparer, filter, gasLimit, spec);
+        internal static IEnumerable<MempoolTransaction> Order(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong gasLimit, IReleaseSpec spec) =>
+            OrderCore<MempoolTransaction, TransactionOrdering>(pendingTransactions, comparer, filter, gasLimit, spec);
 
         private interface IOrdering<TResult>
         {
-            static abstract TResult Select(Transaction transaction, ulong resource);
+            static abstract TResult Select(MempoolTransaction transaction, ulong resource);
             static abstract ulong GetResource(Transaction transaction, IReleaseSpec spec);
             /// <summary>The part of a candidate's <paramref name="resource"/> that counts against its sender's later transactions.</summary>
             static abstract ulong GetChainResource(Transaction transaction, ulong resource, IReleaseSpec spec);
             static abstract bool EnforceSequentialNonces { get; }
         }
 
-        private readonly struct TransactionOrdering : IOrdering<Transaction>
+        private readonly struct TransactionOrdering : IOrdering<MempoolTransaction>
         {
-            public static Transaction Select(Transaction transaction, ulong resource) => transaction;
+            public static MempoolTransaction Select(MempoolTransaction transaction, ulong resource) => transaction;
             /// <remarks>
             /// Under EIP-8037 a transaction's gas limit also covers state gas, which has its own block budget,
             /// so only the execution reservation counts against the gas limit here.
@@ -543,112 +551,170 @@ namespace Nethermind.Consensus.Producers
                 : GasCostOf.Transaction;
         }
 
-        private readonly struct BlobOrdering : IOrdering<(Transaction, ulong)>
+        private readonly struct BlobOrdering : IOrdering<MempoolTransaction>
         {
-            public static (Transaction, ulong) Select(Transaction transaction, ulong resource) => (transaction, resource);
+            public static MempoolTransaction Select(MempoolTransaction transaction, ulong resource) => transaction;
             public static ulong GetResource(Transaction transaction, IReleaseSpec spec) => (ulong)transaction.GetBlobCount();
             public static ulong GetChainResource(Transaction transaction, ulong resource, IReleaseSpec spec) => resource;
             public static bool EnforceSequentialNonces => true;
         }
 
-        private static IEnumerable<TResult> OrderCore<TResult, TOrdering>(
-            IReadOnlyDictionary<AddressAsKey, Transaction[]> pendingTransactions,
-            IComparer<Transaction> comparer,
-            Func<Transaction, bool> filter,
-            ulong resourceLimit,
-            IReleaseSpec spec)
-            where TOrdering : struct, IOrdering<TResult>
+        private struct HeapEntry(MempoolTransaction[] bucket, int heapIndex, ulong price)
         {
-            using ArrayPoolList<(Transaction[] bucket, int index, int heapIndex, ulong resource)> entries = new(pendingTransactions.Count);
-            foreach (Transaction[] bucket in pendingTransactions.Values)
+            public MempoolTransaction[] Bucket = bucket;
+            public int Index;
+            public int HeapIndex = heapIndex;
+            public ulong Resource;
+            public ulong Price = price;
+            public readonly MempoolTransaction Current => Bucket[Index];
+        }
+        private interface IHeapComparer
+        {
+            ulong GetPrice(MempoolTransaction tx);
+            int Compare(in HeapEntry x, in HeapEntry y);
+        }
+
+        private readonly struct CustomHeapComparer(IComparer<MempoolTransaction> comparer) : IHeapComparer
+        {
+            public ulong GetPrice(MempoolTransaction tx) => 0;
+            public int Compare(in HeapEntry x, in HeapEntry y) => comparer.Compare(x.Current, y.Current);
+        }
+
+        private readonly struct FeeHeapComparer(ProducerComparer comparer) : IHeapComparer
+        {
+            public ulong GetPrice(MempoolTransaction tx) => comparer.GetHeapPrice(tx);
+
+            public int Compare(in HeapEntry x, in HeapEntry y)
             {
-                if (bucket.Length > 0) entries.Add((bucket, 0, entries.Count, 0));
+                if (x.Price != y.Price) return y.Price.CompareTo(x.Price);
+                // Equal saturated keys may represent different 256-bit prices.
+                if (x.Price == ulong.MaxValue) return comparer.Compare(x.Current, y.Current);
+                int feeCap = comparer.Eip1559Enabled ? y.Current.Transaction.MaxFeePerGas.CompareTo(x.Current.Transaction.MaxFeePerGas) : 0;
+                return feeCap != 0 ? feeCap : comparer.CompareAfterGasPrice(x.Current, y.Current);
+            }
+        }
+
+        private static IEnumerable<TResult> OrderCore<TResult, TOrdering>(
+            IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer,
+            Func<Transaction, bool> filter, ulong resourceLimit, IReleaseSpec spec, HashSet<(AddressAsKey, ulong)>? includedNonces = null)
+            where TOrdering : struct, IOrdering<TResult> =>
+            comparer is ProducerComparer producer
+                ? OrderCore<TResult, TOrdering, FeeHeapComparer>(pendingTransactions, new(producer), filter, resourceLimit, spec, includedNonces)
+                : OrderCore<TResult, TOrdering, CustomHeapComparer>(pendingTransactions, new(comparer), filter, resourceLimit, spec, includedNonces);
+
+        private static IEnumerable<TResult> OrderCore<TResult, TOrdering, TComparer>(
+            IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, TComparer comparer,
+            Func<Transaction, bool> filter, ulong resourceLimit, IReleaseSpec spec, HashSet<(AddressAsKey, ulong)>? includedNonces)
+            where TOrdering : struct, IOrdering<TResult>
+            where TComparer : struct, IHeapComparer
+        {
+            // Rank a sender by its first remaining transaction. An admitted nonce has
+            // already been paid for and does not reserve any of the pool's blob budget.
+            int SkipCovered(MempoolTransaction[] bucket, int index)
+            {
+                if (!TOrdering.EnforceSequentialNonces || includedNonces is null) return index;
+                while (index < bucket.Length)
+                {
+                    MempoolTransaction tx = bucket[index];
+                    if (tx.NonceKeys is { Length: > 0 } || tx.SenderAddress is not { } sender
+                        || !includedNonces.Contains((sender, tx.Nonce))) break;
+
+                    index++;
+                    if (index < bucket.Length && (tx.Nonce == ulong.MaxValue || bucket[index].Nonce != tx.Nonce + 1))
+                        return bucket.Length;
+                }
+
+                return index;
+            }
+
+            using ArrayPoolList<HeapEntry> entries = new(pendingTransactions.Count);
+            foreach (MempoolTransaction[] bucket in pendingTransactions.Values)
+            {
+                int first = SkipCovered(bucket, 0);
+                if (first < bucket.Length)
+                {
+                    entries.Add(new HeapEntry(bucket, entries.Count, comparer.GetPrice(bucket[first])) { Index = first });
+                }
             }
 
             // Heap slots store indices into stationary sender entries; sifting moves no managed references.
             int count = entries.Count;
-            for (int i = count / 2 - 1; i >= 0; i--) SiftDown(entries.AsSpan(), count, entries[i].heapIndex, i, comparer);
+            for (int i = count / 2 - 1; i >= 0; i--) SiftDown(entries.AsSpan(), count, entries[i].HeapIndex, i, comparer);
             while (count > 0)
             {
-                int entryIndex = entries[0].heapIndex;
-                (Transaction[] bucket, int index, _, ulong resource) = entries[entryIndex];
-                Transaction candidateTx = bucket[index];
+                int entryIndex = entries[0].HeapIndex;
+                HeapEntry entry = entries[entryIndex];
+                MempoolTransaction candidate = entry.Current;
+                Transaction candidateTx = candidate.Transaction;
                 ulong candidateResource = TOrdering.GetResource(candidateTx, spec);
-                bool accepted = resource + candidateResource <= resourceLimit && filter(candidateTx);
-                int nextIndex = index + 1;
-                if (accepted && nextIndex < bucket.Length
+                bool accepted = entry.Resource + candidateResource <= resourceLimit && filter(candidateTx);
+                int nextIndex = entry.Index + 1;
+                if (accepted && nextIndex < entry.Bucket.Length
                     && (!TOrdering.EnforceSequentialNonces
                         || candidateTx.Nonce != ulong.MaxValue
-                        && bucket[nextIndex].Nonce == candidateTx.Nonce + 1))
+                        && entry.Bucket[nextIndex].Nonce == candidateTx.Nonce + 1)
+                    && (nextIndex = SkipCovered(entry.Bucket, nextIndex)) < entry.Bucket.Length)
                 {
-                    entries.AsSpan()[entryIndex].index = nextIndex;
-                    entries.AsSpan()[entryIndex].resource = resource + TOrdering.GetChainResource(candidateTx, candidateResource, spec);
-                    SiftDown(entries.AsSpan(), count, entryIndex, 0, comparer);
+                    ref HeapEntry next = ref entries.AsSpan()[entryIndex];
+                    next.Index = nextIndex;
+                    next.Resource = entry.Resource + TOrdering.GetChainResource(candidateTx, candidateResource, spec);
+                    if (count > 1)
+                    {
+                        next.Price = comparer.GetPrice(next.Current);
+                        SiftDown(entries.AsSpan(), count, entryIndex, 0, comparer);
+                    }
                 }
                 else
                 {
                     count--;
-                    if (count > 0) SiftAfterRemoval(entries.AsSpan(), count, entries[count].heapIndex, comparer);
-                    entries.AsSpan()[entryIndex].bucket = null!;
+                    if (count > 0) SiftAfterRemoval(entries.AsSpan(), count, entries[count].HeapIndex, comparer);
+                    entries.AsSpan()[entryIndex].Bucket = null!;
                 }
 
-                if (accepted) yield return TOrdering.Select(candidateTx, resource);
+                if (accepted) yield return TOrdering.Select(candidate, entry.Resource);
             }
         }
 
-        private static void SiftDown(
-            Span<(Transaction[] bucket, int index, int heapIndex, ulong resource)> entries,
-            int count,
-            int item,
-            int index,
-            IComparer<Transaction> comparer)
+        private static void SiftDown<TComparer>(Span<HeapEntry> entries, int count, int item, int index, TComparer comparer)
+            where TComparer : struct, IHeapComparer
         {
-            Transaction tx = entries[item].bucket[entries[item].index];
             while (index < count / 2)
             {
                 int child = index * 2 + 1;
-                if (child + 1 < count && comparer.Compare(GetHeapTransaction(entries, child + 1), GetHeapTransaction(entries, child)) < 0) child++;
-                if (comparer.Compare(tx, GetHeapTransaction(entries, child)) <= 0) break;
-                entries[index].heapIndex = entries[child].heapIndex;
+                if (child + 1 < count && comparer.Compare(in entries[entries[child + 1].HeapIndex], in entries[entries[child].HeapIndex]) < 0) child++;
+                if (comparer.Compare(in entries[item], in entries[entries[child].HeapIndex]) <= 0) break;
+                entries[index].HeapIndex = entries[child].HeapIndex;
                 index = child;
             }
-            entries[index].heapIndex = item;
+            entries[index].HeapIndex = item;
         }
 
-        private static void SiftAfterRemoval(
-            Span<(Transaction[] bucket, int index, int heapIndex, ulong resource)> entries,
-            int count,
-            int item,
-            IComparer<Transaction> comparer)
+        private static void SiftAfterRemoval<TComparer>(Span<HeapEntry> entries, int count, int item, TComparer comparer)
+            where TComparer : struct, IHeapComparer
         {
-            Transaction tx = entries[item].bucket[entries[item].index];
             int index = 0;
             // The last heap item usually belongs near the bottom; compare it only on the ascent.
             while (index < count / 2)
             {
                 int child = index * 2 + 1;
-                if (child + 1 < count && comparer.Compare(GetHeapTransaction(entries, child + 1), GetHeapTransaction(entries, child)) < 0) child++;
-                entries[index].heapIndex = entries[child].heapIndex;
+                if (child + 1 < count && comparer.Compare(in entries[entries[child + 1].HeapIndex], in entries[entries[child].HeapIndex]) < 0) child++;
+                entries[index].HeapIndex = entries[child].HeapIndex;
                 index = child;
             }
 
             while (index > 0)
             {
                 int parent = (index - 1) / 2;
-                if (comparer.Compare(tx, GetHeapTransaction(entries, parent)) > 0) break;
-                entries[index].heapIndex = entries[parent].heapIndex;
+                if (comparer.Compare(in entries[item], in entries[entries[parent].HeapIndex]) > 0) break;
+                entries[index].HeapIndex = entries[parent].HeapIndex;
                 index = parent;
             }
-            entries[index].heapIndex = item;
+            entries[index].HeapIndex = item;
         }
-
-        private static Transaction GetHeapTransaction(Span<(Transaction[] bucket, int index, int heapIndex, ulong resource)> entries, int index)
-        {
-            ref (Transaction[] bucket, int index, int heapIndex, ulong resource) entry = ref entries[entries[index].heapIndex];
-            return entry.bucket[entry.index];
-        }
-
         public bool SupportsBlobs => _transactionPool.SupportsBlobs;
+
+        internal bool UsesStandardFeeOrder => GetType() == typeof(TxPoolTxSource) &&
+            _transactionComparerProvider.GetType() == typeof(TransactionComparerProvider);
 
         public override string ToString() => $"{nameof(TxPoolTxSource)}";
 

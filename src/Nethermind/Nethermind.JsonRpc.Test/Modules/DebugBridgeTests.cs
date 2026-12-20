@@ -3,17 +3,16 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Evm.State;
-using Nethermind.Init;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
-using Nethermind.Trie.Pruning;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -41,6 +40,7 @@ using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -62,10 +62,10 @@ public class DebugBridgeTests
         receiptFinder.Get(Arg.Any<Block>()).Returns(_ => throw new InvalidOperationException("Receipt bodies must not be read"));
         Transaction pending = Build.A.Transaction.WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<Transaction?>())
+        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
-                call[1] = pending;
+                call[1] = new MempoolTransaction(pending, null);
                 return true;
             });
         await using IContainer container = new ContainerBuilder()
@@ -93,7 +93,7 @@ public class DebugBridgeTests
 
         if (lookup == RawTransactionLookup.ReceiptsRemoved)
         {
-            storage.RemoveReceipts(block.Number, block.Hash!);
+            container.Resolve<IReceiptPruner>().RemoveReceipts(block.Number, block.Hash!);
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash), "removing receipt bodies must retain the transaction locator");
         }
         else if (lookup == RawTransactionLookup.Unindexed)
@@ -111,9 +111,25 @@ public class DebugBridgeTests
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(genesis.Hash), "the stale locator must point to a block without the requested transaction");
         }
 
-        Transaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
+        MempoolTransaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
         Assert.That(actual?.Hash, Is.EqualTo(lookup is RawTransactionLookup.Present or RawTransactionLookup.ReceiptsRemoved or RawTransactionLookup.Pending ? hash : null));
         receiptFinder.DidNotReceiveWithAnyArgs().Get(default(Block)!);
+    }
+
+    [Test]
+    public async Task GetFromDb_with_unknown_database_returns_invalid_params()
+    {
+        await using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
+        IDebugRpcModule module = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+
+        using JsonRpcResponse response = await RpcTest.TestRequest(module, "debug_getFromDb", "0x", "0x");
+
+        Error error = RpcTest.AssertError(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.Code, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(error.Message, Does.StartWith("Unknown database, expected one of: "));
+        }
     }
 
     public enum ProcessingState { Running, PausedExecuting, PausedQueued, PausedIdle }
@@ -431,7 +447,7 @@ public class DebugBridgeTests
 
     private static IEnumerable<TestCaseData> InitialSyncCases()
     {
-        foreach (SyncMode mode in new[] { SyncMode.BeaconHeaders, SyncMode.StateNodes, SyncMode.FastSync, SyncMode.UpdatingPivot, SyncMode.DbLoad })
+        foreach (SyncMode mode in new[] { SyncMode.BeaconHeaders, SyncMode.StateNodes, SyncMode.Full | SyncMode.StateNodes, SyncMode.UpdatingPivot, SyncMode.DbLoad })
             yield return new TestCaseData(mode, 1L);
         yield return new TestCaseData(SyncMode.StateNodes, 2L);
     }
@@ -598,7 +614,7 @@ public class DebugBridgeTests
         tree.SuggestBlock(next);
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         if (processingState != ProcessingState.Running) container.Resolve<IBlockProcessingPauseControl>().Pause();
-        tree.IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
+        container.Resolve<BlockProcessingTracker>().IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
         if (processingState == ProcessingState.PausedQueued)
             await container.Resolve<IBlockProcessingQueue>().Enqueue(head, ProcessingOptions.None);
         const string refusalWarning = "Cannot mutate the chain: pause block processing and wait for it to drain.";
@@ -632,7 +648,7 @@ public class DebugBridgeTests
         finally
         {
             releaseRefusal.Set();
-            tree.IsProcessingBlock = false;
+            container.Resolve<BlockProcessingTracker>().IsProcessingBlock = false;
         }
         await DrainWorkers(request, assertionFailure);
         int result = await request;
@@ -658,7 +674,7 @@ public class DebugBridgeTests
         AddToMainChain(tree, head);
         IBlockProcessingPauseControl pause = container.Resolve<IBlockProcessingPauseControl>();
         if (processingState != ProcessingState.Running) pause.Pause();
-        tree.IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
+        container.Resolve<BlockProcessingTracker>().IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
         if (processingState == ProcessingState.PausedQueued)
             await container.Resolve<IBlockProcessingQueue>().Enqueue(head, ProcessingOptions.None);
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
@@ -675,7 +691,7 @@ public class DebugBridgeTests
         }
         if (!accepted && processingState != ProcessingState.PausedQueued)
         {
-            tree.IsProcessingBlock = false;
+            container.Resolve<BlockProcessingTracker>().IsProcessingBlock = false;
             pause.Pause();
             Assert.That(MutateChain(debug, genesis, mutation), Is.EqualTo(1), "retry must succeed after processing becomes paused and idle");
         }
@@ -1187,11 +1203,12 @@ public class DebugBridgeTests
             Substitute.For<IReceiptFinder>(),
             Substitute.For<IReceiptsMigration>(),
             Substitute.For<ISpecProvider>(),
+            ReceiptsRootCalculator.Instance,
             Substitute.For<ISyncModeSelector>(),
             Substitute.For<IBadBlockStore>(),
             Substitute.For<IBlockStore>(),
             worldStateManager,
-            logManager, new BlockTreeMutationLock(), pauseControl, processingQueue,
+            logManager, new BlockTreeMutationLock(), pauseControl, processingQueue, new BlockProcessingTracker(),
             Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
 
         List<(Hash256 CleanupTarget, Hash256? LiveHead, byte[]? PersistedHead)> cleanupHeads = [];
@@ -1237,6 +1254,49 @@ public class DebugBridgeTests
             yield return new TestCaseData(RawTransactionLookup.Unindexed, 0, compactIndex, TxType.Legacy);
             yield return new TestCaseData(RawTransactionLookup.Mismatched, 0, compactIndex, TxType.Legacy);
             yield return new TestCaseData(RawTransactionLookup.Pending, 0, compactIndex, TxType.Legacy);
+        }
+    }
+
+    // A chain can commit to receipts in a form the default root rule does not reproduce (XDC's typed sign
+    // transactions), so inserted receipts must be checked with the registered calculator.
+    [Test]
+    public void InsertReceipts_checks_the_root_with_the_injected_calculator([Values] bool calculatorAccepts)
+    {
+        Block block = Build.A.Block.WithReceiptsRoot(TestItem.KeccakA).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
+        IReceiptStorage receiptStorage = Substitute.For<IReceiptStorage>();
+        IReceiptsRootCalculator calculator = Substitute.For<IReceiptsRootCalculator>();
+        calculator.GetReceiptsRoot(Arg.Any<TxReceipt[]>(), Arg.Any<IReceiptSpec>(), TestItem.KeccakA)
+            .Returns(calculatorAccepts ? TestItem.KeccakA : TestItem.KeccakB);
+        TxReceipt[] receipts = [Build.A.Receipt.TestObject];
+        DebugBridge bridge = new(
+            Substitute.For<IConfigProvider>(),
+            Substitute.For<IReadOnlyDbProvider>(),
+            Substitute.For<IGethStyleTracer>(),
+            blockTree,
+            receiptStorage,
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IReceiptsMigration>(),
+            Substitute.For<ISpecProvider>(),
+            calculator,
+            Substitute.For<ISyncModeSelector>(),
+            Substitute.For<IBadBlockStore>(),
+            Substitute.For<IBlockStore>(),
+            Substitute.For<IWorldStateManager>(),
+            LimboLogs.Instance, new BlockTreeMutationLock(), Substitute.For<IBlockProcessingPauseControl>(),
+            Substitute.For<IBlockProcessingQueue>(), new BlockProcessingTracker(),
+            Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
+
+        if (calculatorAccepts)
+        {
+            bridge.InsertReceipts(new BlockParameter(block.Number), receipts);
+            receiptStorage.Received(1).Insert(block, receipts);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => bridge.InsertReceipts(new BlockParameter(block.Number), receipts));
+            receiptStorage.DidNotReceiveWithAnyArgs().Insert(default!, default!);
         }
     }
 }

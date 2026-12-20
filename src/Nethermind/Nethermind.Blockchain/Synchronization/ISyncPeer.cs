@@ -46,7 +46,7 @@ namespace Nethermind.Blockchain.Synchronization
         /// any other block is disconnected, so callers never need to re-check the hash of the result.
         /// </returns>
         Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token);
-        void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
         void NotifyOfNewRange(BlockHeader earliest, BlockHeader latest) { }
         Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token);
 
@@ -62,6 +62,10 @@ namespace Nethermind.Blockchain.Synchronization
         /// <param name="token">Cancels the request.</param>
         Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token) =>
             GetReceipts(blockHashes, token);
+
+        /// <summary>Whether the peer serves <see cref="GetNodeData"/>.</summary>
+        bool CanGetNodeData { get; }
+
         Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token);
         Task<IOwnedReadOnlyList<byte[]?>> GetBlockAccessLists(IReadOnlyList<Hash256> blockHashes, CancellationToken token) =>
             Task.FromResult(IOwnedReadOnlyList<byte[]?>.Empty);

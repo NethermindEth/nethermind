@@ -54,7 +54,7 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
         if (blockTree.FindHeader(headHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { ParentHash: not null } header
             || blockTree.GetInfo(header.Number, headHash).Info is not { WasProcessed: false, IsBeaconInfo: false }
             || blockTree.FindHeader(header.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, header.Number - 1) is not { } parent
-            || !blockTree.WasProcessed(parent.Number, parent.GetOrCalculateHash())
+            || blockTree.GetInfo(parent.Number, parent.GetOrCalculateHash()).Info is not { WasProcessed: true }
             || !stateReader.HasStateForBlock(parent)
             || blockTree.FindBlock(headHash, BlockTreeLookupOptions.None, header.Number) is not { } head)
         {
@@ -63,7 +63,7 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
 
         if (_logger.IsInfo) _logger.Info($"Processing head {head.ToString(Block.Format.Short)} again: it was left unprocessed on a processed parent.");
         // Off this thread: with the queue empty the processing channel's synchronous continuations would run the whole
-        // block inside Enqueue, on this thread, while it holds the engine API's lock (see NewPayloadHandler).
+        // block inside Enqueue, on this thread, while it holds the engine API's lock.
         _reprocessing = Task.Run(() => EnqueueAsync(head));
     }
 

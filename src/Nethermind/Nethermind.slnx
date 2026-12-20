@@ -110,12 +110,10 @@
     <Project Path="Nethermind.Network.Dns.Test/Nethermind.Network.Dns.Test.csproj" />
     <Project Path="Nethermind.Network.Enr.Test/Nethermind.Network.Enr.Test.csproj" />
     <Project Path="Nethermind.Network.Test/Nethermind.Network.Test.csproj" />
-    <Project Path="Nethermind.Optimism.Test/Nethermind.Optimism.Test.csproj" />
     <Project Path="Nethermind.Runner.Test/Nethermind.Runner.Test.csproj" />
     <Project Path="Nethermind.Serialization.JsonGenerator.Test/Nethermind.Serialization.JsonGenerator.Test.csproj" />
     <Project Path="Nethermind.Serialization.Ssz.Test/Nethermind.Serialization.Ssz.Test.csproj" />
     <Project Path="Nethermind.Serialization.SszGenerator.Test/Nethermind.Serialization.SszGenerator.Test.csproj" />
-    <Project Path="Nethermind.Shutter.Test/Nethermind.Shutter.Test.csproj" />
     <Project Path="Nethermind.Sockets.Test/Nethermind.Sockets.Test.csproj" />
     <Project Path="Nethermind.Specs.Test/Nethermind.Specs.Test.csproj" />
     <Project Path="Nethermind.State.Flat.History.Test/Nethermind.State.Flat.History.Test.csproj" />
@@ -125,6 +123,7 @@
     <Project Path="Nethermind.Taiko.Test/Nethermind.Taiko.Test.csproj" />
     <Project Path="Nethermind.Test.Analyzers.CodeFixes/Nethermind.Test.Analyzers.CodeFixes.csproj" />
     <Project Path="Nethermind.Test.Analyzers/Nethermind.Test.Analyzers.csproj" />
+    <Project Path="Nethermind.Trie.PruningTrieStore.Test/Nethermind.Trie.PruningTrieStore.Test.csproj" />
     <Project Path="Nethermind.Trie.Test/Nethermind.Trie.Test.csproj" />
     <Project Path="Nethermind.TxPool.Test/Nethermind.TxPool.Test.csproj" />
     <Project Path="Nethermind.Wallet.Test/Nethermind.Wallet.Test.csproj" />
@@ -169,13 +168,13 @@
   <Project Path="Nethermind.Merge.AuRa/Nethermind.Merge.AuRa.csproj" />
   <Project Path="Nethermind.Monitoring/Nethermind.Monitoring.csproj" />
   <Project Path="Nethermind.Network.Contract/Nethermind.Network.Contract.csproj" />
+  <Project Path="Nethermind.Network.Core/Nethermind.Network.Core.csproj" />
   <Project Path="Nethermind.Network.Discovery/Nethermind.Network.Discovery.csproj" />
   <Project Path="Nethermind.Network.Dns/Nethermind.Network.Dns.csproj" />
   <Project Path="Nethermind.Network.Enr/Nethermind.Network.Enr.csproj" />
   <Project Path="Nethermind.Network.Libp2p/Nethermind.Network.Libp2p.csproj" />
   <Project Path="Nethermind.Network.Stats/Nethermind.Network.Stats.csproj" />
   <Project Path="Nethermind.Network/Nethermind.Network.csproj" />
-  <Project Path="Nethermind.Optimism/Nethermind.Optimism.csproj" />
   <Project Path="Nethermind.Runner/Nethermind.Runner.csproj" />
   <Project Path="Nethermind.Serialization.Json/Nethermind.Serialization.Json.csproj" />
   <Project Path="Nethermind.Serialization.JsonGenerator/Nethermind.Serialization.JsonGenerator.csproj" />
@@ -186,7 +185,6 @@
   <Project Path="Nethermind.Serialization.FluentRlp.Generator/Nethermind.Serialization.FluentRlp.Generator.csproj" />
   <Project Path="Nethermind.Serialization.Ssz/Nethermind.Serialization.Ssz.csproj" />
   <Project Path="Nethermind.Serialization.SszGenerator/Nethermind.Serialization.SszGenerator.csproj" />
-  <Project Path="Nethermind.Shutter/Nethermind.Shutter.csproj" />
   <Project Path="Nethermind.Sockets/Nethermind.Sockets.csproj" />
   <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
   <Project Path="Nethermind.State.Flat/Nethermind.State.Flat.csproj" />
@@ -195,6 +193,7 @@
   <Project Path="Nethermind.Stateless.Executor/Nethermind.Stateless.Executor.csproj" />
   <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
   <Project Path="Nethermind.Taiko/Nethermind.Taiko.csproj" />
+  <Project Path="Nethermind.Trie.PruningTrieStore/Nethermind.Trie.PruningTrieStore.csproj" />
   <Project Path="Nethermind.Trie/Nethermind.Trie.csproj" />
   <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />
   <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />

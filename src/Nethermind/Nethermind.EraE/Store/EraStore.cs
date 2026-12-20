@@ -13,6 +13,7 @@ using Nethermind.EraE.E2Store;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
+using Nethermind.Int256;
 
 namespace Nethermind.EraE.Store;
 
@@ -144,9 +145,27 @@ public sealed class EraStore : IEraStore
 
     private long GetEpochNumber(ulong blockNumber) => (long)(blockNumber / _maxEraSize);
 
-    private EraReader GetReader(long epoch) => !_epochs.TryGetValue(epoch, out string? path)
-        ? throw new ArgumentOutOfRangeException(nameof(epoch), epoch, "Epoch not available.")
-        : new EraReader(new E2StoreReader(path));
+    private EraReader GetReader(long epoch)
+    {
+        if (!_epochs.TryGetValue(epoch, out string? path))
+            throw new ArgumentOutOfRangeException(nameof(epoch), epoch, "Epoch not available.");
+
+        EraReader reader = new(new E2StoreReader(path));
+        try
+        {
+            ulong firstBlock = reader.FirstBlock;
+            ulong lastBlock = reader.LastBlock;
+            if (GetEpochNumber(firstBlock) != epoch || GetEpochNumber(lastBlock) != epoch)
+                throw new EraVerificationException($"Era file of epoch {epoch} holds blocks {firstBlock} to {lastBlock}, outside the epoch.");
+
+            return reader;
+        }
+        catch
+        {
+            reader.Dispose();
+            throw;
+        }
+    }
 
     private async ValueTask EnsureEpochVerified(long epoch, EraReader reader, CancellationToken cancellation)
     {
@@ -208,11 +227,11 @@ public sealed class EraStore : IEraStore
     }
 
     /// <inheritdoc/>
-    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
     {
         long epoch = GetEpochNumber(number);
         if (!_epochs.ContainsKey(epoch))
-            return (null, null, null);
+            return (null, null, null, null);
 
         using EraRenter _ = RentReader(epoch, out EraReader reader);
         if (ensureValidated) await EnsureEpochVerified(epoch, reader, cancellation);

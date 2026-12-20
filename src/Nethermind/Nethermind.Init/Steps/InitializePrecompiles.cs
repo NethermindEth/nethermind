@@ -11,6 +11,7 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Logging;
 
@@ -41,6 +42,8 @@ public class InitializePrecompiles(ISpecProvider specProvider, IInitConfig initC
                 "089142debb13c461f61523586a60732d8b69c5b38a3380a74da7b2961d867dbf2d5fc7bbc013c16d7945f190b232eacc25da675c0eb093fe6b9f1b4b4e107b36" +
                 "25f8c89ea3437f44f8fc8b6bfbb6312074dc6f983809a5e809ff4e1d076dd5850b38c7ced6e4daef9c4347f370d6d8b58f4b1d8dc61a3c59d651a0644a2a27cf"),
             BN254AddPrecompile.Address),
+        // A 65-byte message reaches blst_sha256 even on Arm with SHA instructions.
+        new("blst (blst_sha256)", "the SHA256 precompile", Sha256Precompile.Instance, new byte[65], Sha256Precompile.Address),
         // The point evaluation precompile describes a failed proof with blst.
         new("blst", "the BLS12-381 and point evaluation precompiles", Bls12381G1AddPrecompile.Instance,
             Convert.FromHexString(
@@ -89,7 +92,7 @@ public class InitializePrecompiles(ISpecProvider specProvider, IInitConfig initC
                 // Cancel dependent steps without the step manager logging the failure again.
                 throw new OperationCanceledException(processExitSource.Token);
             }
-            catch (Exception e) when (FindNativeLoadFailure(e) is { } failure)
+            catch (Exception e) when (VirtualMachineStatics.FindNativeLoadFailure(e) is { } failure)
             {
                 if (logger.IsError)
                     logger.Error(DescribeLoadFailure("c-kzg", "the point evaluation precompile", failure));
@@ -122,7 +125,7 @@ public class InitializePrecompiles(ISpecProvider specProvider, IInitConfig initC
             {
                 _ = probe.Precompile.Run(probe.Input, spec);
             }
-            catch (Exception e) when (FindNativeLoadFailure(e) is { } failure)
+            catch (Exception e) when (VirtualMachineStatics.FindNativeLoadFailure(e) is { } failure)
             {
                 loaded = false;
                 if (logger.IsError)
@@ -144,18 +147,6 @@ public class InitializePrecompiles(ISpecProvider specProvider, IInitConfig initC
     private static string DescribeLoadFailure(string library, string usedBy, Exception failure) =>
         $"Cannot start: the {library} native library, required by {usedBy}, cannot be loaded on {RuntimeInformation.RuntimeIdentifier}. " +
         $"Reinstall Nethermind from the package for this platform and restart the node. Details: {failure.Message}";
-
-    /// <summary>Finds the exception, if any, saying that a native library is missing, built for another platform or lacks an export.</summary>
-    private static Exception? FindNativeLoadFailure(Exception? exception)
-    {
-        for (; exception is not null; exception = exception.InnerException)
-        {
-            if (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
-                return exception;
-        }
-
-        return null;
-    }
 
     /// <summary>A valid call of a natively backed precompile, which loads its native library the way a block would.</summary>
     /// <remarks>The probe runs when the spec enables any of <paramref name="Addresses"/>.</remarks>

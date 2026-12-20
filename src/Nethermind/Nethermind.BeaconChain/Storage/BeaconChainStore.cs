@@ -51,17 +51,17 @@ public static class BeaconChainMetadataKeys
 /// Children values contain state (1 byte), parent root (32), then child roots (32 each). Stored blocks have complete
 /// child lists; absent parents have pending lists.
 /// StateId indexes use prefix 4 for state-to-block roots and 3 for block-to-state roots, updated with blocks.
-/// SignedBeaconBlockCodec selects the slot's fork shape; without a spec only Fulu blocks are supported.
+/// SignedBeaconBlockCodec selects the slot's fork shape.
 /// </remarks>
 /// <param name="db">The beacon chain columns.</param>
-/// <param name="spec">The fork schedule; null supports only Fulu shapes.</param>
-public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, BeaconChainSpec? spec = null)
+/// <param name="spec">The fork schedule.</param>
+public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, BeaconChainSpec spec)
 {
     /// <summary>Layout version of every column; bump it whenever a change needs an existing database migrated or refused.</summary>
     public const uint CurrentSchemaVersion = 7;
 
-    /// <summary>Offset of <c>parent_root</c> in a serialized <c>SignedBeaconBlock</c>: the message offset and signature precede the message, whose slot and proposer index precede the root; the same in every fork.</summary>
-    private const int ParentRootOffset = sizeof(uint) + BlsSignature.Length + sizeof(ulong) + sizeof(ulong);
+    /// <inheritdoc cref="SignedBeaconBlockCodec.ParentRootOffset"/>
+    private const int ParentRootOffset = SignedBeaconBlockCodec.ParentRootOffset;
 
     private const int StateChunkSize = 4 * 1024 * 1024;
     private const int StateManifestLength = sizeof(uint) + sizeof(ulong);
@@ -146,7 +146,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <exception cref="InvalidOperationException">The block's slot is in the Gloas fork.</exception>
     public void PutBlock(Hash256 root, SignedBeaconBlock block)
     {
-        if (spec is not null && SignedBeaconBlockCodec.IsGloasSlot(block.Message!.Slot, spec))
+        if (spec.IsGloasSlot(block.Message!.Slot))
         {
             throw new InvalidOperationException($"{nameof(PutBlock)} cannot store the Gloas block {root} at slot {block.Message.Slot}; use {nameof(PutForkedBlock)}");
         }
@@ -164,11 +164,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     {
         using Lock.Scope summaryScope = _blockSummaryLock.EnterScope();
         Hash256 parentRoot = block.ParentRoot;
-        byte[] ssz = spec is not null
-            ? SignedBeaconBlockCodec.Encode(block, spec)
-            : block is ForkedSignedBeaconBlock.OfFulu fulu
-                ? SignedBeaconBlock.Encode(fulu.Block)
-                : throw new InvalidOperationException($"A store without a {nameof(BeaconChainSpec)} cannot store the {block.GetType().Name} block {root}: it would read back as the Fulu shape");
+        byte[] ssz = SignedBeaconBlockCodec.Encode(block, spec);
 
         byte[] header = SignedBeaconBlockHeader.Encode(CreateSignedHeader(block, bodyRoot));
         using IColumnsWriteBatch<BeaconChainDbColumns> batch = db.StartWriteBatch();
@@ -486,40 +482,42 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
         return TryDecodeForkedBlock(compressed, out block);
     }
 
+    /// <summary>Reads a block's SSZ without decoding it, in the shape of the fork its slot belongs to.</summary>
+    /// <exception cref="BeaconStateException">The stored record is not a well-formed signed beacon block prefix.</exception>
+    internal bool TryGetStoredBlock(Hash256 root, out StoredBlock block)
+    {
+        if (_blocks.Get(root.Bytes) is not { } compressed || !TryDecompressBlock(compressed, out byte[]? ssz))
+        {
+            block = default;
+            return false;
+        }
+
+        ulong slot = SignedBeaconBlockCodec.ReadSlot(ssz);
+        block = new StoredBlock(ssz, slot, spec.IsGloasSlot(slot));
+        return true;
+    }
+
+    private static bool TryDecompressBlock(byte[] compressed, [NotNullWhen(true)] out byte[]? ssz)
+    {
+        ssz = Snappy.GetUncompressedLength(compressed) > ReqRespFraming.MaxPayloadSize ? null : Snappy.DecompressToArray(compressed);
+        return ssz is not null;
+    }
+
     private bool TryDecodeForkedBlock(byte[] compressed, [NotNullWhen(true)] out ForkedSignedBeaconBlock? block)
     {
-        if (Snappy.GetUncompressedLength(compressed) > ReqRespFraming.MaxPayloadSize)
+        if (!TryDecompressBlock(compressed, out byte[]? ssz))
         {
             block = null;
             return false;
         }
 
-        byte[] ssz = Snappy.DecompressToArray(compressed);
-        if (spec is not null)
-        {
-            block = SignedBeaconBlockCodec.Decode(ssz, spec);
-            return true;
-        }
-
-        SignedBeaconBlock.Decode(ssz, out SignedBeaconBlock fulu);
-        block = new ForkedSignedBeaconBlock.OfFulu(fulu);
+        block = SignedBeaconBlockCodec.Decode(ssz, spec);
         return true;
     }
 
     /// <summary>Resolves a retained block's slot from its summary, falling back to the block for older records.</summary>
-    internal bool TryGetRetainedBlockSlot(Hash256 root, out ulong slot)
-    {
-        if (TryReadSummarySlot(ReadBlockSummary(root), out slot)) return HasBlock(root);
-
-        if (TryGetForkedBlock(root, out ForkedSignedBeaconBlock? block))
-        {
-            slot = block.Slot;
-            return true;
-        }
-
-        slot = 0;
-        return false;
-    }
+    internal bool TryGetRetainedBlockSlot(Hash256 root, out ulong slot) =>
+        TryReadSummarySlot(ReadBlockSummary(root), out slot) ? HasBlock(root) : TryGetBlockSlot(root, out slot);
 
     /// <summary>Reads a stored block's slot from its SSZ prefix, decompressing only that prefix.</summary>
     /// <returns><c>false</c> when no block is stored under <paramref name="root"/>.</returns>
@@ -1281,12 +1279,9 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     internal void PruneCanonicalBlocks(ulong currentEpoch, ulong replaySlot)
     {
         using Lock.Scope retentionScope = _canonicalRetentionLock.EnterScope();
-        BeaconChainSpec networkSpec = spec ?? throw new InvalidOperationException("Block retention requires a network spec");
-        ulong retention = currentEpoch >= networkSpec.GloasForkEpoch ? MinEpochsForBlockRequests
-            : Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
-        retention = Math.Max(retention, Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests);
+        ulong retention = Math.Max(spec.GetForkAtEpoch(currentEpoch).MinEpochsForBlockRequests, Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests);
         ulong epoch = currentEpoch > retention ? currentEpoch - retention : 0;
-        ulong windowStart = epoch > ulong.MaxValue / networkSpec.SlotsPerEpoch ? ulong.MaxValue : epoch * networkSpec.SlotsPerEpoch;
+        ulong windowStart = epoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : epoch * spec.SlotsPerEpoch;
         ulong keepFrom = Math.Min(windowStart, replaySlot);
         if (TryGetAnchor(out _, out ulong anchorSlot)) keepFrom = Math.Min(keepFrom, anchorSlot);
         if (!TryGetEarliestBlockSlot(out ulong servedFloor)) return;
@@ -1343,12 +1338,10 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// </remarks>
     /// <param name="currentEpoch">The wall-clock epoch.</param>
     /// <param name="finalizedSlot">The slot of the finalized checkpoint's block, or of an earlier block that replay after a restart starts from.</param>
-    /// <exception cref="InvalidOperationException">This store has no spec, so it knows no epoch length.</exception>
     public void PruneExecutionPayloadEnvelopes(ulong currentEpoch, ulong finalizedSlot)
     {
-        BeaconChainSpec networkSpec = spec ?? throw new InvalidOperationException($"A store without a {nameof(BeaconChainSpec)} knows no epoch length to prune envelopes by");
         ulong windowEpoch = currentEpoch > MinEpochsForBlockRequests ? currentEpoch - MinEpochsForBlockRequests : 0;
-        ulong windowStart = windowEpoch > ulong.MaxValue / networkSpec.SlotsPerEpoch ? ulong.MaxValue : windowEpoch * networkSpec.SlotsPerEpoch;
+        ulong windowStart = windowEpoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : windowEpoch * spec.SlotsPerEpoch;
         ulong keepFrom = Math.Min(windowStart, finalizedSlot);
 
         while (PruneExecutionPayloadEnvelopeBatch(keepFrom))
@@ -1700,13 +1693,10 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     internal ulong? FindIncompleteDataColumnSlot(ulong from, ulong through, ulong? currentEpoch, UInt128? required, out DataColumnShortfall shortfall, CancellationToken cancellationToken = default)
     {
-        if (spec is not null)
+        from = Math.Max(from, spec.FuluForkEpoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : spec.FuluForkEpoch * spec.SlotsPerEpoch);
+        if (currentEpoch is { } epoch)
         {
-            from = Math.Max(from, spec.FuluForkEpoch > ulong.MaxValue / spec.SlotsPerEpoch ? ulong.MaxValue : spec.FuluForkEpoch * spec.SlotsPerEpoch);
-            if (currentEpoch is { } epoch)
-            {
-                from = Math.Max(from, DataAvailabilityBoundary.ComputeStartSlot(epoch, spec));
-            }
+            from = Math.Max(from, DataAvailabilityBoundary.ComputeStartSlot(epoch, spec));
         }
 
         shortfall = DataColumnShortfall.None;
@@ -1749,7 +1739,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
             }
 
             // gloas/fork-choice.md checks availability when the payload envelope is imported; a builder can withhold it, and then no column was needed.
-            if (spec is not null && SignedBeaconBlockCodec.IsGloasSlot(slot, spec) && !_envelopes.KeyExists(root.Bytes))
+            if (spec.IsGloasSlot(slot) && !_envelopes.KeyExists(root.Bytes))
             {
                 return DataColumnShortfall.None;
             }
@@ -1757,8 +1747,8 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
             UInt128 stored = GetStoredDataColumns(slot, root);
             if (stored == UInt128.Zero)
             {
-                return !TryGetForkedBlock(root, out ForkedSignedBeaconBlock? block) ? DataColumnShortfall.BlockMissing
-                    : BlobCommitmentCount(block) == 0 ? DataColumnShortfall.None
+                return !TryGetStoredBlock(root, out StoredBlock block) ? DataColumnShortfall.BlockMissing
+                    : block.BlobCommitmentCount == 0 ? DataColumnShortfall.None
                     : DataColumnShortfall.NoColumns;
             }
 
@@ -1789,13 +1779,6 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
         }
     }
 
-    private static int BlobCommitmentCount(ForkedSignedBeaconBlock block) => block switch
-    {
-        ForkedSignedBeaconBlock.OfFulu fulu => fulu.Block.Message?.Body?.BlobKzgCommitments?.Length ?? 0,
-        ForkedSignedBeaconBlock.OfGloas gloas => gloas.Block.Message?.Body?.SignedExecutionPayloadBid?.Message?.BlobKzgCommitments?.Length ?? 0,
-        _ => throw new NotSupportedException($"Unhandled block {block.GetType().Name}"),
-    };
-
     /// <summary>The slot from which the store holds every data column sidecar it was given, as last recorded; <c>false</c> before the first.</summary>
     public bool TryGetDataColumnFloor(out ulong slot)
     {
@@ -1823,8 +1806,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
         }
     }
 
-    internal ulong GetDataColumnRetentionFloor(ulong currentEpoch) => DataAvailabilityBoundary.ComputeStartSlot(currentEpoch,
-        spec ?? throw new InvalidOperationException($"A store without a {nameof(BeaconChainSpec)} knows no retention window to prune data column sidecars by"));
+    internal ulong GetDataColumnRetentionFloor(ulong currentEpoch) => DataAvailabilityBoundary.ComputeStartSlot(currentEpoch, spec);
 
     /// <summary>Deletes every stored data column sidecar below the DataColumnSidecarsByRange/ByRoot retention window as of <paramref name="currentEpoch"/>, then the ones of blocks that are not canonical below <paramref name="finalizedSlot"/>.</summary>
     /// <remarks>
@@ -1836,7 +1818,6 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// </remarks>
     /// <param name="currentEpoch">The wall-clock epoch.</param>
     /// <param name="finalizedSlot">The slot below which the canonical index is final, so a block that differs from it can never become canonical.</param>
-    /// <exception cref="InvalidOperationException">This store has no spec, so it knows no window.</exception>
     public void PruneDataColumnSidecars(ulong currentEpoch, ulong finalizedSlot)
     {
         ulong keepFrom = GetDataColumnRetentionFloor(currentEpoch);

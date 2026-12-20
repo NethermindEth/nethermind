@@ -99,7 +99,7 @@ public class ParityTraceActionConverter : JsonConverter<ParityTraceAction>
             else if (reader.ValueTextEquals("subtraces"u8))
             {
                 reader.Read();
-                value.Subtraces = TypeInfoJsonSerializer.Deserialize<List<ParityTraceAction>>(ref reader, options);
+                value.Subtraces = TypeInfoJsonSerializer.Deserialize<List<ParityTraceAction>>(ref reader, options) ?? [];
             }
             else if (reader.ValueTextEquals("author"u8))
             {

@@ -68,7 +68,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
 
         [JsonRpcMethod(IsImplemented = true,
             ResultCanBeNull = true,
-            Description = "Returns the base fee per blob gas in wei",
+            Description = "Returns the base fee per blob gas of the next block in wei",
             IsSharable = true,
             ExampleResponse = "0x1")]
         ResultWrapper<UInt256?> eth_blobBaseFee();
@@ -368,7 +368,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
 
         [JsonRpcMethod(IsImplemented = true,
             Description = "Reads filter changes",
-            IsSharable = true,
+            IsSharable = false,
             ExampleResponse = "[]")]
         ResultWrapper<IEnumerable<FilterLog>> eth_getFilterLogs([JsonRpcParameter(ExampleValue = "[\"0x9\"]")] UInt256 filterId);
 

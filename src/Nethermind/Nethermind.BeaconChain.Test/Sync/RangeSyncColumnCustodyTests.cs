@@ -4,7 +4,6 @@
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -546,21 +545,21 @@ public class RangeSyncColumnCustodyTests
         public BeaconSyncOrchestrator CreateOrchestrator(params IBeaconSyncPeer[] peers)
         {
             StubPool pool = new(peers);
-            BeaconSyncOrchestrator orchestrator = new(
+            BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
                 new BeaconChainConfig(),
                 Chain.Spec,
                 fixture.Store,
-                new BlockImporterFactory(Chain.Spec, fixture.Store, Chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, Discovery),
+                new BlockImporterFactory(Chain.Spec, fixture.Store, Chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, new(), Discovery),
                 new NoOpEngineDriver(),
                 pool,
                 CreateRangeSync(peers),
                 Clock,
-                new GossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
+                BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
-                LimboLogs.Instance)
-            {
-                GossipStarted = true,
-            };
+                LimboLogs.Instance,
+                discovery: Discovery,
+                columnPool: SidecarPool);
+            orchestrator.GossipStarted = true;
             orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             return orchestrator;
         }

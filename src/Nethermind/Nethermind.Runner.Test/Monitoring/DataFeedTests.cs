@@ -5,20 +5,28 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting.Internal;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Evm;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Runner.Monitoring;
 using Nethermind.Specs.Forks;
@@ -45,7 +53,7 @@ public class DataFeedTests
 
         IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
 
-        DataFeed dataFeed = new(
+        using DataFeed dataFeed = new(
             Substitute.For<ITxPool>(),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IReceiptFinder>(),
@@ -58,6 +66,120 @@ public class DataFeedTests
         byte[]? data = await dataFeed.GetStatsTask(delayMs: 0);
 
         Assert.That(data, Is.Null);
+    }
+
+    [Test]
+    public async Task Processing_feed_does_not_start_after_lifetime_cancellation()
+    {
+        CancellationToken lifetimeToken;
+        using (CancellationTokenSource lifetime = new())
+        {
+            lifetime.Cancel();
+            lifetimeToken = lifetime.Token;
+        }
+
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        using DataFeed dataFeed = new(
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            mainProcessingContext,
+            LimboLogs.Instance,
+            lifetimeToken);
+        using RecordingResponseBody responseBody = new();
+        DefaultHttpContext context = new();
+        context.Request.QueryString = new QueryString("?events=processed");
+        context.Response.Body = responseBody;
+
+        await dataFeed.ProcessingFeedAsync(context, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lifetimeToken.IsCancellationRequested, Is.True);
+            Assert.That(context.Response.ContentType, Is.Null);
+            Assert.That(responseBody.EventCount("event:"), Is.Zero);
+        }
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Processing_feed_stops_when_shared_lifetime_is_cancelled(CancellationToken cancellationToken)
+    {
+        await using FeedHarness harness = await FeedHarness.OpenAsync("?events=processed", cancellationToken);
+
+        await harness.ResponseBody.ProcessedWritten.Task.WaitAsync(cancellationToken);
+        await harness.CancelLifetimeAndWaitAsync(cancellationToken);
+
+        Assert.That(harness.SubscriberCounts, Is.All.EqualTo(0));
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task MapDataFeeds_uses_legacy_dependencies_and_stops_standalone_feed(CancellationToken cancellationToken)
+    {
+        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        mainProcessingContext.BlockProcessingQueue.Returns(processingQueue);
+        ApplicationLifetime lifetime = new(Substitute.For<Microsoft.Extensions.Logging.ILogger<ApplicationLifetime>>());
+        LineInterceptingTextWriter? installedConsoleWriter = InstallConsoleWriterIfMissing();
+
+        try
+        {
+            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+            builder.Services.AddRouting();
+            builder.Services.AddSingleton(Substitute.For<ITxPool>());
+            builder.Services.AddSingleton(Substitute.For<ISpecProvider>());
+            builder.Services.AddSingleton(Substitute.For<IReceiptFinder>());
+            builder.Services.AddSingleton(Substitute.For<IBlockTree>());
+            builder.Services.AddSingleton(Substitute.For<ISyncPeerPool>());
+            builder.Services.AddSingleton(mainProcessingContext);
+            await using WebApplication application = builder.Build();
+
+            Task? feed = null;
+            using CancellationTokenSource requestCancellation = new();
+            using RecordingResponseBody responseBody = new();
+            try
+            {
+                application.MapDataFeeds(lifetime);
+                Assert.That(application.Services.GetService<DataFeedFactory>(), Is.Null);
+
+                RouteEndpoint endpoint = ((IEndpointRouteBuilder)application).DataSources
+                    .SelectMany(static source => source.Endpoints)
+                    .OfType<RouteEndpoint>()
+                    .Single(item => item.RoutePattern.RawText == "data/events");
+                DefaultHttpContext request = new()
+                {
+                    RequestServices = application.Services,
+                    RequestAborted = requestCancellation.Token,
+                };
+                request.Request.QueryString = new QueryString("?events=processed");
+                request.Response.Body = responseBody;
+                feed = endpoint.RequestDelegate!(request);
+
+                Assert.That(feed.IsCompleted, Is.False);
+                processingQueue.Received(1).NewProcessingStatistics += Arg.Any<EventHandler<BlockStatistics>>();
+
+                lifetime.StopApplication();
+                await feed.WaitAsync(cancellationToken);
+                processingQueue.Received(1).NewProcessingStatistics -= Arg.Any<EventHandler<BlockStatistics>>();
+            }
+            finally
+            {
+                requestCancellation.Cancel();
+                lifetime.StopApplication();
+                if (feed is not null) await feed.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+        }
+        finally
+        {
+            if (installedConsoleWriter is not null)
+            {
+                ConsoleWriterField.SetValue(null, null);
+                installedConsoleWriter.Dispose();
+            }
+        }
     }
 
     [TestCase(null, "processed,log,forkChoice,txLinks,system,peers")]
@@ -84,6 +206,41 @@ public class DataFeedTests
         cancellation.Cancel();
 
         Assert.That(async () => await subscription.WaitAsync(TimeSpan.FromSeconds(1)), Throws.Nothing);
+    }
+
+    [Test]
+    public void Fork_choice_receipt_preserves_status_fees_and_logs([Values] bool legacy)
+    {
+        TxReceipt receipt = new()
+        {
+            GasUsed = 21_000,
+            EffectiveGasPrice = 5,
+            ContractAddress = TestItem.AddressA,
+            StatusCode = 1,
+            PostTransactionState = legacy ? TestItem.KeccakA : null,
+            Logs = legacy ? null : [new LogEntry(TestItem.AddressB, [1], [TestItem.KeccakB])]
+        };
+        TxGasInfo gas = legacy ? default : new TxGasInfo(7, 11, 13);
+
+        DataFeed.ReceiptForWeb result = DataFeed.ReceiptForWeb.FromReceipt(receipt, gas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GasUsed, Is.EqualTo(receipt.GasUsed));
+            Assert.That(result.ContractAddress, Is.EqualTo(receipt.ContractAddress));
+            Assert.That(result.Status, Is.EqualTo(legacy ? (long?)null : 1));
+            Assert.That(result.EffectiveGasPrice, Is.EqualTo(gas.EffectiveGasPrice ?? receipt.EffectiveGasPrice));
+            Assert.That(result.BlobGasPrice, Is.EqualTo(gas.BlobGasPrice ?? UInt256.Zero));
+            Assert.That(result.BlobGasUsed, Is.EqualTo(gas.BlobGasUsed ?? 0));
+            Assert.That(result.Logs, Has.Length.EqualTo(legacy ? 0 : 1));
+            if (!legacy)
+            {
+                LogEntry expected = receipt.Logs![0];
+                Assert.That(result.Logs[0].Address, Is.EqualTo(expected.Address));
+                Assert.That(result.Logs[0].Data, Is.EqualTo(expected.Data));
+                Assert.That(result.Logs[0].Topics, Is.EqualTo(expected.Topics));
+            }
+        }
     }
 
     [TestCase("?events=processed", false)]
@@ -160,13 +317,6 @@ public class DataFeedTests
         return installed;
     }
 
-    private static void RemoveConsoleSubscription(DataFeed dataFeed)
-    {
-        MethodInfo method = typeof(DataFeed).GetMethod("OnConsoleLineWritten", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        EventHandler<string> handler = (EventHandler<string>)method.CreateDelegate(typeof(EventHandler<string>), dataFeed);
-        ConsoleHelpers.LineWritten -= handler;
-    }
-
     /// <summary>A data feed over the production modules, with substituted receipts and processing statistics, opened as an SSE subscription.</summary>
     private sealed class FeedHarness : IAsyncDisposable
     {
@@ -190,8 +340,6 @@ public class DataFeedTests
             BlockTree = _container.Resolve<IBlockTree>();
             BlockchainUtil = _container.Resolve<TestBlockchainUtil>();
 
-            // A cancelled lifetime keeps the feed's periodic refresh loops out of the test.
-            _lifetime.Cancel();
             DataFeed = new DataFeed(
                 _container.Resolve<ITxPool>(),
                 _container.Resolve<ISpecProvider>(),
@@ -240,8 +388,15 @@ public class DataFeedTests
             await _feed!.WaitAsync(cancellationToken);
         }
 
+        public async Task CancelLifetimeAndWaitAsync(CancellationToken cancellationToken)
+        {
+            _lifetime.Cancel();
+            await _feed!.WaitAsync(cancellationToken);
+        }
+
         public async ValueTask DisposeAsync()
         {
+            _lifetime.Cancel();
             _feedCancellation.Cancel();
             try
             {
@@ -249,7 +404,7 @@ public class DataFeedTests
             }
             finally
             {
-                RemoveConsoleSubscription(DataFeed);
+                DataFeed.Dispose();
                 if (_installedConsoleWriter is not null)
                 {
                     ConsoleWriterField.SetValue(null, null);

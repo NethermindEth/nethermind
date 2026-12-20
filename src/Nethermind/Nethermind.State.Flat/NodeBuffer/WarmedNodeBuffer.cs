@@ -66,7 +66,7 @@ public sealed class WarmedNodeBuffer(int capacity) : IDisposable
     /// <remarks>No reader or writer may be running, and no record or pointer handed out before may be used after.</remarks>
     public void Reset()
     {
-        _pointers.NoResizeClear();
+        _pointers.NoLockClear();
         _buffer.Clear();
     }
 

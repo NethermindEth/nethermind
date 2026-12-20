@@ -414,6 +414,64 @@ public class BlockDecoderTests
     }
 
     [Test]
+    public void Hashing_a_block_without_frame_transactions_allocates_nothing_after_warmup()
+    {
+        Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy).TestObject;
+        byte[] encoded = new BlockDecoder().Encode(block);
+        for (int i = 0; i < 8; i++)
+            BlockBodyDecoder.HashTransactionsOfBlock(encoded).Dispose();
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        using ArrayPoolSpan<ValueHash256> hashes = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+
+        Assert.That(allocated, Is.Zero);
+    }
+
+    /// <summary>EIP-8141 § Transaction Hash: every path that hashes an encoded block gives a frame transaction its
+    /// identifying hash, not the hash of its encoding.</summary>
+    [Test]
+    public void Frame_transaction_hash_is_the_identifying_hash_on_every_encoded_block_path()
+    {
+        // The "mixed" vector of the EIP's test cases.
+        byte[] frameTxEncoding = Bytes.FromHexString(
+            "0x06f9014701c007941111111111111111111111111111111111111111f8fcf8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8630380942222222222222222222222222222222222222222c4821f408080b8442020000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014");
+        Transaction frameTx = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping)!;
+        // Without a hash, so receipt recovery from a block in memory has to compute it.
+        Transaction unhashed = TxDecoder.Instance.Decode(frameTxEncoding, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!;
+        Hash256 expected = new("0xf047b076196e5f31371374d598e195f9aec6b4e7058a883a283de287a708fa78");
+        Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
+        BlockDecoder decoder = new();
+        byte[] encoded = decoder.Encode(block);
+
+        using ArrayPoolSpan<ValueHash256> batch = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+        Transaction[] lazy = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(encoded);
+        ReceiptRecoveryBlock recovery = decoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)
+            ?? throw new AssertionException("encoded block should decode for receipt recovery");
+        try
+        {
+            recovery.SkipNextTransaction();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frameTx.Hash, Is.EqualTo(expected));
+                Assert.That(batch[0], Is.EqualTo(legacy.Hash!.ValueHash256));
+                Assert.That(batch[1], Is.EqualTo(expected.ValueHash256));
+                Assert.That(lazy[1].Hash, Is.EqualTo(expected));
+                Assert.That(recovery.GetNextTransactionValueHash(), Is.EqualTo(expected.ValueHash256));
+                Assert.That(unhashed.Hash, Is.Null);
+                Assert.That(new ReceiptRecoveryBlock(Build.A.Block.WithTransactions(unhashed).TestObject).GetNextTransactionHash(), Is.EqualTo(expected));
+            }
+        }
+        finally
+        {
+            recovery.Dispose();
+            foreach (Transaction transaction in lazy) TxDecoder.TxObjectPool.Return(transaction);
+        }
+    }
+
+    [Test]
     public void Receipt_recovery_transaction_at_an_index_does_not_reference_the_block_memory()
     {
         Transaction[] transactions =

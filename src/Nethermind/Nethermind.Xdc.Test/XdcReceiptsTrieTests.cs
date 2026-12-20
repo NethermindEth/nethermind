@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -9,6 +12,7 @@ using Nethermind.Evm;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 using Nethermind.Xdc.Spec;
+using Nethermind.Xdc.Test.Helpers;
 using NUnit.Framework;
 
 namespace Nethermind.Xdc.Test;
@@ -28,6 +32,18 @@ internal class XdcReceiptsTrieTests
         Logs = [new LogEntry(recipient, [], [])],
         Bloom = Bloom.Empty,
     };
+
+    // Receipts as a peer sends them: no recipient, only what the receipt encoding carries.
+    private static TxReceipt Received(LogEntry log, TxType type) => new()
+    {
+        TxType = type,
+        StatusCode = StatusCode.Success,
+        GasUsedTotal = 0,
+        Logs = [log],
+        Bloom = Bloom.Empty,
+    };
+
+    private static readonly XdcReceiptsRootCalculator Calculator = new(ReceiptsRootCalculator.Instance);
 
     private static Hash256 Root(params TxReceipt[] receipts) =>
         ReceiptTrie.CalculateRoot(Spec, receipts, Rlp.GetDecoderOrThrow<TxReceipt>(RlpDecoderKey.Trie));
@@ -90,5 +106,57 @@ internal class XdcReceiptsTrieTests
         TxReceipt[] receipts = [Receipt(TestItem.AddressD, TxType.EIP1559), Receipt(BlockSigner, TxType.Legacy)];
 
         Assert.That(XdcBlockProcessor.AsEncodedForTrie(receipts, Spec), Is.SameAs(receipts));
+    }
+
+    [TestCase(TxType.EIP1559)]
+    [TestCase(TxType.AccessList)]
+    public void ReceivedSignTransactionReceipt_MatchesTheRootOfItsLegacyEncoding(TxType txType)
+    {
+        TxReceipt[] received = [Received(new LogEntry(BlockSigner, [], []), txType), Received(new LogEntry(TestItem.AddressD, [], []), txType)];
+        Hash256 headerRoot = Root(Received(new LogEntry(BlockSigner, [], []), TxType.Legacy), received[1]);
+
+        TxReceipt signReceipt = received[0];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReceiptsRootCalculator.Instance.GetReceiptsRoot(received, Spec, headerRoot), Is.Not.EqualTo(headerRoot));
+            Assert.That(Calculator.GetReceiptsRoot(received, Spec, headerRoot), Is.EqualTo(headerRoot));
+            // The feed stores the array it passed in, so the legacy copies must not land in it.
+            Assert.That(received[0], Is.SameAs(signReceipt));
+            Assert.That(received[0].TxType, Is.EqualTo(txType));
+        }
+    }
+
+    [Test]
+    public void ReceivedReceiptsTheRootTakesAsTheyAre_AreNotRetyped()
+    {
+        TxReceipt[] received = [Received(new LogEntry(BlockSigner, [], []), TxType.EIP1559)];
+        Hash256 typedRoot = Root(received);
+
+        Assert.That(Calculator.GetReceiptsRoot(received, Spec, typedRoot), Is.EqualTo(typedRoot));
+    }
+
+    private static readonly TestCaseData[] OtherLogs =
+    [
+        new TestCaseData(new LogEntry(TestItem.AddressD, [], [])).SetArgDisplayNames("from another address"),
+        new TestCaseData(new LogEntry(BlockSigner, [], [TestItem.KeccakA])).SetArgDisplayNames("with a topic"),
+        new TestCaseData(new LogEntry(BlockSigner, [1], [])).SetArgDisplayNames("with data"),
+    ];
+
+    [TestCaseSource(nameof(OtherLogs))]
+    public void ReceivedReceiptWithAnotherLog_KeepsItsType(LogEntry log)
+    {
+        TxReceipt[] received = [Received(log, TxType.EIP1559)];
+        Hash256 legacyRoot = Root(Received(log, TxType.Legacy));
+
+        Assert.That(Calculator.GetReceiptsRoot(received, Spec, legacyRoot), Is.EqualTo(Root(received)));
+    }
+
+    [Test]
+    public async Task XdcContainer_ChecksReceivedReceiptsWithTheXdcCalculator()
+    {
+        using XdcTestBlockchain chain = await XdcTestBlockchain.Create();
+
+        Assert.That(chain.Container.Resolve<IReceiptsRootCalculator>(), Is.TypeOf<XdcReceiptsRootCalculator>());
     }
 }

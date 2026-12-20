@@ -87,12 +87,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             _bodiesRequests = new MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
         }
 
-        public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-        {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
         public void Disconnect(DisconnectReason reason, string details)
         {
             if (Logger.IsTrace) Logger.Trace($"Disconnecting {Node?.ToString("c"):hide} because of the {details:hide}");
@@ -221,9 +215,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public virtual Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token) =>
             GetReceipts(blockHashes, token);
 
+        public virtual bool CanGetNodeData => false;
+
         public virtual Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) => throw new NotSupportedException("Fast sync not supported by eth62 protocol");
 
-        public abstract void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        public abstract void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
 
         private bool ShouldNotifyTransaction(Transaction tx, bool sendFullTx)
             => sendFullTx || (tx.Hash is not null && ShouldNotifyTransactionCore(tx));
@@ -243,7 +239,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         {
             if (!tx.CarriesBlobs) //additional protection from sending full tx with blob
             {
-                SendMessage(new ArrayPoolList<Transaction>(1) { tx });
+                SendMessage(new ArrayPoolList<MempoolTransaction>(1) { tx });
             }
         }
 
@@ -267,11 +263,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected virtual void SendNewTransactionsCore(ReadOnlySpan<Transaction> txs, bool sendFullTx)
         {
             int packetSizeLeft = TransactionsMessage.MaxPacketSize;
-            ArrayPoolList<Transaction> txsToSend = [with(1024)];
+            ArrayPoolList<MempoolTransaction> txsToSend = [with(1024)];
 
             foreach (Transaction tx in txs)
             {
-                int txSize = tx.GetLength();
+                int txSize = tx.GetNetworkLength();
 
                 if (txSize > packetSizeLeft && txsToSend.Count > 0)
                 {
@@ -298,7 +294,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             }
         }
 
-        private void SendMessage(IOwnedReadOnlyList<Transaction> txsToSend)
+        private void SendMessage(IOwnedReadOnlyList<MempoolTransaction> txsToSend)
         {
             TransactionsMessage msg = new(txsToSend);
             Send(msg);
@@ -345,13 +341,24 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 throw new EthSyncException("Incoming headers request for more than 1024 headers");
             }
 
+            int maxHeaders = (int)msg.MaxHeaders;
+            int skip = (int)msg.Skip;
+            if ((ulong)msg.Skip > int.MaxValue)
+            {
+                // A skip above int.MaxValue is not served: only the first header is, which is also what geth returns
+                // while no block lies that far away. Narrowed to an int, such a skip would be negative: a step of zero
+                // repeats the first header, and a wrapped one walks a forward request back.
+                maxHeaders = Math.Min(maxHeaders, 1);
+                skip = 0;
+            }
+
             Hash256 startingHash = msg.StartBlockHash;
             startingHash ??= SyncServer.FindHash(msg.StartBlockNumber);
 
             IOwnedReadOnlyList<byte> headers =
                 startingHash is null || cancellationToken.IsCancellationRequested
                     ? ArrayPoolList<byte>.Empty()
-                    : SyncServer.FindHeadersRlp(startingHash, (int)msg.MaxHeaders, (int)msg.Skip, msg.Reverse == 1);
+                    : SyncServer.FindHeadersRlp(startingHash, maxHeaders, skip, msg.Reverse == 1);
 
             return Task.FromResult(new BlockHeadersMessage { EncodedHeaders = headers });
         }

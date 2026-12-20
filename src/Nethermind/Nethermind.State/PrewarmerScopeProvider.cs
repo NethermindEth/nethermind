@@ -361,8 +361,9 @@ public class PrewarmerScopeProvider(
 
         public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink? sink = null)
         {
+            bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
             CodePrefetcher? code = null;
-            if (prefetchCode && !isPrewarmer)
+            if (!writesOnly && prefetchCode && !isPrewarmer)
             {
                 // The block's parent readers take from it too, so it is shared through the caches.
                 code = new CodePrefetcher(baseScope.CodeDb, codeCache, logManager: logManager);
@@ -370,7 +371,11 @@ public class PrewarmerScopeProvider(
                 preBlockCaches.CodePrefetcher = code;
             }
 
-            sink ??= new CacheSink(preBlockCaches, preBlockCache, storageCache, code);
+            if (sink is null or ParallelApplyHint || ReferenceEquals(sink, WritesOnlyBalReaderSink.Instance))
+            {
+                sink = new CacheSink(preBlockCaches, preBlockCache, storageCache, code, writesOnly, (sink as ParallelApplyHint)?.AccountsReady);
+            }
+
             return baseScope.HintBal(bal, sink);
         }
 
@@ -422,9 +427,14 @@ public class PrewarmerScopeProvider(
             PreBlockCaches caches,
             SeqlockCache<AddressAsKey, Account> stateCache,
             SeqlockCache<StorageCell, UInt256> storageCache,
-            CodePrefetcher? code
-        ) : IWorldStateScopeProvider.IAsyncBalReaderSink
+            CodePrefetcher? code,
+            bool writesOnly,
+            TaskCompletionSource? accountsReady
+        ) : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
         {
+            public bool WritesOnly => writesOnly;
+            public TaskCompletionSource? AccountsReady => accountsReady;
+
             public void OnAccountRead(Address address, Account? account)
             {
                 AddressAsKey key = address;

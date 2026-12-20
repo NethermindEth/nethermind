@@ -45,7 +45,7 @@ namespace Nethermind.Synchronization.Reporting
         private (DateTime Time, ulong HeadTimestamp)? _lastCatchUpSample;
         private readonly TimeSpan _defaultReportingIntervals;
 
-        public SyncReport(ISyncPeerPool syncPeerPool, INodeStatsManager nodeStatsManager, ISyncConfig syncConfig, IPivot pivot, IBlockFinder blockFinder, ITimestamper timestamper, IBlocksConfig blocksConfig, ILogManager logManager, ITimerFactory? timerFactory = null, double tickTime = 1000)
+        public SyncReport(ISyncPeerPool syncPeerPool, INodeStatsManager nodeStatsManager, ISyncConfig syncConfig, IPivot pivot, IBlockFinder blockFinder, ITimestamper timestamper, IBlocksConfig blocksConfig, ILogManager logManager, ITimerFactory? timerFactory = null)
         {
             _logger = logManager?.GetClassLogger<SyncReport>() ?? throw new ArgumentNullException(nameof(logManager));
             _syncPeerPool = syncPeerPool ?? throw new ArgumentNullException(nameof(syncPeerPool));
@@ -198,7 +198,8 @@ namespace Nethermind.Synchronization.Reporting
                 WriteDbSyncReport();
             }
 
-            if ((currentSyncMode & SyncMode.StateNodes) == SyncMode.StateNodes)
+            // With Full, blocks are still catching up to the head and state sync may not have started.
+            if ((currentSyncMode & (SyncMode.StateNodes | SyncMode.Full)) == SyncMode.StateNodes)
             {
                 if (_reportId % NoProgressStateSyncReportFrequency == 0)
                 {
@@ -212,11 +213,6 @@ namespace Nethermind.Synchronization.Reporting
             }
 
             if ((currentSyncMode & SyncMode.Full) == SyncMode.Full)
-            {
-                WriteFullSyncReport();
-            }
-
-            if ((currentSyncMode & SyncMode.FastSync) == SyncMode.FastSync)
             {
                 WriteFullSyncReport();
             }
@@ -301,7 +297,7 @@ namespace Nethermind.Synchronization.Reporting
         private void WriteSyncBehindReport(DateTime now)
         {
             SyncMode currentSyncMode = _currentMode;
-            if ((currentSyncMode & (SyncMode.Full | SyncMode.FastSync | SyncMode.WaitingForBlock)) == 0) return;
+            if ((currentSyncMode & (SyncMode.Full | SyncMode.WaitingForBlock)) == 0) return;
 
             // Head stays at genesis during fast sync, so its age says nothing about sync progress.
             Block? head = _blockFinder.Head;

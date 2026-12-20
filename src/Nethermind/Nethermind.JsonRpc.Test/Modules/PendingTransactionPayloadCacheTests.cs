@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Text;
+using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -45,9 +46,20 @@ public class PendingTransactionPayloadCacheTests
     }
 
     [Test]
+    public void Get_ForABlobTransaction_IncludesItsSidecar()
+    {
+        PendingTransactionPayloadCache payloads = new(MainnetSpecProvider.Instance, Substitute.For<IBlockFinder>(), 12);
+        MempoolTransaction blobTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
+
+        using JsonDocument json = JsonDocument.Parse(payloads.Get(blobTx).Utf8Json);
+
+        Assert.That(json.RootElement.GetProperty("blobs").GetArrayLength(), Is.EqualTo(blobTx.NetworkWrapper!.Blobs.Length));
+    }
+
+    [Test]
     public void Get_ForAFrameTransactionBeforeEip8141_ReportsTheGasItHasOnceIncluded()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         tx.GasLimit = 200_000;
         tx.Hash = TestItem.KeccakA;
         ISpecProvider specProvider = new CustomSpecProvider(((ForkActivation)0, Prague.Instance), (new ForkActivation(0, 12), Eip8141Prototype.Instance));
@@ -69,7 +81,7 @@ public class PendingTransactionPayloadCacheTests
     [Test]
     public void Get_AfterThePendingSpecChanges_ReportsTheGasOfTheNewSpec()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressD, 100_000, 1, default));
         tx.GasLimit = 400_000;
         tx.Hash = TestItem.KeccakA;
         OverridableReleaseSpec beforeSpec = new(Eip8141Prototype.Instance) { IsEip2780Enabled = false };

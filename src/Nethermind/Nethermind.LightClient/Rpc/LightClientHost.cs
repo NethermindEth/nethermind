@@ -34,6 +34,7 @@ internal static class LightClientHost
             .AddCommandLine(args);
         builder.WebHost.ConfigureKestrel(static (context, options) =>
             options.Configure(context.Configuration.GetSection("Kestrel"), reloadOnChange: true));
+        builder.Services.AddResponseCompression();
         builder.Host.UseDefaultServiceProvider(static (context, options) =>
         {
             bool development = context.HostingEnvironment.IsDevelopment();
@@ -114,6 +115,18 @@ internal static class LightClientHost
             return port;
         }
     }
+
+    internal static TimeSpan ReadCheckpointTimeout(IConfiguration configuration)
+    {
+        const string Option = "checkpoint-timeout";
+        int seconds = configuration.GetValue(Option, 10);
+        if (seconds is < 1 or > 3600)
+            throw new ArgumentOutOfRangeException(Option, seconds, "Checkpoint timeout must be between 1 and 3600 seconds.");
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    internal static HttpClient CreateCheckpointClient(TimeSpan timeout) =>
+        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = timeout };
 
     internal static void ConfigureRequestPolicy(IApplicationBuilder app, string rpcUrls)
     {

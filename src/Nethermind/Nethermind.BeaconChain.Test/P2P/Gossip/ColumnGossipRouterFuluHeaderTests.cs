@@ -22,7 +22,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Nethermind.Merge.Plugin.SszRest;
 using NSubstitute;
 using Snappier;
@@ -96,6 +95,20 @@ public class ColumnGossipRouterFuluHeaderTests
         Assert.That(router.KzgBatchCount, Is.EqualTo(1), "the only KZG batch is the honest sidecar's");
         Assert.That(raised, Is.EqualTo(1), "only the honest sidecar is consumed");
         Assert.That(pool.TryGet(SszRoots.HashTreeRoot(honest.SignedBlockHeader!.Message!), Column, out _), Is.True, "the honest sidecar is pooled for availability");
+    }
+
+    [Test]
+    public void A_verifier_that_rejects_every_signature_rejects_a_validly_signed_header()
+    {
+        PubkeyCache keys = new() { SignatureVerifier = new RejectingSignatureVerifier() };
+        keys.Build(KeyedValidators());
+        (ColumnGossipRouter router, _, _) = Create(Ancestry.DescendsFromFinalized, parentInSnapshot: true, keys: keys);
+
+        MessageValidity verdict = router.Handle(Column, gloasTopic: false, Message(Signed(DataColumnSidecarTestFixture.BuildValidSidecar(Column, CurrentSlot), signer: 0)));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(verdict, Is.EqualTo(MessageValidity.Rejected));
+        Assert.That(router.KzgBatchCount, Is.Zero);
     }
 
     [Test]
@@ -597,7 +610,7 @@ public class ColumnGossipRouterFuluHeaderTests
         ProposerLookaheadHolder lookaheads = new() { Current = Lookahead(OtherRoot, 0) };
         (ColumnGossipRouter router, DataColumnSidecarPool pool, _) = Create(null, lookaheads: lookaheads, forkChoice: new ForkChoiceSnapshotHolder { Current = Snapshot(Ancestry.DescendsFromFinalized, parentInSnapshot: true) });
         SlotClock clock = new(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6)));
-        GossipMessageValidator validator = new(new GossipRouter(Spec, clock, LimboLogs.Instance), router, Spec, clock);
+        GossipMessageValidator validator = new(BeaconTestServices.CreateGossipRouter(Spec, clock), router, Spec, clock);
         DataColumnSidecar sidecar = SignedSidecar();
         Hash256 blockRoot = SszRoots.HashTreeRoot(sidecar.SignedBlockHeader!.Message!);
         List<MessageValidity> given = [];
@@ -794,8 +807,7 @@ public class ColumnGossipRouterFuluHeaderTests
     {
         (ColumnGossipRouter headers, _, _) = Create(snapshot ?? Snapshot(Ancestry.DescendsFromFinalized, parentInSnapshot: true),
             lookaheads: new ProposerLookaheadHolder { Current = Lookahead(dependentRoot, expectedProposer) });
-        GossipRouter router = new(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))),
-            LimboLogs.Instance, headers: headers);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))), headers: headers);
         List<GossipVerdict> verdicts = [];
         router.BeaconBlockReceived += (_, verdict) => verdicts.Add(verdict);
         raised = verdicts;

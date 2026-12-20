@@ -107,7 +107,7 @@ internal static class StartupPipelineWarmer
     private static async Task RunAsync(ChainSpec source, IConfigProvider liveConfig, bool flatState, string directory, IRpcAuthentication authentication,
         PrivateKey[] keys, Action<ContainerBuilder>? configureContainer, WarmMetrics warmMetrics, CancellationToken cancellationToken)
     {
-        ulong timestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        ulong timestamp = WarmupTimestamp(source.Genesis!.Header.Timestamp, (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         ChainSpec chainSpec = CreateChainSpec(source, liveConfig.GetConfig<IBlocksConfig>().MinGasPrice, keys);
         ConfigProvider config = CreateConfig(liveConfig, flatState, directory, authentication is JwtAuthentication, keys[0]);
         // A separate root prevents a fallback registration from reaching the live database or world state.
@@ -142,6 +142,10 @@ internal static class StartupPipelineWarmer
         }
     }
 
+    /// <summary>The second warm block's timestamp; a devnet genesis may still be in the future, and both warm blocks must follow it.</summary>
+    internal static ulong WarmupTimestamp(ulong genesisTimestamp, ulong now) =>
+        Math.Max(now, genesisTimestamp > ulong.MaxValue - 2 ? ulong.MaxValue : genesisTimestamp + 2);
+
     private static ChainSpec CreateChainSpec(ChainSpec source, UInt256 minGasPrice, PrivateKey[] keys)
     {
         // Preserve fork-dependent genesis fields loaded by the chain-spec loader, including Cancun-at-genesis chains.
@@ -151,7 +155,6 @@ internal static class StartupPipelineWarmer
         genesisHeader.ReceiptsRoot = Keccak.EmptyTreeHash;
         genesisHeader.Bloom = Bloom.Empty;
         genesisHeader.Difficulty = 0;
-        genesisHeader.TotalDifficulty = 0;
         genesisHeader.GasLimit = 60_000_000;
         genesisHeader.GasUsed = 0;
         ChainSpec chainSpec = new()
@@ -174,6 +177,9 @@ internal static class StartupPipelineWarmer
                 [Eip7251Constants.ConsolidationRequestPredeployAddress] = new() { Code = [0] },
                 [Eip8282Constants.BuilderDepositRequestPredeployAddress] = new() { Code = [0] },
                 [Eip8282Constants.BuilderExitRequestPredeployAddress] = new() { Code = [0] },
+                // The warm chain keeps the live parameters, so stub the EIP-8483 contracts where the chain configures them.
+                [source.Parameters.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress] = new() { Code = [0] },
+                [source.Parameters.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress] = new() { Code = [0] },
                 [Eip4788Constants.BeaconRootsAddress] = new() { Code = [0] },
                 [Eip2935Constants.BlockHashHistoryAddress] = new() { Code = Eip2935Constants.Code }
             }

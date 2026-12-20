@@ -181,16 +181,90 @@ public class JwtTest
         Assert.That(logger.LogList, Has.Count.EqualTo(1), "A cache hit must skip library validation and its trace log");
     }
 
+    [Test]
+    public async Task Compact_header_defers_escaped_claim_names_to_library([Values] bool escapeClaimName)
+    {
+        ManualTimestamper ts = new() { UtcNow = DateTimeOffset.FromUnixTimeSeconds(TestIat).UtcDateTime };
+        TestLogger logger = new();
+        IRpcAuthentication auth = JwtAuthentication.FromSecret(HexSecret, ts, new ILogger(logger));
+        string expClaimName = escapeClaimName ? """\u0065xp""" : "exp";
+        string payload = $"{{\"iat\":{TestIat},\"{expClaimName}\":{TestIat + 2}}}";
+        string token = CreateJwt(CreateHeader(useLibraryFallback: false), payload);
+
+        bool accepted = await auth.Authenticate(token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.True);
+            Assert.That(logger.LogList, Has.Count.EqualTo(escapeClaimName ? 1 : 0),
+                "Only the library path logs successful validation");
+        }
+    }
+
+    [Test]
+    public async Task Expired_exp_claim_is_rejected(
+        [Values] bool useLibraryFallback,
+        [Values("0", "-1", "1644994970")] string exp)
+    {
+        // RFC 7519 §4.1.4: exp is a NumericDate; a token whose exp is in the past MUST NOT be accepted.
+        // 0 (1970-01-01) and -1 (1969-12-31) are as expired as TestIat - 1.
+        string token = CreateJwt(CreateHeader(useLibraryFallback), $"{{\"iat\":{TestIat},\"exp\":{exp}}}");
+        Assert.That(await CreateAuth().Authenticate(token), Is.False);
+    }
+
+    // TestIat = 1644994971; 18446744075354546587 = 2^64 + TestIat.
+    [TestCase("{\"iat\":1644994971,\"exp\":0}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":-1}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994970}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994972}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":null}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":\"1644994970\"}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":\"1644994972\"}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1e10}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994972.5}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":99999999999999999999}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":\"x\",\"exp\":1644994972}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":null,\"exp\":1644994972}")]
+    [TestCase("{\"iat\":1644994971,\"sub\":\"exp\"}")]
+    [TestCase("{\"iat\":1644994971,\"ctx\":{\"exp\":1}}")]
+    [TestCase("{\"iat\":1.644994971e9}")]
+    [TestCase("{\"iat\":1.644994971e9,\"iat\":1644994971}", false)]
+    [TestCase("{\"iat\":1644994910,\"iat\":1644994971}", true)]
+    [TestCase("{\"iat\":1644994971.9}")]
+    [TestCase("{\"iat\":18446744075354546587}")]
+    [TestCase("{\"iat\":01644994971}")]
+    [TestCase("{\"iat\":1644994971 x}")]
+    [TestCase("{\"iat\":1644994971")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994972\n}", true)]
+    [TestCase("{\"iat\"\t:\r\n1644994971 \t,\r\n\"exp\": 1644994972\r\n}", true)]
+    public async Task Fast_path_agrees_with_library_path(string payload, bool? expectFastPath = null)
+    {
+        bool library = await CreateAuth().Authenticate(CreateJwt(CreateHeader(useLibraryFallback: true), payload));
+        TestLogger logger = new();
+        bool fast = await CreateAuth(logger: new ILogger(logger))
+            .Authenticate(CreateJwt(CreateHeader(useLibraryFallback: false), payload));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fast, Is.EqualTo(library), $"library: {library}, fast: {fast}");
+            if (expectFastPath is bool useFastPath)
+            {
+                Assert.That(fast, Is.True);
+                Assert.That(logger.LogList, Has.Count.EqualTo(useFastPath ? 0 : 1),
+                    "Only the library path logs successful validation");
+            }
+        }
+    }
+
     // --- Helpers ---
 
     private static string CreateHeader(bool useLibraryFallback) => useLibraryFallback
         ? "{\"alg\":\"HS256\",\"typ\":\"JWT\",\"kid\":\"1\"}"
         : "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 
-    private static IRpcAuthentication CreateAuth(long nowUnixSeconds = TestIat)
+    private static IRpcAuthentication CreateAuth(long nowUnixSeconds = TestIat, ILogger? logger = null)
     {
         ManualTimestamper ts = new() { UtcNow = DateTimeOffset.FromUnixTimeSeconds(nowUnixSeconds).UtcDateTime };
-        return JwtAuthentication.FromSecret(HexSecret, ts, LimboTraceLogger.Instance);
+        return JwtAuthentication.FromSecret(HexSecret, ts, logger ?? LimboTraceLogger.Instance);
     }
 
     private static string CreateJwt(string headerJson, string payloadJson)
