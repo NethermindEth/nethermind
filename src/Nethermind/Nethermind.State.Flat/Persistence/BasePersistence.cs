@@ -1101,6 +1101,29 @@ public static class BasePersistence
             private ref int _length = ref length;
         }
 
+        StoredNodeMatch IStoredTrieNodeReader.MatchStoredStateNode(in TreePath path, ReadOnlySpan<byte> expected)
+        {
+            bool equal = false;
+            bool found = _trieReader.TryLoadStateRlp(path, ReadFlags.None, CompareStored.Action, new CompareStored(expected, ref equal));
+            return !found ? StoredNodeMatch.NotStored : equal ? StoredNodeMatch.Equal : StoredNodeMatch.Different;
+        }
+
+        StoredNodeMatch IStoredTrieNodeReader.MatchStoredStorageNode(in ValueHash256 address, in TreePath path, ReadOnlySpan<byte> expected)
+        {
+            bool equal = false;
+            bool found = _trieReader.TryLoadStorageRlp(address, path, ReadFlags.None, CompareStored.Action, new CompareStored(expected, ref equal));
+            return !found ? StoredNodeMatch.NotStored : equal ? StoredNodeMatch.Equal : StoredNodeMatch.Different;
+        }
+
+        private ref struct CompareStored(ReadOnlySpan<byte> expected, ref bool equal)
+        {
+            public static readonly ReadOnlySpanAction<byte, CompareStored> Action = static (rlp, compare) =>
+                compare._equal = rlp.SequenceEqual(compare._expected);
+
+            private readonly ReadOnlySpan<byte> _expected = expected;
+            private ref bool _equal = ref equal;
+        }
+
         private ref struct ForwardNonStub<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool isStub, ref ValueHash256 keySuffix) where TArg : allows ref struct
         {
             public static readonly ReadOnlySpanAction<byte, ForwardNonStub<TArg>> Action = static (rlp, forward) =>

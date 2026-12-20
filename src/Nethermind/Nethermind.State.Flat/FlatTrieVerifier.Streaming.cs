@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -133,7 +134,7 @@ public partial class FlatTrieVerifier
         long accounts = 0;
         long slots = 0;
         Span<byte> accountRlp = stackalloc byte[StreamingTrieBuilder.MaxValueLength];
-        using (IPersistence.IFlatIterator flatIter = context.Reader.CreateAccountIterator(startKey, endKey))
+        using (IPersistence.IFlatIterator flatIter = CreateAccountIterator(context.Reader, startKey, endKey, toLastKey: partition == StreamPartitionCount - 1))
         {
             while (flatIter.MoveNext())
             {
@@ -161,7 +162,16 @@ public partial class FlatTrieVerifier
 
                 if (_verifyCode && account.HasCode) VerifyCodeHash(account.CodeHash, cancellationToken, context);
 
-                slots += VerifyStorageStreaming(storage, accountKey, account.StorageRoot);
+                try
+                {
+                    slots += VerifyStorageStreaming(storage, accountKey, account.StorageRoot);
+                }
+                catch (Exception ex) when (ex is RlpReaderException or InvalidConfigurationException)
+                {
+                    // The flat iterator rejects a malformed slot, but the account leaf is not yet compared with the
+                    // trie: only the trie walk can tell an extra flat account from damaged storage of a matching one.
+                    return default;
+                }
             }
         }
 
@@ -211,9 +221,10 @@ public partial class FlatTrieVerifier
         else
         {
             Hash256 address = new(accountKey);
-            StorageBuild build = IsLargeStorage(context.Stored, address, storage.Buffer)
-                ? BuildStorageSplit(context, address)
-                : storage.Build(address, ValueKeccak.Zero, ValueKeccak.MaxValue, endExclusive: false);
+            int rootLength = CopyStoredNode(context.Stored, address, TreePath.Empty, storage.StoredRoot);
+            StorageBuild build = IsLargeStorage(context.Stored, address, storage.StoredRoot.AsSpan(0, Math.Max(rootLength, 0)), storage.Buffer)
+                ? BuildStorageSplit(storage, address, rootLength)
+                : storage.Build(address, rootLength);
             if (build.Completed && build.Root == storageRoot) return build.Slots;
         }
 
@@ -243,14 +254,13 @@ public partial class FlatTrieVerifier
     /// with all sixteen children.
     /// </summary>
     /// <remarks>Like <see cref="ShouldSplitStorage"/>, but also counts inline grandchildren.</remarks>
-    private static bool IsLargeStorage(IStoredTrieNodeReader stored, Hash256 address, Span<byte> buffer)
+    private static bool IsLargeStorage(IStoredTrieNodeReader stored, Hash256 address, ReadOnlySpan<byte> storedRoot, Span<byte> buffer)
     {
-        int length = CopyStoredNode(stored, address, TreePath.Empty, buffer);
-        if (length <= 0 || !IsFullBranch(buffer[..length], hashedChildrenOnly: true)) return false;
+        if (!IsFullBranch(storedRoot, hashedChildrenOnly: true)) return false;
 
         for (int i = 0; i < 16; i++)
         {
-            length = CopyStoredNode(stored, address, TreePath.Empty.Append(i), buffer);
+            int length = CopyStoredNode(stored, address, TreePath.Empty.Append(i), buffer);
             if (length <= 0 || !IsFullBranch(buffer[..length], hashedChildrenOnly: false)) return false;
         }
 
@@ -275,8 +285,11 @@ public partial class FlatTrieVerifier
     }
 
     /// <summary>Builds the storage trie of a large account in <see cref="StorageSplitCount"/> slot ranges in parallel and joins them.</summary>
-    private static StorageBuild BuildStorageSplit(StreamContext context, Hash256 address)
+    /// <param name="storage">The stream that joins the ranges; its <see cref="StorageStream.StoredRoot"/> holds the stored root.</param>
+    /// <param name="storedRootLength">The length <see cref="CopyStoredNode"/> returned for the root.</param>
+    private static StorageBuild BuildStorageSplit(StorageStream storage, Hash256 address, int storedRootLength)
     {
+        StreamContext context = storage.Context;
         StorageBuild[] parts = new StorageBuild[StorageSplitCount];
         StreamingTrieBuilder.Entry[] tops = new StreamingTrieBuilder.Entry[StorageSplitCount];
         RunParallel(StorageSplitCount, part =>
@@ -291,11 +304,11 @@ public partial class FlatTrieVerifier
             }
 
             StorageStream stream = new(context);
-            parts[part] = stream.Build(address, start, end, endExclusive: part < StorageSplitCount - 1, finishRoot: false, out tops[part]);
+            parts[part] = stream.Build(address, start, end, endExclusive: part < StorageSplitCount - 1, finishRoot: false, StorageNodeSink.RootNotRead, out tops[part]);
         }, context.CancellationToken);
 
         StorageBuild joined = new() { Completed = true };
-        StreamingTrieBuilder joiner = new StorageStream(context).Begin(address);
+        StreamingTrieBuilder joiner = storage.Begin(address, storedRootLength);
         for (int part = 0; part < StorageSplitCount; part++)
         {
             ref StorageBuild build = ref parts[part];
@@ -382,24 +395,30 @@ public partial class FlatTrieVerifier
 
         public StreamContext Context { get; } = context;
         public StorageNodeSink Sink { get; } = new(context);
-        public byte[] Buffer => Sink.Buffer;
+        public byte[] Buffer { get; } = new byte[StoredNodeBufferLength];
+        public byte[] StoredRoot => Sink.StoredRoot;
 
-        public StreamingTrieBuilder Begin(Hash256 address)
+        /// <param name="storedRootLength">The length of the stored root already copied into <see cref="StoredRoot"/>, or <see cref="StorageNodeSink.RootNotRead"/>.</param>
+        public StreamingTrieBuilder Begin(Hash256 address, int storedRootLength = StorageNodeSink.RootNotRead)
         {
             Sink.Address = address;
+            Sink.StoredRootLength = storedRootLength;
             _builder.Reset(Sink);
             return _builder;
         }
 
-        public StorageBuild Build(Hash256 address, in ValueHash256 start, in ValueHash256 end, bool endExclusive) =>
-            Build(address, start, end, endExclusive, finishRoot: true, out _);
+        /// <summary>Builds the whole storage trie of <paramref name="address"/>, whose stored root is already in <see cref="StoredRoot"/>.</summary>
+        /// <param name="storedRootLength">The length <see cref="CopyStoredNode"/> returned for the root.</param>
+        public StorageBuild Build(Hash256 address, int storedRootLength) =>
+            Build(address, ValueKeccak.Zero, ValueKeccak.MaxValue, endExclusive: false, finishRoot: true, storedRootLength, out _);
 
         /// <summary>Builds the storage trie of the flat slots in <c>[start, end]</c>, or <c>[start, end)</c> when <paramref name="endExclusive"/>.</summary>
         /// <param name="finishRoot">Whether to encode the root; otherwise <paramref name="top"/> is what a joining builder adds.</param>
-        public StorageBuild Build(Hash256 address, in ValueHash256 start, in ValueHash256 end, bool endExclusive, bool finishRoot, out StreamingTrieBuilder.Entry top)
+        /// <param name="storedRootLength">The length of the stored root already copied into <see cref="StoredRoot"/>, or <see cref="StorageNodeSink.RootNotRead"/>.</param>
+        public StorageBuild Build(Hash256 address, in ValueHash256 start, in ValueHash256 end, bool endExclusive, bool finishRoot, int storedRootLength, out StreamingTrieBuilder.Entry top)
         {
             top = default;
-            StreamingTrieBuilder builder = Begin(address);
+            StreamingTrieBuilder builder = Begin(address, storedRootLength);
             StorageBuild build = default;
             using (IPersistence.IFlatIterator flatIter = Context.Reader.CreateStorageIterator(address.ValueHash256, start, end))
             {
@@ -429,8 +448,15 @@ public partial class FlatTrieVerifier
     /// <summary>Compares the storage trie nodes a build hashes with the ones stored for one account.</summary>
     private sealed class StorageNodeSink(StreamContext context) : StreamingTrieBuilder.ISink
     {
+        public const int RootNotRead = int.MinValue;
+
         public Hash256 Address { get; set; } = null!;
-        public byte[] Buffer { get; } = new byte[StoredNodeBufferLength];
+
+        /// <summary>The root stored for <see cref="Address"/>, when the build read it before it started.</summary>
+        public byte[] StoredRoot { get; } = new byte[StoredNodeBufferLength];
+
+        /// <summary>The length <see cref="CopyStoredNode"/> returned for <see cref="StoredRoot"/>, or <see cref="RootNotRead"/>.</summary>
+        public int StoredRootLength { get; set; } = RootNotRead;
 
         [SkipLocalsInit]
         public int WriteLeaf(in StreamingTrieBuilder.Entry leaf, in TreePath path, Span<byte> destination)
@@ -443,13 +469,22 @@ public partial class FlatTrieVerifier
 
         public bool OnNode(in TreePath path, ReadOnlySpan<byte> rlp, in ValueHash256 hash, bool isLeaf, long leaves)
         {
-            int length = CopyStoredNode(context.Stored, Address, path, Buffer);
-            if (length == IStoredTrieNodeReader.NotStored && leaves <= Volatile.Read(ref context.Owner._elidedStorageLeaves)) return true;
-            if (length > 0 && Buffer.AsSpan(0, length).SequenceEqual(rlp)) return true;
+            StoredNodeMatch match = MatchStored(path, rlp);
+            if (match == StoredNodeMatch.NotStored && leaves <= Volatile.Read(ref context.Owner._elidedStorageLeaves)) return true;
+            if (match == StoredNodeMatch.Equal) return true;
             if (!ReaderServes(context.NodeReader, Address.ValueHash256, path, hash)) return false;
 
-            if (length == IStoredTrieNodeReader.NotStored) context.Owner.RecordElidedStorageNode(leaves);
+            if (match == StoredNodeMatch.NotStored) context.Owner.RecordElidedStorageNode(leaves);
             return true;
+        }
+
+        private StoredNodeMatch MatchStored(in TreePath path, ReadOnlySpan<byte> rlp)
+        {
+            if (path.Length != 0 || StoredRootLength == RootNotRead) return context.Stored.MatchStoredStorageNode(Address.ValueHash256, path, rlp);
+
+            return StoredRootLength == IStoredTrieNodeReader.NotStored ? StoredNodeMatch.NotStored
+                : StoredRootLength > 0 && StoredRoot.AsSpan(0, StoredRootLength).SequenceEqual(rlp) ? StoredNodeMatch.Equal
+                : StoredNodeMatch.Different;
         }
 
         private static bool ReaderServes(IPersistence.IPersistenceReader reader, in ValueHash256 account, in TreePath path, in ValueHash256 hash)
@@ -524,8 +559,7 @@ public partial class FlatTrieVerifier
                 return _buffer.AsSpan(0, _leafLength).SequenceEqual(rlp) || ReaderServes(context.NodeReader, path, hash);
             }
 
-            int length = CopyStoredNode(context.Stored, null, path, _buffer);
-            return (length > 0 && _buffer.AsSpan(0, length).SequenceEqual(rlp)) || ReaderServes(context.NodeReader, path, hash);
+            return context.Stored.MatchStoredStateNode(path, rlp) == StoredNodeMatch.Equal || ReaderServes(context.NodeReader, path, hash);
         }
 
         private static bool ReaderServes(IPersistence.IPersistenceReader reader, in TreePath path, in ValueHash256 hash)
