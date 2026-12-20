@@ -8,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -120,7 +121,7 @@ public partial class EthRpcModuleTests
 
     /// <summary>Installs log filter 1 over the latest block.</summary>
     private static void InstallLogFilter(TestRpcBlockchain chain) =>
-        chain.Container.Resolve<FilterStore>().SaveFilter(
+        chain.Container.Resolve<FilterStore>().TrySaveFilter(
             new LogFilter(1, BlockParameter.Latest, BlockParameter.Latest, AddressFilter.AnyAddress, SequenceTopicsFilter.AnyTopic));
 
     private static void AssertAccountDoesNotExist(Context ctx, Address account) => Assert.That(ctx.Test.ReadOnlyState.AccountExists(account), Is.False);
@@ -300,7 +301,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_pending_transactions_reports_a_frame_transaction_gas_at_the_next_block_spec()
     {
-        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         frameTx.GasLimit = 200_000;
         frameTx.Hash = TestItem.KeccakA;
         ITxPool txPool = Substitute.For<ITxPool>();
@@ -329,7 +330,8 @@ public partial class EthRpcModuleTests
                 12,
                 @this.HeadBlockSignal,
                 Substitute.For<IEthCapabilitiesProvider>(),
-                new BlockForRpcFactory()))
+                new BlockForRpcFactory(@this.BlockTree, NullBlockTimestampMsProvider.Instance),
+                NullBlockTimestampMsProvider.Instance))
             .Build(specProvider);
         ulong includedGas = TransactionForRpc.FromTransaction(frameTx, new TransactionForRpcContext(
             specProvider.ChainId, TestItem.KeccakB, 1, 0, 12, 1, Eip8141Prototype.Instance)).Gas!.Value;
@@ -406,6 +408,21 @@ public partial class EthRpcModuleTests
                 Is.EqualTo("0x0000bff46984e3725691fa540a8c7589300d8282"));
             Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_EXIT_CONTRACT_ADDRESS")?.Value<string>(),
                 Is.EqualTo("0x000064d678505ad48f8ccb093bc65613800e8282"));
+        }
+    }
+
+    [Test]
+    public async Task Eth_config_includes_pq_registration_request_contracts()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Eip8483Prototype.Instance)));
+        JToken result = JToken.Parse(await ctx.Test.TestEthRpc("eth_config"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.SelectToken("result.current.systemContracts.VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress.ToString()));
+            Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress.ToString()));
         }
     }
 
@@ -553,8 +570,8 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_empty()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[],\"id\":67}"));
     }
 
@@ -562,8 +579,8 @@ public partial class EthRpcModuleTests
     public async Task Eth_uninstall_filter()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-        string serialized2 = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":true,\"id\":67}"));
     }
 
@@ -571,18 +588,76 @@ public partial class EthRpcModuleTests
     public async Task Eth_uninstall_filter_returns_false_for_unknown_id([Values] bool uninstalledBefore)
     {
         using Context ctx = await Context.Create();
+        string filterId = "0x0";
         if (uninstalledBefore)
         {
-            _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
-            _ = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+            filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
+            _ = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         }
 
-        string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0");
+        string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", filterId);
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":false,\"id\":67}"));
     }
 
     [Test]
-    public async Task Eth_uninstall_filter_overflow_int()
+    public async Task Eth_new_filter_over_client_limit_returns_limit_exceeded_only_to_that_client(
+        [Values("eth_newFilter", "eth_newBlockFilter", "eth_newPendingTransactionFilter")] string method)
+    {
+        using Context ctx = await Context.Create(configurer: builder => builder.AddDecorator<IJsonRpcConfig>((_, config) =>
+        {
+            config.MaxFiltersPerClient = 1;
+            return config;
+        }));
+        JsonRpcContext client = new(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse("10.0.0.1") };
+        JsonRpcContext otherClient = new(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse("10.0.0.2") };
+
+        object[] parameters = method == "eth_newFilter" ? [new { fromBlock = "latest" }] : [];
+
+        string first = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, client, method, parameters);
+        string overLimit = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, client, method, parameters);
+        string other = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, otherClient, method, parameters);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Does.Contain("\"result\""));
+            Assert.That(overLimit, Does.Contain($"\"code\":{ErrorCodes.LimitExceeded}"));
+            Assert.That(other, Does.Contain("\"result\""));
+        }
+    }
+
+    [Test]
+    public async Task Eth_new_filter_ids_cannot_be_guessed_from_each_other(
+        [Values("eth_newFilter", "eth_newBlockFilter", "eth_newPendingTransactionFilter")] string method)
+    {
+        using Context ctx = await Context.Create();
+        UInt256 first = await NewFilterId(ctx.Test, method);
+        UInt256 second = await NewFilterId(ctx.Test, method);
+        UInt256 neighbour = second - 1;
+
+        string changes = await ctx.Test.TestEthRpc("eth_getFilterChanges", neighbour.ToHexString(true));
+        string uninstall = await ctx.Test.TestEthRpc("eth_uninstallFilter", neighbour.ToHexString(true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Not.EqualTo(first + 1), "ids are not sequential");
+            Assert.That(changes, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"filter not found\"},\"id\":67}"));
+            Assert.That(uninstall, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":false,\"id\":67}"));
+            Assert.That(await ctx.Test.TestEthRpc("eth_getFilterChanges", first.ToHexString(true)), Does.Contain("\"result\""), "the first filter is still installed");
+        }
+    }
+
+    private static async Task<string> NewFilter(TestRpcBlockchain chain, string method) =>
+        (await NewFilterId(chain, method)).ToHexString(true);
+
+    private static async Task<UInt256> NewFilterId(TestRpcBlockchain chain, string method)
+    {
+        object[] parameters = method == "eth_newFilter" ? [new { fromBlock = "latest" }] : [];
+        using JsonRpcResponse response = await RpcTest.TestRequest(chain.EthRpcModule, method, parameters);
+        return RpcTest.AssertSuccess<UInt256?>(response)!.Value;
+    }
+
+    [Test]
+    public async Task Eth_uninstall_filter_returns_false_for_id_above_int_range()
     {
         using Context ctx = await Context.Create();
         string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0xd003d345df");
@@ -593,9 +668,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_with_block()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newBlockFilter");
+        string filterId = await NewFilter(ctx.Test, "eth_newBlockFilter");
         await ctx.Test.AddBlock();
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
 
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[\"0x166781de9c5f3328b7fc59c32e1dd1ec892021d95578258004ee221863a817a0\"],\"id\":67}"), serialized2.Replace("\"", "\\\""));
     }
@@ -647,9 +722,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_filter_changes_with_tx()
     {
         using Context ctx = await Context.Create();
-        _ = await ctx.Test.TestEthRpc("eth_newPendingTransactionFilter");
+        string filterId = await NewFilter(ctx.Test, "eth_newPendingTransactionFilter");
         ctx.Test.AddTransactions(Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyD).TestObject);
-        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", "0");
+        string serialized2 = await ctx.Test.TestEthRpc("eth_getFilterChanges", filterId);
 
         Assert.That(serialized2, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[\"0x190d9a78dbc61b1856162ab909976a1b28ba4a41ee041341576ea69686cd3b29\"],\"id\":67}"), serialized2.Replace("\"", "\\\""));
     }
@@ -1632,6 +1707,81 @@ public partial class EthRpcModuleTests
         Assert.That(serialized, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":4444,"message":"Pruned history unavailable"},"id":67}"""));
     }
 
+    [Test]
+    public async Task Millisecond_timestamps_are_reported_only_when_the_provider_supplies_them([Values] bool withProvider, [Values] bool logsStreamMode)
+    {
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => TimestampMsOf(call.Arg<BlockHeader>().Number));
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { EnableLogsStreamMode = logsStreamMode })
+            .Build(builder =>
+            {
+                builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Bogota.Instance));
+                if (withProvider) builder.AddSingleton(provider);
+            });
+
+        string filterId = (await RpcResult(chain, "eth_newFilter", new { fromBlock = "latest" })).GetString()!;
+        Block block = await AddLogsBlock(chain);
+        string number = block.Number.ToHexString(true);
+        string hash = block.Hash!.ToString();
+        string txHash = block.Transactions[0].Hash!.ToString();
+
+        JsonElement fullBlock = await RpcResult(chain, "eth_getBlockByNumber", number, true);
+        List<(string Surface, JsonElement Element, string Property)> fields =
+        [
+            ("eth_getBlockByNumber", fullBlock, "timestampMs"),
+            .. fullBlock.GetProperty("transactions").EnumerateArray().Select(static tx => ("eth_getBlockByNumber transaction", tx, "blockTimestampMs")),
+            ("eth_getBlockByHash", await RpcResult(chain, "eth_getBlockByHash", hash, false), "timestampMs"),
+            ("eth_getHeaderByNumber", await RpcResult(chain, "eth_getHeaderByNumber", number), "timestampMs"),
+            ("eth_getHeaderByHash", await RpcResult(chain, "eth_getHeaderByHash", hash), "timestampMs"),
+            ("eth_getTransactionByHash", await RpcResult(chain, "eth_getTransactionByHash", txHash), "blockTimestampMs"),
+            ("eth_getTransactionByBlockNumberAndIndex", await RpcResult(chain, "eth_getTransactionByBlockNumberAndIndex", number, "0x0"), "blockTimestampMs"),
+            ("eth_getTransactionByBlockHashAndIndex", await RpcResult(chain, "eth_getTransactionByBlockHashAndIndex", hash, "0x0"), "blockTimestampMs"),
+        ];
+
+        Dictionary<string, JsonElement[]> logs = new()
+        {
+            ["eth_getTransactionReceipt"] = [.. (await RpcResult(chain, "eth_getTransactionReceipt", txHash)).GetProperty("logs").EnumerateArray()],
+            ["eth_getBlockReceipts"] = [.. (await RpcResult(chain, "eth_getBlockReceipts", number)).EnumerateArray().SelectMany(static receipt => receipt.GetProperty("logs").EnumerateArray())],
+            ["eth_getLogs"] = [.. (await RpcResult(chain, "eth_getLogs", new { fromBlock = number, toBlock = number })).EnumerateArray()],
+            ["eth_getFilterChanges"] = [.. (await RpcResult(chain, "eth_getFilterChanges", filterId)).EnumerateArray()],
+            ["eth_getFilterLogs"] = [.. (await RpcResult(chain, "eth_getFilterLogs", filterId)).EnumerateArray()],
+        };
+        foreach ((string surface, JsonElement[] surfaceLogs) in logs)
+        {
+            fields.AddRange(surfaceLogs.Select(log => (surface, log, "blockTimestampMs")));
+        }
+
+        JsonElement simulated = (await RpcResult(chain, "eth_simulateV1",
+            new { blockStateCalls = new[] { new { calls = new[] { new { from = TestItem.AddressA, to = TestItem.AddressB } } } }, returnFullTransactions = true },
+            "latest"))[0];
+
+        string? expected = withProvider ? $"\"{TimestampMsOf(block.Number).ToHexString(true)}\"" : null;
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((string surface, JsonElement[] surfaceLogs) in logs)
+            {
+                Assert.That(surfaceLogs, Has.Length.EqualTo(surface == "eth_getTransactionReceipt" ? Eip8116LogsPerTx : Eip8116TxsPerBlock * Eip8116LogsPerTx), $"{surface} log count");
+            }
+
+            foreach ((string surface, JsonElement element, string property) in fields)
+            {
+                Assert.That(element.TryGetProperty(property, out JsonElement value) ? value.GetRawText() : null, Is.EqualTo(expected), surface);
+            }
+
+            Assert.That(simulated.TryGetProperty("timestampMs", out _), Is.False, "eth_simulateV1");
+            Assert.That(simulated.GetProperty("transactions")[0].TryGetProperty("blockTimestampMs", out _), Is.False, "eth_simulateV1 transaction");
+        }
+
+        static ulong TimestampMsOf(ulong blockNumber) => blockNumber * 1_000 + 600;
+    }
+
+    private static async Task<JsonElement> RpcResult(TestRpcBlockchain chain, string method, params object[] parameters)
+    {
+        using JsonDocument response = JsonDocument.Parse(await chain.TestEthRpc(method, parameters));
+        return response.RootElement.GetProperty("result").Clone();
+    }
+
     private static Block SuggestUnprocessedBlock(TestRpcBlockchain chain, bool aheadOfHead)
     {
         Block head = chain.BlockTree.Head!;
@@ -2178,7 +2328,7 @@ public partial class EthRpcModuleTests
 
 
         blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>())
-            .Returns((receipt, 10, postEip4844 ? new(UInt256.One, 2, 3) : new(UInt256.One), 0));
+            .Returns((receipt, 10, postEip4844 ? new(UInt256.One, 2, 3) : new(UInt256.One), 0, null));
         blockFinder.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
         receiptFinder.Get(Arg.Any<Block>()).Returns(receiptsTab);
         receiptFinder.Get(Arg.Any<Hash256>()).Returns(receiptsTab);
@@ -2216,7 +2366,7 @@ public partial class EthRpcModuleTests
         blockFinder.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
         receiptFinder.Get(Arg.Any<Block>()).Returns([receipt]);
         receiptFinder.Get(Arg.Any<Hash256>()).Returns([receipt]);
-        blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>()).Returns((receipt, 10UL, new(UInt256.One), 0));
+        blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>()).Returns((receipt, 10UL, new(UInt256.One), 0, null));
 
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithBlockFinder(blockFinder).WithReceiptFinder(receiptFinder).WithBlockchainBridge(blockchainBridge).Build();
@@ -2289,7 +2439,7 @@ public partial class EthRpcModuleTests
             Logs = logEntries
         };
 
-        blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>()).Returns((receipt2, timestamp, new(UInt256.One), 2));
+        blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>()).Returns((receipt2, timestamp, new(UInt256.One), 2, null));
 
         TxReceipt[] receipts = { receipt1, receipt2 };
 
@@ -2337,7 +2487,7 @@ public partial class EthRpcModuleTests
         blockFinder.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
         receiptFinder.Get(Arg.Any<Block>()).Returns(receiptsTab);
         receiptFinder.Get(Arg.Any<Hash256>()).Returns(receiptsTab);
-        blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>()).Returns((receipt, timestamp, new(UInt256.One), 0));
+        blockchainBridge.GetTxReceiptInfo(Arg.Any<Hash256>()).Returns((receipt, timestamp, new(UInt256.One), 0, null));
 
         using TestRpcBlockchain replaced = ctx.Test;
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockFinder).WithReceiptFinder(receiptFinder).WithBlockchainBridge(blockchainBridge).Build();
@@ -2448,7 +2598,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create();
         ITxSender txSender = Substitute.ForPartsOf<TxPoolSender>(ctx.Test.TxPool, ctx.Test.TxSealer,
-            ctx.Test.NonceManager, ctx.Test.EthereumEcdsa, ctx.Test.ChainHeadInfoProvider.SpecProvider);
+            ctx.Test.NonceManager, ctx.Test.EthereumEcdsa, ctx.Test.ChainHeadInfoProvider.SpecProvider, ctx.Test.Timestamper);
         IBlockchainBridge bridge = Substitute.For<IBlockchainBridge>();
         using TestRpcBlockchain replaced = ctx.Test;
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockchainBridge(bridge).WithTxSender(txSender).Build();
@@ -2642,7 +2792,7 @@ public partial class EthRpcModuleTests
 
         IBlockchainBridge bridge = Substitute.For<IBlockchainBridge>();
         bridge.GetTxReceiptInfo(txHash)
-            .Returns((receipt, 0UL, new TxGasInfo(20.GWei, null, null), 0));
+            .Returns((receipt, 0UL, new TxGasInfo(20.GWei, null, null), 0, null));
 
         using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { RpcTxSyncMaxConcurrentRequests = 1 })
@@ -2672,8 +2822,8 @@ public partial class EthRpcModuleTests
         {
             bool published = Volatile.Read(ref txIndexPublished);
             receiptLookups.Release();
-            if (published) return (receipt, 0UL, new TxGasInfo(20.GWei, null, null), 0);
-            return (null, 0UL, null, 0);
+            if (published) return (receipt, 0UL, new TxGasInfo(20.GWei, null, null), 0, null);
+            return (null, 0UL, null, 0, null);
         });
 
         using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
@@ -2783,7 +2933,6 @@ public partial class EthRpcModuleTests
                 new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, StateGas = 0 },
                 new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000, StateGas = 0 },
             ],
-            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
         };
 
         string serialized = await ctx.Test.TestEthRpc("eth_sendTransaction", request);
@@ -2791,7 +2940,7 @@ public partial class EthRpcModuleTests
 #pragma warning disable NUnit2045 // The sent transaction must exist before calculating its gas budget.
         Assert.That(sent, Is.Not.Null, serialized);
 #pragma warning restore NUnit2045
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(sent!, Eip8141Prototype.Instance, out _, out _, out ulong maxGas, estimateSignatureBytes: true), Is.True);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(sent!, Eip8141Prototype.Instance, out _, out _, out ulong maxGas), Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(maxGas, Is.GreaterThan(sent!.GasLimit), "the frame gas sum leaves out intrinsic gas");
@@ -2932,6 +3081,25 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, true);
 
         Assert.That(JToken.Parse(serialized).SelectToken("result.error")?.Value<string>(), Is.EqualTo(expected), serialized);
+    }
+
+    [Test]
+    public async Task Eth_createAccessList_reports_non_convergence_with_a_state_override([Values] bool optimize)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{TestItem.AddressB}}","gas":"0x100000"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>(
+            $$$"""{"{{{TestItem.AddressB}}}":{"code":"0x5a5400"}}""");
+
+        string response = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, optimize);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(-32000), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.EndWith("Access list did not converge within the iteration limit."), response);
+        }
     }
 
     [Test]
@@ -3420,7 +3588,7 @@ public partial class EthRpcModuleTests
         Assert.That((new EthereumJsonSerializer().Serialize(new
         {
             jsonrpc = "2.0",
-            result = new BlockForRpc(block, true, Substitute.For<ISpecProvider>()),
+            result = new BlockForRpc(block, null, true, Substitute.For<ISpecProvider>()),
             id = 67
         })), Is.EqualTo(result));
     }

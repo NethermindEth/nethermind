@@ -160,7 +160,10 @@ public enum Instruction : byte
     LOG4 = 0xa4,
 
     // EIP-8298
-    SETCODEFROM = 0xa7,
+    // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+    // SETCODEFROM = 0xa7,
+    // EIP-7851
+    SETSELFDELEGATE = 0xa7,
 
     // EIP-8141 frame transactions
     APPROVE = 0xaa,
@@ -168,8 +171,7 @@ public enum Instruction : byte
     FRAMEDATALOAD = 0xb1,
     FRAMEDATACOPY = 0xb2,
     FRAMEPARAM = 0xb3,
-    SIGPARAM = 0xb4,
-    SIGDATACOPY = 0xb5,
+    HASCLAIM = 0xb4,
 
     // EIP-7906 transaction outcome assertions
     TXTRACE = 0xb6,

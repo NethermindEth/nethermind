@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using Autofac;
+using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Discovery;
+using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
+using Nethermind.Core;
+using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub;
+
+namespace Nethermind.BeaconChain.Test.ValidatorApi;
+
+/// <summary>The validator API as the container wires it, on a wall clock at <paramref name="millisecondsIntoSlot"/> into <paramref name="wallSlot"/>, recording what it publishes.</summary>
+public sealed class ValidatorNode : IDisposable, IBeaconP2P
+{
+    private readonly IContainer _container;
+
+    public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null)
+    {
+        BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch, SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance };
+        Clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
+        _container = BeaconChainTestContainer.Builder()
+            .AddSingleton(spec)
+            .AddSingleton<ITimestamper>(Clock)
+            .AddSingleton<IBeaconP2P>(this)
+            .Build();
+    }
+
+    public IBeaconNodeValidatorApi Api => _container.Resolve<IBeaconNodeValidatorApi>();
+    public IAttesterApi Attester => _container.Resolve<IAttesterApi>();
+    public IAggregatorApi Aggregator => _container.Resolve<IAggregatorApi>();
+    public IProposerApi Proposer => _container.Resolve<IProposerApi>();
+    public ISyncCommitteeApi SyncCommittee => _container.Resolve<ISyncCommitteeApi>();
+    public ManualTimestamper Clock { get; }
+    public List<(string Topic, byte[] Message)> Published { get; } = [];
+    /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
+    public bool PublishFails { get; set; }
+    /// <summary>The gossip topics asked for so far, by topic string.</summary>
+    internal Dictionary<string, GossipDigestWindowTests.RecordingTopic> Topics { get; } = [];
+    public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
+    public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
+    public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
+    public GossipRouter Gossip => _container.Resolve<GossipRouter>();
+    public AttestationPool Pool => _container.Resolve<AttestationPool>();
+    public AttestationSubnets Subnets => _container.Resolve<AttestationSubnets>();
+    public LocalMetadataSource Metadata => _container.Resolve<LocalMetadataSource>();
+    public BeaconDiscovery Discovery => _container.Resolve<BeaconDiscovery>();
+    public BeaconChainStore Store => _container.Resolve<BeaconChainStore>();
+    public FailedBlockRoots FailedBlocks => _container.Resolve<FailedBlockRoots>();
+
+    PeerId? IBeaconP2P.LocalPeerId => null;
+
+    Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
+
+    void IBeaconP2P.Publish(string topicId, byte[] data)
+    {
+        if (PublishFails) throw new InvalidOperationException("no peers on the topic");
+        Published.Add((topicId, data));
+    }
+
+    ITopic IBeaconP2P.GetTopic(string topicId) =>
+        Topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : Topics[topicId] = new GossipDigestWindowTests.RecordingTopic();
+
+    public void Dispose() => _container.Dispose();
+}

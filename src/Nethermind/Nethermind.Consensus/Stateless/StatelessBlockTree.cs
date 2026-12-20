@@ -11,16 +11,20 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
+using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Stateless;
 
 /// <summary>
 /// This class is part of the StatelessExecution tool. It's intended to be used only inside the processing pipeline.
 /// </summary>
-public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
+public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IStackIndependentBlockhashLookup
 {
     private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader;
     private readonly Dictionary<ulong, BlockHeader> _numberToHeader;
+
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(StatelessBlockTree);
 
     public StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     {
@@ -103,11 +107,11 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public ulong BestKnownNumber => throw new NotSupportedException();
     public ulong BestKnownBeaconNumber => throw new NotSupportedException();
 
-    public AddBlockResult Insert(BlockHeader header,
+    public AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
-    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers,
+    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
@@ -155,6 +159,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public Task Accept(IBlockTreeVisitor blockTreeVisitor, CancellationToken cancellationToken)
         => throw new NotSupportedException();
     public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash)
+        => throw new NotSupportedException();
+
+    public UInt256? GetTotalDifficulty(BlockHeader header)
         => throw new NotSupportedException();
 
     public ChainLevelInfo? FindLevel(ulong number)
@@ -218,7 +225,7 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public void RecalculateTreeLevels()
         => throw new NotSupportedException();
 
-    public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+    public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => throw new NotSupportedException();
         set => throw new NotSupportedException();

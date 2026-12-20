@@ -38,7 +38,7 @@ internal sealed partial class EvmExecutor
         try
         {
             (CallOutput output, _) = AccessListExecutor.Create(state, context.Header, tx, context.Spec, _accessListEcdsa,
-                specs.ChainId, optimize, Run, token, maxIterations: 32);
+                specs.ChainId, optimize, Run, token);
             if (output.InputError) throw new RpcException(-32000, output.Error ?? "Access list execution failed.");
             return new(AccessListForRpc.FromAccessList(output.AccessList ?? original), output.GasSpent, output.Error);
         }

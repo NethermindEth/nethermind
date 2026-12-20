@@ -11,8 +11,10 @@ using Nethermind.Evm;
 
 namespace Ethereum.Test.Base
 {
-    public class TestBlockhashProvider : IBlockhashProvider
+    public class TestBlockhashProvider : IBlockhashProvider, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(TestBlockhashProvider);
+
         public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec? spec)
         {
             if (number >= currentBlock.Number)

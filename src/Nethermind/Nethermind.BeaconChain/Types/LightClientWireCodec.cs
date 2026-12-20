@@ -180,7 +180,7 @@ public static class LightClientWireCodec
             value = decode(bytes);
             LightClientHeader? decodedHeader = header(value);
             if (decodedHeader?.Beacon is null || decodedHeader.IsGloas != expectGloas ||
-                (spec.GetEpoch(decodedHeader.Beacon.Slot) >= spec.GloasForkEpoch) != expectGloas)
+                spec.IsGloasSlot(decodedHeader.Beacon.Slot) != expectGloas)
                 return false;
             return bytes.AsSpan().SequenceEqual(encode(value, spec));
         }
@@ -193,7 +193,7 @@ public static class LightClientWireCodec
     private static bool IsGloas(LightClientHeader? header, BeaconChainSpec spec)
     {
         if (header?.Beacon is null) throw new InvalidDataException("Light-client response has no beacon header.");
-        bool gloas = spec.GetEpoch(header.Beacon.Slot) >= spec.GloasForkEpoch;
+        bool gloas = spec.IsGloasSlot(header.Beacon.Slot);
         if (gloas != header.IsGloas) throw new InvalidDataException("Light-client header format does not match its fork.");
         return gloas;
     }

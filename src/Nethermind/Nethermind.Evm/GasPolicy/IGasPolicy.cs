@@ -127,6 +127,10 @@ public partial interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSel
     static virtual bool TryConsumeKeccak(ref TSelf gas, ulong words) =>
         TSelf.UpdateGas(ref gas, GasCostOf.Sha3 + GasCostOf.Sha3Word * words);
 
+    /// <remarks>
+    /// The MCOPY fast path in the untraced tables (<c>TryExecuteFast</c> in VirtualMachine.OpcodeHandlers.cs) charges
+    /// this copy without calling this; a change to this charge must be made there too.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static virtual bool TryConsumeMemoryCopy(ref TSelf gas, ulong words) =>
         TSelf.UpdateGas(ref gas, GasCostOf.VeryLow + GasCostOf.VeryLow * words);

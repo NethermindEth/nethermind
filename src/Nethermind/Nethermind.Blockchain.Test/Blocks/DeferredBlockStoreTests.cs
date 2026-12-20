@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Serialization.Rlp;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test.Blocks;
@@ -192,5 +193,16 @@ public class DeferredBlockStoreTests
         store.InsertDeferred(block);
 
         Assert.That(Reopen().Get(block.Number, block.Hash!), Is.EqualTo(block).UsingBlockComparer());
+    }
+
+    [Test]
+    public async Task Deferred_block_store_registers_a_body_flush()
+    {
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
+        _ = new BlockStore(new TestMemDb(), null, writer, persistenceBarrier: barrier);
+
+        barrier.Received(1).RegisterBlockBodyFlush(Arg.Any<Action>());
+        barrier.DidNotReceive().RegisterFlush(Arg.Any<Action>());
     }
 }

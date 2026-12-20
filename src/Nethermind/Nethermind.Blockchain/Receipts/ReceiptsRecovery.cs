@@ -19,8 +19,7 @@ namespace Nethermind.Blockchain.Receipts
 
         public ReceiptsRecoveryResult TryRecover(ReceiptRecoveryBlock block, TxReceipt[] receipts, bool forceRecoverSender = true)
         {
-            bool canRecover = block.TransactionCount == receipts?.Length;
-            if (canRecover)
+            if (receipts is not null && block.TransactionCount == receipts.Length)
             {
                 bool needRecover = NeedRecover(receipts, forceRecoverSender);
                 if (needRecover)

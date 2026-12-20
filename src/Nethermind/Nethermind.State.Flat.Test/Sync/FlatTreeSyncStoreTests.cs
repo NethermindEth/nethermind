@@ -15,6 +15,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -101,6 +102,109 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
         UInt256 value = default;
         return reader.TryGetStorageRaw(owner, slot, ref value);
+    }
+
+    [Test]
+    public void NodeExists_reports_only_present_mismatched_nodes()
+    {
+        using FlatTestContainer container = CreateContainer(_persistence);
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        ValueHash256 hash = ValueKeccak.Compute(data);
+        ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
+
+        bool exists = store.NodeExists(null, path, hash, out bool mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.False);
+        }
+
+        store.SaveNode(null, path, hash, data);
+
+        exists = store.NodeExists(null, path, hash, out mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.True);
+            Assert.That(mayHaveMismatchedNode, Is.False);
+        }
+
+        exists = store.NodeExists(null, path, staleHash, out mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.True);
+        }
+    }
+
+    [Test]
+    public void NodeExistsOrRemoveMismatchedNode_rechecks_and_removes_only_a_persistent_mismatch()
+    {
+        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        ValueHash256 hash = ValueKeccak.Compute(data);
+        ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
+        using (FlatTestContainer container = CreateContainer(_persistence))
+        {
+            container.Resolve<FlatTreeSyncStore>().SaveNode(null, path, hash, data);
+        }
+
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence recordingPersistence = new(_persistence, batch);
+        using FlatTestContainer recording = CreateContainer(recordingPersistence);
+        FlatTreeSyncStore store = recording.Resolve<FlatTreeSyncStore>();
+
+        bool matchingNodeExists = store.NodeExistsOrRemoveMismatchedNode(null, path, hash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matchingNodeExists, Is.True);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(1));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.Zero);
+            Assert.That(batch.SetStateTrieNodeCalls, Is.Empty, "a matching node must not open a write");
+        }
+
+        bool mismatchRemoved = store.NodeExistsOrRemoveMismatchedNode(null, path, staleHash);
+        Assert.That(batch.SetStateTrieNodeCalls, Has.Count.EqualTo(1));
+        (TreePath Path, byte[] Rlp) removal = batch.SetStateTrieNodeCalls.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mismatchRemoved, Is.False);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(2));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.EqualTo(1));
+            Assert.That(removal.Path, Is.EqualTo(path));
+            Assert.That(removal.Rlp, Is.Empty);
+        }
+
+        TreePath absentPath = path.Append(0);
+        bool absentNode = store.NodeExistsOrRemoveMismatchedNode(null, absentPath, staleHash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(absentNode, Is.False);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(3));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.EqualTo(1));
+            Assert.That(batch.SetStateTrieNodeCalls, Has.Count.EqualTo(1), "an absent node must not be written");
+        }
+    }
+
+    [Test]
+    public void DefaultNodeExists_overload_is_conservative_for_legacy_stores()
+    {
+        LegacyTreeSyncStore legacy = new();
+        ITreeSyncStore store = legacy;
+
+        bool exists = store.NodeExists(null, TreePath.Empty, TestItem.KeccakA.ValueHash256, out bool mayHaveMismatchedNode);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.True);
+        }
+
+        bool removedMismatchedNode = store.NodeExistsOrRemoveMismatchedNode(null, TreePath.Empty, TestItem.KeccakA.ValueHash256);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removedMismatchedNode, Is.False);
+            Assert.That(legacy.RemoveMismatchedNodeCalls, Is.EqualTo(1));
+        }
     }
 
     [Test]
@@ -667,6 +771,93 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         return (path, leaf.FullRlp.ToArray()!);
     }
 
+    private sealed class LegacyTreeSyncStore : ITreeSyncStore
+    {
+        public int RemoveMismatchedNodeCalls { get; private set; }
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => false;
+
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => RemoveMismatchedNodeCalls++;
+
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) { }
+
+        public void EnsureStorageEmpty(in ValueHash256 address) { }
+
+        public void FinalizeSync(BlockHeader pivotHeader) { }
+
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => null!;
+    }
+
+    [Test]
+    public void PublishVerifiedRoot_exposes_an_immutable_read_only_state_without_advancing_the_boundary([Values] bool releaseBeforeFinalizing)
+    {
+        IFlatDbManager inner = Substitute.For<IFlatDbManager>();
+        using FlatTestContainer container = new(loadPersistedTier: false, configure: builder => builder
+            .AddSingleton<IPersistence>(_persistence)
+            .AddSingleton<IFlatDbManager>(inner)
+            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>());
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        IFlatDbManager manager = container.Resolve<IFlatDbManager>();
+        FlatSyncState syncState = container.Resolve<FlatSyncState>();
+        BlockHeader first = SaveGapRoot(1);
+        StateId firstId = new(first);
+
+        Assert.That(store.HasStagedRoot(first), Is.True);
+        store.PublishVerifiedRoot(first);
+        using ReadOnlySnapshotBundle firstReader = manager.GatherReadOnlySnapshotBundle(firstId);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(manager.HasStateForBlock(firstId), Is.True);
+            Assert.That(manager.HasStateForBlock(firstId, ResourcePool.Usage.ReadOnlyProcessingEnv), Is.True);
+            Assert.That(manager.HasStateForBlock(firstId, ResourcePool.Usage.MainBlockProcessing), Is.False);
+        }
+
+        BlockHeader second = SaveGapRoot(2);
+        StateId secondId = new(second);
+        store.PublishVerifiedRoot(second);
+        using SnapshotBundle secondReader = manager.GatherSnapshotBundle(secondId, ResourcePool.Usage.ReadOnlyProcessingEnv);
+        using IPersistence.IPersistenceReader persistedReader = _persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)1));
+            Assert.That(secondReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+            Assert.That(manager.HasStateForBlock(firstId), Is.False);
+            Assert.That(manager.HasStateForBlock(secondId), Is.True);
+            Assert.That(persistedReader.CurrentState, Is.EqualTo(StateId.PreGenesis));
+        }
+
+        if (releaseBeforeFinalizing) store.ReleaseVerifiedRoot();
+        else store.FinalizeSync(second);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(syncState.HasState(secondId), Is.False);
+            Assert.That(firstReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)1));
+            Assert.That(secondReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+        }
+
+        BlockHeader SaveGapRoot(uint balance)
+        {
+            (TreePath path, byte[] rlp) = Leaf(Keccak.Compute(TestItem.AddressA.Bytes), 0, Rlp.Encode(new Account(1, balance)));
+            Hash256 root = Keccak.Compute(rlp);
+            store.SaveNode(null, path, root, rlp);
+            return Build.A.BlockHeader.WithNumber(balance).WithStateRoot(root).TestObject;
+        }
+    }
+
+    [Test]
+    public void PublishVerifiedRoot_rejects_a_root_that_is_not_staged()
+    {
+        using FlatTestContainer container = CreateContainer(_persistence);
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(TestItem.KeccakA).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.HasStagedRoot(pivot), Is.False);
+            Assert.Throws<InvalidOperationException>(() => store.PublishVerifiedRoot(pivot));
+        }
+    }
+
     [Test]
     public void FinalizeSync_flushes_data_before_advancing_the_state_pointer()
     {
@@ -731,9 +922,20 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
 
     private sealed class BatchRecordingPersistence(IPersistence inner, FakeWriteBatch batch) : IPersistence
     {
-        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None) => inner.CreateReader(flags);
+        public int ReaderCount { get; private set; }
+        public int WriteBatchCount { get; private set; }
 
-        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) => batch;
+        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None)
+        {
+            ReaderCount++;
+            return inner.CreateReader(flags);
+        }
+
+        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None)
+        {
+            WriteBatchCount++;
+            return batch;
+        }
 
         public void Flush() => inner.Flush();
 

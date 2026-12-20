@@ -8,10 +8,8 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Logging;
 using NSubstitute;
@@ -36,7 +34,7 @@ public class PeerSessionCloseTests
         node.Config.FaultDisconnectsBeforeBan = 1;
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(node.P2P);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, Status);
 
@@ -59,14 +57,14 @@ public class PeerSessionCloseTests
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
         ManualTimestamper time = new();
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: time);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: time);
         manager.AddPeerForTest(RequestFailureCauseTests.AddWedgedSession(node.P2P), PeerAddress, Status);
 
         // Seven rejections per window, over three windows: more than a flood's eight in total, never eight in one window.
         for (int i = 0; i < 21; i++)
         {
             manager.ReportRejectedGossip(PeerIdentity.PeerId, "invalid aggregate signature");
-            time.Add(PeerManager.RejectedGossipWindow / 6);
+            time.Add(BeaconPeerManager.RejectedGossipWindow / 6);
         }
 
         Assert.That(manager.PeerCount, Is.EqualTo(1));
@@ -79,7 +77,7 @@ public class PeerSessionCloseTests
         node.Config.FaultDisconnectsBeforeBan = 1;
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer peer = manager.AddPeerForTest(RequestFailureCauseTests.AddWedgedSession(node.P2P), PeerAddress, Status);
         manager.ReportRejectedGossip(PeerIdentity.PeerId, "invalid aggregate signature");
 
@@ -97,14 +95,14 @@ public class PeerSessionCloseTests
         node.Config.FaultDisconnectsBeforeBan = 1;
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(node.P2P);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, Status);
         Task<IReadOnlyList<DataColumnSidecar>>[] requests = [.. Enumerable.Range(0, 3).Select(i => peer.RequestDataColumnSidecarsByRootAsync(RequestFailureCauseTests.Identifiers(i), token))];
         Task replacement = manager.WaitForAdmissionCapacityAsync(token);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(PeerManager.RequestsInFlightForTest(peer), Is.EqualTo(3), "fixture: two requests hold the slots and one waits for a slot");
+            Assert.That(BeaconPeerManager.RequestsInFlightForTest(peer), Is.EqualTo(3), "fixture: two requests hold the slots and one waits for a slot");
             Assert.That(manager.GetBestPeers(0), Is.EqualTo(new[] { peer }), "fixture: the peer is selectable");
             Assert.That(replacement.IsCompleted, Is.False, "fixture: the pool is at its target, so no dial is let through");
         }
@@ -120,9 +118,9 @@ public class PeerSessionCloseTests
             Assert.That(queued.Message, Does.Contain("waiting for a request slot: its libp2p session closed"), "the queued request ends as a disconnect");
             Assert.That(manager.PeerCount, Is.Zero, "the peer left the pool");
             Assert.That(manager.GetBestPeers(0), Is.Empty, "selection never offers it");
-            Assert.That(PeerManager.FailuresReportedForTest(peer), Is.Zero, "a request failure of a closed session is not counted");
-            Assert.That(PeerManager.ConsecutiveFailuresForTest(peer), Is.Zero, "neither as a request failure nor as a failed health check");
-            Assert.That(manager.IsBannedForTest(PeerManager.ExtractPeerIdForTest(PeerAddress)), Is.False, "a lost session is no step toward a ban");
+            Assert.That(BeaconPeerManager.FailuresReportedForTest(peer), Is.Zero, "a request failure of a closed session is not counted");
+            Assert.That(BeaconPeerManager.ConsecutiveFailuresForTest(peer), Is.Zero, "neither as a request failure nor as a failed health check");
+            Assert.That(manager.IsBannedForTest(BeaconPeerManager.ExtractPeerIdForTest(PeerAddress)), Is.False, "a lost session is no step toward a ban");
         }
 
         await Assert.CatchAsync<IOException>(() => Task.WhenAll(requests), "the requests that held the slots end as disconnects too");
@@ -133,11 +131,11 @@ public class PeerSessionCloseTests
     public async Task A_closed_session_puts_no_dial_backoff_on_the_peers_address(CancellationToken token)
     {
         Node node = Create();
-        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, discovery);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, discovery);
         LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(node.P2P);
         manager.AddPeerForTest(session, PeerAddress, Status);
 
@@ -154,7 +152,7 @@ public class PeerSessionCloseTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(node.P2P);
         await session.DisconnectAsync();
         ulong dropped = Metrics.BeaconChainPeersDropped;
@@ -176,7 +174,7 @@ public class PeerSessionCloseTests
         local.Config.TargetPeerCount = 1;
         await using PeerHostScope hosts = new(local.P2P, remote.P2P);
         await hosts.StartAsync(token, local.P2P, remote.P2P);
-        PeerManager manager = local.CreatePeerManager();
+        BeaconPeerManager manager = local.CreatePeerManager();
         string address = LoopbackAddressText(remote.P2P);
         LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(local.P2P);
         IBeaconSyncPeer old = manager.AddPeerForTest(session, sameAddress ? address : $"/ip4/127.0.0.1/tcp/1/p2p/{remote.P2P.LocalPeerId}", Status, removeWhenSessionCloses: false);
@@ -205,11 +203,11 @@ public class PeerSessionCloseTests
     {
         Node node = Create();
         node.Config.FaultDisconnectsBeforeBan = 2;
-        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, discovery);
+        BeaconPeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, discovery);
         for (int round = 1; round <= node.Config.FaultDisconnectsBeforeBan; round++)
         {
             Assert.That(manager.IsBannedForTest(PeerId), Is.False, "fixture: no ban before the last round");
@@ -230,13 +228,13 @@ public class PeerSessionCloseTests
         node.Config.FaultDisconnectsBeforeBan = 2;
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer closed = await ViolateAndCloseAsync(manager, node.P2P, Violation.RequestBeforeClose, 1, token);
         ulong dropped = Metrics.BeaconChainPeersDropped;
 
         await manager.DropForTest(closed, GoodbyeReason.TooManyPeers, "over the configured peer band");
 
-        PeerManager.PeerDiagnostics record = manager.GetPeerDiagnostics().Single();
+        BeaconPeerManager.PeerDiagnostics record = manager.GetPeerDiagnostics().Single();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(record.DisconnectCount, Is.EqualTo(1), "one session, one disconnect");
@@ -248,7 +246,7 @@ public class PeerSessionCloseTests
         await WaitUntilAsync(() => manager.IsBannedForTest(PeerId), "the stale drop reset the fault streak", token, ReplacementBound);
     }
 
-    private static async Task<IBeaconSyncPeer> ViolateAndCloseAsync(PeerManager manager, BeaconP2P p2p, Violation violation, int round, CancellationToken token)
+    private static async Task<IBeaconSyncPeer> ViolateAndCloseAsync(BeaconPeerManager manager, BeaconP2P p2p, Violation violation, int round, CancellationToken token)
     {
         LocalPeer.Session session = RequestFailureCauseTests.AddWedgedSession(p2p);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, Status);
@@ -277,7 +275,7 @@ public class PeerSessionCloseTests
         }
     }
 
-    private static string PeerId => PeerManager.ExtractPeerIdForTest(PeerAddress);
+    private static string PeerId => BeaconPeerManager.ExtractPeerIdForTest(PeerAddress);
     private static long DroppedAsSessionClosed() => Metrics.BeaconChainPeersDroppedByReason.GetValueOrDefault(new StringLabel("SessionClosed"));
 
     [Test]
@@ -286,7 +284,7 @@ public class PeerSessionCloseTests
     {
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         IBeaconSyncPeer older = manager.AddPeerForTest(Substitute.For<ISession>(), PeerAddress, Status);
         IBeaconSyncPeer newer = manager.AddPeerForTest(Substitute.For<ISession>(), PeerAddress, Status);
 
@@ -305,7 +303,7 @@ public class PeerSessionCloseTests
         node.Config.MaxPeerCount = 2;
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
-        PeerManager manager = node.CreatePeerManager();
+        BeaconPeerManager manager = node.CreatePeerManager();
         int churn = manager.ClosedPeerCapacity + 2;
         Identity[] identities = [.. Enumerable.Range(0, churn).Select(static _ => new Identity(privateKey: null, KeyType.Secp256K1))];
         foreach (Identity identity in identities)
@@ -338,11 +336,11 @@ public class PeerSessionCloseTests
     {
         Node remote = Create();
         Node local = Create();
-        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(local.P2P, remote.P2P);
         await hosts.StartAsync(token, remote.P2P, local.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery);
+        BeaconPeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, discovery);
         string address = LoopbackAddressText(remote.P2P);
         Assert.That(await manager.TryAddPeerAsync(address, token), Is.True, "the dial was not admitted");
 
@@ -373,7 +371,7 @@ public class PeerSessionCloseTests
             return Status;
         });
         TestLogRecorder logger = new();
-        PeerManager manager = new(local.P2P, local.Config, closing, new OneLoggerLogManager(new ILogger(logger)));
+        BeaconPeerManager manager = new(local.P2P, local.Config, closing, new OneLoggerLogManager(new ILogger(logger)));
 
         bool admitted = await manager.TryAddPeerAsync(LoopbackAddressText(remote.P2P), token);
 

@@ -191,7 +191,8 @@ public class WitnessGeneratingWorldState(
         // Storage tries often share subtrees, so look up first rather than copy a node that is already held.
         public void Add(in TreePath path, TrieNode node)
         {
-            if (!Nodes.ContainsKey(node.Keccak!)) Nodes.TryAdd(node.Keccak!, node.FullRlp.ToArray());
+            if (!Nodes.ContainsKey(node.Keccak!))
+                Nodes.TryAdd(node.Keccak!, node.FullRlp.ToArray() ?? throw new InvalidOperationException($"Witness node {node.Keccak} has no RLP."));
         }
     }
 
@@ -211,7 +212,7 @@ public class WitnessGeneratingWorldState(
     {
         RecordEmptySlots(address);
         ReadOnlyMemory<byte> code = base.GetCode(address);
-        RecordBytecode(code);
+        if (code.Length > 0) RecordBytecode(in base.GetCodeHash(address), code);
         return code;
     }
 
@@ -448,13 +449,6 @@ public class WitnessGeneratingWorldState(
             _storageSlots, address, out _);
         slots ??= [];
         return slots;
-    }
-
-    private void RecordBytecode(ReadOnlyMemory<byte> code)
-    {
-        // Address-keyed paths don't carry the code hash, so compute it here.
-        if (code.Length > 0)
-            RecordBytecode(ValueKeccak.Compute(code.Span), code);
     }
 
     private void RecordBytecode(in ValueHash256 codeHash, ReadOnlyMemory<byte> code)
