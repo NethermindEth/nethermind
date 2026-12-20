@@ -233,4 +233,82 @@ public class BlockTests
             Assert.That(SeekCeilingIndex(block, Bytes.FromHexString("0119"), out _, out _), Is.False);
         }
     }
+
+    [Test]
+    public void Index_seek_preserves_absolute_positions_for_a_nonzero_reader_base()
+    {
+        (byte[] Key, long Value)[] entries =
+        [
+            (Bytes.FromHexString("0102"), 0),
+            (Bytes.FromHexString("0104"), 4096),
+            (Bytes.FromHexString("0106"), 8192),
+            (Bytes.FromHexString("0108"), 12288),
+            (Bytes.FromHexString("010a"), 16384),
+        ];
+        byte[] block = BuildIndexBlock(4, entries);
+        const int blockStart = 37;
+        byte[] backing = new byte[blockStart + block.Length];
+        block.CopyTo(backing, blockStart);
+
+        SpanByteReader reader = new(backing);
+        Span<byte> keyBuf = stackalloc byte[256];
+        bool found = IndexBlockReader.SeekCeiling<SpanByteReader, NoOpPin>(in reader, blockStart, entries[^1].Key,
+            keyBuf, out int keyLen, out long value, out long ceilingRecordEnd);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(found, Is.True);
+            Assert.That(keyBuf[..keyLen].ToArray(), Is.EqualTo(entries[^1].Key));
+            Assert.That(value, Is.EqualTo(entries[^1].Value));
+            Assert.That(ceilingRecordEnd, Is.EqualTo(backing.Length));
+        }
+    }
+
+    [Test]
+    public void Index_seek_falls_back_when_a_restart_run_crosses_the_scan_window()
+    {
+        const int count = 1200;
+        (byte[] Key, long Value)[] entries = new (byte[], long)[count];
+        for (int i = 0; i < count; i++)
+        {
+            byte[] key = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(key, i);
+            entries[i] = (key, (long)i * 4096);
+        }
+
+        byte[] block = BuildIndexBlock(count, entries);
+        Assert.That(SeekCeilingIndex(block, entries[^1].Key, out byte[] gotKey, out long value), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gotKey, Is.EqualTo(entries[^1].Key));
+            Assert.That(value, Is.EqualTo(entries[^1].Value));
+        }
+    }
+
+    [Test]
+    public void Index_seek_returns_false_for_a_truncated_record()
+    {
+        byte[] block = BuildIndexBlock(8,
+        [
+            (Bytes.FromHexString("0101"), 4096),
+            (Bytes.FromHexString("0102"), 8192),
+        ]);
+        byte[] truncated = block[..^1];
+
+        Assert.That(SeekCeilingIndex(truncated, Bytes.FromHexString("0102"), out _, out _), Is.False);
+    }
+
+    [Test]
+    public void Index_seek_rejects_an_invalid_changed_value_length()
+    {
+        byte[] block = BuildIndexBlock(8,
+        [
+            (Bytes.FromHexString("0101"), 4096),
+            (Bytes.FromHexString("0102"), 8192),
+        ]);
+        int firstRecord = checked((int)Block.RecordsStart(4, 1));
+        block[firstRecord + 2] = 7;
+
+        Assert.That(() => SeekCeilingIndex(block, Bytes.FromHexString("01"), out _, out _),
+            Throws.InvalidOperationException.With.Message.Contains("value-changed length 7"));
+    }
 }
