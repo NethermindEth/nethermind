@@ -37,7 +37,7 @@ public class SnapSstIngestionTests
     // Small enough that as many nodes fill a few files per bucket.
     private const long SmallNodeBucketBytes = 1024;
     // Small enough that the small buckets above are cut into several files.
-    private static readonly SstFileSplit SmallSplit = new(BasePersistence.StoragePrefixPortion, OwnFileBytes: 128, GroupFileBytes: 512);
+    private static readonly SstFileSplit SmallSplit = new(8 * BasePersistence.StoragePrefixPortion, OwnFileBytes: 128, GroupFileBytes: 512);
 
     [Test]
     public void Leaves_are_ingested_and_the_latest_write_wins([Values] bool splitFiles)
@@ -314,12 +314,16 @@ public class SnapSstIngestionTests
         ingestion.End();
     }
 
-    [TestCase(new[] { 10, 100, 10 }, 3, TestName = "An account over the own-file size gets a file of its own")]
-    [TestCase(new[] { 10, 10, 10, 10, 10, 10, 10 }, 2, TestName = "Runs of small accounts are cut at the group size")]
-    public void Split_batches_write_disjoint_files_below_level_0(int[] slotsPerAccount, int expectedFiles)
+    // A slot is 84 bytes, so by account 100 slots pass the own-file size and five accounts of 10 the group size.
+    [TestCase(new[] { 10, 100, 10 }, 32, 3, TestName = "An account over the own-file size gets a file of its own")]
+    [TestCase(new[] { 10, 10, 10, 10, 10, 10, 10 }, 32, 2, TestName = "Runs of small accounts are cut at the group size")]
+    // Ranges of two accounts each, whatever their size.
+    [TestCase(new[] { 10, 100, 10, 10, 10, 10, 10 }, 31, 4, TestName = "Account ranges get a file each")]
+    public void Split_batches_write_disjoint_files_below_level_0(int[] slotsPerAccount, int ownerPrefixBits, int expectedFiles)
     {
-        // A slot is 84 bytes, so 100 slots pass the own-file size and five accounts of 10 the group size.
-        SstFileSplit split = new(OwnerPrefixLength: 4, OwnFileBytes: 1024, GroupFileBytes: 4096);
+        SstFileSplit split = ownerPrefixBits == 32
+            ? new(ownerPrefixBits, OwnFileBytes: 1024, GroupFileBytes: 4096)
+            : new(ownerPrefixBits, OwnFileBytes: 0, GroupFileBytes: long.MaxValue);
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
         IDb column = db.GetColumnDb(FlatDbColumns.Storage);

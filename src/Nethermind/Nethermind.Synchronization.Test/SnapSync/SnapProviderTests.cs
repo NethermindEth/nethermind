@@ -1501,7 +1501,7 @@ public partial class SnapProviderTests
             .CreateColumnsDb<FlatDbColumns>(new DbSettings("Flat", directory.Path));
         // Small enough that buckets fill and are ingested while the ranges run.
         SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, LimboLogs.Instance,
-            splitFiles ? new SstFileSplit(BasePersistence.StoragePrefixPortion, OwnFileBytes: 128, GroupFileBytes: 256) : default, splitStragglers: splitFiles);
+            splitFiles ? new SstFileSplit(8 * BasePersistence.StoragePrefixPortion, OwnFileBytes: 128, GroupFileBytes: 256) : default, splitStragglers: splitFiles);
         FlatSnapTrieFactory ingestedFactory = new(
             new RocksDbPersistence(ingestedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout, snapSstIngestion: ingestion),
             Substitute.For<IPersistenceManager>(), ingestedDb, new MemDb(), syncConfig, LimboLogs.Instance, trieLayout, ingestion);

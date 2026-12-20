@@ -69,12 +69,20 @@ public sealed class SnapSstIngestion
     /// <param name="sampleLevels">Whether to log the levels a sample of the files landed in.</param>
     public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager, bool sampleLevels = false)
         : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, logManager,
-            config.SnapIngestSplitByAccount
-                ? new SstFileSplit(BasePersistence.StoragePrefixPortion, config.SnapIngestSplitOwnFileKiB * 1024L, config.SnapIngestSplitGroupFileKiB * 1024L)
-                : default,
-            config.SnapIngestSplitStragglers, sampleLevels ? LevelSampleInterval : 0)
+            StorageSplit(config), config.SnapIngestSplitStragglers, sampleLevels ? LevelSampleInterval : 0)
     {
     }
+
+    /// <remarks>
+    /// Account ranges cut a batch only where the leading bits of the account hash change, so a batch makes about as
+    /// many files as ranges it writes to; by account, every account above the own-file size gets a file.
+    /// </remarks>
+    private static SstFileSplit StorageSplit(IFlatDbConfig config) =>
+        config.SnapIngestSplitAccountRangeBits > 0
+            ? new SstFileSplit(config.SnapIngestSplitAccountRangeBits, OwnFileBytes: 0, GroupFileBytes: long.MaxValue)
+            : config.SnapIngestSplitByAccount
+                ? new SstFileSplit(8 * BasePersistence.StoragePrefixPortion, config.SnapIngestSplitOwnFileKiB * 1024L, config.SnapIngestSplitGroupFileKiB * 1024L)
+                : default;
 
     /// <param name="storageSplit">How <see cref="FlatDbColumns.Storage"/> and <see cref="FlatDbColumns.StorageNodes"/> batches are cut into files by account.</param>
     /// <param name="splitStragglers">Whether each file is cut at the highest key its bucket ingested before.</param>

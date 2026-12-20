@@ -292,7 +292,7 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         return low;
     }
 
-    private ulong OwnerOf(in Entry e) => split.OwnerPrefixLength == 0 ? 0 : e.KeyPrefix >> (64 - 8 * split.OwnerPrefixLength);
+    private ulong OwnerOf(in Entry e) => split.OwnerPrefixBits == 0 ? 0 : e.KeyPrefix >> (64 - split.OwnerPrefixBits);
 
     /// <summary>
     /// Writes the sorted entries to files cut at <paramref name="firstAbove"/> and, with an owner prefix, at owner
@@ -301,7 +301,7 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
     /// <remarks>Writes of one key share an owner and a side of the cut, so they never land in different files.</remarks>
     private void WriteFiles(EntryComparer comparer, Entry[] sorted, int firstAbove, ref long written, ref long deletes)
     {
-        bool byOwner = split.OwnerPrefixLength > 0;
+        bool byOwner = split.OwnerPrefixBits > 0;
         int fileStart = 0;
         long fileBytes = 0;
         for (int runStart = 0; runStart < _count;)

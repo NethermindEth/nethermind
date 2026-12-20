@@ -72,6 +72,7 @@ public class FlatDbConfig : IFlatDbConfig
     public int SnapIngestSplitOwnFileKiB { get; set; } = 256;
     public int SnapIngestSplitGroupFileKiB { get; set; } = 4096;
     public bool SnapIngestSplitStragglers { get; set; }
+    public int SnapIngestSplitAccountRangeBits { get; set; }
     public ulong CompactSize { get; set; } = 32;
     public int MaxInFlightCompactJob { get; set; } = 32;
     public ulong MaxInMemorySnapshotBytes { get; set; } = 0;

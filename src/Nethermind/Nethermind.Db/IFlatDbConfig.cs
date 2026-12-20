@@ -149,6 +149,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut each SST file at the highest key its bucket ingested before, so keys written behind it, such as trie node parents written after their children, do not widen the file over earlier files.", DefaultValue = "false", HiddenFromDocs = true)]
     bool SnapIngestSplitStragglers { get; set; }
 
+    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut each SST file of `Storage` and `StorageNodes` where the leading this many bits of the account hash change, so a batch makes one file per account range it writes to; 0 for off. Overrides SnapIngestSplitByAccount.", DefaultValue = "0", HiddenFromDocs = true)]
+    int SnapIngestSplitAccountRangeBits { get; set; }
+
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }
 
