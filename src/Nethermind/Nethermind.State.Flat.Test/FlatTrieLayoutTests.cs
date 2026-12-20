@@ -92,6 +92,27 @@ public class FlatTrieLayoutTests
     }
 
     [Test]
+    public void Failed_flush_of_a_converted_column_keeps_the_conversion_pending()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IDb failingFlush = Substitute.For<IDb>();
+        failingFlush.When(static column => column.FlushOrThrow()).Do(static _ => throw new System.IO.IOException("flush failed"));
+        int storageNodeColumns = 0;
+        IColumnsDb<FlatDbColumns> columns = Substitute.For<IColumnsDb<FlatDbColumns>>();
+        columns.GetColumnDb(Arg.Any<FlatDbColumns>()).Returns(call =>
+        {
+            FlatDbColumns column = call.Arg<FlatDbColumns>();
+            // The scan takes the column first; the second take flushes and compacts it.
+            return column == FlatDbColumns.StorageNodes && ++storageNodeColumns == 2 ? failingFlush : db.GetColumnDb(column);
+        });
+        FlatTrieLayoutConverter converter = new(columns, LimboLogs.Instance);
+
+        Assert.That(() => converter.Convert(FlatTrieLayout.Full, new FlatTrieLayout(ElideStorageLeaves: true, ElideStateLeaves: false)),
+            Throws.TypeOf<System.IO.IOException>());
+        Assert.That(BasePersistence.ReadTrieLayoutConversion(db.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(FlatTrieLayout.Full), "the conversion is still pending");
+    }
+
+    [Test]
     public void Conversion_stopped_part_way_completes_at_the_next_startup([Values] bool convert)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
