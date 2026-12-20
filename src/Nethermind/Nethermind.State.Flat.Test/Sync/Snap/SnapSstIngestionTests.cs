@@ -47,7 +47,7 @@ public class SnapSstIngestionTests
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
         SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SmallBucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance,
-            splitFiles ? SmallAccountRangeBits : 0, levelSampleInterval: splitFiles ? 1 : 0);
+            splitFiles ? SmallAccountRangeBits : 0);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
 
         ingestion.Begin();
@@ -455,7 +455,7 @@ public class SnapSstIngestionTests
     private static (SnapSstIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes, bool splitFiles = false)
     {
         SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance,
-            splitFiles ? SmallAccountRangeBits : 0, levelSampleInterval: splitFiles ? 1 : 0);
+            splitFiles ? SmallAccountRangeBits : 0);
         return (ingestion, new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion));
     }
 

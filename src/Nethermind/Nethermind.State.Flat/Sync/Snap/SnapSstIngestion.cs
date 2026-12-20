@@ -55,8 +55,6 @@ public sealed class SnapSstIngestion
     // The per-entry index the SST batch keeps next to the bytes; an indexed batch also has a hash slot or two per entry.
     private const int EntryOverhead = 32;
     private const int IndexedEntryOverhead = 40;
-    // Every this many batches of a column, the levels its files landed in are looked up, which lists every live file.
-    private const int LevelSampleInterval = 32;
     // 256 account ranges: on mainnet a batch writes about two of them, so splitting adds about one file per batch.
     private const int AccountRangeBits = 8;
 
@@ -64,16 +62,14 @@ public sealed class SnapSstIngestion
     private readonly IngestedColumn[] _columns;
     private readonly long _bucketBytes;
     private readonly int _accountRangeBits;
-    private readonly int _levelSampleInterval;
     private readonly ILogger _logger;
     private readonly IProcessExitSource _processExitSource;
     private volatile bool _isActive;
     private volatile Exception? _failure;
 
-    /// <param name="sampleLevels">Whether to log the levels a sample of the files landed in.</param>
-    public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, IProcessExitSource processExitSource, ILogManager logManager, bool sampleLevels = false)
+    public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, IProcessExitSource processExitSource, ILogManager logManager)
         : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, processExitSource, logManager,
-            config.SnapIngestSplitFiles ? AccountRangeBits : 0, sampleLevels ? LevelSampleInterval : 0)
+            config.SnapIngestSplitFiles ? AccountRangeBits : 0)
     {
     }
 
@@ -82,20 +78,18 @@ public sealed class SnapSstIngestion
     /// batches get one file per range of this many leading account hash bits, and every file is cut at the highest key
     /// its bucket ingested before.
     /// </param>
-    /// <param name="levelSampleInterval">Every how many batches of a column the levels of its files are looked up; 0 for never.</param>
     /// <remarks>
     /// The account ranges keep a batch's storage of accounts far apart in separate files, so later batches overlap only
     /// the ranges they write. The cut at the ingested keys puts keys written behind earlier files, such as trie node
     /// parents written after their children, in a file of their own, so the rest of the batch overlaps nothing.
     /// </remarks>
     internal SnapSstIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, IProcessExitSource processExitSource, ILogManager logManager,
-        int accountRangeBits = 0, int levelSampleInterval = 0)
+        int accountRangeBits = 0)
     {
         _logger = logManager.GetClassLogger<SnapSstIngestion>();
         _processExitSource = processExitSource;
         _bucketBytes = bucketBytes;
         _accountRangeBits = accountRangeBits;
-        _levelSampleInterval = levelSampleInterval;
         List<IngestedColumn> columns = [];
         if (ingestLeaves) AddColumns(db, columns, indexed: false, FlatDbColumns.Account, FlatDbColumns.Storage);
         if (ingestTrieNodes) AddColumns(db, columns, indexed: true, FlatDbColumns.StateNodes, FlatDbColumns.StorageNodes);
@@ -230,7 +224,6 @@ public sealed class SnapSstIngestion
         public readonly ISortedKeyValueStore Reads;
         public readonly ISortedKeyValueStore WriteBatchReads;
         public readonly IngestStats Stats = new();
-        private long _batches;
 
         public IngestedColumn(SnapSstIngestion owner, FlatDbColumns column, ISstIngestible target, ISortedKeyValueStore live, bool indexed)
         {
@@ -282,10 +275,6 @@ public sealed class SnapSstIngestion
             batch.Ingest();
             long ingestedAt = Stopwatch.GetTimestamp();
             Stats.OnIngested(seal, sealedAt - start, ingestedAt - sealedAt);
-
-            int interval = Owner._levelSampleInterval;
-            if (interval > 0 && seal.Entries > 0 && Interlocked.Increment(ref _batches) % interval == 0)
-                Stats.OnLevelsSampled(batch.FindIngestedLevels(), Stopwatch.GetTimestamp() - ingestedAt);
         }
     }
 
@@ -549,10 +538,6 @@ public sealed class SnapSstIngestion
         private long _fileBytes;
         private long _sealTicks;
         private long _ingestTicks;
-        // Files per level L0-L6 of the sampled batches; the last counts files whose level was not found.
-        private readonly long[] _sampledLevels = new long[8];
-        private long _sampledBatches;
-        private long _levelProbeTicks;
 
         public void OnIngested(in SstSealStats seal, long sealTicks, long ingestTicks)
         {
@@ -567,17 +552,9 @@ public sealed class SnapSstIngestion
             Interlocked.Add(ref _ingestTicks, ingestTicks);
         }
 
-        public void OnLevelsSampled(IReadOnlyList<int> levels, long probeTicks)
-        {
-            Interlocked.Increment(ref _sampledBatches);
-            Interlocked.Add(ref _levelProbeTicks, probeTicks);
-            foreach (int level in levels) Interlocked.Increment(ref _sampledLevels[level is >= 0 and < 7 ? level : 7]);
-        }
-
         public override string ToString() =>
             $"{_entries:N0} entries ({_deletes:N0} deletes) in {Files:N0} SST files of {_batches:N0} batches, {_fileBytes / (1024.0 * 1024 * 1024):N1} GiB, " +
-            $"seal {Seconds(_sealTicks):N0} s, ingest {Seconds(_ingestTicks):N0} s" +
-            (_sampledBatches == 0 ? "" : $", files per level L0-L6 of {_sampledBatches:N0} sampled batches {string.Join('/', _sampledLevels[..7])} ({_sampledLevels[7]:N0} not found) in {Seconds(_levelProbeTicks):N1} s");
+            $"seal {Seconds(_sealTicks):N0} s, ingest {Seconds(_ingestTicks):N0} s";
 
         private static double Seconds(long ticks) => (double)ticks / Stopwatch.Frequency;
     }
