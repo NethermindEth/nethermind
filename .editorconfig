@@ -209,14 +209,12 @@ dotnet_diagnostic.IDE0059.severity = none
 
 [tools/*/{*.Test,*Benchmark*}/**.cs]
 dotnet_diagnostic.CA2012.severity = none
-
-[{scripts,.github}/**.cs]
-dotnet_diagnostic.CA2012.severity = none
-
-[tools/*/{*Test*,*Benchmark*}/**.cs]
 dotnet_diagnostic.IDE0051.severity = none
 dotnet_diagnostic.IDE0052.severity = none
 dotnet_diagnostic.IDE0059.severity = none
+
+[{scripts,.github}/**.cs]
+dotnet_diagnostic.CA2012.severity = none
 
 # IDE0051: [GeneratedRegex] partial methods in file-based apps are reported unused although called.
 [scripts/rpc-bench/run-json-bench.cs]
