@@ -217,6 +217,17 @@ public class RocksDbFactory : IDbFactory
 
         if (_fileSystem.File.Exists(corruptMarker))
         {
+            // RocksDB repair rebuilds the MANIFEST without blob files, so the next open deletes them as obsolete and
+            // every value they held is gone (https://github.com/facebook/rocksdb/issues/13884).
+            if (_fileSystem.Directory.EnumerateFiles(fullPath, "*.blob").Any())
+            {
+                string cause = _fileSystem.File.ReadAllText(corruptMarker);
+                _logger.Error($"Corrupted DB marker detected for db {fullPath}: {cause}. Not repairing, as RocksDB repair would delete the blob files holding its values. Restore the database from a backup or resync.");
+                _logger.Error($"Fast shutdown due to {settings.DbName} DB corruption that repair cannot recover.");
+                FatalShutdown();
+                throw new IOException($"The {settings.DbName} database at {fullPath} is corrupted and keeps values in blob files that RocksDB repair would delete.");
+            }
+
             if (_logger.IsWarn) _logger.Warn($"Corrupted DB marker detected for db {fullPath}. Attempting repair...");
             RepairDb(dbOptions, fullPath);
 

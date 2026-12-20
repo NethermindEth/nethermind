@@ -74,7 +74,7 @@ public sealed class RocksDbInstance(
         if (corruption)
         {
             if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. Please restart Nethermind to attempt repair.");
-            fileSystem.File.WriteAllText(CorruptMarkerPath(fullPath), "marker");
+            fileSystem.File.WriteAllText(CorruptMarkerPath(fullPath), rocksDbException.Message);
         }
         else if (logger.IsWarn)
         {

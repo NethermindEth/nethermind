@@ -838,8 +838,8 @@ namespace Nethermind.Db.Test
             }
 
             Assert.That(exceptionThrown, Is.True);
-            // Genuine "Corruption:" writes the marker (schedules repair on restart) and shuts down.
-            file.Received().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            // Genuine "Corruption:" writes the marker with its cause (schedules repair on restart) and shuts down.
+            file.Received().WriteAllText(Arg.Any<string>(), "Corruption: test corruption");
             Assert.That(didShutDown, Is.True);
         }
 
@@ -1394,6 +1394,47 @@ namespace Nethermind.Db.Test
 
             using IDb afterAcknowledge = factory.CreateDb(settings);
             Assert.That(afterAcknowledge.WasRepairedOnOpen, Is.False);
+        }
+
+        [Test]
+        public void Corrupt_marker_on_a_db_with_blob_files_refuses_repair_and_keeps_the_values()
+        {
+            DbConfig config = new() { AdditionalRocksDbOptions = "enable_blob_files=true;min_blob_size=256;blob_compression_type=kNoCompression;" };
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            byte[] key = [1, 2, 3];
+            byte[] value = new byte[4096];
+            value.AsSpan().Fill(0xA5);
+            using (DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, settings, config, configFactory, LimboLogs.Instance))
+            {
+                db.PutSpan(key, value, WriteFlags.None);
+                db.Flush();
+            }
+
+            string[] blobFiles = Directory.GetFiles(DbPath, "*.blob", SearchOption.AllDirectories);
+            Assert.That(blobFiles, Is.Not.Empty, "the value has to live in a blob file for a repair to lose it");
+            string corruptMarker = Path.Join(DbOnTheRocks.GetFullDbPath(DbPath, DbPath), "corrupt.marker");
+            File.WriteAllText(corruptMarker, "Corruption: block checksum mismatch");
+
+            bool didShutDown = false;
+            TestRocksDbFactory factory = new(configFactory, config, LimboLogs.Instance, DbPath, new RealFileSystem())
+            {
+                OnFatalShutdown = () => didShutDown = true
+            };
+
+            // RocksDB repair rebuilds the MANIFEST without the blob files and the next open deletes them, so a node
+            // that repaired here would lose the value and fail on every start with "Invalid blob file number".
+            Assert.That(() => factory.CreateDb(settings), Throws.InstanceOf<IOException>());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.True);
+                Assert.That(File.Exists(corruptMarker), Is.True, "the refusal has to hold on every start");
+                Assert.That(blobFiles, Has.All.Matches<string>(File.Exists));
+            }
+
+            File.Delete(corruptMarker);
+            using DbOnTheRocks reopened = TestRocksDbFactory.OpenDb(DbPath, settings, config, configFactory, LimboLogs.Instance);
+            Assert.That(GetValue(reopened, key), Is.EqualTo(value));
         }
 
         [Test]
