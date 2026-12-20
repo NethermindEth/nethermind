@@ -158,7 +158,6 @@ public static class TestEqualityComparers
                 EqualsIfIncluded(nameof(Transaction.SenderAddress), actual.SenderAddress, expected.SenderAddress) &&
                 EqualsIfIncluded(nameof(Transaction.Signature), actual.Signature, expected.Signature) &&
                 EqualsIfIncluded(nameof(Transaction.Hash), actual.Hash, expected.Hash) &&
-                EqualsIfIncluded(nameof(Transaction.Timestamp), actual.Timestamp, expected.Timestamp) &&
                 EqualsIfIncluded(nameof(Transaction.AccessList), actual.AccessList, expected.AccessList, AccessListEqualityComparer.Instance) &&
                 EqualsIfIncluded(nameof(Transaction.MaxFeePerBlobGas), actual.MaxFeePerBlobGas, expected.MaxFeePerBlobGas) &&
                 ByteArraysEqualIfIncluded(nameof(Transaction.BlobVersionedHashes), actual.BlobVersionedHashes, expected.BlobVersionedHashes) &&
@@ -190,12 +189,14 @@ public static class TestEqualityComparers
     {
         private readonly TransactionEqualityComparer _transactionComparer = new(excludedProperties);
         private readonly bool _compareNetworkWrapper = Array.IndexOf(excludedProperties, nameof(MempoolTransaction.NetworkWrapper)) < 0;
+        private readonly bool _compareTimestamp = Array.IndexOf(excludedProperties, nameof(MempoolTransaction.Timestamp)) < 0;
 
         public bool Equals(MempoolTransaction? actual, MempoolTransaction? expected) =>
             actual is null || expected is null
                 ? actual is null && expected is null
                 : _transactionComparer.Equals(actual.Transaction, expected.Transaction)
-                && (!_compareNetworkWrapper || ShardBlobNetworkWrapperEqualityComparer.Instance.Equals(actual.NetworkWrapper, expected.NetworkWrapper));
+                && (!_compareNetworkWrapper || ShardBlobNetworkWrapperEqualityComparer.Instance.Equals(actual.NetworkWrapper, expected.NetworkWrapper))
+                && (!_compareTimestamp || actual.Timestamp == expected.Timestamp);
 
         public int GetHashCode(MempoolTransaction obj) => 0;
     }
@@ -349,7 +350,6 @@ public static class TestEqualityComparers
                 actual.MixHash == expected.MixHash &&
                 actual.Nonce == expected.Nonce &&
                 (!compareHash || actual.Hash == expected.Hash) &&
-                actual.TotalDifficulty == expected.TotalDifficulty &&
                 actual.BaseFeePerGas == expected.BaseFeePerGas &&
                 actual.WithdrawalsRoot == expected.WithdrawalsRoot &&
                 actual.ParentBeaconBlockRoot == expected.ParentBeaconBlockRoot &&

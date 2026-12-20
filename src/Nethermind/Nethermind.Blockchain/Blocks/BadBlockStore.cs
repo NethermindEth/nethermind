@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using Nethermind.Core;
@@ -98,7 +99,7 @@ public class BadBlockStore(
     public IEnumerable<Block> GetAll() => blockDb.GetAllValues(true).Select(bytes =>
     {
         RlpReader ctx = new(((byte[]?)bytes ?? []));
-        Block block = _blockDecoder.Decode(ref ctx);
+        Block block = _blockDecoder.Decode(ref ctx) ?? throw new InvalidDataException("A stored bad block could not be decoded.");
         if (ctx.HasNext)
         {
             if (ctx.PeekByte() == NoBlockAccessList)

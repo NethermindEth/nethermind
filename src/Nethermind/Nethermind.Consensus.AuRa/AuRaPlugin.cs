@@ -101,7 +101,7 @@ namespace Nethermind.Consensus.AuRa
                 // Block processing components
                 .AddSingleton<IBlockValidationModule, AuraValidationModule>()
                 .AddSingleton<IMainProcessingModule, AuraMainProcessingModule>()
-                .AddScoped<IAuRaValidator, NullAuRaValidator>() // Note: for main block processor this is not the case
+                .AddScoped<IAuRaValidator, ReplayAuRaValidator>() // Note: for main block processor this is not the case
                 .AddScoped<IBlockProcessor, AuRaBlockProcessor>()
                 .AddSingleton<IAuRaBlockFinalizationManager, IBlockTree, IChainLevelInfoRepository, IValidatorStore, ILogManager, AuRaChainSpecEngineParameters>(
                     (blockTree, chainLevelInfoRepository, validatorStore, logManager, param) =>
@@ -208,7 +208,7 @@ namespace Nethermind.Consensus.AuRa
                 IComparer<MempoolTransaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer.ForMempool());
 
                 return sameSenderNonceComparer
-                    .ThenBy(CompareTxByTimestamp.Instance.ForMempool())
+                    .ThenBy(CompareTxByTimestamp.Instance)
                     .ThenBy(CompareTxByPoolIndex.Instance)
                     .ThenBy(CompareTxByGasLimit.Instance.ForMempool());
             }

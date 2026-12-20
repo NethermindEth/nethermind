@@ -4,16 +4,21 @@
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
+using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using NSubstitute;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Nethermind.Xdc.Test;
 
@@ -25,7 +30,7 @@ public class XdcHeaderValidatorTests
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
-        XdcHeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<IQuorumCertificateManager>(), Substitute.For<ISealValidator>(), Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+        XdcHeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<IQuorumCertificateManager>(), Substitute.For<ISealValidator>(), Substitute.For<ISpecProvider>(), Timestamper.Default, Substitute.For<ILogManager>());
 
         Assert.That(() => validator.Validate(header, parent, false, out _), Throws.TypeOf<ArgumentException>());
     }
@@ -62,11 +67,6 @@ public class XdcHeaderValidatorTests
         blockHeaderBuilder = CreateValidHeader();
         blockHeaderBuilder.WithDifficulty(2);
         yield return new TestCaseData(blockHeaderBuilder, false).SetName("Invalid difficulty");
-
-        blockHeaderBuilder = CreateValidHeader();
-        blockHeaderBuilder.WithDifficulty(2);
-        blockHeaderBuilder.WithTotalDifficulty(1);
-        yield return new TestCaseData(blockHeaderBuilder, false).SetName("Invalid total difficulty");
 
         static XdcBlockHeaderBuilder CreateValidHeader()
         {
@@ -113,7 +113,136 @@ public class XdcHeaderValidatorTests
         }
     }
 
-    private static XdcHeaderValidator CreateValidator(bool withdrawalsEnabled, bool beaconRootEnabled)
+    [TestCase(15UL, true)]
+    [TestCase(16UL, false)]
+    public void Validate_HeaderAheadOfTheClock_AcceptsOnlyTheAllowance(ulong secondsAhead, bool expected)
+    {
+        const ulong now = 1_000_000;
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).WithTimestamp(now).TestObject;
+        BlockHeader header = Build.A.XdcBlockHeader()
+            .WithGeneratedExtraConsensusData()
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .WithTimestamp(now + secondsAhead)
+            .TestObject;
+        XdcHeaderValidator validator = CreateValidator(false, false, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(now)));
+
+        bool result = validator.Validate(header, parent, false, out string? error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expected), error);
+            if (!expected) Assert.That(error, Is.EqualTo(BlockErrorMessages.FutureSealParameters));
+        }
+    }
+
+    public static IEnumerable<TestCaseData> MalformedExtraDataCases()
+    {
+        byte[] blockInfo = RlpList(Rlp.Encode(Hash256.Zero), Rlp.Encode(1UL), Rlp.Encode(1UL));
+        byte[] quorumCert = RlpList(blockInfo, RlpList(), Rlp.Encode(450UL));
+
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), quorumCert)), true).SetName("Well-formed extra data");
+        yield return new TestCaseData(ExtraData([.. RlpList(Rlp.Encode(1UL), quorumCert), 0x80]), false).SetName("Trailing bytes after extra fields");
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), quorumCert, Rlp.Encode(0UL))), false).SetName("Extra item in extra fields");
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), RlpList(blockInfo, RlpList(), Rlp.Encode(450UL), Rlp.Encode(0UL)))), false).SetName("Extra item in quorum certificate");
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), RlpList(RlpList(Rlp.Encode(Hash256.Zero), Rlp.Encode(1UL), Rlp.Encode(1UL), Rlp.Encode(0UL)), RlpList(), Rlp.Encode(450UL)))), false).SetName("Extra item in block info");
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), RlpList(RlpList(Rlp.Encode(new byte[31]), Rlp.Encode(1UL), Rlp.Encode(1UL)), RlpList(), Rlp.Encode(450UL)))), false).SetName("Short block info hash");
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), RlpList())), false).SetName("Empty quorum certificate");
+        yield return new TestCaseData(ExtraData(RlpList(Rlp.Encode(1UL), RlpList(RlpList(), RlpList(), Rlp.Encode(450UL)))), false).SetName("Empty block info");
+        yield return new TestCaseData(ExtraData([0xc5, 0x01]), false).SetName("Truncated extra fields");
+
+        static byte[] ExtraData(byte[] fields) => [XdcConstants.ConsensusVersion, .. fields];
+    }
+
+    [TestCaseSource(nameof(MalformedExtraDataCases))]
+    public void Validate_ExtraDataEncoding_ReturnsExpected(byte[] extraData, bool expected)
+    {
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).TestObject;
+        BlockHeader header = Build.A.XdcBlockHeader()
+            .WithMixHash(Hash256.Zero)
+            .WithExtraData(extraData)
+            .WithParent(parent)
+            .TestObject;
+
+        bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.EqualTo(expected), error);
+            Assert.That(error, expected ? Is.Null : Is.Not.Null);
+        }
+    }
+
+    [TestCase(304, true)]
+    [TestCase(305, false)]
+    public void Validate_ExtraDataSize_CappedAt20KiB(int signatureCount, bool expected)
+    {
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).TestObject;
+        BlockHeader header = Build.A.XdcBlockHeader()
+            .WithGeneratedExtraConsensusData(signatureCount)
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .TestObject;
+        Assume.That(header.ExtraData.Length, expected ? Is.InRange(20_001, 20 * 1024) : Is.GreaterThan(20 * 1024));
+
+        bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
+
+        Assert.That(valid, Is.EqualTo(expected), error);
+    }
+
+    [TestCase(0UL, true)]
+    [TestCase(1UL, false)]
+    public void Validate_BaseFeeBeforeEip1559_ReturnsExpected(ulong baseFee, bool expected)
+    {
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).TestObject;
+        BlockHeader header = Build.A.XdcBlockHeader()
+            .WithBaseFee(baseFee)
+            .WithGeneratedExtraConsensusData()
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .TestObject;
+
+        bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
+
+        Assert.That(valid, Is.EqualTo(expected), error);
+    }
+
+    [Test]
+    public void Validate_ExplicitZeroBaseFeeBeforeEip1559_FailsHashCheck()
+    {
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).TestObject;
+        BlockHeader withBaseFee = Build.A.XdcBlockHeader()
+            .WithBaseFee(1)
+            .WithGeneratedExtraConsensusData()
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .TestObject;
+        XdcHeaderDecoder decoder = new();
+        byte[] encoded = decoder.Encode(withBaseFee);
+        Assume.That(encoded[^1], Is.EqualTo(0x01));
+        encoded[^1] = 0x80;
+        RlpReader reader = new(encoded);
+        BlockHeader header = decoder.Decode(ref reader)!;
+        Assume.That(header.BaseFeePerGas.IsZero);
+
+        bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Does.StartWith("InvalidHeaderHash"));
+        }
+    }
+
+    private static byte[] RlpList(params byte[][] items)
+    {
+        byte[] content = [.. items.SelectMany(static item => item)];
+        byte[] result = new byte[Rlp.LengthOfSequence(content.Length)];
+        int position = Rlp.StartSequence(result, 0, content.Length);
+        content.CopyTo(result, position);
+        return result;
+    }
+
+    private static XdcHeaderValidator CreateValidator(bool withdrawalsEnabled, bool beaconRootEnabled, ITimestamper? timestamper = null)
     {
         ISealValidator sealValidator = Substitute.For<ISealValidator>();
         sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
@@ -126,6 +255,6 @@ public class XdcHeaderValidatorTests
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
         IQuorumCertificateManager quorumCertificateManager = Substitute.For<IQuorumCertificateManager>();
         quorumCertificateManager.VerifyCertificate(Arg.Any<QuorumCertificate>(), Arg.Any<XdcBlockHeader>(), out _).Returns(true);
-        return new XdcHeaderValidator(Substitute.For<IBlockTree>(), quorumCertificateManager, sealValidator, specProvider, Substitute.For<ILogManager>());
+        return new XdcHeaderValidator(Substitute.For<IBlockTree>(), quorumCertificateManager, sealValidator, specProvider, timestamper ?? Timestamper.Default, Substitute.For<ILogManager>());
     }
 }

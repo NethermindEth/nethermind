@@ -494,7 +494,6 @@ public class TestingRpcModuleTests
             [])
         {
             Hash = Keccak.Compute("parent"),
-            TotalDifficulty = UInt256.Zero,
             BaseFeePerGas = UInt256.One,
             GasUsed = 0,
             StateRoot = Keccak.EmptyTreeHash,
@@ -578,7 +577,6 @@ public class TestingRpcModuleTests
         {
             transactions[i] = Core.Test.Builders.Build.A.Transaction
                 .WithNonce(i)
-                .WithTimestamp((UInt256)(1_000 + i))
                 .WithTo(Core.Test.Builders.TestItem.AddressC)
                 .WithValue(i + 1)
                 .WithGasLimit(21_000)

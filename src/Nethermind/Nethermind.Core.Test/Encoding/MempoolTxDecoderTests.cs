@@ -45,6 +45,10 @@ public partial class MempoolTxDecoderTests
             Assert.That(encoded, Has.Length.EqualTo(_decoder.GetLength(mempoolTx, rlpBehaviors)));
             Assert.That(decoded, Is.EqualTo(mempoolTx with { Transaction = canonicalDecoded }).UsingMempoolTransactionComparer());
             Assert.That(decoded.Hash, Is.EqualTo(mempoolTx.Transaction.CalculateHash()));
+            if (mempoolTx.Transaction.Type == TxType.FrameTx && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+            {
+                Assert.That(decoded.Transaction.FrameSigHash, Is.EqualTo(FrameTxSigHash.Compute(decoded.Transaction)));
+            }
             if (mempoolTx.NetworkWrapper is null)
             {
                 Assert.That(encoded, Is.EqualTo(canonical));
@@ -91,6 +95,20 @@ public partial class MempoolTxDecoderTests
             RlpReader reader = new(tampered);
             _decoder.Decode(ref reader, skipTypedWrapping ? RlpBehaviors.SkipTypedWrapping : RlpBehaviors.None);
         }, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void Decode_rejects_sidecar_on_frame_transaction_without_blobs([Values] bool skipTypedWrapping)
+    {
+        byte[] canonical = TxDecoder.Instance.Encode(FrameTxDecoderTests.CreateFrameTx(), RlpBehaviors.SkipTypedWrapping);
+        byte[] wrapped = [canonical[0], .. RlpTestHelper.EncodeSequence(canonical[1..], [Rlp.EmptyListByte], [Rlp.EmptyListByte], [Rlp.EmptyListByte])];
+        if (!skipTypedWrapping) wrapped = Rlp.Encode(wrapped);
+
+        Assert.That(() =>
+        {
+            RlpReader reader = new(wrapped);
+            _decoder.Decode(ref reader, skipTypedWrapping ? RlpBehaviors.SkipTypedWrapping : RlpBehaviors.None);
+        }, Throws.TypeOf<RlpReaderException>().With.Message.Contains(nameof(ShardBlobNetworkWrapper)));
     }
 
     [TestCaseSource(nameof(SidecarMismatchCases))]
@@ -239,6 +257,12 @@ public partial class MempoolTxDecoderTests
             .SetName("Blob-carrying frame transaction without sidecar");
         yield return new TestCaseData(new MempoolTransaction(Build.A.Transaction.SignedAndResolved().TestObject, blobTx.NetworkWrapper))
             .SetName("Legacy transaction with sidecar");
+        yield return new TestCaseData(new MempoolTransaction(FrameTxDecoderTests.CreateFrameTx(), blobTx.NetworkWrapper))
+            .SetName("Frame transaction without blobs with sidecar");
+        Transaction emptyHashes = FrameTxDecoderTests.CreateFrameTx();
+        emptyHashes.BlobVersionedHashes = [];
+        yield return new TestCaseData(new MempoolTransaction(emptyHashes, blobTx.NetworkWrapper))
+            .SetName("Frame transaction with empty blob hashes with sidecar");
     }
 
     private static IEnumerable<TestCaseData> OverLimitWrapperCases()

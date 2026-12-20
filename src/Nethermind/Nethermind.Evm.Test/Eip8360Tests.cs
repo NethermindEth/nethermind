@@ -40,6 +40,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
 {
     private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true };
     private static readonly ISpecProvider EnabledSpecProvider = new TestSpecProvider(EnabledSpec);
+    private static readonly IReleaseSpec SetSelfDelegateSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true };
     private static readonly IReleaseSpec SetCodeFromSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip8298Enabled = true };
 
     private static readonly Address Factory = TestItem.AddressC;
@@ -832,7 +833,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Code_is_readable_within_the_transaction_but_never_reaches_the_code_db([Values] bool buildUp)
+    public void Code_is_readable_within_the_transaction_but_never_reaches_the_code_db([Values] bool buildUp, [Values] bool eip7851Enabled)
     {
         byte[] runtime = PaddedRuntime(42);
         byte[] init = Prepare.EvmCode.ForInitOf(runtime).Done;
@@ -844,7 +845,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
             .STOP()
             .Done, 100);
 
-        RunBlock(buildUp, Factory);
+        RunBlock(buildUp, eip7851Enabled ? SetSelfDelegateSpec : Spec, Factory);
 
         using (Assert.EnterMultipleScope())
         {
@@ -853,6 +854,56 @@ public class Eip8360Tests : VirtualMachineTestsBase
             Assert.That(FactorySlot(2), Is.EqualTo((UInt256)runtime.Length), "EXTCODESIZE sees the code");
             Assert.That(PersistedCode(runtime), Is.Null, "TCREATE code pays no deposit, so it must not be persisted");
             AssertFinalized(tcreated, UInt256.Zero);
+        }
+    }
+
+    [Test]
+    public void Setselfdelegate_in_tcreate_initcode_halts_so_no_indicator_reaches_the_code_db([Values] bool buildUp)
+    {
+        Address delegateAddress = TestItem.AddressF;
+        byte[] init = Prepare.EvmCode.SETSELFDELEGATE(delegateAddress).Done;
+        Address tcreated = TCreateAddress(Sink, init);
+        InstallCode(Sink, Prepare.EvmCode.TCreate(init, Salt, UInt256.Zero).PushData(0).Op(Instruction.SSTORE).STOP().Done);
+        InstallCode(Factory, Prepare.EvmCode
+            .Call(Sink, CallGas)
+            .Call(tcreated, CallGas)
+            .PushData(1).Op(Instruction.SSTORE)
+            .STOP()
+            .Done, 100);
+
+        RunBlock(buildUp, SetSelfDelegateSpec, Factory);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Storage(Sink, 0), Is.EqualTo(UInt256.Zero), "a TCREATE account is not being created in the EIP-7851 sense");
+            Assert.That(FactorySlot(1), Is.EqualTo(UInt256.One), "the call reaches an account with no code");
+            Assert.That(PersistedCode([0xef, 0x01, 0x01, .. delegateAddress.Bytes]), Is.Null);
+            Assert.That(TestState.GetCode(tcreated), Is.SequenceEqualTo(Array.Empty<byte>()));
+        }
+    }
+
+    [Test]
+    public void Setselfdelegate_in_a_library_delegatecalled_by_tcreate_initcode_deposits_no_indicator([Values] bool buildUp)
+    {
+        Address delegateAddress = TestItem.AddressF;
+        InstallCode(Library, Prepare.EvmCode.SETSELFDELEGATE(delegateAddress).Done);
+        byte[] init = Prepare.EvmCode.DelegateCall(Library, 100_000).STOP().Done;
+        Address tcreated = TCreateAddress(Sink, init);
+        InstallCode(Sink, Prepare.EvmCode.TCreate(init, Salt, UInt256.Zero).PushData(0).Op(Instruction.SSTORE).STOP().Done);
+        InstallCode(Factory, Prepare.EvmCode
+            .Call(Sink, CallGas)
+            .PushData(tcreated).Op(Instruction.EXTCODESIZE).PushData(1).Op(Instruction.SSTORE)
+            .STOP()
+            .Done, 100);
+
+        RunBlock(buildUp, SetSelfDelegateSpec, Factory);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Storage(Sink, 0), Is.EqualTo(ToWord(tcreated)), "only the library frame fails");
+            Assert.That(FactorySlot(1), Is.EqualTo(UInt256.Zero), "no indicator is deposited as transient code");
+            Assert.That(PersistedCode([0xef, 0x01, 0x01, .. delegateAddress.Bytes]), Is.Null);
+            Assert.That(TestState.GetCode(tcreated), Is.SequenceEqualTo(Array.Empty<byte>()));
         }
     }
 
@@ -912,6 +963,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Setcodefrom_rejects_a_tcreate_account_as_its_source()
     {
         byte[] init = Prepare.EvmCode.ForInitOf(ReturnWord(Prepare.EvmCode.PushData(42))).Done;
@@ -933,6 +985,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Setcodefrom_in_tcreate_initcode_lasts_until_finalization()
     {
         InstallCode(Library, ReturnWord(Prepare.EvmCode.PushData(42)));
@@ -983,7 +1036,10 @@ public class Eip8360Tests : VirtualMachineTestsBase
     private byte[]? PersistedCode(byte[] code) => DbProvider.CodeDb.Get(ValueKeccak.Compute(code).ToByteArray());
 
     /// <summary>Runs a transaction to each target as one block, committed per transaction or built up, then commits the block.</summary>
-    private void RunBlock(bool buildUp, params Address[] targets)
+    private void RunBlock(bool buildUp, params Address[] targets) => RunBlock(buildUp, Spec, targets);
+
+    /// <summary>Runs a transaction to each target as one block under <paramref name="spec"/>, committed per transaction or built up, then commits the block.</summary>
+    private void RunBlock(bool buildUp, IReleaseSpec spec, params Address[] targets)
     {
         ulong nonce = TestState.GetNonce(Sender);
         Transaction[] txs = new Transaction[targets.Length];
@@ -995,7 +1051,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
 
         Block block = Build.A.Block.WithNumber(BlockNumber).WithTimestamp(Timestamp).WithGasLimit((ulong)targets.Length * GasLimit)
             .WithTransactions(txs).TestObject;
-        BlockExecutionContext context = new(block.Header, Spec);
+        BlockExecutionContext context = new(block.Header, spec);
         foreach (Transaction tx in txs)
         {
             TestAllTracerWithOutput tracer = CreateTracer();
@@ -1004,7 +1060,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
         }
 
-        TestState.Commit(Spec);
+        TestState.Commit(spec);
     }
 
     private static Address TCreateAddress(Address deployer, byte[] init) => ContractAddress.FromTransientCreate(deployer, Salt, init);

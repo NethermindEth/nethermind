@@ -789,6 +789,76 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     }
 
     [Test]
+    public void PublishVerifiedRoot_exposes_an_immutable_read_only_state_without_advancing_the_boundary([Values] bool releaseBeforeFinalizing)
+    {
+        IFlatDbManager inner = Substitute.For<IFlatDbManager>();
+        using FlatTestContainer container = new(loadPersistedTier: false, configure: builder => builder
+            .AddSingleton<IPersistence>(_persistence)
+            .AddSingleton<IFlatDbManager>(inner)
+            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>());
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        IFlatDbManager manager = container.Resolve<IFlatDbManager>();
+        FlatSyncState syncState = container.Resolve<FlatSyncState>();
+        BlockHeader first = SaveGapRoot(1);
+        StateId firstId = new(first);
+
+        Assert.That(store.HasStagedRoot(first), Is.True);
+        store.PublishVerifiedRoot(first);
+        using ReadOnlySnapshotBundle firstReader = manager.GatherReadOnlySnapshotBundle(firstId);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(manager.HasStateForBlock(firstId), Is.True);
+            Assert.That(manager.HasStateForBlock(firstId, ResourcePool.Usage.ReadOnlyProcessingEnv), Is.True);
+            Assert.That(manager.HasStateForBlock(firstId, ResourcePool.Usage.MainBlockProcessing), Is.False);
+        }
+
+        BlockHeader second = SaveGapRoot(2);
+        StateId secondId = new(second);
+        store.PublishVerifiedRoot(second);
+        using SnapshotBundle secondReader = manager.GatherSnapshotBundle(secondId, ResourcePool.Usage.ReadOnlyProcessingEnv);
+        using IPersistence.IPersistenceReader persistedReader = _persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)1));
+            Assert.That(secondReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+            Assert.That(manager.HasStateForBlock(firstId), Is.False);
+            Assert.That(manager.HasStateForBlock(secondId), Is.True);
+            Assert.That(persistedReader.CurrentState, Is.EqualTo(StateId.PreGenesis));
+        }
+
+        if (releaseBeforeFinalizing) store.ReleaseVerifiedRoot();
+        else store.FinalizeSync(second);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(syncState.HasState(secondId), Is.False);
+            Assert.That(firstReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)1));
+            Assert.That(secondReader.GetAccount(TestItem.AddressA)?.Balance, Is.EqualTo((UInt256)2));
+        }
+
+        BlockHeader SaveGapRoot(uint balance)
+        {
+            (TreePath path, byte[] rlp) = Leaf(Keccak.Compute(TestItem.AddressA.Bytes), 0, Rlp.Encode(new Account(1, balance)));
+            Hash256 root = Keccak.Compute(rlp);
+            store.SaveNode(null, path, root, rlp);
+            return Build.A.BlockHeader.WithNumber(balance).WithStateRoot(root).TestObject;
+        }
+    }
+
+    [Test]
+    public void PublishVerifiedRoot_rejects_a_root_that_is_not_staged()
+    {
+        using FlatTestContainer container = CreateContainer(_persistence);
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(TestItem.KeccakA).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.HasStagedRoot(pivot), Is.False);
+            Assert.Throws<InvalidOperationException>(() => store.PublishVerifiedRoot(pivot));
+        }
+    }
+
+    [Test]
     public void FinalizeSync_flushes_data_before_advancing_the_state_pointer()
     {
         // #11457: the state pointer must advance only after the (DisableWAL) data is flushed.

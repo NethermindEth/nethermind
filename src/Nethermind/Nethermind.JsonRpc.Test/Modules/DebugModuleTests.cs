@@ -78,7 +78,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+        new BlockForRpcFactory(_blockFinder, NullBlockTimestampMsProvider.Instance),
         _codeInfoRepository,
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),
@@ -103,6 +103,23 @@ public class DebugModuleTests
         isBadBlock
             ? rpcModule.debug_standardTraceBadBlockToFile(blockHash)
             : rpcModule.debug_standardTraceBlockToFile(blockHash);
+
+    [Test]
+    public async Task Debug_traceCallMany_rejects_a_null_transaction([Values] bool nullFirst, [Range(0, 1)] int bundleIndex)
+    {
+        string transactions = nullFirst ? "[null]" : $$"""[{"to":"{{TestItem.AddressA}}"},null]""";
+        string prefix = bundleIndex == 0 ? "" : $$"""{"transactions":[{"to":"{{TestItem.AddressA}}"}]},""";
+        using JsonDocument bundles = JsonDocument.Parse($$"""[{{prefix}}{"transactions":{{transactions}}}]""");
+
+        string response = await SerializedRequest("debug_traceCallMany", bundles.RootElement, "latest");
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), response);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"Bundle at index {bundleIndex} has a null transaction"), response);
+        }
+    }
 
     [Test]
     public void DebugTraceBlockByHash_missing_header_preserves_temporary_status([Values] bool temporary)
@@ -316,7 +333,6 @@ public class DebugModuleTests
         Transaction frameTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
         frameTx.Type = TxType.FrameTx;
         frameTx.Frames = [];
-        frameTx.FrameSignatures = [];
         frameTx.Hash = frameTx.CalculateHash();
         yield return new TestCaseData(frameTx).SetName("{m}(Blob-carrying frame)");
     }

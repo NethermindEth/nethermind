@@ -844,20 +844,37 @@ public class TraceRpcModuleTests
         }
     }
 
+    private static Action<ContainerBuilder> WithStoredTransactionIndex(IReceiptFinder receipts)
+    {
+        IPrefixStateSeedSource seeds = Substitute.For<IPrefixStateSeedSource>();
+        seeds.MayCover(Arg.Any<Block>()).Returns(true);
+        return builder => builder.AddSingleton<IReceiptFinder>(receipts).AddSingleton<IPrefixStateSeedSource>(seeds);
+    }
+
+    public enum MissingTransaction { Unknown, Pending, ReorgedOut }
+
     [Test]
-    public async Task Transaction_lookups_return_null_for_missing_transaction([Values] bool streaming, [Values] bool pending)
+    public async Task Transaction_lookups_return_null_for_missing_transaction([Values] bool streaming, [Values] MissingTransaction missing)
     {
         Context context = new();
-        await context.Build();
+        IReceiptFinder? receipts = missing == MissingTransaction.ReorgedOut ? Substitute.For<IReceiptFinder>() : null;
+        await context.Build(configurer: receipts is null ? null : WithStoredTransactionIndex(receipts));
         using TestRpcBlockchain blockchain = context.Blockchain;
         blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
         Hash256 txHash = TestItem.KeccakA;
-        if (pending)
+        if (missing == MissingTransaction.Pending)
         {
             Transaction transaction = Build.A.Transaction.WithNonce(blockchain.ReadOnlyState.GetNonce(TestItem.AddressB))
                 .WithTo(TestItem.AddressC).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
             Assert.That(blockchain.TxPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             txHash = transaction.Hash!;
+        }
+        else if (receipts is not null)
+        {
+            // A height-only lookup can point to the replacement block after a reorg.
+            receipts.FindBlockHash(txHash).Returns(blockchain.BlockTree.Head!.Hash);
+            // The stored position now holds a different transaction.
+            receipts.FindTransactionIndex(Arg.Any<Block>(), txHash).Returns(0);
         }
 
         const string expected = "{\"jsonrpc\":\"2.0\",\"result\":null,\"id\":67}";
@@ -867,6 +884,7 @@ public class TraceRpcModuleTests
             Assert.That(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_get", txHash, Array.Empty<string>()), Is.EqualTo(expected));
             Assert.That(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_get", txHash, new[] { "0x0" }), Is.EqualTo(expected));
             Assert.That(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "trace" }), Is.EqualTo(expected));
+            receipts?.Received().FindTransactionIndex(Arg.Any<Block>(), txHash);
         }
     }
 
@@ -4063,9 +4081,12 @@ public class TraceRpcModuleTests
     public async Task Streaming_replayTransaction_with_rewards_matches_buffered()
     {
         using Context context = new();
-        await context.Build();
+        IReceiptFinder receipts = Substitute.For<IReceiptFinder>();
+        await context.Build(configurer: WithStoredTransactionIndex(receipts));
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
-        Hash256 txHash = context.Blockchain.BlockTree.Head!.Transactions[0].Hash!;
+        Block block = context.Blockchain.BlockTree.Head!;
+        Hash256 txHash = block.Transactions[0].Hash!;
+        receipts.FindBlockHash(txHash).Returns(block.Hash);
 
         config.EnableTracingStreamMode = false;
         string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
@@ -4076,6 +4097,7 @@ public class TraceRpcModuleTests
         JToken bufferedToken = JToken.Parse(buffered);
         using (Assert.EnterMultipleScope())
         {
+            receipts.DidNotReceive().FindTransactionIndex(Arg.Any<Block>(), txHash);
             Assert.That(bufferedToken["result"]?["trace"]?[0]?["type"]?.Value<string>(), Is.EqualTo("reward"), buffered);
             Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
         }
@@ -4221,6 +4243,39 @@ public class TraceRpcModuleTests
     }
 
     [Test]
+    public async Task Trace_call_distinguishes_bls_input_failure_from_out_of_gas(
+        [Values] bool streaming, [Values] bool includeVmTrace)
+    {
+        using Context context = new();
+        await context.Build(new TestSpecProvider(Prague.Instance));
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        string[] types = includeVmTrace ? ["trace", "vmTrace"] : ["trace"];
+        const int minimumGas = 21_000 + 16 + 375; // Intrinsic gas for one nonzero byte plus BLS12_G1ADD.
+
+        await Check("0x" + new string('0', 512), 500_000, null, "0x" + new string('0', 256));
+        await Check("0x01", minimumGas - 1, "Out of gas", "0x");
+        await Check("0x01", minimumGas, "Built-in failed", "0x");
+        await Check("0x01", 500_000, "Built-in failed", "0x");
+
+        async Task Check(string data, int gas, string? error, string output)
+        {
+            object call = new { to = Bls12381G1AddPrecompile.Address, data, gas = $"0x{gas:x}" };
+            string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, types, "latest");
+            JToken parsed = JToken.Parse(response);
+            JToken? frame = parsed["result"]?["trace"]?[0];
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(parsed["error"], Is.Null, response);
+            Assert.That(frame, Is.Not.Null, response);
+            Assert.That(frame?["error"]?.Value<string>(), Is.EqualTo(error), response);
+            Assert.That(parsed["result"]?["output"]?.Value<string>(), Is.EqualTo(output), response);
+            if (error is null)
+                Assert.That(frame?["result"]?["output"]?.Value<string>(), Is.EqualTo(output), response);
+            else
+                Assert.That(frame?["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
+        }
+    }
+
+    [Test]
     public async Task VmTrace_top_level_precompile_failure_returns_empty_operations(
         [Values] bool streaming, [Values] bool includeTrace)
     {
@@ -4241,7 +4296,7 @@ public class TraceRpcModuleTests
             Assert.That(parsed["result"]?["output"]?.Value<string>(), Is.EqualTo("0x"), response);
             Assert.That(parsed["result"]?["vmTrace"]?["ops"], Is.Empty, response);
             if (includeTrace)
-                Assert.That(parsed["result"]?["trace"]?[0]?["error"]?.Value<string>(), Is.EqualTo("Out of gas"), response);
+                Assert.That(parsed["result"]?["trace"]?[0]?["error"]?.Value<string>(), Is.EqualTo("Built-in failed"), response);
         }
     }
 

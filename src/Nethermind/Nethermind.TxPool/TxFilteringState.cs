@@ -17,14 +17,15 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
     /// <remarks>Replaced inside the pool when its proofs are translated or its blobs are recovered from cells.</remarks>
     public ShardBlobNetworkWrapper? NetworkWrapper { get; internal set; }
 
-    /// <summary>Set once every <c>frame_signatures</c> entry has verified against the head spec.</summary>
+    /// <summary>Set once every proof frame claim the pool evaluates directly, those with a protocol verifier, has
+    /// held against the head spec.</summary>
     /// <remarks>Lets a downstream filter assert pre-validation from what actually ran rather than from
     /// its position in the chain, so a reorder degrades to re-verifying instead of trusting a stranger.
     /// Written only inside the pool: <see cref="Filters.IIncomingTxFilter"/> is public, and an
     /// implementation outside it cannot have done the verification this claims.</remarks>
-    public bool FrameSignaturesVerified { get; internal set; }
+    public bool FrameProofsVerified { get; internal set; }
 
-    /// <summary>Set when a gossiped frame transaction was deferred only because its signature verification or
+    /// <summary>Set when a gossiped frame transaction was deferred only because its proof verification or
     /// simulation yielded to this node's own concurrent work, so the pool may fetch it again rather than treat
     /// it as received.</summary>
     internal bool FrameValidationYielded { get; set; }
@@ -34,7 +35,7 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
     /// node's block work: a deferral would drop it until someone announces it again.</remarks>
     internal bool ReAddedFromReorg { get; init; }
 
-    /// <summary>Set once the pool has spent frame validation work on this transaction: verified its signatures or
+    /// <summary>Set once the pool has spent frame validation work on this transaction: verified its proofs or
     /// executed its validation prefix. A peer's validation budget stays charged for a rejection after this point.</summary>
     internal bool FrameValidationRan { get; set; }
 
