@@ -2797,19 +2797,31 @@ namespace Nethermind.Db.Test
         public void Smoke_test_large_writes_with_nowal([Values] bool bulk)
         {
             WriteFlags flags = bulk ? WriteFlags.DisableWAL | WriteFlags.Bulk : WriteFlags.DisableWAL;
+            // A plain no-WAL batch is written every 256 writes, a bulk one every 65536.
+            int split = bulk ? 65536 : 256;
+            int count = split + 1000;
             IWriteBatch writeBatch = _db.StartWriteBatch();
 
-            for (int i = 0; i < 1000; i++)
+            for (int i = 0; i < count; i++)
             {
                 writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), flags);
             }
 
-            // A plain no-WAL batch is written every 256 writes; a bulk one only when disposed.
-            Assert.That(_db.Get(0.ToBigEndianByteArray()), bulk ? Is.Null : Is.EqualTo(0.ToBigEndianByteArray()));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.EqualTo(0.ToBigEndianByteArray()), "the first split is written");
+                Assert.That(_db.Get((split - 1).ToBigEndianByteArray()), Is.EqualTo((split - 1).ToBigEndianByteArray()), "the first split is written");
+                Assert.That(_db.Get((count - 1).ToBigEndianByteArray()), Is.Null, "the rest waits for disposal");
+            }
 
             writeBatch.Dispose();
 
-            for (int i = 0; i < 1000; i++)
+            for (int i = 0; i < count; i++)
+            {
+                Assert.That(_db.Get(i.ToBigEndianByteArray()), Is.EqualTo(i.ToBigEndianByteArray()));
+            }
+
+            foreach (int i in (int[])[0, split - 1, split, count - 1])
             {
                 AssertCanGetViaAllMethod(_db, i.ToBigEndianByteArray(), i.ToBigEndianByteArray());
             }
