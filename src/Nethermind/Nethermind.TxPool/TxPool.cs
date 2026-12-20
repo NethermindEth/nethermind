@@ -1962,7 +1962,7 @@ namespace Nethermind.TxPool
             }
 
             AcceptTxResult accepted = AcceptTxResult.Invalid;
-            bool frameSigHashReleased = false;
+            bool forgetFrameFullHash = false;
 
             // The head spec is only readable under the lock below, so the state is declared here for the
             // paymaster release in the finally and built once the spec is in hand.
@@ -2021,7 +2021,7 @@ namespace Nethermind.TxPool
                             || accepted == AcceptTxResult.FrameSimulationFailed && tx.Frames is [{ IsProof: true }, ..]
                             || accepted == AcceptTxResult.FrameSimulationDeferred && (!state.FrameValidationYielded || !state.FrameProofsVerified) && tx.Frames is [{ IsProof: true }, ..]))
                     {
-                        frameSigHashReleased = true;
+                        forgetFrameFullHash = true;
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -2065,7 +2065,7 @@ namespace Nethermind.TxPool
             if (tx.Type == TxType.FrameTx && tx.Hash is not null)
             {
                 ClockCache<ValueHash256, ValueHash256> frameHashByFullHash = LazyInitializer.EnsureInitialized(ref _frameHashByFullHash, () => new(_hashCacheSize));
-                if (frameSigHashReleased) frameHashByFullHash.Delete(announcedHash);
+                if (forgetFrameFullHash) frameHashByFullHash.Delete(announcedHash);
                 else frameHashByFullHash.Set(announcedHash, tx.Hash.ValueHash256);
             }
 
@@ -2124,7 +2124,7 @@ namespace Nethermind.TxPool
                 return AnnounceResult.Delayed;
             }
 
-            if (!IsKnownResolved(in hash, out ValueHash256 poolHash))
+            if (!IsKnownByAnnouncedHash(in hash))
             {
                 return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
@@ -2134,7 +2134,7 @@ namespace Nethermind.TxPool
                 return AnnounceResult.Delayed;
             }
 
-            _hashCache.DeleteFromCurrentBlock(in poolHash);
+            _hashCache.DeleteFromCurrentBlock(in hash);
             return AnnounceResult.RequestRequired;
         }
 
@@ -3330,15 +3330,12 @@ namespace Nethermind.TxPool
             + _blobTransactions.GetRemovalGeneration(sender)
             + _broadcaster.GetRemovalGeneration(sender);
 
-        /// <summary>Whether the pool knows the transaction a p2p announcement hash names. <paramref name="poolHash"/> is the hash
-        /// itself unless it is the full hash of a frame transaction the pool has seen and does not know by its exact bytes
-        /// (EIPs#12974).</summary>
-        private bool IsKnownResolved(in ValueHash256 hash, out ValueHash256 poolHash)
+        /// <summary>Whether the pool knows the transaction a p2p announcement hash names, either by that hash or, for a frame
+        /// transaction, by the signature hash its full hash maps to (EIPs#12974).</summary>
+        private bool IsKnownByAnnouncedHash(in ValueHash256 hash)
         {
-            poolHash = hash;
             if (_hashCache.Get(in hash)) return true;
             if (!_poolHashByFullHash.TryGetValue(hash, out ValueHash256 mapped) && _frameHashByFullHash?.TryGet(hash, out mapped) != true) return false;
-            poolHash = mapped;
             return _hashCache.Get(in mapped);
         }
 
@@ -3496,7 +3493,7 @@ namespace Nethermind.TxPool
 
         public bool IsKnown(Hash256? hash) => hash is not null && IsKnown(in hash.ValueHash256);
 
-        public bool IsKnown(in ValueHash256 hash) => IsKnownResolved(in hash, out _);
+        public bool IsKnown(in ValueHash256 hash) => IsKnownByAnnouncedHash(in hash);
 
         public event EventHandler<TxEventArgs>? NewPending;
         public event EventHandler<TxEventArgs>? BlobDataReady;
