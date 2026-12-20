@@ -258,9 +258,9 @@ public sealed class SszMiddleware
         {
             // The client sent a bad body or went away before sending all of it, e.g. on its own request timeout.
             Metrics.SszRestRequestsClientErrorTotal++;
-            if (_logger.IsDebug) _logger.Debug($"SSZ-REST request body not received at {ctx.Request.Path.Value}: {ex.Message}");
+            if (_logger.IsDebug) _logger.Debug($"SSZ-REST request body not read at {ctx.Request.Path.Value}: {ex.Message}");
             if (!ctx.RequestAborted.IsCancellationRequested)
-                await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "Request body not received");
+                await SszEndpointHandlerBase.WriteErrorAsync(ctx, ex is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status400BadRequest, "Request body could not be read");
         }
         catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
         {

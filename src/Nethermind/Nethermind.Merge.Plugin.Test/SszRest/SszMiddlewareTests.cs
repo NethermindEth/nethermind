@@ -902,12 +902,14 @@ public class SszMiddlewareTests
     }
 
     [Test]
-    public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log([Values] bool aborted)
+    public async Task Body_the_client_does_not_send_is_a_client_error_without_an_error_log(
+        [Values] bool aborted,
+        [Values(StatusCodes.Status400BadRequest, StatusCodes.Status413PayloadTooLarge)] int kestrelStatus)
     {
         TestErrorLogManager logManager = new();
         SszMiddleware middleware = ActivatorUtilities.CreateInstance<SszMiddleware>(_services!, (RequestDelegate)(_ => Task.CompletedTask), logManager);
         DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
-        ctx.Request.Body = new UnexpectedEndStream();
+        ctx.Request.Body = new UnreadableBodyStream(kestrelStatus);
         using CancellationTokenSource cts = new();
         if (aborted) cts.Cancel();
         ctx.RequestAborted = cts.Token;
@@ -919,19 +921,19 @@ public class SszMiddlewareTests
         {
             Assert.That(logManager.Errors, Is.Empty);
             Assert.That(Metrics.SszRestRequestsServerErrorTotal, Is.EqualTo(serverErrors));
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(aborted ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest));
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(aborted ? StatusCodes.Status200OK : kestrelStatus));
         }
         await _engineModule.DidNotReceive().engine_newPayloadV1(Arg.Any<ExecutionPayload>());
     }
 
-    /// <summary>A request body that ends early, as Kestrel reports a client that closes the connection mid-body.</summary>
-    private sealed class UnexpectedEndStream : MemoryStream
+    /// <summary>A request body that Kestrel cannot read, e.g. one that ends early (400) or is over its size limit (413).</summary>
+    private sealed class UnreadableBodyStream(int statusCode) : MemoryStream
     {
         public override int Read(byte[] buffer, int offset, int count) =>
-            throw new BadHttpRequestException("Unexpected end of request content.");
+            throw new BadHttpRequestException("Request body could not be read.", statusCode);
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            ValueTask.FromException<int>(new BadHttpRequestException("Unexpected end of request content."));
+            ValueTask.FromException<int>(new BadHttpRequestException("Request body could not be read.", statusCode));
     }
 
     [Test]
