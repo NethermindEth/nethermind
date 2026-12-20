@@ -86,7 +86,7 @@ public sealed class FlatTrieLayoutConverter(IColumnsDb<FlatDbColumns> db, ILogMa
         {
             cancellationToken.ThrowIfCancellationRequested();
             IDb columnDb = db.GetColumnDb(column);
-            columnDb.Flush();
+            columnDb.FlushOrThrow();
             cancellationToken.ThrowIfCancellationRequested();
             columnDb.Compact();
         }
