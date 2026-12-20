@@ -30,10 +30,12 @@ internal sealed class GethLikeBlockNativeStreamingTracer(
     {
         using (trace)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             beforeEmission?.Invoke();
             GethLikeTxTraceCollectionConverter.WriteEntry(writer, trace, EthereumJsonSerializer.JsonOptions, includeErrorResult);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         writer.Flush();
         pipeWriter?.FlushAsync(cancellationToken).SafeWait();
     }
