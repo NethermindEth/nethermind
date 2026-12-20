@@ -2362,9 +2362,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka-instructions
-          key: expb-master-metrics-v7-fusaka-instructions-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v8-fusaka-instructions-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v7-fusaka-instructions-run-
+            expb-master-metrics-v8-fusaka-instructions-run-
 
       - name: Build PR comparison comment
         id: pr-comment
@@ -2564,8 +2564,8 @@ jobs:
             fi
           }
 
-          # An instruction cell is compared block by block with the master run of the same cell. The script also
-          # says when there is no baseline yet, or when the PR run produced no counts.
+          # Instruction counts are diagnostic-only. The script requires the full measured block set and reports
+          # paired usable coverage; it never substitutes counts for the regular wall-clock comparison.
           build_instruction_section() {
             local cell_json="$1"
             local cell_id payload_set amount master_dir master_revision
@@ -2754,8 +2754,7 @@ jobs:
               echo ""
             } >> "${summary_file}"
 
-            # An instruction cell shows its first run's counts, then every later run against the first: the spread
-            # between runs of one image that a comparison with master has to exceed.
+            # An instruction cell shows its first run's diagnostic counts, then every later run against the first.
             if [[ "$(jq -r '.mode // "timing"' <<< "${cell_json}")" == "instructions" ]]; then
               first_counts="${METRICS_DIR}/expb-single-metrics-${cell_id}-run1/expb-counts.log"
               "${PYTHON:-python3}" scripts/expb/instruction_counts.py report \

@@ -79,6 +79,17 @@ class ParseTests(unittest.TestCase):
             counts.write_csv(rows, path)
             self.assertEqual(rows, counts.load(path))
 
+    def test_csv_duplicate_block_rows_keep_only_the_last_measurement(self):
+        rows = counts.parse_log("\n".join([count_line(100, 1_000_000), count_line(100, 1_500_000)]))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "counts.csv"
+            counts.write_csv(rows, path)
+            original = path.read_text(encoding="utf-8")
+            path.write_text(original + original.splitlines()[1] + "\n", encoding="utf-8")
+            loaded = counts.load(path)
+            self.assertEqual([100], [row["block"] for row in loaded])
+            self.assertEqual(1_500_000, loaded[0]["instr"])
+
     def test_measured_keeps_the_last_blocks_by_number(self):
         rows = counts.parse_log("\n".join(count_line(block, 1_000_000) for block in (103, 100, 102, 101)))
         self.assertEqual([102, 103], [row["block"] for row in counts.measured(rows, 2)])
@@ -118,17 +129,30 @@ class ParseTests(unittest.TestCase):
                 counts.read_expected_blocks(duplicate_payloads, duplicate_indices)
 
     def test_count_filter_requires_every_expected_block_and_tolerates_duplicates(self):
+        duplicate = count_line(101, 1_000_000)
         text = "\n".join(
             [count_line(99, 900_000), count_line(100, 1_000_000), count_line(101, 1_000_000),
-             count_line(101, 1_100_000), count_line(102, 1_000_000)]
+             duplicate, count_line(102, 1_000_000)]
         )
         filtered = counts.filter_count_lines(text, [100, 101, 102])
         self.assertEqual([100, 101, 102], [int(counts.BLOCK_LINE.search(line).group(1)) for line in filtered])
-        self.assertIn("instr=1100000", filtered[1])
+        self.assertIn("instr=1000000", filtered[1])
         with self.assertRaisesRegex(ValueError, "expected block 102"):
             counts.filter_count_lines("\n".join(count_line(block, 1_000_000) for block in (99, 100, 101)), [100, 101, 102])
         with self.assertRaisesRegex(ValueError, "counter stopped"):
             counts.filter_count_lines("\n".join(count_line(block, 1_000_000) for block in (100, 101, 102)) + "\nEXPB-COUNT stopped: read failed", [100, 101, 102])
+
+    def test_count_filter_rejects_nonpositive_whole_block_counters(self):
+        with self.assertRaisesRegex(ValueError, "instruction count"):
+            counts.filter_count_lines(count_line(100, 0).replace("cycles=0", "cycles=1"), [100])
+        with self.assertRaisesRegex(ValueError, "cycle count"):
+            counts.filter_count_lines(count_line(100, 1_000_000, cycles=0), [100])
+
+    def test_count_filter_allows_identical_duplicate_lines_but_rejects_conflicts(self):
+        line = count_line(100, 1_000_000)
+        self.assertEqual([line], counts.filter_count_lines(f"{line}\n{line}", [100]))
+        with self.assertRaisesRegex(ValueError, "conflicting count lines"):
+            counts.filter_count_lines(f"{line}\n{count_line(100, 1_100_000)}", [100])
 
 
 class ReportTests(unittest.TestCase):
@@ -143,19 +167,47 @@ class ReportTests(unittest.TestCase):
         return path
 
     def test_compares_the_same_blocks_and_names_the_baseline(self):
-        # Master's block 99 is a warm-up block of its own run and block 103 is past the PR run's end: neither
-        # can move the means, which cover the blocks both runs counted.
-        master = self.write("master.log", [count_line(block, 1_000_000) for block in (99, 100, 101, 102, 103)])
+        master = self.write("master.log", [count_line(block, 1_000_000) for block in (100, 101, 102)])
         pr = self.write("pr.log", [count_line(100, 1_000_000), count_line(101, 1_000_000), count_line(102, 1_030_000)])
-        text = report("--pr", pr, "--master", master, "--master-sha", "a" * 40, "--base-sha", "a" * 40)
-        self.assertIn("| per block, mean of 3 blocks | master | PR | Δ |", text)
+        text = report("--pr", pr, "--master", master, "--measured", "3", "--master-sha", "a" * 40, "--base-sha", "a" * 40)
+        self.assertIn("| per block, mean of 3 clean paired blocks | master | PR | Δ |", text)
         self.assertIn("| **Instructions, whole block** | 1.00M | 1.01M | +1.00% |", text)
-        # Cycles follow the same phase split; count_line gives each block cycles of half its instructions.
-        self.assertIn("| **Cycles, whole block** | 0.50M | 0.51M | +1.00% (noise ±2%) |", text)
+        self.assertIn("| **Cycles, whole block** | 0.50M | 0.51M | +1.00% |", text)
         self.assertIn("| &nbsp;&nbsp;transaction execution | 0.25M | 0.25M | +1.00% |", text)
-        self.assertIn("Single blocks: median change 0.00%, 9 in 10 within 3.00%.", text)
+        self.assertIn("Diagnostic per-block instruction deltas: median +0.00%, p90 +3.00%.", text)
         self.assertIn("| 102 | 10 | 1,000,000 | 1.00M | 1.03M | +3.00% |", text)
         self.assertIn("Baseline: master `aaaaaaaaaaaa`, the PR's base.", text)
+
+    def test_mismatched_measured_sets_report_no_delta(self):
+        master = self.write("master.log", [count_line(block, 1_000_000) for block in (100, 101, 102)])
+        pr = self.write("pr.log", [count_line(block, 1_000_000) for block in (100, 101, 103)])
+        text = report("--pr", pr, "--master", master, "--measured", "3")
+        self.assertIn("Comparison unavailable (diagnostic-only)", text)
+        self.assertIn("master-only blocks [102]", text)
+        self.assertIn("PR-only blocks [103]", text)
+        self.assertNotIn("| master | PR | Δ |", text)
+        self.assertNotIn("+0.00%", text)
+
+    def test_comparable_transaction_metadata_mismatch_report_no_delta(self):
+        master = self.write("master.log", [count_line(100, 1_000_000, gas=1_000)])
+        pr = self.write("pr.log", [count_line(100, 1_000_000, gas=2_000)])
+        text = report("--pr", pr, "--master", master)
+        self.assertIn("comparable transaction metadata differs", text)
+        self.assertNotIn("| master | PR | Δ |", text)
+
+    def test_missing_comparable_transaction_metadata_report_no_delta(self):
+        master = self.write("master.log", [count_line(100, 1_000_000)])
+        pr = self.write("pr.log", [count_line(100, 1_000_000).replace("gas=1000000 ", "")])
+        text = report("--pr", pr, "--master", master)
+        self.assertIn("comparable transaction metadata differs", text)
+        self.assertNotIn("| master | PR | Δ |", text)
+
+    def test_zero_whole_block_counter_is_unusable(self):
+        master = self.write("master.log", [count_line(100, 1_000_000)])
+        pr = self.write("pr.log", [count_line(100, 0).replace("cycles=0", "cycles=1")])
+        text = report("--pr", pr, "--master", master)
+        self.assertIn("missing instruction metrics", text)
+        self.assertNotIn("| master | PR | Δ |", text)
 
     def test_says_when_master_is_not_the_prs_base(self):
         master = self.write("master.log", [count_line(100, 1_000_000)])
@@ -168,7 +220,7 @@ class ReportTests(unittest.TestCase):
     def test_a_missing_baseline_shows_the_pr_run_alone(self):
         pr = self.write("pr.log", [count_line(100, 1_000_000)])
         text = report("--pr", pr, "--master", self.root / "absent.log")
-        self.assertIn("| per block, mean of 1 blocks | PR |", text)
+        self.assertIn("| per block, mean of 1 usable blocks | PR |", text)
         self.assertIn("No master baseline with instruction counts was cached yet", text)
         # Without --master nothing was asked to compare, so nothing is said about a baseline.
         self.assertNotIn("No master baseline", report("--pr", pr))
@@ -178,41 +230,69 @@ class ReportTests(unittest.TestCase):
         second = self.write("run2.log", [count_line(100, 1_000_000)])
         text = report("--pr", second, "--master", first, "--labels", "run 1,run 2", "--title", "Run 2 against run 1")
         self.assertTrue(text.startswith("#### Run 2 against run 1\n"))
-        self.assertIn("| per block, mean of 1 blocks | run 1 | run 2 | Δ |", text)
+        self.assertIn("| per block, mean of 1 clean paired blocks | run 1 | run 2 | Δ |", text)
         self.assertNotIn("Baseline", text)
         missing = report("--pr", second, "--master", self.root / "absent.log", "--labels", "run 1,run 2")
-        self.assertIn("run 1 has no counts to compare with, so this shows run 2 alone.", missing)
+        self.assertIn("run 1 has no counts to compare with; this is diagnostic-only run 2 data", missing)
         self.assertNotIn("master", missing)
 
     def test_windows_with_a_collection_or_multiplexed_counters_are_left_out_on_both_sides(self):
         master = self.write("master.log", [count_line(100, 1_000_000), count_line(101, 9_000_000, gc="1/0/0"), count_line(102, 1_000_000)])
         pr = self.write("pr.log", [count_line(100, 1_000_000), count_line(101, 1_000_000), count_line(102, 1_000_000, mux=1)])
         text = report("--pr", pr, "--master", master)
-        # Block 101 is invalid in master and 102 in the PR: only 100 is compared, so the means match.
-        self.assertIn("| per block, mean of 1 blocks | master | PR | Δ |", text)
-        self.assertIn("| **Instructions, whole block** | 1.00M | 1.00M | +0.00% |", text)
-        self.assertIn("⚠️ 2 blocks ran a garbage collection or had multiplexed counters in either run, so they are left out", text)
+        # Block 101 is invalid in master and 102 in the PR: the clean shortfall is diagnostic-only.
+        self.assertNotIn("| master | PR | Δ |", text)
+        self.assertIn("⚠️ 2 blocks excluded from usable coverage (1 GC, 1 multiplexed counters).", text)
+        self.assertIn("Paired clean coverage: 1/3 paired clean blocks; no deltas are reported.", text)
 
     def test_every_window_invalid_keeps_the_blocks_and_says_so(self):
         pr = self.write("pr.log", [count_line(100, 1_000_000, gc="1/0/0"), count_line(101, 1_000_000, mux=1)])
         text = report("--pr", pr)
-        self.assertIn("| per block, mean of 2 blocks | PR |", text)
-        self.assertIn("⚠️ Every block ran a garbage collection or had multiplexed counters", text)
+        self.assertIn("| per block, mean of 0 usable blocks | PR |", text)
+        self.assertIn("⚠️ Every measured block is contaminated or unusable", text)
 
     def test_a_baseline_of_other_blocks_shows_the_pr_run_alone(self):
         # A master run cached from another payload set or snapshot shares no block numbers with the PR run.
         master = self.write("master.log", [count_line(500, 1_000_000)])
         pr = self.write("pr.log", [count_line(100, 1_000_000), count_line(101, 1_000_000)])
         text = report("--pr", pr, "--master", master, "--master-sha", "b" * 40)
-        self.assertIn("| per block, mean of 2 blocks | PR |", text)
-        self.assertIn("The master counts share no blocks with this run", text)
+        self.assertIn("| per block, mean of 2 usable blocks | PR |", text)
+        self.assertIn("Comparison unavailable (diagnostic-only)", text)
+        self.assertIn("master-only blocks [500]", text)
         self.assertNotIn("Baseline: master", text)
 
     def test_nine_in_ten_is_the_ninetieth_percentile(self):
         # Ten blocks changed by 1% to 10%: nine of them are within 9%, not the maximum of 10%.
         master = self.write("master.log", [count_line(100 + i, 1_000_000) for i in range(10)])
         pr = self.write("pr.log", [count_line(100 + i, 1_000_000 + (i + 1) * 10_000) for i in range(10)])
-        self.assertIn("9 in 10 within 9.00%.", report("--pr", pr, "--master", master))
+        self.assertIn("p90 +9.00%.", report("--pr", pr, "--master", master))
+
+    def test_phase_delta_requires_paired_phase_coverage(self):
+        master = self.write("master.log", [count_line(100 + i, 1_000_000) for i in range(10)])
+        pr_lines = [count_line(100 + i, 1_000_000) for i in range(10)]
+        pr_lines[0] = pr_lines[0].replace(" cyc=250000/125000/125000", "")
+        pr_lines[1] = pr_lines[1].replace(" cyc=250000/125000/125000", "")
+        pr = self.write("pr.log", pr_lines)
+        text = report("--pr", pr, "--master", master)
+        self.assertIn("| **Instructions, whole block** | 1.00M | 1.00M | +0.00% |", text)
+        self.assertIn("| &nbsp;&nbsp;transaction execution |  |  |  |", text)
+        self.assertIn("Phase coverage shortfall (minimum 90% paired values)", text)
+
+    def test_jit_windows_are_excluded_from_paired_coverage(self):
+        master = self.write("master.log", [count_line(100, 1_000_000), count_line(101, 1_000_000, gc="", mux=0)])
+        pr = self.write("pr.log", [count_line(100, 1_000_000), count_line(101, 1_000_000)])
+        # JIT is not exposed by count_line; pin it in the serialized log to model Window.TryStop.
+        master.write_text(
+            "\n".join(
+                line.replace("jit=0", "jit=1") if "block=101" in line else line
+                for line in master.read_text(encoding="utf-8").splitlines()
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        text = report("--pr", pr, "--master", master)
+        self.assertIn("JIT", text)
+        self.assertIn("Paired clean coverage: 1/2 paired clean blocks; no deltas are reported.", text)
 
     def test_a_run_without_counts_says_so(self):
         self.assertIn("No instruction counts were produced", report("--pr", self.root / "absent.log"))

@@ -55,11 +55,11 @@ CYCLE_PHASES = [
 ]
 
 TOP_BLOCKS = 5
+MINIMUM_CLEAN_COVERAGE = 0.9
 
-# What two runs of one build showed on the EXPB runner; the note quotes it so a reader can tell a change from noise.
-NOISE_NOTE = (
-    "Counted on the block-processing thread in a deterministic single-threaded mode. Two runs of one build agree "
-    "within 0.01% on the whole-block count and within 0.2% on 9 blocks in 10; cycles differ by up to 2%."
+DIAGNOSTIC_NOTE = (
+    "Instruction and cycle counts are diagnostic-only measurements from the block-processing thread. They do not "
+    "replace the regular wall-clock benchmark comparison and cannot establish a CPU-only verdict."
 )
 
 
@@ -142,6 +142,7 @@ def filter_count_lines(text: str, expected_blocks: list[int]) -> list[str]:
 
     expected = set(expected_blocks)
     rows = {}
+    signatures = {}
     for raw in clean.splitlines():
         match = BLOCK_LINE.search(raw)
         if not match:
@@ -151,8 +152,16 @@ def filter_count_lines(text: str, expected_blocks: list[int]) -> list[str]:
             continue
         fields = dict(FIELD.findall(match.group(2)))
         instruction_count = fields.get("instr")
-        if instruction_count is None or not instruction_count.isdigit():
+        if instruction_count is None or not instruction_count.isdigit() or int(instruction_count) <= 0:
             raise ValueError(f"count line for expected block {block} has no valid instruction count")
+        cycles = fields.get("cycles")
+        if cycles is None or not cycles.isdigit() or int(cycles) <= 0:
+            raise ValueError(f"count line for expected block {block} has no valid cycle count")
+        signature = tuple(sorted(fields.items()))
+        previous = signatures.get(block)
+        if previous is not None and previous != signature:
+            raise ValueError(f"conflicting count lines for expected block {block}")
+        signatures[block] = signature
         rows[block] = raw
 
     missing = [block for block in expected_blocks if block not in rows]
@@ -170,7 +179,7 @@ def write_csv(rows: list[dict], path: Path) -> None:
 
 
 def read_csv(path: Path) -> list[dict]:
-    rows = []
+    rows: dict[int, dict] = {}
     with path.open(newline="", encoding="utf-8") as handle:
         for record in csv.DictReader(handle):
             row: dict = {"block": int(record["block"]), "gc": record.get("gc", "")}
@@ -179,8 +188,8 @@ def read_csv(path: Path) -> list[dict]:
                     continue
                 value = record.get(key, "")
                 row[key] = int(value) if value not in ("", None) else None
-            rows.append(row)
-    return rows
+            rows[row["block"]] = row
+    return [rows[number] for number in sorted(rows)]
 
 
 def load(path: Path) -> list[dict]:
@@ -196,13 +205,46 @@ def measured(rows: list[dict], count: int | None) -> list[dict]:
 
 
 def is_valid(row: dict) -> bool:
-    """Counts are only representative without collections or counter multiplexing in the window."""
-    return row.get("gc") in ("", "0/0/0") and not row.get("mux")
+    """Counts are representative only when the counter window was not contaminated."""
+    return (
+        row.get("gc") in ("", "0/0/0")
+        and row.get("mux") in (None, 0)
+        and row.get("jit") in (None, 0)
+    )
+
+
+def invalid_reasons(row: dict) -> list[str]:
+    """Return counter-window contamination reasons for a row."""
+    reasons = []
+    if row.get("gc") not in ("", "0/0/0"):
+        reasons.append("GC")
+    if row.get("mux") not in (None, 0):
+        reasons.append("multiplexed counters")
+    if row.get("jit") not in (None, 0):
+        reasons.append("JIT")
+    return reasons
+
+
+def usable_metric(row: dict, key: str) -> bool:
+    """Whether a metric is present and non-negative, with positive whole-block counters."""
+    value = row.get(key)
+    if not isinstance(value, int) or value < 0:
+        return False
+    return value > 0 if key in ("instr", "cycles") else True
+
+
+def metric_pairs(master: list[dict], pr: list[dict], key: str) -> list[tuple[dict, dict]]:
+    """Return rows with a valid counter window and the requested metric in both arms."""
+    return [
+        (before, after)
+        for before, after in zip(master, pr)
+        if is_valid(before) and is_valid(after) and usable_metric(before, key) and usable_metric(after, key)
+    ]
 
 
 def per_block(rows: list[dict], key: str) -> float | None:
-    """The mean over the blocks that have the value; a block whose counter read failed lacks its phase split."""
-    values = [row[key] for row in rows if row.get(key) is not None]
+    """The mean over usable values in one arm."""
+    values = [row[key] for row in rows if usable_metric(row, key)]
     return sum(values) / len(values) if values else None
 
 
@@ -226,6 +268,54 @@ def percentile(values: list[float], share: float) -> float:
     return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
 
 
+def block_set_mismatch(
+    master: list[dict], pr: list[dict], expected_count: int | None,
+) -> list[str]:
+    """Describe why two measured arms cannot be compared."""
+    reasons = []
+    master_blocks = [row["block"] for row in master]
+    pr_blocks = [row["block"] for row in pr]
+    if expected_count is not None:
+        if len(master_blocks) != expected_count:
+            reasons.append(f"{len(master_blocks)}/{expected_count} measured blocks in the master arm")
+        if len(pr_blocks) != expected_count:
+            reasons.append(f"{len(pr_blocks)}/{expected_count} measured blocks in the PR arm")
+    if len(master_blocks) != len(set(master_blocks)) or len(pr_blocks) != len(set(pr_blocks)):
+        reasons.append("duplicate measured block numbers")
+    missing_instructions = [
+        f"{arm} block {row['block']} has no instruction count"
+        for arm, rows in (("master", master), ("PR", pr))
+        for row in rows
+        if not usable_metric(row, "instr")
+    ]
+    if missing_instructions:
+        reasons.append("missing instruction metrics: " + ", ".join(missing_instructions[:TOP_BLOCKS]))
+    master_set = set(master_blocks)
+    pr_set = set(pr_blocks)
+    if master_set != pr_set:
+        only_master = sorted(master_set - pr_set)
+        only_pr = sorted(pr_set - master_set)
+        if only_master:
+            reasons.append(f"master-only blocks {only_master[:TOP_BLOCKS]}")
+        if only_pr:
+            reasons.append(f"PR-only blocks {only_pr[:TOP_BLOCKS]}")
+    if master_set == pr_set:
+        by_master = {row["block"]: row for row in master}
+        by_pr = {row["block"]: row for row in pr}
+        metadata_mismatches = []
+        for block in sorted(master_set):
+            for key in ("txs", "gas"):
+                before = by_master[block].get(key)
+                after = by_pr[block].get(key)
+                if (before is None) != (after is None):
+                    metadata_mismatches.append(f"block {block} {key} is missing in one arm")
+                elif before is not None and after is not None and before != after:
+                    metadata_mismatches.append(f"block {block} {key} {before} != {after}")
+        if metadata_mismatches:
+            reasons.append("comparable transaction metadata differs: " + ", ".join(metadata_mismatches[:TOP_BLOCKS]))
+    return reasons
+
+
 def render(
     title: str,
     pr: list[dict],
@@ -235,78 +325,126 @@ def render(
     baseline_missing: bool = False,
     master_sha: str = "",
     base_sha: str = "",
+    expected_count: int | None = None,
 ) -> str:
-    """The markdown section: the per-block means, then the single blocks when there is something to compare with.
+    """Render diagnostic counts and a comparison only when measured arms are safely pairable.
 
-    `baseline_missing` says a comparison was asked for but there was no baseline to compare with.
+    `baseline_missing` says a comparison was asked for but there was no baseline to compare with. A comparison
+    requires the exact measured block set, matching comparable transaction metadata, and at least
+    90% paired clean coverage for every metric row that gets a delta.
     """
     before_label, after_label = labels
     lines = [f"#### {title}", ""]
     if not pr:
+        lines.append(DIAGNOSTIC_NOTE)
+        lines.append("")
         lines.append("No instruction counts were produced: the client logged no `EXPB-COUNT` block lines.")
         return "\n".join(lines) + "\n"
 
+    original_pr = pr
+    original_master = master
     shared = bool(master)
-    no_overlap = False
+    comparison_issues: list[str] = []
+    coverage_shortfall: str | None = None
+    paired_coverage: list[str] = []
     if shared:
-        by_block = {row["block"]: row for row in master}
-        paired = [(by_block[row["block"]], row) for row in pr if row["block"] in by_block]
-        if paired:
+        comparison_issues = block_set_mismatch(master, pr, expected_count)
+        if not comparison_issues:
+            by_block = {row["block"]: row for row in master}
+            paired = [(by_block[row["block"]], row) for row in pr]
             master = [before for before, _ in paired]
             pr = [after for _, after in paired]
         else:
-            # A baseline cached from other blocks, such as an older payload set, has nothing to compare with.
-            shared, master, no_overlap = False, None, True
+            # Never turn a partial overlap into a favorable comparison. Keep the PR arm diagnostic-only.
+            shared = False
 
-    # A window with a collection or multiplexed counters is left out on both sides, unless every block has one.
-    keep = [index for index, row in enumerate(pr) if is_valid(row) and (not shared or is_valid(master[index]))]
-    excluded = len(pr) - len(keep)
-    if keep and excluded:
-        pr = [pr[index] for index in keep]
-        master = [master[index] for index in keep] if shared else master
+    if shared:
+        clean_pairs = [(before, after) for before, after in zip(master, pr) if is_valid(before) and is_valid(after)]
+        report_pr = [after for _, after in clean_pairs]
+        report_master = [before for before, _ in clean_pairs]
+        excluded = len(pr) - len(clean_pairs)
+        total_blocks = len(pr)
+        paired_coverage = [
+            f"{label.lower()} {len(metric_pairs(report_master, report_pr, key))}/{total_blocks}"
+            for label, key in PHASES + CYCLE_PHASES
+        ]
+        if total_blocks and len(clean_pairs) / total_blocks < MINIMUM_CLEAN_COVERAGE:
+            coverage_shortfall = f"{len(clean_pairs)}/{total_blocks} paired clean blocks"
+            comparison_issues.append(
+                f"paired clean coverage is {coverage_shortfall}; required {MINIMUM_CLEAN_COVERAGE:.0%}"
+            )
+            shared = False
+            report_pr = [row for row in pr if is_valid(row)]
+            report_master = []
+    else:
+        report_pr = [row for row in pr if is_valid(row)]
+        report_master = []
+        excluded = len(original_pr) - len(report_pr)
+        total_blocks = len(original_pr)
 
-    lines.append(NOISE_NOTE)
+    lines.append(DIAGNOSTIC_NOTE)
     lines.append("")
 
     if shared:
-        lines.append(f"| per block, mean of {len(pr)} blocks | {before_label} | {after_label} | Δ |")
+        lines.append(f"| per block, mean of {len(report_pr)} clean paired blocks | {before_label} | {after_label} | Δ |")
         lines.append("|---|---:|---:|---:|")
     else:
-        lines.append(f"| per block, mean of {len(pr)} blocks | {after_label} |")
+        lines.append(f"| per block, mean of {len(report_pr)} usable blocks | {after_label} |")
         lines.append("|---|---:|")
 
     def row(label: str, before: str, after: str, delta: str) -> None:
         lines.append(f"| {label} | {before} | {after} | {delta} |" if shared else f"| {label} | {after} |")
 
+    phase_shortfalls: list[str] = []
+
+    def paired_means(key: str, label: str) -> tuple[float | None, float | None]:
+        pairs = metric_pairs(report_master, report_pr, key)
+        required = math.ceil(total_blocks * MINIMUM_CLEAN_COVERAGE)
+        if total_blocks and len(pairs) < required:
+            phase_shortfalls.append(f"{label} {len(pairs)}/{total_blocks}")
+            return None, None
+        return (
+            per_block([pair[0] for pair in pairs], key),
+            per_block([pair[1] for pair in pairs], key),
+        )
+
     for index, (label, key) in enumerate(PHASES):
         name = f"**{label}**" if index == 0 else f"&nbsp;&nbsp;{label}"
-        after = per_block(pr, key)
-        before = per_block(master, key) if shared else None
+        if shared:
+            before, after = paired_means(key, label)
+        else:
+            before = None
+            after = per_block(report_pr, key)
         row(name, millions(before), millions(after), change(before, after))
 
     # Cycles per phase: a phase that runs beside another thread's work can take more cycles for the same instructions.
     for index, (label, key) in enumerate(CYCLE_PHASES):
         name = f"**{label}**" if index == 0 else f"&nbsp;&nbsp;{label}"
-        after = per_block(pr, key)
-        before = per_block(master, key) if shared else None
-        delta = change(before, after)
-        row(name, millions(before), millions(after), f"{delta} (noise ±2%)" if delta and index == 0 else delta)
-    alloc_after = per_block(pr, "alloc")
-    alloc_before = per_block(master, "alloc") if shared else None
+        if shared:
+            before, after = paired_means(key, label)
+        else:
+            before = None
+            after = per_block(report_pr, key)
+        row(name, millions(before), millions(after), change(before, after))
+    if shared:
+        alloc_before, alloc_after = paired_means("alloc", "allocated")
+    else:
+        alloc_before = None
+        alloc_after = per_block(report_pr, "alloc")
     row("Allocated", megabytes(alloc_before), megabytes(alloc_after), change(alloc_before, alloc_after))
     lines.append("")
 
     if shared:
         deltas = [
             ((after["instr"] - before["instr"]) / before["instr"], before, after)
-            for before, after in zip(master, pr)
-            if before["instr"] and after["instr"] is not None
+            for before, after in metric_pairs(report_master, report_pr, "instr")
+            if before["instr"]
         ]
         if deltas:
-            magnitudes = [abs(item[0]) * 100 for item in deltas]
+            changes = [item[0] * 100 for item in deltas]
             lines.append(
-                f"Single blocks: median change {statistics.median(magnitudes):.2f}%, "
-                f"9 in 10 within {percentile(magnitudes, 0.9):.2f}%."
+                f"Diagnostic per-block instruction deltas: median {statistics.median(changes):+.2f}%, "
+                f"p90 {percentile(changes, 0.9):+.2f}%."
             )
             lines.append("")
         largest = sorted(deltas, key=lambda item: abs(item[0]), reverse=True)[:TOP_BLOCKS]
@@ -316,8 +454,8 @@ def render(
             lines.append(f"| block | txs | gas | {before_label} | {after_label} | Δ |")
             lines.append("|---:|---:|---:|---:|---:|---:|")
             for _, before, after in largest:
-                txs = "" if after["txs"] is None else after["txs"]
-                gas = "" if after["gas"] is None else f"{after['gas']:,}"
+                txs = "" if after.get("txs") is None else after["txs"]
+                gas = "" if after.get("gas") is None else f"{after['gas']:,}"
                 lines.append(
                     f"| {after['block']} | {txs} | {gas} | {millions(before['instr'])} | "
                     f"{millions(after['instr'])} | {change(before['instr'], after['instr'])} |"
@@ -326,14 +464,64 @@ def render(
             lines.append("</details>")
             lines.append("")
 
-    if excluded and keep:
+    if total_blocks and excluded and report_pr:
+        reasons = {}
+        if shared or coverage_shortfall is not None:
+            master_by_block = {row["block"]: row for row in original_master}
+            pr_by_block = {row["block"]: row for row in original_pr}
+            rows_to_explain = [
+                (master_by_block.get(block), pr_by_block.get(block))
+                for block in sorted(set(master_by_block) | set(pr_by_block))
+            ]
+            reason_sets = [
+                {
+                    reason
+                    for candidate in pair
+                    if candidate is not None
+                    for reason in invalid_reasons(candidate)
+                }
+                for pair in rows_to_explain
+            ]
+        else:
+            reason_sets = [set(invalid_reasons(row)) for row in original_pr]
+        for row_reasons in reason_sets:
+            for reason in row_reasons:
+                reasons[reason] = reasons.get(reason, 0) + 1
+        reason_text = ", ".join(f"{count} {reason}" for reason, count in reasons.items())
         lines.append(
-            f"⚠️ {excluded} block{'s' if excluded != 1 else ''} ran a garbage collection or had multiplexed counters in either run, "
-            "so " + ("they are" if excluded != 1 else "it is") + " left out of the means."
+            f"⚠️ {excluded} block{'s' if excluded != 1 else ''} excluded from usable coverage"
+            + (f" ({reason_text})" if reason_text else "")
+            + "."
         )
         lines.append("")
     elif excluded:
-        lines.append("⚠️ Every block ran a garbage collection or had multiplexed counters, so these counts are not representative.")
+        lines.append("⚠️ Every measured block is contaminated or unusable; no comparison delta is reported.")
+        lines.append("")
+
+    if total_blocks:
+        if coverage_shortfall is not None:
+            lines.append(f"Paired clean coverage: {coverage_shortfall}; no deltas are reported.")
+            lines.append("Paired valid coverage: " + "; ".join(paired_coverage) + ".")
+        elif shared:
+            lines.append("Paired valid coverage: " + "; ".join(paired_coverage) + ".")
+        else:
+            lines.append(f"Usable PR coverage: {len(report_pr)}/{total_blocks} measured blocks.")
+        lines.append("")
+
+    if phase_shortfalls:
+        lines.append(
+            "⚠️ Phase coverage shortfall (minimum 90% paired values): "
+            + "; ".join(phase_shortfalls)
+            + "; affected deltas are not reported."
+        )
+        lines.append("")
+
+    if comparison_issues:
+        lines.append(
+            "⚠️ Comparison unavailable (diagnostic-only): the measured data does not satisfy paired block, metadata, "
+            "or clean-coverage requirements; no deltas are reported."
+        )
+        lines.append("Details: " + "; ".join(comparison_issues) + ".")
         lines.append("")
 
     if shared and master_sha:
@@ -345,20 +533,14 @@ def render(
         else:
             lines.append(f"Baseline: master `{master_sha[:12]}`, the PR's base.")
         lines.append("")
-    elif no_overlap:
-        lines.append(
-            f"The {before_label} counts share no blocks with this run, as after a change of payload set or snapshot, "
-            f"so this shows {after_label} alone."
-        )
-        lines.append("")
     elif baseline_missing and labels == ("master", "PR"):
         lines.append(
-            "No master baseline with instruction counts was cached yet, so this shows the PR run only. "
-            "The next successful `master` push run creates one."
+            "No master baseline with instruction counts was cached yet; this is diagnostic-only PR data, not a "
+            "comparison. The next successful `master` push run creates one."
         )
         lines.append("")
     elif baseline_missing:
-        lines.append(f"{before_label} has no counts to compare with, so this shows {after_label} alone.")
+        lines.append(f"{before_label} has no counts to compare with; this is diagnostic-only {after_label} data, not a comparison.")
         lines.append("")
 
     return "\n".join(lines) + "\n"
@@ -417,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
             baseline_missing=args.master is not None and not master,
             master_sha=args.master_sha,
             base_sha=args.base_sha,
+            expected_count=args.measured,
         )
     )
     return 0

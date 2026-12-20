@@ -540,14 +540,27 @@ tests.Case("PR comment names the master baseline commit and an empty instruction
 });
 tests.Case("PR comment compares the instruction cell with its master counts", () =>
 {
-    const string line = "EXPB-COUNT block=100 txs=5 gas=21000 instr={0} cycles=50000000 alloc=1000000 gc=0/0/0 mux=0 jit=0 exec=1 roots=1 commit=1 cyc=1/1/1\n";
+    static string Counts(int instructions) => string.Concat(Enumerable.Range(100, 1000).Select(block =>
+        $"EXPB-COUNT block={block} txs=5 gas=21000 instr={instructions} cycles=50000000 alloc=1000000 gc=0/0/0 mux=0 jit=0 exec=1 roots=1 commit=1 cyc=1/1/1\n"));
     var comment = BuildComment(new()
     {
-        ["metrics/expb-single-metrics-fusaka-instructions-run1/expb-counts.log"] = string.Format(System.Globalization.CultureInfo.InvariantCulture, line, 101_000_000),
-        ["cache/expb-master-metrics-cache-fusaka-instructions/master-counts.log"] = string.Format(System.Globalization.CultureInfo.InvariantCulture, line, 100_000_000),
+        ["metrics/expb-single-metrics-fusaka-instructions-run1/expb-counts.log"] = Counts(101_000_000),
+        ["cache/expb-master-metrics-cache-fusaka-instructions/master-counts.log"] = Counts(100_000_000),
         ["cache/expb-master-metrics-cache-fusaka-instructions/master-revision.txt"] = new string('b', 40) + "\n"
     });
     Contains(comment, "| **Instructions, whole block** | 100.00M | 101.00M | +1.00% |", "Baseline: master `bbbbbbbbbbbb`. The PR's base is `aaaaaaaaaaaa`");
+});
+tests.Case("PR comment refuses an instruction comparison with mismatched measured blocks", () =>
+{
+    const string line = "EXPB-COUNT block={0} txs=5 gas=21000 instr=100000000 cycles=50000000 alloc=1000000 gc=0/0/0 mux=0 jit=0 exec=1 roots=1 commit=1 cyc=1/1/1\n";
+    var comment = BuildComment(new()
+    {
+        ["metrics/expb-single-metrics-fusaka-instructions-run1/expb-counts.log"] = string.Format(System.Globalization.CultureInfo.InvariantCulture, line, 101),
+        ["cache/expb-master-metrics-cache-fusaka-instructions/master-counts.log"] = string.Format(System.Globalization.CultureInfo.InvariantCulture, line, 100),
+        ["cache/expb-master-metrics-cache-fusaka-instructions/master-revision.txt"] = new string('b', 40) + "\n"
+    });
+    Contains(comment, "Comparison unavailable (diagnostic-only)", "no deltas are reported", "master-only blocks [100]", "PR-only blocks [101]");
+    Require(!comment.Contains("| master | PR | Δ |", StringComparison.Ordinal), "mismatched instruction blocks produced a delta table");
 });
 tests.Case("CPUs a cancelled run left offline come back", () =>
 {
