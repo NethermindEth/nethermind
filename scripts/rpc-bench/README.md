@@ -277,6 +277,7 @@ the workflow's defensive-cleanup step).
 | `dottrace` | `false` (default), `sampling`, `tracing`, or `timeline` — profiling mode for the node. Works with **any** Nethermind image. `sampling`/`tracing` are post-processed to XML; `timeline` is a UI-only snapshot. `true` is a legacy alias for `sampling`. |
 | `state_layout` | `flat` — the only layout with a snapshot set on this runner. |
 | `perf` | `false` (default) or `true` — host Linux CPU sampling for a single-node Nethermind benchmark. See [Linux perf flow](#linux-perf-flow). |
+| `tool_config.cpu_counters` | `false` (default) or `true` — opt-in `instructions:u` and `cycles:u` counters for each measured `jsonbench-sweep` cell. Diagnostic-only; see [per-request CPU counters](#per-request-cpu-counters). |
 | `dotnet_trace` | `false` (default) or `true` — EventPipe runtime events (GC, lock contention, thread pool, exceptions) from the node during the measured phase, for a Nethermind `jsonbench` benchmark with no reference client (the only shape with a warm-up to attach the collector after; one is supplied when the dispatch sets none). See [dotnet-trace sidecar](#dotnet-trace-sidecar). |
 | `dotnet_dump` | `false` (default) or `true` — a heap dump of the node right after the measured cell, turned into `dotnet-dump analyze` text reports (types by count and size, live and dead, large objects, per-heap generation sizes), for a single-node Nethermind benchmark (not `jsonbench-sweep`). See [dotnet-dump heap reports](#dotnet-dump-heap-reports). |
 | `additional_nethermind_flags` | Extra flags appended to the node command. |
@@ -824,6 +825,43 @@ one dispatch:
  "rps_list": "50 100 300", "corpus_requests": 20000, "rounds": 2}
 ```
 
+## Per-request CPU counters
+
+Set `tool_config.cpu_counters` to `true` for a `jsonbench-sweep` dispatch to write
+`cpu-counters.json` beside each measured cell. The harness starts host Linux
+`perf stat -a -G <node-cgroup>` immediately before that cell's `run-json-bench.cs`
+load and stops it immediately afterward. It counts user-mode `instructions:u` and
+`cycles:u` across every thread in the node's Docker cgroup, then divides the
+validated counters by the measured `http_reqs` count from that cell's
+`summary.json`. The k6/load-generator container, preparation work, and any
+discarded warm-up are outside the target cgroup and are not counted.
+
+This is a diagnostic-only sidecar: normal latency, throughput, HTTP failure-rate,
+and parity gates always remain active, and enabling counters is never a CPU-only
+approval. A requested run fails rather than publishing misleading numbers when
+the runner lacks `perf` access, the node cgroup cannot be validated, either event
+is unsupported, a counter is zero, the events are multiplexed (anything below
+100% running), the cgroup column is absent/mixed, or the measured request count
+is not positive. The self-hosted Linux runner must run the workflow process as
+root and expose cgroup v2; no `sudo`, container, sysctl, or security-policy
+changes are performed. The two events must fit simultaneously in the hardware
+counter set, so a host that reports multiplexing is not suitable for this
+diagnostic. Counter files do not contain request payloads, image digests, or
+secrets.
+
+Example dispatch (the ordinary sweep gates still decide the result):
+
+```bash
+gh workflow run run-rpc-benchmarks.yml --ref <branch> \
+  -f benchmark_tool=jsonbench-sweep -f rps="100" -f duration=120 \
+  -f docker_image=nethermindeth/nethermind:<candidate> \
+  -f baseline_image=nethermindeth/nethermind:master \
+  -f tool_config='{"eth_call_corpus":true,"cpu_counters":true,"clients":"nethermind@nethermindeth/nethermind:master nethermind@nethermindeth/nethermind:<candidate>"}'
+```
+
+Counters are per arm and per measured cell; no aggregate CPU approval is inferred
+from them, and values from different runner architectures should not be compared.
+
 ## dotTrace flow (goal #3)
 
 Setting `dottrace` to a mode (requires `client=nethermind`) uses the same mechanism as
@@ -1040,6 +1078,7 @@ Run the C# entry points from the repository with the SDK from `global.json`: `do
 | `benchmark-*.helpers.cs` | Shared helpers: logging, path guards, RPC health wait, head-match assert, DB fingerprint tripwire. |
 | `start-node.cs` | Fingerprint baseline → isolate DB → start container (per-client profile, primary/reference instance) → wait for RPC → start profilers (unless `PROFILE_AFTER_WARMUP=true`). |
 | `start-profilers.cs` | Start perf, deferred dotTrace collection and the dotnet-trace sidecar after the warm-up (`benchmark-profiling.helpers.cs`); refuses to run twice. |
+| `cpu-counter-diagnostics.helpers.cs` | Optional per-cell host `perf stat` session scoped to the node cgroup; validates non-multiplexed user instructions/cycles and normalizes by measured requests. |
 | `stop-node.cs` | Stop dotnet-trace and fold perf → heap dump (`dotnet_dump`) → graceful stop → collect logs + dotTrace, analyze the dump → **verify snapshot unchanged** → tear down (per instance via `NODE_ENV_FILE`). |
 | `run-flood.cs` | Install flood + Vegeta, run the selected tests (load or `--equality`), report. |
 | `run-eth-call-chaos.cs` | Clone/build/run EthCallChaos in an SDK container, scrape its API. |

@@ -9,6 +9,7 @@
 #:include node-configuration.helpers.cs
 #:include rpc-json.helpers.cs
 #:include resource-sampling.helpers.cs
+#:include cpu-counter-diagnostics.helpers.cs
 
 using System.Globalization;
 #if !SCRIPT_TEST
@@ -147,6 +148,7 @@ try
     var toolLog = corpus == "true" ? Path.Combine(work, "jsonbench-tool.log") : Path.Combine(output, "jsonbench.log");
     int toolCode;
     await using (var sampler = new ResourceSamplerSession(Get("RESOURCE_SAMPLER_CONTAINER"), Get("RESOURCE_SAMPLER_OUT")))
+    await using (var counters = await CpuCounterDiagnostics.StartAsync(Get("CPU_COUNTERS_CONTAINER"), Get("CPU_COUNTERS_OUT"), cancellation.Token))
     {
         containerOwned = true;
         toolCode = await BenchmarkFiles.RunCombinedToFileAsync("docker", docker, toolLog, cancellation.Token, echo: corpus != "true");
@@ -197,6 +199,14 @@ try
                 if (sample.Length > 0 && Nonempty(sample) && document["metrics"]?["http_reqs"]?["values"]?["count"] is JsonValue count && count.TryGetValue<long>(out var delivered) && delivered > 0)
                     try { ResourceSampling.Normalize(sample, delivered); }
                     catch (IOException exception) { BenchmarkProcess.Log($"resource sampling unavailable: {exception.Message}"); }
+                var counters = Get("CPU_COUNTERS_OUT");
+                if (counters.Length > 0)
+                {
+                    if (document["metrics"]?["http_reqs"]?["values"]?["count"] is not JsonValue counterCount || !counterCount.TryGetValue<long>(out var requests) || requests <= 0)
+                        throw new IOException("CPU counter diagnostics require a positive measured http_reqs count");
+                    CpuCounterDiagnostics.Normalize(counters, requests);
+                    summary.Append("CPU hardware counters: `cpu-counters.json` (diagnostic-only; node cgroup, measured requests only; not a latency or throughput gate).\n\n");
+                }
             }
             catch (Exception exception) when (exception is JsonException or InvalidOperationException) { parseFailed = true; }
         }

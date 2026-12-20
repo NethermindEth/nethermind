@@ -168,6 +168,34 @@ foreach (var (config, succeeds) in new[] { ("{}", false), ("{\"clients\":[]}", f
         RpcScriptTests.Assert((result.Code == 0) == succeeds, result.Log);
         if (succeeds) RpcScriptTests.Assert(JsonNode.Parse(result.Values["tool_config"])!["clients"]!.ToString() == "nethermind@base:image nethermind@candidate:image", "explicit arms overwritten");
     });
+tests.Case("CPU counters are opt-in and limited to the sweep", () =>
+{
+    var enabled = workflow.Resolve(Input("jsonbench-sweep", "{\"cpu_counters\":true,\"eth_call_corpus\":true,\"clients\":\"nethermind@base:image nethermind@candidate:image\"}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(enabled.Code == 0 && enabled.Values["cpu_counters"] == "true", enabled.Log);
+    var rejected = workflow.Resolve(Input("jsonbench", "{\"cpu_counters\":true}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(rejected.Code != 0 && rejected.Log.Contains("requires preset=jsonbench-sweep", StringComparison.Ordinal), rejected.Log);
+});
+tests.Case("CPU counters reject non-sweep presets, missing corpus, cache baselines and single arms", () =>
+{
+    var corpusAb = workflow.Resolve(Input("corpus-ab", "{\"cpu_counters\":true,\"eth_call_corpus\":true,\"clients\":\"nethermind@base:image nethermind@candidate:image\"}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(corpusAb.Code != 0 && corpusAb.Log.Contains("requires preset=jsonbench-sweep", StringComparison.Ordinal), corpusAb.Log);
+    var baselineInput = Input("corpus-baseline", "{\"cpu_counters\":true,\"eth_call_corpus\":true}"); baselineInput["IN_DOCKER_IMAGE"] = "registry/master:tag";
+    var corpusBaseline = workflow.Resolve(baselineInput, tests.DirectoryPath);
+    RpcScriptTests.Assert(corpusBaseline.Code != 0 && corpusBaseline.Log.Contains("requires preset=jsonbench-sweep", StringComparison.Ordinal), corpusBaseline.Log);
+    var missingCorpus = workflow.Resolve(Input("jsonbench-sweep", "{\"cpu_counters\":true,\"clients\":\"nethermind@base:image nethermind@candidate:image\"}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(missingCorpus.Code != 0 && missingCorpus.Log.Contains("requires eth_call_corpus=true", StringComparison.Ordinal), missingCorpus.Log);
+    var cached = workflow.Resolve(Input("jsonbench-sweep", "{\"cpu_counters\":true,\"eth_call_corpus\":true,\"corpus_baseline\":\"use\",\"clients\":\"nethermind@base:image nethermind@candidate:image\"}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(cached.Code != 0 && cached.Log.Contains("requires corpus_baseline=none", StringComparison.Ordinal), cached.Log);
+    var singleArm = workflow.Resolve(Input("jsonbench-sweep", "{\"cpu_counters\":true,\"eth_call_corpus\":true,\"clients\":\"nethermind@candidate:image\"}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(singleArm.Code != 0 && singleArm.Log.Contains("requires at least two measured clients arms", StringComparison.Ordinal), singleArm.Log);
+});
+tests.Case("CPU counter mode cannot reuse a wall-only cell cache", () =>
+{
+    const string arms = "{\"eth_call_corpus\":true,\"clients\":\"nethermind@base:image nethermind@candidate:image\"}";
+    var ordinary = workflow.Resolve(Input("jsonbench-sweep", arms), tests.DirectoryPath);
+    var diagnostic = workflow.Resolve(Input("jsonbench-sweep", "{\"cpu_counters\":true,\"eth_call_corpus\":true,\"clients\":\"nethermind@base:image nethermind@candidate:image\"}"), tests.DirectoryPath);
+    RpcScriptTests.Assert(ordinary.Code == 0 && diagnostic.Code == 0 && ordinary.Values["cell_key"] != diagnostic.Values["cell_key"], ordinary.Log + diagnostic.Log);
+});
 tests.Case("corpus baseline keeps canonical default and plain arm key", () =>
 {
     const string image = "registry/nethermind:master";

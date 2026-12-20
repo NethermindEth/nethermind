@@ -42,6 +42,20 @@ try
         var data = CorpusResults.SanitizeData(raw);
         foreach (var name in new[] { "checks", "dropped_iterations", "http_req_failed" }) Equal(data["metrics"]![name]!["values"]!.AsObject().All(pair => pair.Value!.ToString() == "0"), true);
     });
+    Check("CPU counter diagnostics have an aggregate-only schema", () =>
+    {
+        var counters = new JsonObject
+        {
+            ["cycles"] = 654321L, ["cycles_per_request"] = 654.321, ["diagnostic_only"] = true,
+            ["instructions"] = 123456L, ["instructions_per_request"] = 123.456, ["requests"] = 1000L,
+            ["runtime_seconds"] = 2.5, ["target"] = "node_cgroup_all_threads", ["time_running_percent"] = 100
+        };
+        Validate("cpu-counters.json", counters);
+        counters["payload"] = "SENTINEL";
+        Reject(() => Validate("cpu-counters.json", counters));
+        counters.Remove("payload"); counters["cycles"] = 0;
+        Reject(() => Validate("cpu-counters.json", counters));
+    });
     foreach (var count in new JsonNode?[] { JsonValue.Create(double.PositiveInfinity), JsonValue.Create(-1), JsonValue.Create(true), JsonValue.Create(0), null })
         Check("reject invalid request count", () => { var raw = Raw(); raw["metrics"]!["http_reqs"]!["values"]!["count"] = count; Reject(() => CorpusResults.SanitizeData(raw)); });
     Check("reject absent mandatory metrics", () => { Reject(() => CorpusResults.SanitizeData(new JsonObject())); var raw = Raw(); raw["metrics"]!.AsObject().Remove("http_req_duration"); Reject(() => CorpusResults.SanitizeData(raw)); });

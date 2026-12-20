@@ -110,6 +110,7 @@ internal sealed partial class SweepConfiguration
         Set("CORPUS_TRACER", "callTracer", true); Set("CORPUS_TRACE_TYPES", "trace", true); Set("CORPUS_REQUESTS"); Set("CORPUS_PASSES"); Set("CORPUS_TIMINGS_PASSES");
         Set("CORPUS_TIMINGS_RPS", "0"); Set("CORPUS_TIMINGS_CONCURRENCY", "16"); Set("CORPUS_WARMUP_RPS_MAX", "0"); Set("CORPUS_PARITY_DIFFS", "false");
         Set("CORPUS_RESOURCE_SAMPLING", "true"); Set("CORPUS_WARMUP_DURATION", "60s"); Set("CORPUS_WARMUP_RPS", "400");
+        Set("CPU_COUNTERS", "false");
         Set("CORPUS_BASELINE", "none"); Set("CORPUS_BASELINE_DIR", Path.Combine(this["CORPUS_DIR"], "baselines"));
         Set("DB_ISOLATION_ALL"); Set("DB_ISOLATION_ALLOW_SNAPSHOT_MUTATION", "false"); Set("SNAPSHOT_ROOT", "/data/nethermind");
         foreach (var name in new[] { "ROUNDS", "CORPUS_REQUESTS", "CORPUS_PASSES", "CORPUS_TIMINGS_PASSES", "CORPUS_TIMINGS_CONCURRENCY", "CORPUS_WARMUP_RPS" })
@@ -122,6 +123,7 @@ internal sealed partial class SweepConfiguration
         if (this["STATE_LAYOUT"] is not ("flat" or "halfpath")) throw new ArgumentException("state_layout must be flat or halfpath");
         if (this["JB_ETH_CALL_CORPUS"] is not ("true" or "false")) throw new ArgumentException("JB_ETH_CALL_CORPUS must be true or false");
         if (this["CORPUS_BASELINE"] is not ("none" or "save" or "use")) throw new ArgumentException("CORPUS_BASELINE must be none, save or use");
+        if (this["CPU_COUNTERS"] is not ("true" or "false")) throw new ArgumentException("CPU_COUNTERS must be true or false");
         if (this["CORPUS_METHOD"] is not ("eth_call" or "debug_traceCall" or "trace_call")) throw new ArgumentException("invalid CORPUS_METHOD");
         if (this["CORPUS_METHOD"] != "eth_call" && (!Corpus || this["CORPUS_PARITY_DIFFS"] == "true")) throw new ArgumentException("trace replay requires a corpus and cannot use parity_diffs");
         if (this["DB_ISOLATION_ALL"] == "direct" && this["DB_ISOLATION_ALLOW_SNAPSHOT_MUTATION"] != "true") throw new ArgumentException("DB_ISOLATION_ALL=direct mutates the shared snapshot; explicit consent is required");
@@ -269,10 +271,10 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
                     {
                         var scenario = Path.GetFileNameWithoutExtension(config);
                         var cell = Path.Combine(Get("OUT_DIR"), "iso", label, rate.ToString(CultureInfo.InvariantCulture), scenario);
-                        await MeasuredCell(config, rate, Get("ISO_DURATION"), cell, arm.Client, label, "", "", $"iso|{scenario}|{label}|{rate}", cancellationToken);
+                        await MeasuredCell(config, rate, Get("ISO_DURATION"), cell, arm.Client, label, "", container, $"iso|{scenario}|{label}|{rate}", cancellationToken);
                     }
                     var mixed = Path.Combine(Get("OUT_DIR"), "mix", label, rate.ToString(CultureInfo.InvariantCulture));
-                    await MeasuredCell(Get("JB_BENCHMARK_CONFIG"), rate, Get("JB_DURATION"), mixed, arm.Client, label, "", "", $"mix|{label}|{rate}", cancellationToken);
+                    await MeasuredCell(Get("JB_BENCHMARK_CONFIG"), rate, Get("JB_DURATION"), mixed, arm.Client, label, "", container, $"mix|{label}|{rate}", cancellationToken);
                 }
             }
         }
@@ -297,7 +299,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
     private async Task<int> Cell(string config, long rate, string duration, string cell, string client, string label, string corpus, string container, bool warmup, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(cell);
-        var sample = container.Length > 0 && Get("CORPUS_RESOURCE_SAMPLING") == "true";
+        var sample = corpus.Length > 0 && container.Length > 0 && Get("CORPUS_RESOURCE_SAMPLING") == "true";
+        var counters = !warmup && container.Length > 0 && Get("CPU_COUNTERS") == "true";
         var environment = new Dictionary<string, string>
         {
             ["OUT_DIR"] = cell, ["RPC_URL"] = Rpc, ["CLIENT_TYPE"] = client, ["LABEL"] = label, ["SCRATCH_ROOT"] = Get("SCRATCH_ROOT"),
@@ -305,7 +308,8 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             ["JB_DURATION"] = duration, ["JB_SEED"] = (configuration.Number("JB_SEED") + (warmup ? 1000 : 0)).ToString(CultureInfo.InvariantCulture),
             ["JB_HTML_REPORT"] = "false", ["JB_DEEP_CHECK"] = corpus.Length == 0 ? "true" : "false", ["JB_ETH_CALL_CORPUS"] = corpus.Length > 0 ? "true" : "false",
             ["JB_ETH_CALL_CORPUS_FILE"] = corpus, ["CORPUS_METHOD"] = Get("CORPUS_METHOD"), ["CORPUS_TRACER"] = Get("CORPUS_TRACER"), ["CORPUS_TRACE_TYPES"] = Get("CORPUS_TRACE_TYPES"),
-            ["RESOURCE_SAMPLER_CONTAINER"] = sample ? container : "", ["RESOURCE_SAMPLER_OUT"] = sample ? Path.Combine(cell, "resources.json") : ""
+            ["RESOURCE_SAMPLER_CONTAINER"] = sample ? container : "", ["RESOURCE_SAMPLER_OUT"] = sample ? Path.Combine(cell, "resources.json") : "",
+            ["CPU_COUNTERS_CONTAINER"] = counters ? container : "", ["CPU_COUNTERS_OUT"] = counters ? Path.Combine(cell, "cpu-counters.json") : ""
         };
         if (warmup) environment["JB_MAX_FAIL_RATE_PCT"] = "100";
         return (await Script("run-json-bench.cs", [], environment, cancellationToken)).Code;

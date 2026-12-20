@@ -48,8 +48,9 @@ internal static partial class CorpusResults
         ["http_req_failed"] = ["rate"], ["checks"] = ["passes", "fails"], ["dropped_iterations"] = ["count"]
     };
     private static readonly string[] ClassFields = [.. MetricFields["http_req_duration"], "count"];
-    internal static readonly string[] StagedFilenames = ["summary.json", "parity.json", "jsonbench-summary.md", "summaries.manifest", "timings.csv", "parity-diffs.json", "timings.meta.json", "resources.json"];
+    internal static readonly string[] StagedFilenames = ["summary.json", "parity.json", "jsonbench-summary.md", "summaries.manifest", "timings.csv", "parity-diffs.json", "timings.meta.json", "resources.json", "cpu-counters.json"];
     private static readonly HashSet<string> ResourceFields = ["wall_seconds", "samples", "cpu_seconds", "cpu_avg_cores", "cpu_peak_cores", "cpu_throttled_usec", "memory_avg_bytes", "memory_peak_bytes", "memory_anon_avg_bytes", "memory_anon_peak_bytes", "memory_file_avg_bytes", "io_read_bytes", "io_write_bytes", "stall_cpu_usec", "stall_io_usec", "stall_memory_usec", "requests", "cpu_ms_per_request", "io_read_bytes_per_request"];
+    private static readonly HashSet<string> CpuCounterFields = ["cycles", "cycles_per_request", "diagnostic_only", "instructions", "instructions_per_request", "requests", "runtime_seconds", "target", "time_running_percent"];
     private static readonly (string Key, string Name)[] CommentMetrics = [("avg", "avg"), ("med", "median"), ("p(90)", "p90"), ("p(95)", "p95"), ("p(99)", "p99"), ("max", "max")];
     private static bool Shape(JsonNode? node, IEnumerable<string> keys) => node is JsonObject obj && obj.Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal).SetEquals(keys);
     private static bool Subset(JsonNode? node, IEnumerable<string> keys) => node is JsonObject obj && obj.All(pair => keys.Contains(pair.Key));
@@ -187,6 +188,15 @@ internal static partial class CorpusResults
             case "resources.json":
                 Require(Subset(data, ResourceFields), "does not match the resource schema");
                 foreach (var (key, value) in data) if (value is not null) { try { Numeric(value); } catch (CorpusResultsError) { throw new CorpusResultsError($"{name}: {key} is not numeric"); } }
+                break;
+            case "cpu-counters.json":
+                Require(Shape(data, CpuCounterFields), "does not match the CPU counter schema");
+                Require(data["diagnostic_only"] is JsonValue diagnostic && diagnostic.TryGetValue<bool>(out var only) && only, "diagnostic_only must be true");
+                Require(data["target"] is JsonValue target && target.TryGetValue<string>(out var targetName) && targetName == "node_cgroup_all_threads", "target is not the node cgroup");
+                void PositiveInteger(string key) => Require(IsInteger(data[key]) && Numeric(data[key]) > 0, $"{key} must be a positive integer");
+                PositiveInteger("cycles"); PositiveInteger("instructions"); PositiveInteger("requests");
+                foreach (var key in new[] { "cycles_per_request", "instructions_per_request", "runtime_seconds" }) Require(Number(data[key], key) > 0, $"{key} must be positive");
+                Require(Numeric(data["time_running_percent"]) == 100, "time_running_percent must be 100");
                 break;
         }
     }
