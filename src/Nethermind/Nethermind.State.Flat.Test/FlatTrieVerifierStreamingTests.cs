@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using Nethermind.Core;
@@ -274,6 +275,25 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             Assert.That(verifier.VerifySyncedState(pivot, CancellationToken.None), Is.True);
             Assert.That(verifier.Stats.SlotCount, Is.EqualTo(_slotCounts.Sum()));
         }
+    }
+
+    [Test]
+    public void Verify_LastAccountLookupThrows_DisposesEveryAccountIterator()
+    {
+        ConcurrentQueue<IPersistence.IFlatIterator> iterators = new();
+        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
+        reader.CreateAccountIterator(default, default).ReturnsForAnyArgs(_ =>
+        {
+            IPersistence.IFlatIterator iterator = Substitute.For<IPersistence.IFlatIterator>();
+            iterators.Enqueue(iterator);
+            return iterator;
+        });
+        reader.GetAccountRaw(default).ReturnsForAnyArgs(_ => throw new InvalidOperationException("lookup failed"));
+
+        FlatTrieVerifier verifier = new(LimboLogs.Instance);
+        Assert.That(() => verifier.Verify(reader, new ReaderTrieStore(reader, null), Keccak.EmptyTreeHash, CancellationToken.None),
+            Throws.InvalidOperationException);
+        foreach (IPersistence.IFlatIterator iterator in iterators) iterator.Received(1).Dispose();
     }
 
     public enum Corruption
