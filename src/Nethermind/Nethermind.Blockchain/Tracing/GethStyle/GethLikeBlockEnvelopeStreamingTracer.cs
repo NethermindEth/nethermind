@@ -106,6 +106,9 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         base.EndBlockTrace();
     }
 
+    // The response writer owns timeout recovery; closing the envelope here can commit staged bytes.
+    internal void AbandonEnvelope() => _innerEnvelopeOpen = false;
+
     public void Dispose()
     {
         if (_isDisposed) return;

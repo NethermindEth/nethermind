@@ -709,7 +709,7 @@ public partial class DebugRpcModuleTests
     {
         DeadlineExecution clock = new();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = true })
+            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = true, EnableInlineJsTracers = immediateJavaScript })
             .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
         ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
         Block block = selection == "empty" ? await chain.AddBlock() : await chain.AddBlock(CreateDeadlineTransactions(nonce));
