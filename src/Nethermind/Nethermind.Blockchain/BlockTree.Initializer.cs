@@ -39,14 +39,15 @@ public partial class BlockTree
 
         // An unclean shutdown between a beacon header write and its pointer update can leave
         // LowestInsertedBeaconHeader parked above headers the backfill had already inserted.
-        // Walk down through the contiguous beacon segment and stop at the merge junction — the
-        // first already-synced non-beacon block. Anchoring on IsKnownBlock keeps the walk bounded
-        // to the beacon segment even when the suggested pointers are missing or stale.
+        // Walk down through the contiguous beacon segment and stop at the first header that has no
+        // beacon level: the merge junction (an already-synced non-beacon block) or a header written by
+        // an interrupted bulk insert, which the backfill must fetch again. Anchoring on the stored beacon
+        // levels keeps the walk bounded to the beacon segment even when the suggested pointers are missing or stale.
         BlockHeader current = lowest;
         while (current.ParentHash is not null)
         {
             BlockHeader? parent = FindHeader(current.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            if (parent?.Hash is null || IsKnownBlock(parent.Number, parent.Hash))
+            if (parent?.Hash is null || parent.Hash == Head?.Hash || !IsKnownBeaconBlock(parent.Number, parent.Hash))
             {
                 break;
             }
@@ -433,13 +434,11 @@ public partial class BlockTree
         Block? headBlock = FindBlock(headHash, BlockTreeLookupOptions.None) ?? throw new InvalidOperationException(
                 "An attempt to set a head block that has not been stored in the DB.");
         ChainLevelInfo? level = LoadLevel(headBlock.Number);
-        int? index = level?.FindIndex(headHash);
-        if (level is null || !index.HasValue)
+        if (level?.FindIndex(headHash) is null)
         {
             throw new InvalidDataException("Head block data missing from chain info");
         }
 
-        headBlock.Header.TotalDifficulty = level.BlockInfos[index.Value].TotalDifficulty;
         Head = headBlock;
     }
 

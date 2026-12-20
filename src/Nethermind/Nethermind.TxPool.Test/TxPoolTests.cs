@@ -4556,7 +4556,7 @@ namespace Nethermind.TxPool.Test
             ]);
 
         [TestCase(100_000UL, 0UL, 0, true)]
-        [TestCase(118_000UL, 0UL, 0, false)]
+        [TestCase(121_000UL, 0UL, 0, false)]
         [TestCase(10_000UL, 0UL, 4000, false)]
         [TestCase(70_000UL, 70_000UL, 0, true)]
         public void SubmitTx_FrameTransaction_IsGatedOnBlockDimensions(
@@ -4978,15 +4978,14 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        // A P256_VERIFIER claim is evaluated before admission like a secp256k1 one, whichever frame it proves.
         [Test]
-        public void Frame_transaction_with_a_p256_proof_frame_is_verified_at_ingress([Values] bool valid)
+        public void Frame_transaction_with_a_lean_sphincs_proof_frame_is_verified_at_ingress([Values] bool valid)
         {
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
 
             Transaction frameTx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
-            frameTx.Frames = [FrameTxProofFilterTests.P256DigestProof(fill: 1, valid), .. frameTx.Frames!];
+            frameTx.Frames = [FrameTxTestFrames.LeanSphincsDigestProof(fill: 1, valid), .. frameTx.Frames!];
             SignFrameTx(frameTx);
 
             AcceptTxResult result = _txPool.SubmitTx(frameTx, TxHandlingOptions.PersistentBroadcast);
@@ -6403,6 +6402,90 @@ namespace Nethermind.TxPool.Test
                 Assert.That(result, Is.EqualTo(overTheLimit ? AcceptTxResult.FrameSimulationFailed : AcceptTxResult.Accepted));
                 Assert.That(result.ToString(), overTheLimit ? Does.Contain($"relies on the code of more than {limit} accounts") : Does.Not.Contain("relies on the code"));
             }
+        }
+
+        // A delegated paymaster stays capped under EIP-8141 as a non-canonical paymaster (1 pending tx), and its
+        // delegate takes a paymaster slot in the code dependency cache to bound shared-delegate revalidation.
+        [Test]
+        public void Delegated_paymaster_preserves_non_canonical_cap_and_tracks_delegate_code()
+        {
+            Address delegateAddress = TestItem.AddressE;
+            Address paymaster1 = Paymasters[0].Address;
+            Address paymaster2 = Paymasters[1].Address;
+            byte[] delegateCode = ApproveCode(FrameFlags.ApprovePayment);
+            byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes];
+            List<(Address, byte[])> accounts =
+            [
+                (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressB, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressC, ApproveCode(FrameFlags.ApproveExecution)),
+                (delegateAddress, delegateCode),
+                (paymaster1, delegation),
+                (paymaster2, delegation),
+            ];
+            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
+
+            AcceptTxResult first = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster1), TxHandlingOptions.None);
+            AcceptTxResult samePaymaster = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB, paymaster1), TxHandlingOptions.None);
+            AcceptTxResult secondPaymasterSameDelegate = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressC, paymaster2), TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(samePaymaster, Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached));
+                Assert.That(secondPaymasterSameDelegate, Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
+            }
+        }
+
+        [Test]
+        public async Task Revalidation_tracks_delegated_paymaster_delegate_code([Values] bool delegatedAfterAdmission)
+        {
+            ISpecProvider specProvider = new TestSpecProvider(Eip8141Prototype.Instance);
+            IReleaseSpec spec = specProvider.GenesisSpec;
+            IWorldState state = TestWorldStateFactory.CreateForTest();
+            Address delegateAddress = TestItem.AddressE;
+            Address paymaster = TestItem.AddressD;
+            byte[] senderCode = ApproveCode(FrameFlags.ApproveExecution);
+            byte[] delegateCode = ApproveCode(FrameFlags.ApprovePayment);
+            byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes];
+            byte[] initialPaymasterCode = delegatedAfterAdmission ? delegateCode : delegation;
+
+            BlockHeader stateHead = WithCode(state, spec, IWorldState.PreGenesis, TestItem.AddressA, senderCode, 1.Ether);
+            stateHead = WithCode(state, spec, stateHead, delegateAddress, delegateCode);
+            stateHead = WithCode(state, spec, stateHead, paymaster, initialPaymasterCode, 1.Ether);
+
+            using FrameTxPrefixSimulator simulator = EvmFrameTxPrefixSimulator(state, specProvider, () => stateHead);
+            _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0 }, specProvider, frameTxPrefixSimulator: simulator);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(paymaster, UInt256.MaxValue);
+            _stateProvider.InsertCode(senderCode, TestItem.AddressA);
+            _stateProvider.InsertCode(delegateCode, delegateAddress);
+            _stateProvider.InsertCode(initialPaymasterCode, paymaster);
+
+            Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            // Baseline head so the subsequent change list is trusted as complete; when delegatedAfterAdmission is true,
+            // the paymaster installs its delegation here so revalidation must record the new delegate dependency.
+            if (delegatedAfterAdmission)
+            {
+                stateHead = WithCode(state, spec, stateHead, paymaster, delegation, 1.Ether);
+                _stateProvider.InsertCode(delegation, paymaster);
+            }
+
+            Block first = Build.A.Block.WithNumber(1).TestObject;
+            if (delegatedAfterAdmission) first.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { paymaster };
+            await RaiseBlockAddedToMainAndWaitForNewHead(first);
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
+
+            // Only the delegate changes now: without tracking the paymaster's delegate, the tx would not revalidate.
+            byte[] revertingCode = [(byte)Instruction.INVALID];
+            stateHead = WithCode(state, spec, stateHead, delegateAddress, revertingCode);
+            _stateProvider.InsertCode(revertingCode, delegateAddress);
+            Block second = Build.A.Block.WithNumber(2).WithParent(first).TestObject;
+            second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { delegateAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(second);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
         }
 
         private static ISpecProvider Eip8151And8298SpecProvider() =>

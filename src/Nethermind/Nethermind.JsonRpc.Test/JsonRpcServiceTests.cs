@@ -476,7 +476,7 @@ public class JsonRpcServiceTests
     {
         IEthRpcModule ethRpcModule = Substitute.For<IEthRpcModule>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        ethRpcModule.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).ReturnsForAnyArgs(x => ResultWrapper<BlockForRpc>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, true, specProvider)));
+        ethRpcModule.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).ReturnsForAnyArgs(x => ResultWrapper<BlockForRpc>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, null, true, specProvider)));
         BlockForRpc result = RpcTest.AssertSuccess<BlockForRpc>(TestRequest(ethRpcModule, "eth_getBlockByNumber", "0x1b4", "true"));
         Assert.That(assertSize ? (ulong)result.Size : result.Number!.Value, Is.EqualTo(expected));
     }
@@ -1292,7 +1292,7 @@ public class JsonRpcServiceTests
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         ethRpcModule
             .eth_getBlockByNumber(Arg.Any<BlockParameter>(), Arg.Any<bool>())
-            .ReturnsForAnyArgs(_ => ResultWrapper<BlockForRpc>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, true, specProvider)));
+            .ReturnsForAnyArgs(_ => ResultWrapper<BlockForRpc>.Success(new BlockForRpc(Build.A.Block.WithNumber(2).TestObject, null, true, specProvider)));
 
         RpcTest.AssertSuccess<BlockForRpc>(rawUtf8
             ? TestRawRequest(ethRpcModule, "eth_getBlockByNumber", """["0x1b4",""]""")
@@ -1784,7 +1784,7 @@ public class JsonRpcServiceTests
     public void BlockForRpc_should_expose_withdrawals_if_any(bool expected, Block block)
     {
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        BlockForRpc rpcBlock = new(block, false, specProvider);
+        BlockForRpc rpcBlock = new(block, null, false, specProvider);
 
         using (Assert.EnterMultipleScope())
         {

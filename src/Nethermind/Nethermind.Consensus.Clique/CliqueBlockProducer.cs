@@ -121,7 +121,7 @@ public class CliqueBlockProducerRunner : ICliqueBlockProducerRunner, IDisposable
             int wiggle = _wiggle.WiggleFor(scheduledBlock.Header);
             if (scheduledBlock.Timestamp * 1000 + (UInt256)wiggle < _timestamper.UnixTime.Milliseconds)
             {
-                if (scheduledBlock.TotalDifficulty > _blockTree.Head.TotalDifficulty)
+                if (_blockTree.GetTotalDifficulty(scheduledBlock.Header) > _blockTree.GetTotalDifficulty(_blockTree.Head.Header))
                 {
                     if (ReferenceEquals(scheduledBlock, _scheduledBlock))
                     {
@@ -456,9 +456,6 @@ public class CliqueBlockProducer : IBlockProducer
         header.BaseFeePerGas = BaseFeeCalculator.Calculate(parentHeader, spec);
         // Set the correct difficulty
         header.Difficulty = CalculateDifficulty(snapshot, _sealer.Address);
-        header.TotalDifficulty = parentHeader.TotalDifficulty + header.Difficulty;
-        if (_logger.IsDebug)
-            _logger.Debug($"Setting total difficulty to {parentHeader.TotalDifficulty} + {header.Difficulty}.");
 
         // Set extra data
         int mainBytesLength = Clique.ExtraVanityLength + Clique.ExtraSealLength;
