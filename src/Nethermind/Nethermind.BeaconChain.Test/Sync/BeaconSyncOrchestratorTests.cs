@@ -1047,6 +1047,28 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(harness.Importer.Imports.Select(static i => i.Root), Is.EqualTo(new[] { root, root }));
     }
 
+    // The importer refuses a block this early without a retry, so it must not be offered before its slot.
+    [Test]
+    public async Task Early_gossip_block_is_offered_to_the_importer_only_at_its_slot_tick()
+    {
+        Harness harness = CreateHarness();
+        (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, WallSlot + 1);
+        Hash256 root = SszRoots.HashTreeRoot(chain[0].Message!);
+        harness.Importer.Known.Add(anchorRoot);
+
+        MessageValidity validity = harness.Router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Snappy.CompressToArray(SignedBeaconBlock.Encode(chain[0])));
+        await DrainQueuedWorkAsync(harness.Orchestrator, CancellationToken.None);
+        int importsBeforeTick = harness.Importer.Imports.Count;
+
+        harness.Timestamper.Set(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + (WallSlot + 1) * Spec.SecondsPerSlot));
+        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        await DrainQueuedWorkAsync(harness.Orchestrator, CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That((validity, importsBeforeTick), Is.EqualTo((MessageValidity.Ignored, 0)));
+        Assert.That(harness.Importer.Imports.Select(static i => i.Root), Is.EqualTo(new[] { root }));
+    }
+
     [Test]
     public async Task Unvalidated_future_block_is_not_marked_seen_or_retained_for_retry([Values] bool fromRange)
     {

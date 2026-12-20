@@ -139,6 +139,9 @@ public sealed class BeaconSyncOrchestrator(
     private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(
         new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
 
+    // Gossip blocks the importer would refuse as TooEarly, until their slot's tick; the gossip router bounds them by their open verdicts. Touched by the worker only.
+    private readonly List<GossipBlockItem> _earlyGossipBlocks = [];
+
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
 
@@ -837,6 +840,9 @@ public sealed class BeaconSyncOrchestrator(
                 {
                     await ImportRangeBlockAsync(range, token);
                 }
+                break;
+            case GossipBlockItem early when slotClock.UnixMilliseconds + GossipRouter.MaximumGossipClockDisparityMs < slotClock.SlotStartMilliseconds(early.Block.Slot):
+                _earlyGossipBlocks.Add(early);
                 break;
             case GossipBlockItem gossip:
                 await ProcessGossipBlockAsync(gossip.Block, token, gossip.Verdict);
@@ -2983,9 +2989,22 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
+    private void ReleaseEarlyGossipBlocks(ulong slot)
+    {
+        foreach (GossipBlockItem due in _earlyGossipBlocks.FindAll(early => early.Block.Slot <= slot))
+        {
+            _earlyGossipBlocks.Remove(due);
+            if (!_work.Writer.TryWrite(due))
+            {
+                due.Verdict?.Complete(MessageValidity.Throttled);
+            }
+        }
+    }
+
     /// <summary>Per-slot work: fork-choice tick, head step, BPO/fork digest rotation, and the once-per-epoch status log.</summary>
     internal async Task ProcessSlotAsync(ulong slot, CancellationToken token)
     {
+        ReleaseEarlyGossipBlocks(slot);
         SweepGossipVerdicts();
         columnRouter.RetryPendingGloas();
         _importer!.OnSlotTick(slot);

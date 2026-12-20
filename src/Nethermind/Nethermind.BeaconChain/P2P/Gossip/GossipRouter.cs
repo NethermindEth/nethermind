@@ -356,8 +356,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
         if (verdict is { DeferToSlot: not null })
         {
             // phase0 p2p: [IGNORE] a future slot, which MAY be queued; the message is ignored now, so no verdict waits for its slot.
-            // The consumer holds it until its slot starts: an aggregate waits in the vote queue, while a block is executed now and
-            // waits as a FutureSlot retry to enter fork choice, so it may be executed up to a slot early.
+            // The consumer holds it until its slot starts.
             GossipVerdict held = GossipVerdict.Local();
             held.ReleaseOnThrottle(releaseSeen);
             if (charge is not null)
