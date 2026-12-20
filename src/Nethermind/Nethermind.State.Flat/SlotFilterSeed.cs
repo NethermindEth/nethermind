@@ -36,19 +36,24 @@ internal sealed class SlotFilterSeed(double bitsPerKey, ISnapshotRepository snap
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            using SnapshotPooledList missing = new(snapshots.Count);
-            long missingKeys = 0;
-            for (int i = 0; i < snapshots.Count; i++)
-            {
-                if (LeaseMissing(snapshots[i]) is not { } snapshot) continue;
-                missing.Add(snapshot);
-                missingKeys += snapshot.StoragesCount;
-            }
-
             // Empty blocks and forks can grow the history without filling the filter. Compaction reduces
             // the number of snapshots but leaves the block span unchanged.
             long blockSpan = snapshots.Count == 0 ? 0 : (long)snapshots[^1].To.BlockNumber - (long)snapshots[0].From.BlockNumber;
-            if (_filter is null || _filter.Count + missingKeys > _filter.Capacity || HeldCount > 2 * blockSpan)
+            bool rebuild = _filter is null || HeldCount > 2 * blockSpan;
+
+            using SnapshotPooledList missing = new(rebuild ? 0 : snapshots.Count);
+            long missingKeys = 0;
+            if (!rebuild)
+            {
+                for (int i = 0; i < snapshots.Count; i++)
+                {
+                    if (LeaseMissing(snapshots[i]) is not { } snapshot) continue;
+                    missing.Add(snapshot);
+                    missingKeys += snapshot.StoragesCount;
+                }
+            }
+
+            if (rebuild || _filter!.Count + missingKeys > _filter.Capacity)
             {
                 _filter?.Dispose();
                 _filter = null;

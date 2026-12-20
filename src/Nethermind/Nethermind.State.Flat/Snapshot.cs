@@ -50,10 +50,12 @@ public class Snapshot : RefCountingDisposable
         _usage = usage;
         _isSorted = false;
         BufferPin = bufferPin;
+        BlockIds = [Interlocked.Increment(ref _lastBlockId)];
     }
 
     /// <inheritdoc cref="Snapshot(in StateId, in StateId, SnapshotContent, IResourcePool, ResourcePool.Usage, INodeRecordBufferPin?)"/>
-    public Snapshot(in StateId from, in StateId to, SortedSnapshotContent content, IResourcePool resourcePool, ResourcePool.Usage usage, INodeRecordBufferPin? bufferPin)
+    /// <param name="blockIds">The <see cref="BlockIds"/> of the snapshots whose writes this one holds; <c>null</c> for a new id.</param>
+    public Snapshot(in StateId from, in StateId to, SortedSnapshotContent content, IResourcePool resourcePool, ResourcePool.Usage usage, INodeRecordBufferPin? bufferPin, long[]? blockIds = null)
     {
         _from = from;
         _to = to;
@@ -62,6 +64,7 @@ public class Snapshot : RefCountingDisposable
         _usage = usage;
         _isSorted = true;
         BufferPin = bufferPin;
+        BlockIds = blockIds ?? [Interlocked.Increment(ref _lastBlockId)];
     }
 
     public long EstimateMemory() => _isSorted ? _sorted!.EstimateMemory() : Counts.EstimateMemory();
@@ -116,8 +119,9 @@ public class Snapshot : RefCountingDisposable
     public StateId To => _to;
 
     /// <summary>Ids of the snapshots of single blocks whose writes this snapshot holds.</summary>
-    /// <remarks>A new id for each snapshot of a block, and the ids of its sources for a compacted snapshot.</remarks>
-    internal long[] BlockIds { get; init; } = [Interlocked.Increment(ref _lastBlockId)];
+    /// <remarks>A new id for each snapshot of a block. A compacted snapshot has the ids of its sources when it keeps all their
+    /// slots, otherwise a new id.</remarks>
+    internal long[] BlockIds { get; }
 
     public IEnumerable<KeyValuePair<HashedKey<Address>, Account?>> Accounts => _isSorted ? _sorted!.Accounts : _mutable!.Accounts;
     public IEnumerable<KeyValuePair<HashedKey<Address>, bool>> SelfDestructedStorageAddresses => _isSorted ? _sorted!.SelfDestructedStorageAddresses : _mutable!.SelfDestructedStorageAddresses;

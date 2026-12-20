@@ -479,15 +479,17 @@ public class ReadOnlySnapshotBundleFilterTests
     [Test]
     public void Seed_holds_a_compacted_snapshot_only_through_a_chain_of_held_ones([Values] bool gap)
     {
-        Snapshot[] blocks = new Snapshot[4];
-        for (int b = 0; b < blocks.Length; b++)
+        using LayerStack stack = new();
+        for (int b = 0; b < 4; b++)
         {
             int block = b;
-            blocks[b] = MakeSnapshot(block, c =>
+            stack.AddInMemory(MakeSnapshot(block, c =>
             {
                 for (int i = 0; i < 100; i++) c.Storages[(TestItem.Addresses[block], (UInt256)(ulong)i)] = (UInt256)(ulong)(i + 1);
-            });
+            }));
         }
+
+        IReadOnlyList<Snapshot> blocks = stack.InMemory;
 
         using SlotFilterSeed seed = NewSeed();
         int held = gap ? 2 : 3;
@@ -524,14 +526,12 @@ public class ReadOnlySnapshotBundleFilterTests
             // block 2 missing, the compacted snapshot must be added, which overflows it, so the filter is built again.
             Assert.That(filter.Count, Is.EqualTo(400));
             Assert.That(filter.Capacity, Is.EqualTo((long)((gap ? 400 : 300) * SlotFilterSeed.Headroom)));
-            for (int b = 0; b < blocks.Length; b++)
+            for (int b = 0; b < blocks.Count; b++)
             {
                 for (int i = 0; i < 100; i++)
                     Assert.That(filter.MightContain(Snapshot.StorageFilterKey((TestItem.Addresses[b], (UInt256)(ulong)i))), Is.True);
             }
         }
-
-        foreach (Snapshot block in blocks) block.Dispose();
     }
 
     [Test]
@@ -572,11 +572,11 @@ public class ReadOnlySnapshotBundleFilterTests
     [Test]
     public void Seed_starts_over_once_its_headroom_is_used()
     {
-        Snapshot first = MakeSnapshot(0, c =>
+        using Snapshot first = MakeSnapshot(0, c =>
         {
             for (int i = 0; i < 100; i++) c.Storages[(TestItem.AddressA, (UInt256)(ulong)i)] = 1;
         });
-        Snapshot second = MakeSnapshot(1, c =>
+        using Snapshot second = MakeSnapshot(1, c =>
         {
             for (int i = 0; i < 100; i++) c.Storages[(TestItem.AddressB, (UInt256)(ulong)i)] = 1;
         });
@@ -598,9 +598,6 @@ public class ReadOnlySnapshotBundleFilterTests
             Assert.That(filter.Count, Is.EqualTo(200), "built again from the head's snapshots alone");
             Assert.That(filter.Capacity, Is.EqualTo((long)(200 * SlotFilterSeed.Headroom)));
         }
-
-        first.Dispose();
-        second.Dispose();
     }
 
     [Test]
@@ -636,6 +633,57 @@ public class ReadOnlySnapshotBundleFilterTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(expected, Is.EqualTo((UInt256?)7));
+            Assert.That(value, Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void Seed_does_not_hold_the_blocks_of_a_compaction_that_dropped_their_slots()
+    {
+        Address address = Addresses[0];
+        using LayerStack blocks = new();
+        blocks.PersistenceSlots[(address, 1)] = 9;
+        blocks.AddInMemory(MakeSnapshot(0));
+        blocks.AddInMemory(MakeSnapshot(1, c => c.Storages[(address, 1)] = 5));
+        blocks.AddInMemory(MakeSnapshot(2, c => c.SelfDestructedStorageAddresses[address] = false));
+        blocks.AddInMemory(MakeSnapshot(3));
+
+        // The compaction of blocks 1 to 3 drops the slot that block 1 wrote before block 2 cleared the account.
+        using SlotFilterSeed seed = NewSeed();
+        using (SnapshotPooledList head = new(2))
+        {
+            blocks.InMemory[0].AcquireLease();
+            head.Add(blocks.InMemory[0]);
+            using (SnapshotPooledList sources = new(3))
+            {
+                for (int b = 1; b < 4; b++)
+                {
+                    blocks.InMemory[b].AcquireLease();
+                    sources.Add(blocks.InMemory[b]);
+                }
+
+                head.Add(_compactor.CompactSnapshotBundle(sources));
+            }
+
+            seed.Build(head).Dispose();
+        }
+
+        using LayerStack older = new();
+        older.PersistenceSlots[(address, 1)] = 9;
+        for (int b = 0; b < 2; b++)
+        {
+            blocks.InMemory[b].AcquireLease();
+            older.AddInMemory(blocks.InMemory[b]);
+        }
+
+        using ReadOnlySnapshotBundle bundle = older.CreateBundle(RealBitsPerKey, detailedMetrics: false, out _, seed);
+        int clearIdx = bundle.DetermineSelfDestructSnapshotIdx(address);
+        bundle.GetSlot(clearIdx, (address, (UInt256)1), out UInt256? expected);
+        bundle.GetSlotFiltered(clearIdx, (address, (UInt256)1), out UInt256? value);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(expected, Is.EqualTo((UInt256?)5));
             Assert.That(value, Is.EqualTo(expected));
         }
     }
@@ -682,8 +730,13 @@ public class ReadOnlySnapshotBundleFilterTests
             _compactor.DoCompactSnapshot(snapshot.To);
 
             using AssembledSnapshotResult assembled = repository.AssembleSnapshots(snapshot.To, CreateStateId(0), (int)head);
+            string leases = snapshot.ToString();
             using BloomFilter filter = seed.Build(assembled.InMemory);
-            Assert.That(filter.Count, Is.EqualTo((long)head * keysPerBlock), $"head {head}");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(filter.Count, Is.EqualTo((long)head * keysPerBlock), $"head {head}");
+                Assert.That(snapshot.ToString(), Is.EqualTo(leases), $"head {head}: the seed must release the block it leased");
+            }
         }
     }
 
@@ -1006,6 +1059,33 @@ public class ReadOnlySnapshotBundleFilterTests
             Assert.That(current.SlotFilter?.Capacity, Is.EqualTo(previous.SlotFilter?.Capacity));
             Assert.That(current.SlotFilter?.Count, Is.EqualTo(6));
             Assert.That(value, Is.EqualTo((UInt256?)2));
+        }
+    }
+
+    [Test]
+    public async Task Flat_db_manager_bundle_reads_exactly_after_the_manager_is_disposed()
+    {
+        Address address = Addresses[0];
+        StateId head = CreateStateId(10);
+        StateId persisted = CreateStateId(5);
+
+        using LayerStack stack = new();
+        stack.AddInMemory(MakeSnapshot(6, c => c.Storages[(address, 1)] = 1));
+        stack.AddInMemory(MakeSnapshot(7, c => c.Storages[(address, 2)] = 2));
+
+        using CancellationTokenSource cts = new();
+        await using IContainer container = BuildFlatDbManagerContainer(stack, head, persisted, RealBitsPerKey, cts.Token);
+        IFlatDbManager manager = container.Resolve<IFlatDbManager>();
+
+        using ReadOnlySnapshotBundle bundle = manager.GatherReadOnlySnapshotBundle(head);
+        await ((IAsyncDisposable)manager).DisposeAsync();
+        bundle.GetSlotFiltered(-1, (address, (UInt256)1), out UInt256? value);
+
+        // The disposed seed cannot build a filter, so the read takes the plain loop.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(value, Is.EqualTo((UInt256?)1));
+            Assert.That(bundle.SlotFilter, Is.Null);
         }
     }
 
