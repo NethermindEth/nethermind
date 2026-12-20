@@ -468,7 +468,7 @@ public class PageResidencyTrackerTests
     }
 
     [Test]
-    public unsafe void ArenaByteReader_RepeatedSamePageReads_OnlyTouchOnce()
+    public unsafe void ArenaByteReader_RepeatedSamePageReads_OnlyTouchOnce([Values(0, 1)] int reservationPage)
     {
         // ArenaByteReader has a per-instance memo keyed on the last touched OS page; repeated
         // reads inside the same page must skip the per-page Touch loop. We verify by clearing
@@ -481,7 +481,7 @@ public class PageResidencyTrackerTests
         {
             using StubArenaManager manager = new(tracker, NoopHandler.Instance, _tempDir);
             using ArenaReservation reservation = MakeReservation(
-                manager, arenaId: 0, offset: 0, size: data.Length);
+                manager, arenaId: 0, offset: (long)(pageSize + 17) * reservationPage, size: data.Length);
             ArenaByteReader reader = new(dataPtr, data.Length, reservation);
 
             Span<byte> b = stackalloc byte[1];
@@ -490,25 +490,25 @@ public class PageResidencyTrackerTests
             Assert.That(reader.TryRead(0, b), Is.True);
 #pragma warning restore NUnit2045
             Assert.That(tracker.Count, Is.EqualTo(1));
-            Assert.That(tracker.ContainsPage(0, 0), Is.True);
+            Assert.That(tracker.ContainsPage(0, (uint)reservationPage), Is.True);
 
-            tracker.Forget(0, 0);
+            tracker.Forget(0, (uint)reservationPage);
             for (int i = 1; i < 100; i++)
                 Assert.That(reader.TryRead(i, b), Is.True);
 #pragma warning disable NUnit2045 // Keep this state-changing operation separate from its prerequisites, dependent observations, or subsequent mutations.
             Assert.That(tracker.Count, Is.EqualTo(0), "memo must skip Touch for repeated reads on the same page");
 #pragma warning restore NUnit2045
 
-            // Crossing into page 1 must invalidate the memo.
+            // Crossing into the next page must invalidate the memo.
             Assert.That(reader.TryRead(pageSize, b), Is.True);
             Assert.That(tracker.Count, Is.EqualTo(1));
-            Assert.That(tracker.ContainsPage(0, 1), Is.True);
+            Assert.That(tracker.ContainsPage(0, (uint)reservationPage + 1), Is.True);
 
-            tracker.Forget(0, 1);
+            tracker.Forget(0, (uint)reservationPage + 1);
 #pragma warning disable NUnit2045 // Keep this state-changing operation separate from its prerequisites, dependent observations, or subsequent mutations.
             Assert.That(reader.TryRead(pageSize + 4, b), Is.True);
 #pragma warning restore NUnit2045
-            Assert.That(tracker.Count, Is.EqualTo(0), "memo holds across reads still on page 1");
+            Assert.That(tracker.Count, Is.EqualTo(0), "memo holds across reads still on the same page");
         }
     }
 
