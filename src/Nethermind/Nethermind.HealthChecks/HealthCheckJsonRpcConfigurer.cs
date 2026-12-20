@@ -41,13 +41,13 @@ public class HealthCheckJsonRpcConfigurer(
 
     public void Configure(IServiceCollection service, IJsonRpcUrlCollection urlCollection)
     {
-        JsonRpcUrl uiEndpoint = GetHealthEndpoint(urlCollection);
+        JsonRpcUrl? uiEndpoint = GetHealthEndpoint(urlCollection);
         if (uiEndpoint is null) return;
 
         ConfigureCore(service, uiEndpoint);
     }
 
-    private void ConfigureCore(IServiceCollection service, JsonRpcUrl uiEndpoint)
+    private void ConfigureCore(IServiceCollection service, JsonRpcUrl? uiEndpoint)
     {
         service.AddHealthChecks()
             .AddTypeActivatedCheck<NodeHealthCheck>(
@@ -72,12 +72,12 @@ public class HealthCheckJsonRpcConfigurer(
                     if (healthChecksConfig.WebhooksEnabled)
                     {
                         setup.AddWebhookNotification("webhook",
-                            uri: healthChecksConfig.WebhooksUri,
+                            uri: healthChecksConfig.WebhooksUri ?? string.Empty,
                             payload: healthChecksConfig.WebhooksPayload,
                             restorePayload: healthChecksConfig.WebhooksRestorePayload,
                             customDescriptionFunc: (livenessName, report) =>
                             {
-                                string description = report.Entries["node-health"].Description;
+                                string description = report.Entries["node-health"].Description ?? string.Empty;
 
                                 string hostname = Dns.GetHostName();
 
@@ -148,7 +148,7 @@ public class HealthCheckJsonRpcConfigurer(
         }
     }
 
-    private JsonRpcUrl GetHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
+    private JsonRpcUrl? GetHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
         urlCollection.Values.FirstOrDefault(url => url.Port == jsonRpcConfig.Port && url.IsModuleEnabled(ModuleType.Health))
         ?? urlCollection.Values.FirstOrDefault(static url => url.IsModuleEnabled(ModuleType.Health));
 
@@ -161,7 +161,7 @@ public class HealthCheckJsonRpcConfigurer(
         string host = configuredHost;
         if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
         if (host is "*" or "+" ||
-            IPAddress.TryParse(host, out IPAddress address) &&
+            IPAddress.TryParse(host, out IPAddress? address) &&
             (IPAddress.Any.Equals(address) || IPAddress.IPv6Any.Equals(address)))
         {
             host = "localhost";
