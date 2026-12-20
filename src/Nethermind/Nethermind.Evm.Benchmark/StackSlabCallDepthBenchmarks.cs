@@ -63,7 +63,9 @@ public class StackSlabCallDepthBenchmarks
     private byte[] _input;
     private StackSlab _heldSlab;
 
-    [Params(1, 4, 16, 32, 64)]
+    // Frames deeper than the VM caches per depth come from the frame and environment pools: 32 takes one
+    // more of them than a thread keeps to itself, 64 and 256 leave most of them to the tier threads share.
+    [Params(1, 4, 16, 32, 64, 256)]
     public int Depth { get; set; }
 
     [Params(true, false)]

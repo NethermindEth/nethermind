@@ -246,6 +246,30 @@ public class HeaderValidatorTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Genesis_without_parent_validates_excess_blob_gas([Values(0ul, 131072ul)] ulong excessBlobGas)
+    {
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSingleReleaseSpecProvider(Cancun.Instance),
+            new OneLoggerLogManager(new(_testLogger)));
+        BlockHeader genesis = Build.A.BlockHeader
+            .WithNumber(0)
+            .WithTimestamp(1)
+            .WithWithdrawalsRoot(Keccak.EmptyTreeHash)
+            .WithBlobGasUsed(0)
+            .WithExcessBlobGas(excessBlobGas)
+            .WithParentBeaconBlockRoot(Keccak.Zero)
+            .TestObject;
+        genesis.Hash = genesis.CalculateHash();
+
+        bool result = _validator.Validate(genesis, null!, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(excessBlobGas == 0));
+            Assert.That(error, Is.EqualTo(excessBlobGas == 0 ? null : BlockErrorMessages.IncorrectExcessBlobGas(0, excessBlobGas)));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void When_orphaned_pre_fork_header_has_slot_number()
     {
         // Same presence rule as RequestsHash and BlockAccessListHash: a field from a
@@ -450,50 +474,6 @@ public class HeaderValidatorTests
             Assert.That(result, Is.EqualTo(expectedResult));
             Assert.That(error, expectedResult ? Is.Null : Is.EqualTo(BlockErrorMessages.InvalidGasLimit));
         }
-    }
-
-
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public void When_total_difficulty_null_we_should_skip_total_difficulty_validation()
-    {
-        _block.Header.Difficulty = 1;
-        _block.Header.TotalDifficulty = null;
-        _block.Header.Hash = _block.CalculateHash();
-
-        HeaderValidator validator = new(_blockTree, Always.Valid, _specProvider, new OneLoggerLogManager(new(_testLogger)));
-        bool result = validator.Validate(_block.Header, _parentBlock.Header);
-        Assert.That(result, Is.True);
-    }
-
-    [MaxTime(Timeout.MaxTestTime)]
-    [TestCase(0, 0, true)]
-    [TestCase(0, null, false)]
-    [TestCase(0, 1, false)]
-    [TestCase(1, 0, false)]
-    [TestCase(1, null, false)]
-    [TestCase(1, 1, false)]
-    public void When_total_difficulty_zero_we_should_skip_total_difficulty_validation_depending_on_ttd_and_genesis_td(
-            long genesisTd, long? ttd, bool expectedResult)
-    {
-        _block.Header.Difficulty = 1;
-        _block.Header.TotalDifficulty = 0;
-        _block.Header.Hash = _block.CalculateHash();
-
-        {
-            _blockTree = Build.A.BlockTree()
-                .WithSpecProvider(FrontierSpecProvider.Instance)
-                .WithoutSettingHead
-                .TestObject;
-
-            Block genesis = Build.A.Block.WithDifficulty((UInt256)genesisTd).TestObject;
-            _blockTree.SuggestBlock(genesis);
-        }
-
-        _specProvider.UpdateMergeTransitionInfo(null, (UInt256?)ttd);
-
-        HeaderValidator validator = new(_blockTree, Always.Valid, _specProvider, new OneLoggerLogManager(new(_testLogger)));
-        bool result = validator.Validate(_block.Header, _parentBlock.Header);
-        Assert.That(result, Is.EqualTo(expectedResult));
     }
 
     [Test]

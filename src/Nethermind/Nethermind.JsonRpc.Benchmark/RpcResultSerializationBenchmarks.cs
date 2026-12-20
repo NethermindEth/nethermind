@@ -56,8 +56,8 @@ public class RpcResultSerializationBenchmarks
     public void Setup()
     {
         _block = BuildBlock(200);
-        _full = new BlockForRpc(_block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
-        _hashes = new BlockForRpc(_block, includeFullTransactionData: false, MainnetSpecProvider.Instance);
+        _full = new BlockForRpc(_block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        _hashes = new BlockForRpc(_block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance);
         _logs = BuildLogs(1000);
         _receipts = BuildReceipts(_block);
 
@@ -91,10 +91,10 @@ public class RpcResultSerializationBenchmarks
     public void Cleanup() => _container.Dispose();
 
     [BenchmarkCategory("build BlockForRpc"), Benchmark(Baseline = true, Description = "full, 200 txs")]
-    public BlockForRpc BuildFull() => new(_block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+    public BlockForRpc BuildFull() => new(_block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
 
     [BenchmarkCategory("build BlockForRpc"), Benchmark(Description = "hashes")]
-    public BlockForRpc BuildHashes() => new(_block, includeFullTransactionData: false, MainnetSpecProvider.Instance);
+    public BlockForRpc BuildHashes() => new(_block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance);
 
     [BenchmarkCategory("serialize full block"), Benchmark(Baseline = true, Description = Metadata)]
     public int SerializeFullMetadata() => Serialize(_full, _metadata);
@@ -177,8 +177,8 @@ public class RpcResultSerializationBenchmarks
 
         // Re-parent the benchmark block onto genesis and make it canonical without processing it.
         _block = Build.A.Block.WithParent(genesis).WithNumber(1).WithBaseFeePerGas(10 * Unit.GWei).WithTransactions(_block.Transactions).TestObject;
-        _full = new BlockForRpc(_block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
-        _hashes = new BlockForRpc(_block, includeFullTransactionData: false, MainnetSpecProvider.Instance);
+        _full = new BlockForRpc(_block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        _hashes = new BlockForRpc(_block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance);
         blockTree.SuggestBlock(_block, BlockTreeSuggestOptions.None);
         blockTree.TryUpdateMainChain(_block.Header, wereProcessed: true, forceUpdateHeadBlock: true, _block);
 
