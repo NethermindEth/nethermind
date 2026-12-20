@@ -154,18 +154,18 @@ public class Push2JumpFusionTests(bool traceActions) : VirtualMachineTestsBase
     }
 
     [Test]
-    public void PUSH2_JUMP_to_invalid_destination_reverts_and_does_not_write()
+    public void PUSH2_JUMP_to_invalid_destination_reverts_and_does_not_write([Values(0x0005, 0xFFFF)] int destination)
     {
-        // 0x0005 is not a JUMPDEST; PUSH2+JUMP fusion must surface
+        // The destination is either a non-JUMPDEST opcode or outside the code; PUSH2+JUMP fusion must surface
         // InvalidJumpDestination and prevent any post-jump effects.
-        //   [0] PUSH2 0x0005
+        //   [0] PUSH2 destination
         //   [3] JUMP
         //   [4] STOP
         //   [5] PUSH1 0x99       (would run if the invalid jump somehow landed)
         //   [7] PUSH1 0x00
         //   [9] SSTORE
         //   [10] STOP
-        byte[] dest = [0x00, 0x05];
+        byte[] dest = [(byte)(destination >> 8), (byte)destination];
         byte[] code = Prepare.EvmCode
             .PushData(dest)
             .Op(Instruction.JUMP)
