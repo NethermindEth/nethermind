@@ -27,7 +27,7 @@ namespace Nethermind.Synchronization.Peers
 
         void ReportNoSyncProgress(PeerInfo peerInfo, AllocationContexts allocationContexts);
 
-        void ReportBreachOfProtocol(PeerInfo peerInfo, DisconnectReason disconnectReason, string details);
+        void ReportBreachOfProtocol(PeerInfo? peerInfo, DisconnectReason disconnectReason, string details);
 
         void ReportWeakPeer(PeerInfo peerInfo, AllocationContexts allocationContexts);
 
@@ -109,18 +109,18 @@ namespace Nethermind.Synchronization.Peers
 
     public static class SyncPeerPoolExtensions
     {
-        public static Task<T> AllocateAndRun<T>(
+        public static Task<T?> AllocateAndRun<T>(
             this ISyncPeerPool syncPeerPool,
             Func<ISyncPeer, Task<T>> func,
             IPeerAllocationStrategy peerAllocationStrategy,
             AllocationContexts allocationContexts,
             CancellationToken cancellationToken) => syncPeerPool.AllocateAndRun(
-                (peerInfo) => func(peerInfo?.SyncPeer),
+                (peerInfo) => func(peerInfo.SyncPeer),
                 peerAllocationStrategy,
                 allocationContexts,
                 cancellationToken);
 
-        public static async Task<T> AllocateAndRun<T>(
+        public static async Task<T?> AllocateAndRun<T>(
             this ISyncPeerPool syncPeerPool,
             Func<PeerInfo, Task<T>> func,
             IPeerAllocationStrategy peerAllocationStrategy,

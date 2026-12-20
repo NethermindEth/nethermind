@@ -23,7 +23,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 if (value is not null)
                 {
                     long size = 0;
-                    foreach (BlockHeader response in value)
+                    foreach (BlockHeader? response in value)
                     {
                         size += MemorySizeEstimator.EstimateSize(response);
                     }

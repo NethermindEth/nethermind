@@ -37,7 +37,7 @@ public class NodeDataRecovery(ISyncPeerPool peerPool, INodeStorage nodeStorage, 
     {
         using AutoCancelTokenSource cts = cancellationToken.CreateChildTokenSource();
 
-        Hash256 currentHash = startingNodeHash;
+        Hash256? currentHash = startingNodeHash;
         TreePath currentPath = startingPath;
         TreePath queryPath = new(fullPath, 64);
 
@@ -163,7 +163,7 @@ public class NodeDataRecovery(ISyncPeerPool peerPool, INodeStorage nodeStorage, 
                 return data[0].ToArray();
             }
         }
-        else if (syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer snapSyncPeer) && snapSyncPeer.CanGetTrieNodes())
+        else if (syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer? snapSyncPeer) && snapSyncPeer.CanGetTrieNodes())
         {
             if (_logger.IsTrace) _logger.Trace($"Fetching H {hash} P {treePath} from {syncPeer:hide} via snap");
             PathGroup group;
