@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -363,6 +364,31 @@ public class Eip8279Tests : VirtualMachineTestsBase
         Assert.That(gasSpent, Is.EqualTo(IntrinsicGasCalculator.Calculate(tx, Spec8279).FloorGas + (ulong)deployed.Length * Eip8131Constants.FloorGasPerByte));
     }
 
+    [TestCase(true, TestName = "Creation transaction deposits the SETSELFDELEGATE indicator within the floor limit")]
+    [TestCase(false, TestName = "Creation transaction indicator deposit past the floor limit fails in the trace and the receipt")]
+    public void Contract_creation_transaction_meters_the_deposited_indicator(bool affordable)
+    {
+        byte[] indicator = Eip7851Constants.CreateEcdsaDisabledDelegation(CodeSource);
+        byte[] initCode = Bytes.Concat(Prepare.EvmCode.SETSELFDELEGATE(CodeSource).Done, new byte[FloorBindingCalldataBytes]);
+        (Block block, Transaction tx) = PrepareInitTx(Activation, GasLimit, initCode);
+        tx.GasLimit = IntrinsicGasCalculator.Calculate(tx, Spec7851).FloorGas + (ulong)indicator.Length * Eip8131Constants.FloorGasPerByte - (affordable ? 0UL : 1UL);
+        ParityLikeTxTracer parityTracer = new(block, tx, ParityTraceTypes.Trace);
+        CallOutputTracer receiptTracer = new();
+
+        (_, TransactionProcessor<EthereumGasPolicy> processor, _) = CreateProcessor();
+        processor.Execute(tx, new BlockExecutionContext(block.Header, Spec7851), new CompositeTxTracer(parityTracer, receiptTracer));
+
+        ParityTraceAction creation = parityTracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptTracer.StatusCode, Is.EqualTo(affordable ? StatusCode.Success : StatusCode.Failure), "receipt status");
+            Assert.That(receiptTracer.Error, affordable ? Is.Null : Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "receipt error");
+            Assert.That(TestState.GetCode(ContractAddress.From(tx.SenderAddress!, tx.Nonce)).ToArray(), Is.EqualTo(affordable ? indicator : []), "code");
+            Assert.That(creation.Error, affordable ? Is.Null : Is.Not.Null, "trace error");
+            Assert.That(creation.Result?.Code, affordable ? Is.EqualTo(indicator) : Is.Null, "traced code");
+        }
+    }
+
     [TestCase(0, true, 21_000UL, TestName = "Bare ETH transfer static floor")]
     [TestCase(1, true, 21_000UL + 64 * (108 + 51), TestName = "One authorization static floor")]
     [TestCase(2, true, 21_000UL + 2 * 64 * (108 + 51), TestName = "Two authorizations static floor")]
@@ -464,6 +490,36 @@ public class Eip8279Tests : VirtualMachineTestsBase
             Assert.That(gasSpent, Is.EqualTo(baseline + (ulong)meterings * Eip8279Constants.DelegationCodeBytes * Eip8131Constants.FloorGasPerByte));
             Assert.That(TestState.GetCode(Executing).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(delegates[^1])));
         }
+    }
+
+    [Test]
+    public void SetSelfDelegate_meters_a_created_indicator_only_at_its_deposit([Values] bool redelegates)
+    {
+        Address target = redelegates ? Callee : SelfDelegatingWallet;
+        ulong baseline = RunCreatedSelfDelegatingWallet(Prepare.EvmCode.STOP().Done, salt: 1).GasSpent;
+
+        (ulong gasSpent, CallOutputTracer tracer, Address created) = RunCreatedSelfDelegatingWallet(Prepare.EvmCode.SETSELFDELEGATE(target).Done, salt: 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(gasSpent, Is.EqualTo(baseline));
+            Assert.That(TestState.GetCode(created).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(target)));
+        }
+    }
+
+    private (ulong GasSpent, CallOutputTracer Tracer, Address Created) RunCreatedSelfDelegatingWallet(byte[] walletCode, byte salt)
+    {
+        TestState.CreateAccount(SelfDelegatingWallet, 0);
+        TestState.InsertCode(SelfDelegatingWallet, walletCode, Spec7851);
+        byte[] initCode = Prepare.EvmCode.SETSELFDELEGATE(SelfDelegatingWallet).Done;
+        byte[] saltBytes = new byte[32];
+        saltBytes[^1] = salt;
+        Address created = ContractAddress.From(Executing, saltBytes, initCode);
+        byte[] code = Prepare.EvmCode.Create2(initCode, saltBytes, UInt256.Zero).POP().Call(created, 100_000).POP().STOP().Done;
+        (Block block, Transaction tx) = PrepareFloorBindingTx(code, GasLimit);
+        (ulong gasSpent, CallOutputTracer tracer, _, _) = Execute(block, tx, Spec7851);
+        return (gasSpent, tracer, created);
     }
 
     /// <summary>

@@ -21,7 +21,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 
     // EIP8141-DEVIATION: the spec bounds frame data only through gas, which is charged after
     // decoding; this mirrors the base tx data cap to guard the allocation.
-    private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
+    private static readonly RlpLimit _dataRlpLimit = RlpLimit.ForLocal<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
 
     protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => rlpBehaviors.IsTrustedInput()
@@ -107,7 +107,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, elideProof: false));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => item.EncodedLength;
 
     /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
     public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, elideProof));

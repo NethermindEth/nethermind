@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core.Events;
 using Nethermind.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Core.Test.Builders
 {
@@ -63,6 +64,14 @@ namespace Nethermind.Core.Test.Builders
         /// </summary>
         public static void ForceMainChainForTest(this IBlockTree blockTree, IReadOnlyList<Block> blocks, bool wereProcessed = true, bool forceUpdateHeadBlock = false) =>
             ((BlockTree)blockTree).MarkBlocksCanonicalForTest(blocks, wereProcessed, forceUpdateHeadBlock);
+
+        /// <summary>Test-only: inserts <paramref name="header"/> letting the block tree derive its total difficulty.</summary>
+        public static AddBlockResult Insert(this IBlockTree blockTree, BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+            blockTree.Insert(header, null, headerOptions);
+
+        /// <summary>Test-only: inserts <paramref name="headers"/> letting the block tree derive their total difficulties.</summary>
+        public static void BulkInsertHeader(this IBlockTree blockTree, IReadOnlyList<BlockHeader> headers, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+            blockTree.BulkInsertHeader(headers, new UInt256?[headers.Count], headerOptions);
 
         public static Task WaitForNewBlock(this IBlockTree blockTree, CancellationToken cancellation) => Wait.ForEventCondition<BlockReplacementEventArgs>(
                 cancellation,

@@ -24,7 +24,6 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             {
                 expectedSyncModes &= ~SyncMode.StateNodes;
                 expectedSyncModes &= ~SyncMode.Full;
-                expectedSyncModes &= ~SyncMode.FastSync;
             }
 
             return expectedSyncModes;
