@@ -162,6 +162,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     [TestCase(Corruption.FlatAccountRemoved)]
     [TestCase(Corruption.TruncatedExtraAccount)]
     [TestCase(Corruption.MalformedSlotExtraAccount)]
+    [TestCase(Corruption.LastKeyExtraAccount)]
     [TestCase(Corruption.StateNodeChanged)]
     [TestCase(Corruption.StateNodeMissing)]
     public void Verify_CorruptedStateTrie_CountsAccountsAsTheTrieWalk(Corruption corruption)
@@ -290,6 +291,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         FlatAccountRemoved,
         TruncatedExtraAccount,
         MalformedSlotExtraAccount,
+        LastKeyExtraAccount,
         StateNodeChanged,
         StateNodeMissing,
     }
@@ -342,6 +344,9 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
                 WriteFlatAccount(TestItem.AddressA, new Account(1, 1, Keccak.Compute("extra"), Keccak.OfAnEmptyString));
                 WriteFlatSlot(TestItem.AddressA, 0, Enumerable.Repeat((byte)0xEE, 200).ToArray());
                 break;
+            case Corruption.LastKeyExtraAccount:
+                _db.GetColumnDb(FlatDbColumns.Account).PutSpan(Enumerable.Repeat((byte)0xFF, 20).ToArray(), AccountDecoder.Slim.Encode(new Account(1, 1)));
+                break;
             case Corruption.FlatAccountRemoved:
                 WriteFlatAccount(_addresses[5], null);
                 break;
@@ -366,7 +371,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             case Corruption.FlatSlotChanged when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MismatchedSlot, Is.EqualTo(1));
                 break;
-            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount or Corruption.MalformedSlotExtraAccount:
+            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount or Corruption.MalformedSlotExtraAccount or Corruption.LastKeyExtraAccount:
                 Assert.That(stats.MissingInTrie, Is.GreaterThanOrEqualTo(1));
                 break;
             case Corruption.FlatSlotRemoved when !_layout.ElideStorageLeaves:

@@ -22,4 +22,18 @@ internal interface IStoredTrieNodeReader
     /// <summary>Copies the storage trie node of <paramref name="address"/> stored at <paramref name="path"/> into <paramref name="buffer"/>.</summary>
     /// <returns>The node length, <see cref="NotStored"/> or <see cref="TooLong"/>.</returns>
     int CopyStoredStorageNode(in ValueHash256 address, in TreePath path, Span<byte> buffer);
+
+    /// <summary>Compares the state trie node stored at <paramref name="path"/> with <paramref name="expected"/>, without a copy.</summary>
+    StoredNodeMatch MatchStoredStateNode(in TreePath path, ReadOnlySpan<byte> expected);
+
+    /// <summary>Compares the storage trie node of <paramref name="address"/> stored at <paramref name="path"/> with <paramref name="expected"/>, without a copy.</summary>
+    StoredNodeMatch MatchStoredStorageNode(in ValueHash256 address, in TreePath path, ReadOnlySpan<byte> expected);
+}
+
+/// <summary>How a stored trie node compares with the expected one.</summary>
+internal enum StoredNodeMatch
+{
+    NotStored,
+    Different,
+    Equal,
 }
