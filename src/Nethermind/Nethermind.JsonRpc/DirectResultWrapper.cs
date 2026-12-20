@@ -83,6 +83,8 @@ internal static class DirectJson
 
     private static readonly Type[] HandwrittenModelTypes =
     [
+        typeof(bool?),
+        typeof(TxType?),
         typeof(BlockForRpc),
         typeof(BlockTransactions),
         typeof(Withdrawal),
@@ -146,9 +148,6 @@ internal static class DirectJson
     {
         foreach (JsonConverter converter in options.Converters)
         {
-            // Nullable leaves use built-in wrappers; custom converters for exact nullable types must fall back.
-            if (converter.CanConvert(typeof(bool?)) || converter.CanConvert(typeof(TxType?))) return false;
-
             foreach (Type modelType in HandwrittenModelTypes)
             {
                 if (converter.CanConvert(modelType)) return false;

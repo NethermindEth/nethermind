@@ -26,18 +26,20 @@ internal sealed class DirectBlockResult(
     ValueHash256[]? transactionHashes = null) : DirectResultWrapper<BlockForRpc?>
 {
     private readonly ulong? _timestampMs = factory.GetModelTimestampMs(block.Header);
+    // Resolve once while constructing the result; block-finder lookups may touch the database.
+    private readonly UInt256? _totalDifficulty = factory.GetTotalDifficulty(block, specProvider);
 
     protected override BlockForRpc? CreateData()
     {
-        if (transactionHashes is null) return factory.Create(block, fullTransactions, specProvider);
+        if (transactionHashes is null) return new(block, _totalDifficulty, fullTransactions, specProvider, timestampMs: _timestampMs);
 
-        BlockForRpc model = factory.Create(block, includeFullTransactionData: false, specProvider, skipTxs: true);
+        BlockForRpc model = new(block, _totalDifficulty, includeFullTransactionData: false, specProvider, skipTxs: true, timestampMs: _timestampMs);
         model.Transactions = BlockTransactions.FromHashes(transactionHashes);
         return model;
     }
 
     protected override void WriteResult(Utf8JsonWriter writer) =>
-        BlockJsonWriter.WriteBlock(writer, block, factory.GetTotalDifficulty(block, specProvider), specProvider, _timestampMs, fullTransactions, transactionHashes);
+        BlockJsonWriter.WriteBlock(writer, block, _totalDifficulty, specProvider, _timestampMs, fullTransactions, transactionHashes);
 
     /// <summary>Creates the result, failing as building the model would for a transaction type with no RPC type.</summary>
     public static DirectBlockResult Create(

@@ -98,6 +98,12 @@ public class DirectResultSerializationTests
         public override void Write(Utf8JsonWriter writer, TxType? value, JsonSerializerOptions options) => writer.WriteStringValue("custom");
     }
 
+    private sealed class NullableContractResolver<T>(JsonConverter<T> converter) : IJsonTypeInfoResolver
+    {
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) =>
+            type == typeof(T) ? JsonMetadataServices.CreateValueInfo<T>(options, converter) : null;
+    }
+
     private sealed class ThrowingResult : DirectResultWrapper<BlockForRpc?>
     {
         protected override BlockForRpc? CreateData() => throw new InvalidOperationException();
@@ -341,20 +347,39 @@ public class DirectResultSerializationTests
         TestSpecProvider nonMerge = new(Amsterdam.Instance) { ChainId = ChainId };
         IBlockFinder knownFinder = BlockFinderWithKnownTotalDifficulty(block);
         using DirectBlockResult known = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(knownFinder, NullBlockTimestampMsProvider.Instance));
-        knownFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
+        knownFinder.Received(1).GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)));
         Assert.That(Write(known), Does.Contain("\"totalDifficulty\":\"0x11\""));
+        knownFinder.Received(1).GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)));
+        _ = known.Data;
         knownFinder.Received(1).GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)));
 
         IBlockFinder absentFinder = Substitute.For<IBlockFinder>();
         using DirectBlockResult absent = DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(absentFinder, NullBlockTimestampMsProvider.Instance));
         Assert.That(Write(absent), Does.Not.Contain("\"totalDifficulty\""));
+        _ = absent.Data;
+        absentFinder.Received(1).GetTotalDifficulty(Arg.Any<BlockHeader>());
 
         TestSpecProvider merge = new(Prague.Instance) { ChainId = ChainId, TerminalTotalDifficulty = 0 };
         IBlockFinder mergeFinder = Substitute.For<IBlockFinder>();
         mergeFinder.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns((UInt256?)17);
         using DirectBlockResult merged = DirectBlockResult.Create(block, false, merge, new BlockForRpcFactory(mergeFinder, NullBlockTimestampMsProvider.Instance));
         Assert.That(Write(merged), Does.Not.Contain("\"totalDifficulty\""));
+        _ = merged.Data;
         mergeFinder.DidNotReceive().GetTotalDifficulty(Arg.Any<BlockHeader>());
+    }
+
+    [Test]
+    public void Direct_block_total_difficulty_lookup_failure_happens_during_result_creation()
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        TestSpecProvider nonMerge = new(Amsterdam.Instance) { ChainId = ChainId };
+        IBlockFinder finder = Substitute.For<IBlockFinder>();
+        finder.GetTotalDifficulty(Arg.Is<BlockHeader>(header => ReferenceEquals(header, block.Header)))
+            .Returns(_ => throw new InvalidOperationException("total difficulty lookup failed"));
+
+        Assert.That(
+            () => DirectBlockResult.Create(block, false, nonMerge, new BlockForRpcFactory(finder, NullBlockTimestampMsProvider.Instance)),
+            Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("total difficulty lookup failed"));
     }
 
     [Test]
@@ -420,11 +445,20 @@ public class DirectResultSerializationTests
         }
     }
 
-    [Test]
-    public void Receipt_with_custom_nullable_bool_converter_matches_before_and_after_data_is_read()
+    [TestCase(false, TestName = "Receipt_with_custom_nullable_bool_converter_matches_before_and_after_data_is_read")]
+    [TestCase(true, TestName = "Receipt_with_custom_nullable_bool_resolver_matches_before_and_after_data_is_read")]
+    public void Receipt_with_custom_nullable_bool_registration_matches_before_and_after_data_is_read(bool resolverOnly)
     {
         JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
-        options.Converters.Add(new CustomNullableBoolConverter());
+        if (resolverOnly)
+        {
+            options.TypeInfoResolverChain.Insert(0, new NullableContractResolver<bool?>(new CustomNullableBoolConverter()));
+        }
+        else
+        {
+            options.Converters.Add(new CustomNullableBoolConverter());
+        }
+
         Transaction transaction = AllTransactions()[0];
         using DirectReceiptResult result = new(transaction.Hash!, Receipts(transaction).First(), 1_700_000_000, new TxGasInfo(7), 5, null);
 
@@ -438,6 +472,15 @@ public class DirectResultSerializationTests
             Assert.That(before, Is.EqualTo(after));
             Assert.That(after, Does.Contain("\"removed\":\"custom\""));
         }
+    }
+
+    [Test]
+    public void Direct_path_rejects_resolver_for_custom_nullable_transaction_type()
+    {
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions);
+        options.TypeInfoResolverChain.Insert(0, new NullableContractResolver<TxType?>(new CustomNullableTxTypeConverter()));
+
+        Assert.That(DirectJson.IsEligibleOptions(options), Is.False);
     }
 
     [Test]
