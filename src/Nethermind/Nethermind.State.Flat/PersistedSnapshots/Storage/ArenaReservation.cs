@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Numerics;
 using Nethermind.Core.Utils;
 
 namespace Nethermind.State.Flat.PersistedSnapshots.Storage;
@@ -17,6 +18,7 @@ public sealed class ArenaReservation : SmallRefCountingDisposable
     // ArenaFile dictionary lookup.
     private readonly ArenaFile _arenaFile;
     private readonly long _initialSize;
+    private static readonly int OsPageShift = BitOperations.TrailingZeroCount((uint)PageLayout.OsPageSize);
 
     private int ArenaId { get; }
     internal long Offset { get; }
@@ -71,6 +73,9 @@ public sealed class ArenaReservation : SmallRefCountingDisposable
         TrackPages(localOffset, length, out _, out _);
     }
 
+    internal void TouchPage(long pageBase) =>
+        TouchPage(_arenaManager.PageTracker, (uint)(pageBase >> OsPageShift));
+
     /// <summary>
     /// Deliberate pre-fault: track residency as <see cref="TouchRange"/> does, then — when more than one
     /// probed page was a non-<see cref="PageResidencyTracker.TouchOutcome.Hit"/> — issue a <em>single</em>
@@ -112,14 +117,20 @@ public sealed class ArenaReservation : SmallRefCountingDisposable
         PageResidencyTracker tracker = _arenaManager.PageTracker;
         for (uint p = firstPage; p <= lastPage; p++)
         {
-            PageResidencyTracker.TouchOutcome outcome = tracker.TryTouch(ArenaId, p,
-                out int evictedArenaId, out uint evictedPageIdx);
+            PageResidencyTracker.TouchOutcome outcome = TouchPage(tracker, p);
             if (outcome == PageResidencyTracker.TouchOutcome.Hit) continue;
             missedCount++;
-            if (outcome == PageResidencyTracker.TouchOutcome.Evicted)
-                _arenaManager.QueueEviction(evictedArenaId, evictedPageIdx);
         }
         return missedCount;
+    }
+
+    private PageResidencyTracker.TouchOutcome TouchPage(PageResidencyTracker tracker, uint pageIdx)
+    {
+        PageResidencyTracker.TouchOutcome outcome = tracker.TryTouch(ArenaId, pageIdx,
+            out int evictedArenaId, out uint evictedPageIdx);
+        if (outcome == PageResidencyTracker.TouchOutcome.Evicted)
+            _arenaManager.QueueEviction(evictedArenaId, evictedPageIdx);
+        return outcome;
     }
 
     /// <summary>
