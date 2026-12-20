@@ -418,6 +418,8 @@ public static partial class EvmInstructions
         // EIP-8141: SELFDESTRUCT reverts in a frame transaction
         if (vm.TxExecutionContext.FrameTxContext is not null)
         {
+            if (TTracingInst.IsActive)
+                vm.TraceOperationReady(0);
             vm.StageReturnData(default, isRevert: true);
             return EvmExceptionType.Revert;
         }

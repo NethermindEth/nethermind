@@ -916,6 +916,31 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void Execute_TracedFrameSelfDestructWithJavaScriptTracer_ReportsStepThenRevertFault([Values] bool populatedStack)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, populatedStack
+            ? Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done
+            : [(byte)Instruction.SELFDESTRUCT], 5);
+        GethTraceOptions options = GethTraceOptions.Default with
+        {
+            Tracer = """
+                {
+                    events: [],
+                    step: function(log) { if (log.op.toString() == "SELFDESTRUCT") this.events.push("step:" + log.getCost() + ":" + (log.getError() || "")); },
+                    fault: function(log) { this.events.push("fault:" + log.getError()); },
+                    result: function() { return this.events; }
+                }
+                """
+        };
+
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        using JsonDocument document = TraceThroughReceiptsTracer(tx, options, baseFeePerGas: 0, out _);
+
+        Assert.That(document.RootElement.EnumerateArray().Select(static e => e.GetString()), Is.EqualTo(new[] { "step:0:", "fault:execution reverted" }));
+    }
+
+    [Test]
     public void Execute_FrameSelfDestructTracedWithPrestateTracer_DoesNotRecordTheBeneficiary()
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
