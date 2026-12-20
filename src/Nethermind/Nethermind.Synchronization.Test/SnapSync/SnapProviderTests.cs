@@ -23,6 +23,7 @@ using ConcurrentCollections;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -1500,7 +1501,7 @@ public partial class SnapProviderTests
                 dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, directory.Path)
             .CreateColumnsDb<FlatDbColumns>(new DbSettings("Flat", directory.Path));
         // Small enough that buckets fill and are ingested while the ranges run.
-        SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         FlatSnapTrieFactory ingestedFactory = new(
             new RocksDbPersistence(ingestedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout, snapSstIngestion: ingestion),
             Substitute.For<IPersistenceManager>(), ingestedDb, new MemDb(), syncConfig, LimboLogs.Instance, trieLayout, ingestion);

@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Diagnostics;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
@@ -42,6 +43,8 @@ namespace Nethermind.State.Flat.Sync.Snap;
 /// Durability matches the write batches it replaces: snap writes skip the WAL and are durable only once a checkpoint
 /// flushes them, and a resumed sync discards whatever was written after the checkpoint. <see cref="Drain"/> runs
 /// ahead of each checkpoint flush; files staged but not ingested at a crash are deleted on the next <see cref="Begin"/>.
+/// A failed ingest loses the entries of its file, so it stops the node before a checkpoint can claim them; the next
+/// run syncs them again.
 /// </para>
 /// </remarks>
 public sealed class SnapSstIngestion
@@ -57,17 +60,19 @@ public sealed class SnapSstIngestion
     private readonly IngestedColumn[] _columns;
     private readonly long _bucketBytes;
     private readonly ILogger _logger;
+    private readonly IProcessExitSource _processExitSource;
     private volatile bool _isActive;
     private volatile Exception? _failure;
 
-    public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager)
-        : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, logManager)
+    public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, IProcessExitSource processExitSource, ILogManager logManager)
+        : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, processExitSource, logManager)
     {
     }
 
-    internal SnapSstIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, ILogManager logManager)
+    internal SnapSstIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, IProcessExitSource processExitSource, ILogManager logManager)
     {
         _logger = logManager.GetClassLogger<SnapSstIngestion>();
+        _processExitSource = processExitSource;
         _bucketBytes = bucketBytes;
         List<IngestedColumn> columns = [];
         if (ingestLeaves) AddColumns(db, columns, indexed: false, FlatDbColumns.Account, FlatDbColumns.Storage);
@@ -160,10 +165,14 @@ public sealed class SnapSstIngestion
             throw new InvalidOperationException("Snap SST ingestion failed earlier; the entries it buffered are lost and the state ranges must be synced again.", failure);
     }
 
+    // The snap sync dispatcher logs a failed response and requests the range again, so without the exit the sync
+    // would download and drop ranges until a restart.
     private void Fail(Exception e)
     {
-        _failure ??= e;
-        if (_logger.IsError) _logger.Error("Snap SST ingestion failed; the snap sync fails when it next writes or drains.", e);
+        if (Interlocked.CompareExchange(ref _failure, e, null) is not null) return;
+
+        if (_logger.IsError) _logger.Error("Snap SST ingestion failed, so the entries it buffered are lost. The node stops; the next run syncs the lost state ranges again.", e);
+        _processExitSource.Exit(ExitCodes.GeneralError);
     }
 
     private void SweepStagingDir(string dir)
@@ -266,7 +275,7 @@ public sealed class SnapSstIngestion
         public bool Overlaps(ReadOnlySpan<byte> first, ReadOnlySpan<byte> last, bool isLastInclusive)
         {
             if (_minLength < 0 || first.SequenceCompareTo(Max) > 0) return false;
-            int lastToMin = last.SequenceCompareTo(Min);
+            int lastToMin = last.IsEmpty ? 1 : last.SequenceCompareTo(Min);
             return isLastInclusive ? lastToMin >= 0 : lastToMin > 0;
         }
 

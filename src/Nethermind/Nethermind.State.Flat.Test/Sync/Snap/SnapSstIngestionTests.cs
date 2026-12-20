@@ -5,6 +5,7 @@ using System;
 using System.IO;
 using System.Linq;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -40,7 +41,7 @@ public class SnapSstIngestionTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SmallBucketBytes, LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SmallBucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
 
         ingestion.Begin();
@@ -73,7 +74,7 @@ public class SnapSstIngestionTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
         // An account in another bucket, so no buffered write is near it.
         int other = Enumerable.Range(1, 100).First(i => Path(i).Bytes[0] >> 4 != Path(0).Bytes[0] >> 4);
@@ -141,7 +142,7 @@ public class SnapSstIngestionTests
         string stagingDir;
         using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
         {
-            SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, LimboLogs.Instance);
+            SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
             RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
             ingestion.Begin();
             WriteAccounts(persistence, 0, 1, nonce: 1);
@@ -157,7 +158,7 @@ public class SnapSstIngestionTests
 
         using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
         {
-            SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, LimboLogs.Instance);
+            SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
             RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
             ingestion.Begin();
 
@@ -176,7 +177,7 @@ public class SnapSstIngestionTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.EnableSnapDoubleWriteCheck.Returns(doubleWriteCheck);
@@ -290,7 +291,7 @@ public class SnapSstIngestionTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
-        SnapSstIngestion ingestion = new(db, ingestLeaves: leaves, ingestTrieNodes: !leaves, SnapSstIngestion.BucketBytes, LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: leaves, ingestTrieNodes: !leaves, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
 
         ingestion.Begin();
@@ -307,9 +308,48 @@ public class SnapSstIngestionTests
         ingestion.End();
     }
 
+    [Test]
+    public void Open_ended_range_reads_see_buffered_leaves()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
+
+        ingestion.Begin();
+        WriteAccounts(persistence, 0, 1, nonce: 1);
+        ISortedKeyValueStore reads = ingestion.ReadsOf(FlatDbColumns.Account, forWriteBatch: true)!;
+
+        Assert.Throws<InvalidOperationException>(() => reads.GetViewBetween([], []));
+        ingestion.End();
+    }
+
+    [Test]
+    public void A_failed_ingest_stops_the_node()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        IProcessExitSource processExitSource = Substitute.For<IProcessExitSource>();
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, processExitSource, LimboLogs.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
+
+        ingestion.Begin();
+        // A file in place of the staging directory makes the ingest fail.
+        File.WriteAllBytes(((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account)).IngestStagingDir, []);
+        WriteAccounts(persistence, 0, 1, nonce: 1);
+        WriteAccounts(persistence, 1, 1, nonce: 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.Throws<InvalidOperationException>(ingestion.Drain);
+            Assert.Throws<InvalidOperationException>(() => WriteAccounts(persistence, 2, 1, nonce: 1));
+            processExitSource.Received(1).Exit(ExitCodes.GeneralError);
+        }
+    }
+
     private static (SnapSstIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes)
     {
-        SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, LimboLogs.Instance);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         return (ingestion, new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion));
     }
 
