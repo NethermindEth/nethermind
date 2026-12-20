@@ -176,6 +176,8 @@ internal sealed class GethLikeBlockDeadlineTracer(
     internal void HandleFailure(Exception exception)
     {
         Exception failure = exception is OperationCanceledException && Expired ? new GethTraceDeadlineException() : exception;
+        if (failure is GethTraceDeadlineException && inner is GethLikeBlockEnvelopeStreamingTracer envelope)
+            envelope.AbandonEnvelope();
         try { Dispose(); }
         catch (Exception cleanupException)
         {

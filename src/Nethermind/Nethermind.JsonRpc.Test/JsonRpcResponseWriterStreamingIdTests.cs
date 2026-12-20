@@ -249,6 +249,54 @@ public class JsonRpcResponseWriterStreamingIdTests
         }
     }
 
+    [Test]
+    public async Task Opcode_deadline_cleanup_cannot_commit_a_full_stage()
+    {
+        using RecyclableMemoryStream stream = RecyclableStream.GetStream("opcode-deadline");
+        CountingStreamPipeWriter transport = new(stream, initialWrittenCount: 0);
+        using JsonRpcSuccessResponse response = new()
+        {
+            Id = new JsonRpcId(42L),
+            Result = new GethLikeTxTraceStreamingBlockResult((writer, pipe, token) =>
+            {
+                StagingPipeWriter stage = (StagingPipeWriter)pipe!;
+                GethTraceOptions options = new();
+                using GethLikeBlockDeadlineTracer tracer = new(new GethLikeBlockEnvelopeStreamingTracer(options, writer, stage, token), options, token);
+                tracer.StartNewBlockTrace(Build.A.Block.TestObject);
+                using ITxTracer tx = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
+                writer.Flush();
+                // Leave no staging capacity for a synthetic failure footer; the stage is not committed yet.
+                int remaining = StreamableResultWriter.FlushThresholdBytes - (int)stage.UnflushedBytes;
+                stage.GetSpan(remaining)[..remaining].Fill((byte)' ');
+                stage.Advance(remaining);
+                if (stage.IsCommitted) throw new InvalidOperationException("The test must reach cleanup before commitment.");
+
+                GethTraceDeadlineException failure = new();
+                tracer.HandleFailure(failure);
+                throw failure;
+            }, new CancellationTokenSource(), NullLogger.Instance)
+            { PropagateExecutionTimeout = true },
+            Streaming = CreateStreamingContext(nameof(IDebugRpcModule.debug_traceBlockByNumber))
+        };
+        try
+        {
+            await JsonRpcResponseWriter.WriteAsync(transport, response, EthereumJsonSerializer.JsonOptions, CancellationToken.None);
+            await transport.FlushAsync();
+        }
+        finally { await transport.CompleteAsync(); }
+
+        using JsonDocument document = JsonDocument.Parse(stream.ToArray());
+        JsonElement envelope = document.RootElement;
+        JsonElement error = envelope.GetProperty("error");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(envelope.GetProperty("id").GetInt32(), Is.EqualTo(42));
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo("execution timeout"));
+            Assert.That(envelope.TryGetProperty("result", out _), Is.False);
+        }
+    }
+
     public static IEnumerable<TestCaseData> StreamedDeadlineBatchCases()
     {
         foreach (string method in new[] { nameof(IDebugRpcModule.debug_traceBlockByNumber), nameof(IDebugRpcModule.debug_traceBlockByHash), "trace_call" })
