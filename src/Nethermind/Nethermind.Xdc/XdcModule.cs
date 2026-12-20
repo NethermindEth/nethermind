@@ -6,6 +6,7 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -27,6 +28,8 @@ using Nethermind.Network;
 using Nethermind.Network.Discovery.Discv4;
 using Nethermind.Network.Discovery.Discv4.Messages;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.Sync;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.TxPool;
@@ -50,6 +53,7 @@ public class XdcModule : Module
         builder
             .AddModule(new XdcHeaderModule())
             .AddDecorator<IRocksDbConfigFactory, XdcRocksDbConfigFactory>() // Register custom RocksDb config factory that handles XdcSnapshots without validation
+            .AddDecorator<IReceiptsRootCalculator, XdcReceiptsRootCalculator>()
             .AddProtocolHandler<P2P.XdcProtocolHandler>() // One factory per version; each intercepts the ETH protocol at its own version number
             .AddProtocolHandler<P2P.Xdc164ProtocolHandler>()
             .AddProtocolHandler<P2P.Xdc165ProtocolHandler>()
@@ -62,6 +66,7 @@ public class XdcModule : Module
             .AddDecorator<IGenesisBuilder, XdcGenesisBuilder>()
             .AddScoped<IBlockProcessor, XdcBlockProcessor>()
             .AddKeyedScoped<BlockProcessor, XdcTransactionTraceBlockProcessor>(TransactionTraceModule.BlockProcessorKey)
+            .AddSingleton<IBlockExecutionContextFactory, XdcBlockExecutionContextFactory>()
 
             .Add<StartXdcBlockProducer>()
             .AddSingleton<XdcBlockProducerFactory>()
@@ -99,6 +104,7 @@ public class XdcModule : Module
             .AddSingleton<IForensicsProcessor, NullForensicsProcessor>()
 
             // Validators
+            .AddDecorator<ITxValidator>(static (_, txValidator) => XdcTxValidator.Decorate(txValidator))
             .AddSingleton<IBlockValidator, XdcBlockValidator>()
             .AddSingleton<IHeaderValidator, XdcHeaderValidator>()
             .AddSingleton<ISealValidator, XdcSealValidator>()
@@ -121,6 +127,7 @@ public class XdcModule : Module
             .AddSingleton<IBeaconSyncStrategy, XdcBeaconSyncStrategy>()
             .AddSingleton<IXdcStateSyncSnapshotManager, XdcStateSyncSnapshotManager>()
             .AddSingleton<IStateSyncPivot, XdcStateSyncPivot>()
+            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>()
 
 
             //Network
@@ -207,6 +214,9 @@ public class XdcModule : Module
         IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnv)
     {
         IXdcReleaseSpec spec = (XdcReleaseSpec)specProvider.GetFinalSpec();
-        return new MasternodeVotingContract(spec.MasternodeVotingContract, readOnlyTxProcessingEnv);
+        return new MasternodeVotingContract(spec.MasternodeVotingContract, readOnlyTxProcessingEnv, VotingContractCandidatesSlot);
     }
+
+    /// <summary>The storage slot of the <c>candidates</c> array in this chain's validator contract.</summary>
+    protected virtual ulong VotingContractCandidatesSlot => MasternodeVotingContract.MainnetCandidatesSlot;
 }

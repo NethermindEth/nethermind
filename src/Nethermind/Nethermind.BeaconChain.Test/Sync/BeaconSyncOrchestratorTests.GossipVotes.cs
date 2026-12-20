@@ -731,7 +731,7 @@ public partial class BeaconSyncOrchestratorTests
         return router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true, Snappy.CompressToArray(PayloadAttestationMessage.Encode(new PayloadAttestationMessage
         {
             ValidatorIndex = validatorIndex,
-            Data = new PayloadAttestationData { BeaconBlockRoot = Keccak.Compute("voted block"), Slot = slot, PayloadPresent = payloadPresent },
+            Data = new PayloadAttestationData { BeaconBlockRoot = Hash256.Zero, Slot = slot, PayloadPresent = payloadPresent },
             Signature = new BlsSignature([.. Enumerable.Repeat(signatureSeed, BlsSignature.Length)]),
         })), GossipVerdict.None, source);
     }
@@ -740,7 +740,8 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Head_step_tells_the_router_the_ptc_so_only_members_reach_fork_choice()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
+            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
         Harness harness = CreateHarness(wallSlot: slot, router: router);
         harness.Importer.Ptc = _ => [7];
         harness.Orchestrator.RouteGossipEvents();
@@ -763,7 +764,8 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 2;
         ulong slot = (ulong)((long)wallSlot + slotOffset);
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddMilliseconds(millisecondsIntoWallSlot))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddMilliseconds(millisecondsIntoWallSlot))),
+            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
         Harness harness = CreateHarness(wallSlot: wallSlot, router: router);
         harness.Importer.Ptc = committeeSlot => [committeeSlot];
         harness.Orchestrator.RouteGossipEvents();
@@ -782,7 +784,8 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Head_step_that_cannot_read_the_committee_leaves_the_votes_ignored()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
+            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
         Harness harness = CreateHarness(wallSlot: slot, router: router);
         harness.Importer.Ptc = _ => null;
         harness.Orchestrator.RouteGossipEvents();
@@ -799,7 +802,8 @@ public partial class BeaconSyncOrchestratorTests
     private static (ulong Slot, GossipRouter Router, Harness Harness) CreatePayloadVoteHarness()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))),
+            BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, slot));
         return (slot, router, CreateHarness(router: router));
     }
 
@@ -807,7 +811,7 @@ public partial class BeaconSyncOrchestratorTests
         router.Handle(GossipTopics.PayloadAttestationMessage, gloasTopic: true, Snappy.CompressToArray(PayloadAttestationMessage.Encode(new PayloadAttestationMessage
         {
             ValidatorIndex = validatorIndex,
-            Data = new PayloadAttestationData { BeaconBlockRoot = Keccak.Compute("voted block"), Slot = slot, PayloadPresent = true },
+            Data = new PayloadAttestationData { BeaconBlockRoot = Hash256.Zero, Slot = slot, PayloadPresent = true },
             Signature = new BlsSignature([.. Enumerable.Repeat(signatureSeed, BlsSignature.Length)]),
         })));
 }

@@ -179,6 +179,8 @@ public partial class BlockAccessListManager(
                 _suggestedChargeableStorageReads = (ulong)suggested.TotalStorageReads - SystemContractStorageReads(suggested);
             }
             _gasRemaining = suggestedBlock.GasUsed;
+            if (ParallelExecutionEnabled)
+                PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
         }
 
         _balWarmupTask = StartBalReadWarmup(suggestedBlock);
@@ -270,7 +272,12 @@ public partial class BlockAccessListManager(
     public ITransactionProcessorAdapter GetTxProcessor(uint? balIndex = null)
     {
         CheckInitialized();
-        return _txProcessorWithWorldStateManager.Get(balIndex).TxProcessorAdapter;
+        TxProcessorWithWorldState worker = _txProcessorWithWorldStateManager.Get(balIndex);
+        if (worker.TxProcessor is BalFootprintTransactionProcessor reuse)
+        {
+            reuse.SuggestedValidationIndex = _suggestedValidationIndex;
+        }
+        return worker.TxProcessorAdapter;
     }
 
     public void NextTransaction()
@@ -346,6 +353,7 @@ public partial class BlockAccessListManager(
             // still merges per-tx slots into the target in order, preserving incremental
             // validation semantics.
             _parallelTxProcessorWithWorldStateManager!.Value.Return(balIndex);
+            PrecomputeSliceValidation(balIndex);
         }
     }
 
@@ -379,8 +387,9 @@ public partial class BlockAccessListManager(
         => _txProcessorWithWorldStateManager!.MergeAndReturnBal(
             balIndex,
             _currentGeneratedBlockAccessList,
-            RegisterGeneratedSlice);
+            OnSliceMerged);
 
+    [MemberNotNull(nameof(_txProcessorWithWorldStateManager), nameof(_gasRemaining), nameof(_blockExecutionContext))]
     private void CheckInitialized()
     {
         if (_txProcessorWithWorldStateManager is null) ThrowNotInitialized(nameof(_txProcessorWithWorldStateManager));
@@ -403,6 +412,8 @@ public partial class BlockAccessListManager(
         _validatedRowCount = 0;
         _hasGeneratedRequiredReadAccountMismatch = false;
         _currentGeneratedBlockAccessList = null;
+        _preBlockStorageWipes.Clear();
+        _preBlockStorageWriteBacks.Clear();
     }
 
     [DoesNotReturn]

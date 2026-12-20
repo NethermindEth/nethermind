@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Serialization.Json;
 using System.IO.Abstractions;
 
@@ -49,7 +51,7 @@ public class GethLikeBlockFileTracer : BlockTracerBase<GethLikeTxTrace, GethLike
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _spec = spec ?? throw new ArgumentNullException(nameof(spec));
 
-        string hash = _block.Hash.Bytes[..4].ToHexString(true);
+        string hash = _block.GetOrCalculateHash().Bytes[..4].ToHexString(true);
 
         _fileNameFormat = _fileSystem.Path.Combine(_fileSystem.Path.GetTempPath(), $"block_{hash}-{{0}}-{{1}}-{{2}}.jsonl");
 
@@ -80,10 +82,12 @@ public class GethLikeBlockFileTracer : BlockTracerBase<GethLikeTxTrace, GethLike
 
     protected override GethLikeTxFileTracer OnStart(Transaction? tx)
     {
+        ArgumentNullException.ThrowIfNull(tx);
+
         // Ensure the current file stream is disposed in case of API misuse
         DisposeFileStreamIfAny();
 
-        _fileNames.Add(GetFileName(tx.Hash));
+        _fileNames.Add(GetFileName(tx.Hash ?? tx.CalculateHash()));
 
         _file = _fileSystem.File.OpenWrite(_fileNames.Last());
         _jsonWriter = new(_file);
@@ -111,6 +115,7 @@ public class GethLikeBlockFileTracer : BlockTracerBase<GethLikeTxTrace, GethLike
 
     private void DumpTraceEntry(GethTxFileTraceEntry entry)
     {
+        Debug.Assert(_jsonWriter is not null);
         if (!LimitReached)
             TypeInfoJsonSerializer.Serialize(_jsonWriter, entry, _serializerOptions);
         if (LimitReached) _txTracer?.StopCapture();
@@ -146,7 +151,8 @@ public class GethLikeBlockFileTracer : BlockTracerBase<GethLikeTxTrace, GethLike
 
         for (; index < _block.Transactions.Length; index++)
         {
-            if (_block.Transactions[index].Hash == txHash)
+            Transaction transaction = _block.Transactions[index];
+            if ((transaction.Hash ?? transaction.CalculateHash()) == txHash)
                 break;
         }
 

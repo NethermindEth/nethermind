@@ -12,14 +12,18 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain.Headers;
 
-public class HeaderStore : IHeaderStore, IClearableCache
+public class HeaderStore : IHeaderStore, IClearableCache, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(HeaderStore);
+
     // SyncProgressResolver MaxLookupBack is 256, add 16 wiggle room
     public const int CacheSize = 256 + 16;
 
@@ -413,7 +417,7 @@ public class HeaderStore : IHeaderStore, IClearableCache
         return bloom.Length == Bloom.ByteLength;
     }
 
-    public void Cache(BlockHeader header) => _headerCache.Set(in header.Hash.ValueHash256, header);
+    public void Cache(BlockHeader header) => _headerCache.Set(in header.GetOrCalculateHash().ValueHash256, header);
 
     public void Delete(Hash256 blockHash)
     {
@@ -545,7 +549,7 @@ public class HeaderStore : IHeaderStore, IClearableCache
         {
             if (view.CurrentKey.Length != NumberPrefixedKeyLength) continue; // skip old hash-only keys
 
-            BlockHeader header = _headerDecoder.Decode(view.CurrentValue, RlpBehaviors.TrustedInput | RlpBehaviors.ExcludeHashes);
+            if (_headerDecoder.Decode(view.CurrentValue, RlpBehaviors.TrustedInput | RlpBehaviors.ExcludeHashes) is not { } header) continue;
             header.Hash = new Hash256(view.CurrentKey[sizeof(ulong)..]);
             prefetched[header.Hash.ValueHash256] = header;
         }

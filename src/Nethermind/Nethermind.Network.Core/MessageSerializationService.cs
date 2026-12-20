@@ -56,10 +56,11 @@ public class MessageSerializationService : IMessageSerializationService
     public T Deserialize<T>(ZeroPacket packet) where T : MessageBase
     {
         IMessageSerializer<T> serializer = GetSerializer<T>();
-        Memory<byte> content = packet.Content;
-        return serializer is IOwningMessageSerializer<T> owningSerializer
-            ? owningSerializer.Deserialize(packet.LeaseContent(), content)
-            : serializer.Deserialize(content.Span);
+        if (serializer is not IOwningMessageSerializer<T> owningSerializer)
+            return serializer.Deserialize(packet.Content);
+
+        IMemoryOwner<byte> lease = packet.LeaseContent();
+        return owningSerializer.Deserialize(lease, lease.Memory);
     }
 
     public void Serialize<T>(T message, IBufferWriter<byte> writer) where T : MessageBase
@@ -85,7 +86,7 @@ public class MessageSerializationService : IMessageSerializationService
     // The constructor admits only a serializer of the message type it is registered for, so the cast cannot fail.
     private IMessageSerializer<T> GetSerializer<T>() where T : MessageBase
     {
-        if (!_serializers.TryGetValue(typeof(T).TypeHandle, out object serializer))
+        if (!_serializers.TryGetValue(typeof(T).TypeHandle, out object? serializer))
             ThrowNoSerializerRegistered<T>();
 
         return (IMessageSerializer<T>)serializer;

@@ -14,7 +14,10 @@ using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
-using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using NSubstitute;
@@ -45,8 +48,8 @@ public class BeaconApiErrorMappingTests
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         IBeaconChainStatusSource failingStatus = Substitute.For<IBeaconChainStatusSource>();
         failingStatus.CurrentHead.Throws(new InvalidOperationException(UnrelatedInternalDetail));
-        BeaconApiEndpoints.AddServices(builder.Services, Spec, failingStatus, _host.Clock, _host.Store,
-            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), new());
+        BeaconApiEndpoints.AddServices(builder.Services, Spec, ConfigSpecOverrides.ForBuiltIn(Spec), failingStatus, _host.Clock, _host.Store,
+            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<ISyncCommitteeApi>(), new());
         _pipeline = builder.Build();
         BeaconApiEndpoints.UseMiddleware(_pipeline, LimboLogs.Instance);
         BeaconApiHost.MapRoutes(_pipeline);

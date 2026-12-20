@@ -53,7 +53,7 @@ jobs:
         run: dotnet build tools/DocGen/DocGen/DocGen.csproj -c release -o DocGen
 
       - name: Generate docs
-        run: n/DocGen/DocGen $GITHUB_WORKSPACE/d --config --jsonrpc --metrics
+        run: n/DocGen/DocGen $GITHUB_WORKSPACE/d --config --jsonrpc --metrics --networks --openrpc
 
       - name: Tag a new version
         if: github.event_name == 'release' && !github.event.release.prerelease

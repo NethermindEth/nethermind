@@ -33,13 +33,13 @@ namespace Nethermind.KeyStore.Config
 
         public int IVSize { get; set; } = 16;
 
-        public string TestNodeKey { get; set; }
+        public string? TestNodeKey { get; set; }
 
-        public string BlockAuthorAccount { get; set; }
+        public string? BlockAuthorAccount { get; set; }
 
-        public string EnodeAccount { get; set; }
+        public string? EnodeAccount { get; set; }
 
-        public string EnodeKeyFile { get; set; }
+        public string? EnodeKeyFile { get; set; }
 
         public string[] Passwords { get; set; } = [];
 

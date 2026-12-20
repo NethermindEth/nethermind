@@ -109,38 +109,72 @@ public class BlockAccessListStore : IBlockAccessListStore
     }
 
     /// <inheritdoc/>
-    /// <remarks>Reads the lists that are not pending in one batch.</remarks>
-    public void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges)
+    public void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges) =>
+        AppendRlps(blockNumbers, blockHashes, destination, ranges, long.MaxValue);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Appends the lists in the order of <paramref name="blockHashes"/>. Each run of stored lists between pending lists
+    /// is read in one batch.
+    /// </remarks>
+    public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit)
     {
+        AppendingDecoder decoder = new(destination, destination.Count, Math.Max(byteLimit, 0));
         using ArrayPoolSpan<byte> keys = new(blockHashes.Length * KeyLength);
-        using ArrayPoolSpan<int> stored = new(blockHashes.Length);
-        int count = 0;
+        int runStart = 0;
         for (int i = 0; i < blockHashes.Length; i++)
         {
-            if (_pending is not null && _pending.TryGet(in blockHashes[i], out byte[] pendingRlp))
+            if (_pending is null || !_pending.TryGet(in blockHashes[i], out byte[] pendingRlp))
             {
-                ranges[i] = new AppendingDecoder(destination).Decode(pendingRlp);
+                KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumbers[i], blockHashes[i], keys.Slice((i - runStart) * KeyLength, KeyLength));
                 continue;
             }
 
-            KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockNumbers[i], blockHashes[i], keys.Slice(count * KeyLength, KeyLength));
-            stored[count++] = i;
+            int appended = AppendStored(keys, runStart, i - runStart, ranges, decoder);
+            if (appended < i) return appended;
+
+            ranges[i] = decoder.Decode(pendingRlp);
+            if (ranges[i] is { } range && range.Equals(AppendingDecoder.Skipped)) return i;
+
+            runStart = i + 1;
+            if (decoder.LimitExceeded) return runStart;
         }
 
-        using ArrayPoolSpan<Range?> storedRanges = new(count);
-        _balDb.GetMany<Range?, AppendingDecoder>(keys.Slice(0, count * KeyLength), KeyLength, storedRanges, new(destination));
-        for (int j = 0; j < count; j++)
-        {
-            ranges[stored[j]] = storedRanges[j];
-        }
+        return AppendStored(keys, runStart, blockHashes.Length - runStart, ranges, decoder);
     }
 
-    /// <remarks>An empty value reads as missing, as <see cref="IReadOnlyKeyValueStore.GetOwnedMemory"/> reads it.</remarks>
-    private readonly struct AppendingDecoder(ArrayPoolList<byte> destination) : IValueDecoder<Range?>
+    /// <returns>The index after the last list of the run whose range is set.</returns>
+    private int AppendStored(ReadOnlySpan<byte> keys, int runStart, int count, Span<Range?> ranges, AppendingDecoder decoder)
     {
+        if (count == 0) return runStart;
+
+        Span<Range?> run = ranges.Slice(runStart, count);
+        _balDb.GetMany<Range?, AppendingDecoder>(keys[..(count * KeyLength)], KeyLength, run, decoder);
+        for (int j = 0; j < count; j++)
+        {
+            if (run[j] is { } range && range.Equals(AppendingDecoder.Skipped)) return runStart + j;
+        }
+
+        return runStart + count;
+    }
+
+    /// <remarks>
+    /// An empty value reads as missing, as <see cref="IReadOnlyKeyValueStore.GetOwnedMemory"/> reads it. When the bytes
+    /// appended from <paramref name="first"/> pass <paramref name="byteLimit"/>, the next lists are <see cref="Skipped"/>.
+    /// The limit is not negative, so the first list is always appended and each call makes progress.
+    /// </remarks>
+    private readonly struct AppendingDecoder(ArrayPoolList<byte> destination, int first = 0, long byteLimit = long.MaxValue)
+        : IValueDecoder<Range?>
+    {
+        /// <summary>Marks a list that is not appended. An appended list never gets a range from the end.</summary>
+        public static readonly Range Skipped = ^0..^0;
+
+        public bool LimitExceeded => destination.Count - first > byteLimit;
+
         public Range? Decode(ReadOnlySpan<byte> buffer)
         {
             if (buffer.IsEmpty) return null;
+            if (LimitExceeded) return Skipped;
 
             int start = destination.Count;
             destination.AddRange(buffer);

@@ -59,7 +59,7 @@ public class ReceiptSyncFeedTests
         for (ulong i = 1; i < 100; i++)
         {
             Block block = _syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!;
-            _syncingToBlockTree.Insert(block.Header);
+            _syncingToBlockTree.Insert(block.Header, _syncingFromBlockTree.GetTotalDifficulty(block.Header));
             _syncingToBlockTree.Insert(block);
         }
 

@@ -79,7 +79,6 @@ public class XdcSubnetBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
-            TotalDifficulty = src.TotalDifficulty,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,
@@ -106,7 +105,8 @@ public class XdcSubnetBlockHeader(
         return x;
     }
 
-    internal override XdcBlockHeader CreateHeaderForProcessing()
+    /// <inheritdoc/>
+    public override BlockHeader CloneForProcessing()
     {
         XdcSubnetBlockHeader header = new(
             ParentHash,
