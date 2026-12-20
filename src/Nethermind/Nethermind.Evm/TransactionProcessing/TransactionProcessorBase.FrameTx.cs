@@ -1109,9 +1109,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
-        ReadOnlySpan<byte> key = frame.GetProofKey();
-        ReadOnlySpan<byte> msg = frame.GetProofMsg();
-        if (frame.ProvesSigHash) msg = frameContext.SigHash40[..msg.Length];
+        ReadOnlySpan<byte> claim = frame.GetClaim();
+        int keyEnd = TxFrame.ClaimHeaderLength + claim[0];
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
+        frameContext.ResolveClaim(claim, resolved);
+        ReadOnlySpan<byte> key = resolved[TxFrame.ClaimHeaderLength..keyEnd];
+        ReadOnlySpan<byte> msg = resolved[keyEnd..claim.Length];
 
         // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
         if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
@@ -1135,7 +1138,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (!frame.ProvesSigHash) return frame.Data;
 
         byte[] input = frame.Data.ToArray();
-        frame.ResolveClaim(frameContext.SigHash40, input);
+        frameContext.ResolveClaim(frame.GetClaim(), input);
         return input;
     }
 
