@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -390,32 +391,49 @@ public class SocketRlpxConnectionTests
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan readTimeout = TimeSpan.FromSeconds(1);
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
             onReceive: _ => handling.Task.Wait());
         // The largest packets that fit one frame each, so each holds its frame buffer, which is larger than its content.
         byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1023, seed))];
         byte[] frames = [.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))];
-        long received = test.Socket.Received;
+        byte[] sent = [.. FakeHandshakeService.Message, .. frames];
 
-        await test.Peer.SendAsync(frames);
-        Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
-        // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
-        await Task.Delay(readTimeout * 1.5);
-        int[] heldBuffers = test.Pool.Outstanding;
-        long queuedBytes = test.Connection.QueuedReceiveBytes;
-        bool closedWhilePaused = test.Connection.Closed.IsCompleted;
-        handling.SetResult();
+        // The frames follow the handshake at once, so the frame loop pauses as the read timeout starts, not after a
+        // delay of the test that would count as the peer being idle.
+        int[] heldBuffers;
+        long queuedBytes;
+        bool closedWhilePaused;
+        long resumed;
+        try
+        {
+            test.Start();
+            await test.Peer.SendAsync(sent);
+            await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+            await test.Initialized.Task.WaitAsync(Timeout);
+            Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
+            await Task.Delay(readTimeout * 1.5);
+            heldBuffers = test.Pool.Outstanding;
+            queuedBytes = test.Connection.QueuedReceiveBytes;
+            closedWhilePaused = test.Connection.Closed.IsCompleted;
+        }
+        finally
+        {
+            resumed = Stopwatch.GetTimestamp();
+            handling.TrySetResult();
+        }
+
         await test.WaitForEventsAsync(contents.Length);
-        await Task.Delay(readTimeout * 0.7);
+        await test.Connection.Closed.WaitAsync(Timeout);
+        TimeSpan openAfterPause = Stopwatch.GetElapsedTime(resumed);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(heldBuffers, Has.Length.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
             Assert.That(queuedBytes, Is.EqualTo(heldBuffers.Sum()), "the bound counts the buffers the packets hold, not their content");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
-            Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
+            Assert.That(openAfterPause, Is.GreaterThanOrEqualTo(readTimeout * 0.9), "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
         }
 
@@ -552,13 +570,34 @@ public class SocketRlpxConnectionTests
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Connection.EnableSnappy();
-        // The Snappy length prefix declares 17 MiB.
-        byte[] content = [0x80, 0x80, 0x80, 0x11, 0x00];
+        // Snappy rejects a declared length the payload cannot expand to, so the limit is exercised with real data.
+        byte[] content = Snappy.CompressToArray(new byte[SnappyParameters.MaxSnappyLength + 1]);
 
         await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
         await test.WaitForEventsAsync(1);
 
         Assert.That(test.Events, Is.EqualTo(new[] { "disconnect BreachOfProtocol" }));
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Does_not_decompress_a_snappy_packet_the_session_rejects()
+    {
+        const int rejectedLength = 1024 * 1024;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        test.Session.TryRejectMessage(0x10, rejectedLength).Returns(true);
+        test.Connection.EnableSnappy();
+        byte[] accepted = Content(100, 1);
+
+        await test.Peer.SendAsync([.. test.Peer.Encode(0x10, new byte[rejectedLength], EncodingMode.Snappy), .. test.Peer.Encode(0x11, accepted, EncodingMode.Snappy)]);
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x11, accepted) }));
+            Assert.That(test.Pool.Rented, Has.None.GreaterThanOrEqualTo(rejectedLength));
+        }
+
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -1082,9 +1121,10 @@ public class SocketRlpxConnectionTests
             int maxReceiveLength = int.MaxValue,
             TimeSpan sendLatency = default,
             TimeSpan? readTimeout = null,
+            long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding: null, onReceive);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         public static async Task<ConnectionUnderTest> StartAsync(

@@ -33,5 +33,26 @@ public sealed class PersistedSnapshotList : IDisposable, IEnumerable<PersistedSn
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    public void Dispose() => _list.DisposeRecursive();
+    public void Dispose()
+    {
+        // Each last lease may perform file I/O. One failure must not strand the remaining snapshots.
+        using (_list)
+        {
+            if (_list.Count == 0) return;
+            List<Exception>? failures = null;
+            foreach (PersistedSnapshot snapshot in _list.AsSpan())
+            {
+                try
+                {
+                    snapshot.Dispose();
+                }
+                catch (Exception e)
+                {
+                    (failures ??= []).Add(e);
+                }
+            }
+
+            if (failures is not null) throw new AggregateException(failures);
+        }
+    }
 }

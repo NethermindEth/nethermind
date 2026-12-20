@@ -29,7 +29,7 @@ internal sealed class FrameTxCalldataStatsFilter : IIncomingTxFilter
             return AcceptTxResult.Accepted;
         }
 
-        if (tx.NonceKeys is { Length: <= Eip8250Constants.MaxNonceKeys })
+        if (tx.NonceKeys is null or { Length: <= Eip8250Constants.MaxNonceKeys })
         {
             tx.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx.Transaction);
         }

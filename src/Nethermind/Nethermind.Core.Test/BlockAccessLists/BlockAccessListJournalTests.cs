@@ -227,7 +227,9 @@ public class BlockAccessListJournalTests
         Eip7002Constants.WithdrawalRequestPredeployAddress,
         Eip7251Constants.ConsolidationRequestPredeployAddress,
         Eip8282Constants.BuilderDepositRequestPredeployAddress,
-        Eip8282Constants.BuilderExitRequestPredeployAddress
+        Eip8282Constants.BuilderExitRequestPredeployAddress,
+        Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress
     ];
 
     [Test]
@@ -385,6 +387,25 @@ public class BlockAccessListJournalTests
             Assert.That(accountChanges!.BalanceChange, Is.Null);
             Assert.That(accountChanges.NonceChange, Is.Null);
             Assert.That(accountChanges.StorageChanges.TryGetValue(slot, out _), Is.False);
+        }
+    }
+
+    [Test]
+    public void Restore_undoes_a_pre_block_storage_wipe_and_a_creation_outranks_a_touch([Values] bool revertCreation)
+    {
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+
+        slice.RecordPreBlockStorageWipe(TestItem.AddressA, PreBlockStorageWipe.Touched);
+        int afterTouch = slice.TakeSnapshot();
+        slice.RecordPreBlockStorageWipe(TestItem.AddressA, PreBlockStorageWipe.Created);
+        slice.RecordPreBlockStorageWipe(TestItem.AddressA, PreBlockStorageWipe.Touched);
+        if (revertCreation) slice.Restore(afterTouch);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slice.GetAccountChanges(TestItem.AddressA)!.PreBlockStorageWipe,
+                Is.EqualTo(revertCreation ? PreBlockStorageWipe.Touched : PreBlockStorageWipe.Created));
+            Assert.That(slice.MayHavePreBlockStorageWipes, Is.True);
         }
     }
 

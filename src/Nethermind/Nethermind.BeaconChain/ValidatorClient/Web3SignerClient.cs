@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.Mime;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Nethermind.BeaconChain.Api.Common;
+using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
+using Nethermind.Config;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
+
+namespace Nethermind.BeaconChain.ValidatorClient;
+
+/// <summary>Signs through a remote signer that serves the Web3Signer eth2 signing API, <c>POST /api/v1/eth2/sign/{identifier}</c>.</summary>
+/// <remarks>
+/// The request carries the object, its <c>fork_info</c> and the signing root computed here, which the signer checks against its own.
+/// A slashing-protection refusal (412) or an unknown key (404) is a refused <see cref="ValidatorSignerException"/>; any other
+/// failure, including a request still running at its deadline, is not. An attestation is due at <see cref="SigningDueBps"/> of its slot,
+/// a selection proof at the aggregation deadline of the slot it is asked for in, as the slot loop waits on it, and an aggregate by the
+/// end of its slot.
+/// </remarks>
+public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainSpec spec, SlotClock slotClock) : IValidatorSigner, IDisposable
+{
+    /// <summary>
+    /// How far into the attestation's slot a signing request may run: halfway, so the node verifies and publishes what was signed
+    /// by then before aggregators collect at two thirds of the slot (phase0/validator.md).
+    /// </summary>
+    private const ulong SigningDueBps = 5_000;
+
+    private readonly long _signingDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * SigningDueBps / Presets.BasisPoints);
+    private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
+    private readonly string _signUrl = SignUrl(config.RemoteSignerUrl);
+    private readonly string _genesisValidatorsRoot = spec.GenesisValidatorsRoot.ToString();
+
+    /// <summary>Sends the signing requests; tests replace it with a client over a scripted handler.</summary>
+    internal HttpClient Http { private get; init; } = new();
+
+    /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignAttestation(BlsPublicKey publicKey, AttestationData data, CancellationToken cancellationToken) =>
+        Sign(publicKey, Request("ATTESTATION", DomainType.BeaconAttester, data.Target!.Epoch, SszRoots.HashTreeRoot(data)) with { Attestation = ToDto(data) },
+            $"the attestation of {publicKey} for slot {data.Slot}", slotClock.SlotStartMilliseconds(data.Slot) + _signingDueMilliseconds, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<BlsSignature> SignAggregationSlot(BlsPublicKey publicKey, ulong slot, CancellationToken cancellationToken)
+    {
+        // compute_signing_root(slot, domain): the hash_tree_root of a uint64 is its little-endian chunk.
+        Span<byte> slotRoot = stackalloc byte[Hash256.Size];
+        BinaryPrimitives.WriteUInt64LittleEndian(slotRoot, slot);
+        return Sign(publicKey, Request("AGGREGATION_SLOT", DomainType.SelectionProof, spec.GetEpoch(slot), new Hash256(slotRoot)) with { AggregationSlot = new AggregationSlotDto(slot.ToString()) },
+            $"the selection proof of {publicKey} for slot {slot}", slotClock.SlotStartMilliseconds(slotClock.CurrentSlot) + _aggregateDueMilliseconds, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Sent as <c>AGGREGATE_AND_PROOF_V2</c> with the Electra container, versioned by the fork of the aggregate's slot.</remarks>
+    public ValueTask<BlsSignature> SignAggregateAndProof(BlsPublicKey publicKey, AggregateAndProof aggregateAndProof, CancellationToken cancellationToken)
+    {
+        Attestation aggregate = aggregateAndProof.Aggregate!;
+        ulong epoch = spec.GetEpoch(aggregate.Data!.Slot);
+        AggregateAndProofDto data = new(aggregateAndProof.AggregatorIndex.ToString(),
+            new AttestationDto(HexConvert.BitListToHex(aggregate.AggregationBits!), ToDto(aggregate.Data), aggregate.Signature.ToString(), HexConvert.BitVectorToHex(aggregate.CommitteeBits!)),
+            aggregateAndProof.SelectionProof.ToString());
+        return Sign(publicKey, Request("AGGREGATE_AND_PROOF_V2", DomainType.AggregateAndProof, epoch, SszRoots.HashTreeRoot(aggregateAndProof))
+            with
+        { AggregateAndProof = new VersionedDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), data) },
+            $"the aggregate of {publicKey} for slot {aggregate.Data.Slot}", slotClock.SlotStartMilliseconds(aggregate.Data.Slot + 1), cancellationToken);
+    }
+
+    public void Dispose() => Http.Dispose();
+
+    /// <summary>A signing request of <paramref name="type"/> for an object whose root is <paramref name="objectRoot"/>, signed under <paramref name="domainType"/> of <paramref name="epoch"/>.</summary>
+    private SigningRequest Request(string type, ReadOnlySpan<byte> domainType, ulong epoch, Hash256 objectRoot) =>
+        new(type, ForkInfoAt(epoch), Domains.ComputeSigningRoot(objectRoot, Domains.ComputeDomain(domainType, spec.VersionForEpoch(epoch), spec.GenesisValidatorsRoot)).ToString());
+
+    /// <param name="what">What is signed, for the failure messages.</param>
+    /// <param name="deadlineUnixMilliseconds">When the request is abandoned.</param>
+    private async ValueTask<BlsSignature> Sign(BlsPublicKey publicKey, SigningRequest request, string what, long deadlineUnixMilliseconds, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(deadlineUnixMilliseconds - slotClock.UnixMilliseconds, 0)));
+        try
+        {
+            using HttpRequestMessage message = new(HttpMethod.Post, _signUrl + publicKey)
+            {
+                Content = JsonContent.Create(request),
+                Headers = { Accept = { new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json) } },
+            };
+            using HttpResponseMessage response = await Http.SendAsync(message, timeout.Token);
+            if (response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound)
+                throw new ValidatorSignerException(response.StatusCode is HttpStatusCode.NotFound
+                    ? $"The remote signer does not hold the key {publicKey}."
+                    : $"The remote signer's slashing protection refused {what}.", refused: true, innerException: null);
+
+            response.EnsureSuccessStatusCode();
+            SigningResponse? body = await response.Content.ReadFromJsonAsync<SigningResponse>(timeout.Token);
+            return body?.Signature is { } signature && HexConvert.TryParseSignature(signature, out BlsSignature parsed)
+                ? parsed
+                : throw new ValidatorSignerException($"The remote signer answered {what} without a signature.", refused: false, innerException: null);
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            throw new ValidatorSignerException($"The remote signer did not sign {what}: {e.Message}", refused: false, e);
+        }
+    }
+
+    private static string SignUrl(string? remoteSignerUrl) =>
+        Uri.TryCreate(remoteSignerUrl, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https"
+            ? $"{uri.AbsoluteUri.TrimEnd('/')}/api/v1/eth2/sign/"
+            : throw new InvalidConfigurationException($"ValidatorClient.RemoteSignerUrl '{remoteSignerUrl}' is not an absolute http or https URL.", ExitCodes.ForbiddenOptionValue);
+
+    /// <summary>The <c>Fork</c> a state at <paramref name="epoch"/> holds, as <see cref="BeaconChainSpec.Forks"/> schedules it.</summary>
+    private ForkInfoDto ForkInfoAt(ulong epoch)
+    {
+        ForkScheduleEntry[] forks = spec.Forks;
+        int current = forks.Length - 1;
+        while (forks[current].Epoch > epoch) current--;
+        ForkDto fork = new(forks[Math.Max(current - 1, 0)].Version.ToHexString(true), forks[current].Version.ToHexString(true), forks[current].Epoch.ToString());
+        return new ForkInfoDto(fork, _genesisValidatorsRoot);
+    }
+
+    private static AttestationDataDto ToDto(AttestationData data) =>
+        new(data.Slot.ToString(), data.Index.ToString(), data.BeaconBlockRoot!.ToString(), ToDto(data.Source!), ToDto(data.Target!));
+
+    private static CheckpointDto ToDto(Checkpoint checkpoint) => new(checkpoint.Epoch.ToString(), checkpoint.Root!.ToString());
+
+    /// <remarks>Each request carries the one object of its type; the others are left out.</remarks>
+    private sealed record SigningRequest(
+        [property: JsonPropertyName("type")] string Type,
+        [property: JsonPropertyName("fork_info")] ForkInfoDto ForkInfo,
+        [property: JsonPropertyName("signingRoot")] string SigningRoot)
+    {
+        [JsonPropertyName("attestation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public AttestationDataDto? Attestation { get; init; }
+
+        [JsonPropertyName("aggregation_slot"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public AggregationSlotDto? AggregationSlot { get; init; }
+
+        [JsonPropertyName("aggregate_and_proof"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public VersionedDto? AggregateAndProof { get; init; }
+    }
+
+    private sealed record ForkInfoDto(
+        [property: JsonPropertyName("fork")] ForkDto Fork,
+        [property: JsonPropertyName("genesis_validators_root")] string GenesisValidatorsRoot);
+
+    private sealed record ForkDto(
+        [property: JsonPropertyName("previous_version")] string PreviousVersion,
+        [property: JsonPropertyName("current_version")] string CurrentVersion,
+        [property: JsonPropertyName("epoch")] string Epoch);
+
+    private sealed record AttestationDataDto(
+        [property: JsonPropertyName("slot")] string Slot,
+        [property: JsonPropertyName("index")] string Index,
+        [property: JsonPropertyName("beacon_block_root")] string BeaconBlockRoot,
+        [property: JsonPropertyName("source")] CheckpointDto Source,
+        [property: JsonPropertyName("target")] CheckpointDto Target);
+
+    private sealed record CheckpointDto(
+        [property: JsonPropertyName("epoch")] string Epoch,
+        [property: JsonPropertyName("root")] string Root);
+
+    private sealed record AggregationSlotDto([property: JsonPropertyName("slot")] string Slot);
+
+    private sealed record VersionedDto(
+        [property: JsonPropertyName("version")] string Version,
+        [property: JsonPropertyName("data")] AggregateAndProofDto Data);
+
+    private sealed record AggregateAndProofDto(
+        [property: JsonPropertyName("aggregator_index")] string AggregatorIndex,
+        [property: JsonPropertyName("aggregate")] AttestationDto Aggregate,
+        [property: JsonPropertyName("selection_proof")] string SelectionProof);
+
+    private sealed record AttestationDto(
+        [property: JsonPropertyName("aggregation_bits")] string AggregationBits,
+        [property: JsonPropertyName("data")] AttestationDataDto Data,
+        [property: JsonPropertyName("signature")] string Signature,
+        [property: JsonPropertyName("committee_bits")] string CommitteeBits);
+
+    private sealed record SigningResponse([property: JsonPropertyName("signature")] string? Signature);
+}

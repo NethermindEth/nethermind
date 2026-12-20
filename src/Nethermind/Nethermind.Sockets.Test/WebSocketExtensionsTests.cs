@@ -173,7 +173,8 @@ public class WebSocketExtensionsTests
             null,
             null,
             0L,
-            0);
+            0,
+            null);
 
         using CancellationTokenSource cts = new(TimeSpan.FromSeconds(5));
         await webSocketsClient.ReceiveLoopAsync(cts.Token);

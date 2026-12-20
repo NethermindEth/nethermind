@@ -17,6 +17,7 @@ using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.Evm.State;
 using NUnit.Framework;
 using System.Collections.Generic;
@@ -694,6 +695,29 @@ public partial class TransactionProcessorTests(bool eip155Enabled)
         Assert.That(_stateProvider.AccountExists(TestItem.PrivateKeyD.Address), Is.False);
     }
 
+    [Test]
+    public void Empty_recipient_is_removed_on_buildup_only_with_eip158([Values] bool eip158Enabled)
+    {
+        ulong gasLimit = 100000ul;
+        Transaction tx = Build.A.Transaction
+            .WithTo(TestItem.AddressB)
+            .WithValue(0)
+            .WithGasPrice(1)
+            .WithGasLimit(gasLimit)
+            .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA, eip155Enabled)
+            .TestObject;
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.ByzantiumBlockNumber).WithTransactions(tx).WithGasLimit(gasLimit).TestObject;
+        IReleaseSpec spec = new OverridableReleaseSpec(Byzantium.Instance) { IsEip158Enabled = eip158Enabled };
+
+        TransactionResult result = _transactionProcessor.BuildUp(tx, new BlockExecutionContext(block.Header, spec), NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.AccountExists(TestItem.AddressB), Is.EqualTo(!eip158Enabled));
+        }
+    }
+
     [TestCase]
     public void Nonce_is_not_changed_on_buildup_and_restore()
     {
@@ -859,6 +883,36 @@ public partial class TransactionProcessorTests(bool eip155Enabled)
             Assert.That(nextResult.TransactionExecuted, Is.True);
             Assert.That(_stateProvider.GetBalance(TestItem.AddressA), Is.EqualTo(AccountBalance - gasLimit - GasCostOf.Transaction));
             Assert.That(_stateProvider.GetNonce(TestItem.AddressA), Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Failed_call_keeps_gas_purchase_and_nonce_and_pays_fees([Values] bool reverts, [Values] bool withStateDiff)
+    {
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.LondonBlockNumber).WithBeneficiary(TestItem.AddressD).TestObject;
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        byte[] code = reverts
+            ? Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done
+            : Prepare.EvmCode.Op(Instruction.INVALID).Done;
+        _stateProvider.CreateAccount(TestItem.AddressC, UInt256.Zero);
+        _stateProvider.InsertCode(TestItem.AddressC, code, spec);
+        _stateProvider.Commit(spec);
+        Transaction tx = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA, eip155Enabled)
+            .WithTo(TestItem.AddressC).WithValue(1.GWei).WithGasPrice(1).WithGasLimit(100_000).TestObject;
+        BlockReceiptsTracer tracer = BuildTracer(tx, withStateDiff, trace: false);
+
+        TransactionResult result = Execute(tx, block, tracer);
+
+        UInt256 fee = tracer.TxReceipts[0].GasUsed;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(tracer.TxReceipts[0].StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(fee, reverts ? Is.LessThan((UInt256)tx.GasLimit) : Is.EqualTo((UInt256)tx.GasLimit));
+            Assert.That(_stateProvider.GetNonce(TestItem.AddressA), Is.EqualTo(1));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressA), Is.EqualTo(AccountBalance - fee));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressC), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressD), Is.EqualTo(fee));
         }
     }
 

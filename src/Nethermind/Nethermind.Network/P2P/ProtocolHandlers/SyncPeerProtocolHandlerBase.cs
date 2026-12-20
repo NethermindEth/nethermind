@@ -87,12 +87,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             _bodiesRequests = new MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
         }
 
-        public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-        {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
         public void Disconnect(DisconnectReason reason, string details)
         {
             if (Logger.IsTrace) Logger.Trace($"Disconnecting {Node?.ToString("c"):hide} because of the {details:hide}");
@@ -225,7 +219,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public virtual Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) => throw new NotSupportedException("Fast sync not supported by eth62 protocol");
 
-        public abstract void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        public abstract void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
 
         private bool ShouldNotifyTransaction(Transaction tx, bool sendFullTx)
             => sendFullTx || (tx.Hash is not null && ShouldNotifyTransactionCore(tx));

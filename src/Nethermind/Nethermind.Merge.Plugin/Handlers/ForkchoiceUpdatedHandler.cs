@@ -13,6 +13,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -51,7 +52,8 @@ public class ForkchoiceUpdatedHandler(
     ILogManager logManager,
     IBlockProcessingPauseControl pauseControl,
     BlockTreeMutationLock mutationLock,
-    IStateReader stateReader) : IForkchoiceUpdatedHandler
+    IStateReader stateReader,
+    TimeProvider? timeProvider = null) : IForkchoiceUpdatedHandler
 {
     /// <summary>How long a forkchoice update gives the head block's commit after its verdict before answering SYNCING.</summary>
     /// <remarks>
@@ -136,7 +138,7 @@ public class ForkchoiceUpdatedHandler(
         if (invalidChainTracker.IsOnKnownInvalidChain(forkchoiceState.HeadBlockHash, out Hash256? lastValidHash))
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
-            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
             {
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
@@ -167,6 +169,12 @@ public class ForkchoiceUpdatedHandler(
 
             if (headBlockHeader is not null)
             {
+                if (headBlockHeader.IsGenesis && forkchoiceState.HeadBlockHash != _blockTree.Genesis?.Hash)
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid {simpleRequestStr} - head is numbered 0 but is not the genesis.");
+                    return ForkchoiceUpdatedV1Result.Invalid(null, "Invalid head: block number 0 is reserved for genesis.");
+                }
+
                 StartNewBeaconHeaderSync(forkchoiceState, headBlockHeader, simpleRequestStr);
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
@@ -211,7 +219,8 @@ public class ForkchoiceUpdatedHandler(
                 return errorResult;
             }
 
-            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, blockNumber: newHeadHeader.Number - 1);
+            // A lookup must not write a level: a level without beacon data hides a gap from beacon sync.
+            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, newHeadHeader.Number - 1);
             if (blockParent is null)
             {
                 if (_logger.IsInfo) _logger.Info($"Parent of block {newHeadHeader} not available. Starting new beacon header sync.");
@@ -269,9 +278,9 @@ public class ForkchoiceUpdatedHandler(
             return ForkchoiceUpdatedV1Result.Error(safeBlockErrorMsg, MergeErrorCodes.InvalidForkchoiceState);
         }
 
-        if ((newHeadHeader.TotalDifficulty ?? 0) != 0 && (_poSSwitcher.MisconfiguredTerminalTotalDifficulty() || _poSSwitcher.BlockBeforeTerminalTotalDifficulty(newHeadHeader)))
+        if (_blockTree.GetTotalDifficulty(newHeadHeader) is { IsZero: false } newHeadTotalDifficulty && (_poSSwitcher.MisconfiguredTerminalTotalDifficulty() || _poSSwitcher.BlockBeforeTerminalTotalDifficulty(newHeadTotalDifficulty)))
         {
-            if (_logger.IsWarn) _logger.Warn($"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, NewHeadBlock TD: {newHeadHeader.TotalDifficulty}. Request: {requestStr}.");
+            if (_logger.IsWarn) _logger.Warn($"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, NewHeadBlock TD: {newHeadTotalDifficulty}. Request: {requestStr}.");
 
             // https://github.com/ethereum/execution-apis/blob/main/src/engine/specification.md#specification
             // {status: INVALID, latestValidHash: 0x0000000000000000000000000000000000000000000000000000000000000000, validationError: errorMessage | null} if terminal block conditions are not satisfied
@@ -434,7 +443,7 @@ public class ForkchoiceUpdatedHandler(
         if (_blockTree.GetInfo(newHeadHeader.Number, hash).Info is not { } info
             || (info.WasProcessed && stateReader.HasStateForBlock(newHeadHeader))) return;
 
-        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait);
+        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait, timeProvider);
     }
 
     private BlockHeader? GetBlockHeader(Hash256 headBlockHash)

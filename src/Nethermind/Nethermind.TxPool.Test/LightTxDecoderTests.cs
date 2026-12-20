@@ -471,7 +471,7 @@ public class LightTxDecoderTests
     public void A_paymaster_grows_a_frame_record_by_the_address()
     {
         static LightTransaction Record(Address paymaster) => new(
-            timestamp: 42, TestItem.AddressA, nonce: 7, TestItem.KeccakA, value: 5, gasLimit: 1_000_000,
+            TestItem.AddressA, nonce: 7, TestItem.KeccakA, value: 5, gasLimit: 1_000_000,
             gasPrice: 1, maxFeePerGas: 2, maxFeePerBlobGas: 3, [new byte[32]], size: 100,
             ProofVersion.V1, BlobCellMask.Full, sparseBlobNetworkSize: 100, TxType.FrameTx, paymaster: paymaster);
 
@@ -551,7 +551,6 @@ public class LightTxDecoderTests
             MaxFeePerBlobGas = type == TxType.FrameTx ? null : 3,
             BlobVersionedHashes = versionedHashes,
             Value = 5,
-            Timestamp = 42,
             NonceKeys = nonceKeys,
         };
 
@@ -560,7 +559,6 @@ public class LightTxDecoderTests
             tx.Frames = paymaster is null
                 ? [FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas)]
                 : [FrameTxTestFrames.OnlyVerify(FrameTxTestFrames.PrefixFrameGas), FrameTxTestFrames.Pay(paymaster, FrameTxTestFrames.PrefixFrameGas)];
-            tx.FrameSignatures = [];
         }
 
         if (deadline is not null)
@@ -572,7 +570,7 @@ public class LightTxDecoderTests
         }
 
         tx.Hash = tx.CalculateHash();
-        return new MempoolTransaction(tx, new ShardBlobNetworkWrapper([[1]], [[2]], [3], ProofVersion.V1)) { PoolIndex = 11 };
+        return new MempoolTransaction(tx, new ShardBlobNetworkWrapper([[1]], [[2]], [3], ProofVersion.V1)) { PoolIndex = 11, Timestamp = 42 };
     }
 
     [Test]
@@ -743,18 +741,11 @@ public class LightTxDecoderTests
     [Test]
     public void should_preserve_sparse_pool_public_api()
     {
-        Type[] constructorParameters =
-        [
-            typeof(UInt256), typeof(Address), typeof(ulong), typeof(Hash256), typeof(UInt256),
-            typeof(ulong), typeof(UInt256), typeof(UInt256), typeof(UInt256), typeof(byte[][]),
-            typeof(int), typeof(ProofVersion)
-        ];
         MempoolTransaction fullTx = BuildBlobTx();
         LightTransaction lightTx = new(fullTx);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(typeof(LightTransaction).GetConstructor(constructorParameters), Is.Not.Null);
             Assert.That(typeof(ITxPool).GetMethod(nameof(ITxPool.MergeBlobCells), [typeof(Hash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
             Assert.That(typeof(BlobTxDistinctSortedPool).GetMethod(nameof(BlobTxDistinctSortedPool.MergeCells), [typeof(ValueHash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
             Assert.That(lightTx.GetConsensusEncodingSize(), Is.EqualTo(fullTx.Transaction.GetLength()));

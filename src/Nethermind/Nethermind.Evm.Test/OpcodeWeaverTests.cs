@@ -195,6 +195,99 @@ public class OpcodeWeaverTests
     }
 
     [Test]
+    public void Opcode_weaver_validates_fast_path_fallback_without_counting_it_as_table_registration([Values] bool registeredInTable)
+    {
+        using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
+        string[] tableOpcodes = registeredInTable ? ["BadInstructionOpcode", "MLoadOpcode"] : ["BadInstructionOpcode"];
+        (_, MethodDefinition table) = SetUpOpcodeTable(module, tableOpcodes, nestedDispatch: true);
+        TypeDefinition instructionEnum = new("Nethermind.Evm", "Instruction", TypeAttributes.Class, module.TypeSystem.Object);
+        instructionEnum.Fields.Add(new FieldDefinition("MLOAD", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal, module.TypeSystem.Byte) { Constant = (byte)0x51 });
+        module.Types.Add(instructionEnum);
+
+        TypeDefinition vm = module.GetType("Nethermind.Evm.VirtualMachine`1");
+        TypeDefinition dispatch = vm.NestedTypes[0];
+        MethodDefinition template = dispatch.Methods[0];
+
+        MethodDefinition rawFactory = new("RawOpcodeHandler", MethodAttributes.Static, module.TypeSystem.Void);
+        vm.Methods.Add(rawFactory);
+        rawFactory.GenericParameters.Add(new GenericParameter("TOpcode", rawFactory));
+        rawFactory.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ldftn, new GenericInstanceMethod(template)));
+        rawFactory.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ret));
+
+        TypeDefinition mloadOpcode = module.GetType("Test.MLoadOpcode") ?? new TypeDefinition("Test", "MLoadOpcode", TypeAttributes.Class, module.TypeSystem.Object);
+        if (!module.Types.Contains(mloadOpcode))
+            module.Types.Add(mloadOpcode);
+
+        MethodDefinition fallbackMap = new("GetFastPathFallback", MethodAttributes.Static, module.TypeSystem.Void);
+        vm.Methods.Add(fallbackMap);
+        GenericInstanceMethod rawCall = new(rawFactory);
+        rawCall.GenericArguments.Add(mloadOpcode);
+        fallbackMap.Body.Instructions.Add(CilInstruction.Create(OpCodes.Call, rawCall));
+        fallbackMap.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ret));
+
+        // Place the fallback call on the table-construction path so table coverage must ignore it.
+        table.Body.Instructions.Add(CilInstruction.Create(OpCodes.Call, fallbackMap));
+
+        ModuleWeaver weaver = new() { ModuleDefinition = module };
+
+        if (registeredInTable)
+        {
+            weaver.Execute();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(vm.Methods, Has.None.Matches<MethodDefinition>(m => m.Name == "RawOpcodeHandler"));
+                Assert.That(dispatch.Methods, Has.Some.Matches<MethodDefinition>(m => m.Name == "OpMLoad"));
+            }
+        }
+        else
+        {
+            Assert.That(weaver.Execute, Throws.TypeOf<WeavingException>().With.Message.Contains("not all reachable from the opcode table factories"));
+        }
+    }
+
+    [Test]
+    public void Opcode_weaver_rejects_non_named_fast_path_fallback_targets([Values("Template", "BuildHandler", "External")] string targetKind)
+    {
+        using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
+        SetUpOpcodeTable(module, ["BadInstructionOpcode"], nestedDispatch: true);
+        module.Types.Add(new TypeDefinition("Nethermind.Evm", "Instruction", TypeAttributes.Class, module.TypeSystem.Object));
+
+        TypeDefinition vm = module.GetType("Nethermind.Evm.VirtualMachine`1");
+        TypeDefinition dispatch = vm.NestedTypes[0];
+        MethodReference target;
+        switch (targetKind)
+        {
+            case "Template":
+                target = dispatch.Methods[0];
+                break;
+            case "BuildHandler":
+                MethodDefinition buildHandler = new("ExecuteBuildHandler", MethodAttributes.Static, module.TypeSystem.Void);
+                buildHandler.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ret));
+                dispatch.Methods.Add(buildHandler);
+                target = buildHandler;
+                break;
+            default:
+                TypeDefinition external = new("Test", "External", TypeAttributes.Class, module.TypeSystem.Object);
+                module.Types.Add(external);
+                MethodDefinition externalMethod = new("NotAHandler", MethodAttributes.Static, module.TypeSystem.Void);
+                externalMethod.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ret));
+                external.Methods.Add(externalMethod);
+                target = externalMethod;
+                break;
+        }
+
+        MethodDefinition fallbackMap = new("GetFastPathFallback", MethodAttributes.Static, module.TypeSystem.Void);
+        vm.Methods.Add(fallbackMap);
+        fallbackMap.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ldftn, target));
+        fallbackMap.Body.Instructions.Add(CilInstruction.Create(OpCodes.Pop));
+        fallbackMap.Body.Instructions.Add(CilInstruction.Create(OpCodes.Ret));
+
+        ModuleWeaver weaver = new() { ModuleDefinition = module };
+
+        Assert.That(weaver.Execute, Throws.TypeOf<WeavingException>().With.Message.Contains("not a named opcode handler"));
+    }
+
+    [Test]
     public void Guest_dispatch_marker_becomes_a_direct_tail_call([Values("Direct", "Branch", "Debug")] string epilogue)
     {
         using ModuleDefinition module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);

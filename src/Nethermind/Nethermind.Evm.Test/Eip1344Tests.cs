@@ -45,6 +45,7 @@ namespace Nethermind.Evm.Test
 
         private sealed class ChainIdTracer(bool traced) : TestAllTracerWithOutput
         {
+            public override bool IsTracingActions => traced;
             public override bool IsTracingInstructions => traced;
             public byte[]? FirstPush { get; private set; }
             public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => FirstPush ??= stackItem.ToArray();

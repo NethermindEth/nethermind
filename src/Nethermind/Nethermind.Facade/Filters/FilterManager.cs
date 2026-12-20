@@ -16,6 +16,8 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.TxPool;
 
@@ -56,6 +58,7 @@ namespace Nethermind.Facade.Filters
         private readonly FilterStore _filterStore;
         private readonly ITxPool _txPool;
         private readonly Eip8116Schedule _eip8116;
+        private readonly IBlockTimestampMsProvider _blockTimestampMsProvider;
 
         public FilterManager(
             FilterStore filterStore,
@@ -65,8 +68,10 @@ namespace Nethermind.Facade.Filters
             ILogManager logManager,
             ISpecProvider specProvider,
             IBlockTree blockTree,
-            IReceiptConfig receiptConfig)
+            IReceiptConfig receiptConfig,
+            IBlockTimestampMsProvider blockTimestampMsProvider)
         {
+            _blockTimestampMsProvider = blockTimestampMsProvider;
             _eip8116 = new Eip8116Schedule(specProvider);
             _filterStore = filterStore ?? throw new ArgumentNullException(nameof(filterStore));
             _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
@@ -149,7 +154,7 @@ namespace Nethermind.Facade.Filters
             {
                 if (_blocks.IsTracking)
                 {
-                    BlockEvent item = new(header.Timestamp, header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
+                    BlockEvent item = new(header.Timestamp, _blockTimestampMsProvider.GetTimestampMs(header), header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
                     _blocks.Append(item, (Cache: receiptCache, Hash: hash.ValueHash256, Receipts: receipts),
                         static state => state.Cache.AddCanonical(state.Hash, state.Receipts));
                 }
@@ -228,7 +233,7 @@ namespace Nethermind.Facade.Filters
         {
             if (_blocks.IsTracking && e.TxReceipts is { Length: > 0 } receipts)
             {
-                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
+                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, _blockTimestampMsProvider.GetTimestampMs(e.BlockHeader), e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
             }
         }
 
@@ -240,13 +245,13 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        public ArrayPoolList<FilterLog> GetLogs(int filterId) => GetLogs(filterId, advance: false);
+        public ArrayPoolList<FilterLog> GetLogs(UInt256 filterId) => GetLogs(filterId, advance: false);
 
-        public ArrayPoolList<Hash256> GetBlocksHashes(int filterId) =>
+        public ArrayPoolList<Hash256> GetBlocksHashes(UInt256 filterId) =>
             _blockHashes.Read(filterId, advance: false, out _) is { } blockHashes ? ToList(blockHashes) : ArrayPoolList<Hash256>.Empty();
 
         [Todo("Truffle sends transaction first and then polls so we hack it here for now")]
-        public ArrayPoolList<Hash256> PollBlockHashes(int filterId)
+        public ArrayPoolList<Hash256> PollBlockHashes(UInt256 filterId)
         {
             _filterStore.RefreshFilter(filterId);
             if (_blockHashes.Read(filterId, advance: true, out bool noEventSinceTracked) is not { } blockHashes || noEventSinceTracked)
@@ -264,7 +269,7 @@ namespace Nethermind.Facade.Filters
             return ToList(blockHashes);
         }
 
-        public ArrayPoolList<FilterLog> PollLogs(int filterId)
+        public ArrayPoolList<FilterLog> PollLogs(UInt256 filterId)
         {
             _filterStore.RefreshFilter(filterId);
             return GetLogs(filterId, advance: true);
@@ -274,7 +279,7 @@ namespace Nethermind.Facade.Filters
         /// Reports only the transactions that are still in the pool, so ones included, replaced or evicted since they
         /// arrived are skipped. A transaction removed and re-added since the last poll is reported once.
         /// </remarks>
-        public ArrayPoolList<Hash256> PollPendingTransactionHashes(int filterId)
+        public ArrayPoolList<Hash256> PollPendingTransactionHashes(UInt256 filterId)
         {
             _filterStore.RefreshFilter(filterId);
             if (_pendingTransactions.Read(filterId, advance: true, out _) is not { } transactions)
@@ -303,7 +308,7 @@ namespace Nethermind.Facade.Filters
             return result;
         }
 
-        private ArrayPoolList<FilterLog> GetLogs(int filterId, bool advance)
+        private ArrayPoolList<FilterLog> GetLogs(UInt256 filterId, bool advance)
         {
             if (_filterStore.GetFilter<LogFilter>(filterId) is not { } filter
                 || _blocks.Read(filterId, advance, out _) is not { } events)
@@ -338,7 +343,7 @@ namespace Nethermind.Facade.Filters
 
                     for (int i = 0; i < entries.Length; i++)
                     {
-                        FilterLog? filterLog = CreateLog(filter, receipt, entries[i], logIndex++, blockEvent.Timestamp, blockEvent.Removed);
+                        FilterLog? filterLog = CreateLog(filter, receipt, entries[i], logIndex++, blockEvent.Timestamp, blockEvent.TimestampMs, blockEvent.Removed);
                         if (filterLog is not null)
                         {
                             result.Add(filterLog);
@@ -349,7 +354,7 @@ namespace Nethermind.Facade.Filters
             return result;
         }
 
-        private static FilterLog? CreateLog(LogFilter logFilter, TxReceipt txReceipt, LogEntry logEntry, long index, ulong blockTimestamp, bool removed = false)
+        private static FilterLog? CreateLog(LogFilter logFilter, TxReceipt txReceipt, LogEntry logEntry, long index, ulong blockTimestamp, ulong? blockTimestampMs, bool removed = false)
         {
             if (logFilter.FromBlock.Type == BlockParameterType.BlockNumber &&
                 logFilter.FromBlock.BlockNumber > txReceipt.BlockNumber)
@@ -372,25 +377,11 @@ namespace Nethermind.Facade.Filters
                 return null;
             }
 
-            if (logFilter.FromBlock.Type == BlockParameterType.Earliest
-                || logFilter.FromBlock.Type == BlockParameterType.Pending
-                || logFilter.ToBlock.Type == BlockParameterType.Earliest
-                || logFilter.ToBlock.Type == BlockParameterType.Pending)
-            {
-                return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed);
-            }
-
-            if (logFilter.FromBlock.Type == BlockParameterType.Latest || logFilter.ToBlock.Type == BlockParameterType.Latest)
-            {
-                //TODO: check if is last mined block
-                return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed);
-            }
-
-            return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed);
+            return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed, blockTimestampMs);
         }
 
         /// <param name="LogIndexPerReceipt">EIP-8116: logIndex counts within the receipt.</param>
-        private sealed record BlockEvent(ulong Timestamp, Bloom? Bloom, TxReceipt[] Receipts, bool Removed, bool LogIndexPerReceipt);
+        private sealed record BlockEvent(ulong Timestamp, ulong? TimestampMs, Bloom? Bloom, TxReceipt[] Receipts, bool Removed, bool LogIndexPerReceipt);
 
         private readonly record struct PendingTransaction(Hash256 Hash, TxType Type);
 
@@ -407,7 +398,7 @@ namespace Nethermind.Facade.Filters
         private sealed class FilterEventLog<TEvent>(FilterStore filterStore, Action? onLastFilterRemoved = null)
         {
             private readonly Lock _lock = new();
-            private readonly Dictionary<int, Cursor> _cursors = [];
+            private readonly Dictionary<UInt256, Cursor> _cursors = [];
             private Link _tail = new(0);
             private bool _isTracking;
 
@@ -419,7 +410,7 @@ namespace Nethermind.Facade.Filters
             /// </remarks>
             public bool IsTracking => Volatile.Read(ref _isTracking);
 
-            public void Track(int filterId)
+            public void Track(UInt256 filterId)
             {
                 lock (_lock)
                 {
@@ -438,7 +429,7 @@ namespace Nethermind.Facade.Filters
                 }
             }
 
-            public void Untrack(int filterId)
+            public void Untrack(UInt256 filterId)
             {
                 lock (_lock)
                 {
@@ -495,7 +486,7 @@ namespace Nethermind.Facade.Filters
             /// <param name="filterId">The filter to read for.</param>
             /// <param name="advance">Whether to mark the returned events as read.</param>
             /// <param name="noEventSinceTracked">Whether no event was appended since the filter was tracked.</param>
-            public Events? Read(int filterId, bool advance, out bool noEventSinceTracked)
+            public Events? Read(UInt256 filterId, bool advance, out bool noEventSinceTracked)
             {
                 lock (_lock)
                 {

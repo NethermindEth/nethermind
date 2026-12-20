@@ -13,7 +13,7 @@ public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTr
     {
         int index = SlotOf(in storageCell);
         ref SlotEntry slot = ref _slots[index];
-        slot.RoundTick = ++_accessTick;
+        slot.RoundTick = _accessTick;
         current = ReadSlot(index);
         original = slot.TxStamp == _txId ? slot.TxOriginal : current;
         return index;
@@ -38,7 +38,7 @@ public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTr
         return true;
     }
 
-    void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue) => SetSlot(slot, in newValue);
+    void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue) => SetSlot(slot, in newValue, in current);
 
     void IGuestSlotStore.ReadTransient(Address address, in UInt256 index, out UInt256 value)
     {
