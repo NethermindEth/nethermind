@@ -551,7 +551,7 @@ namespace Nethermind.Core.Specs
         /// <summary>
         /// EIP-8563: KECCAKF1600 opcode (<c>0x21</c>), applying the Keccak-f[1600] permutation in place to 200 bytes of memory.
         /// </summary>
-        public bool IsEip8563Enabled { get; }
+        public bool IsEip8563Enabled => false;
 
         /// <summary>
         /// EIP-8360: TCREATE opcode, creating contracts whose code, nonce and storage exist only for one transaction.
