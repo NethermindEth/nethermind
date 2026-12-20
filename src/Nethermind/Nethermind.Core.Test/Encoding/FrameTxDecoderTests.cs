@@ -261,8 +261,8 @@ public class FrameTxDecoderTests
             Assert.That(Keccak.Compute(digests.SelectMany(static digest => digest.BytesToArray()).ToArray()), Is.EqualTo(new Hash256(witnessHash)));
             Assert.That(tx.FrameSigHash, Is.EqualTo(new Hash256(sigHash)));
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(sigHash)));
-            Assert.That(tx.FullHash, Is.EqualTo(new Hash256(payloadHash)));
-            Assert.That(TxDecoder.Instance.Decode(Rlp.Encode(Bytes.FromHexString(raw)))!.FullHash, Is.EqualTo(new Hash256(payloadHash)));
+            Assert.That(tx.FullHash, Is.Null);
+            Assert.That(FrameTxHash.GetFullHash(TxDecoder.Instance.Decode(Rlp.Encode(Bytes.FromHexString(raw)))!), Is.EqualTo(new Hash256(payloadHash)));
             Assert.That(FrameTxHash.GetFullHash(tx), Is.EqualTo(new Hash256(payloadHash)));
             Assert.That(FrameTxHash.ComputeFullHash(tx), Is.EqualTo(new Hash256(payloadHash)));
             Assert.That(Keccak.Compute(Bytes.FromHexString(raw)), Is.EqualTo(new Hash256(payloadHash)));
@@ -391,7 +391,7 @@ public class FrameTxDecoderTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tx.FullHash, Is.EqualTo(new Hash256(payloadHash)));
+            Assert.That(FrameTxHash.GetFullHash(tx), Is.EqualTo(new Hash256(payloadHash)));
             Assert.That(FrameTxValidation.IsWellFormed(tx, assertEnabled: true, out string? error), Is.False);
             Assert.That(error, Is.EqualTo(FrameTxValidation.InvalidFlags));
         }
