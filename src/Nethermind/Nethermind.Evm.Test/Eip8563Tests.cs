@@ -4,12 +4,17 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -212,6 +217,29 @@ public class Eip8563Tests : VirtualMachineTestsBase
             Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).STOP().Done, streaming);
 
         Assert.That(operations[1].Cost, Is.EqualTo(81));
+    }
+
+    [Test]
+    public void JavaScript_tracer_reports_memory_expansion_in_step_cost()
+    {
+        const string userTracer = """
+            {
+                events: [],
+                step: function(log) { if (log.op.toNumber() === 0x21) this.events.push(log.op.toString() + ":" + log.getCost()); },
+                fault: function(log) { },
+                result: function() { return this.events; }
+            }
+            """;
+        (Block block, Transaction transaction) = PrepareTx(Activation, 100000UL, Prepare.EvmCode.PushData(0).Op(Instruction.KECCAKF1600).STOP().Done);
+        using GethLikeBlockJavaScriptTracer tracer = new(TestState, Spec, GethTraceOptions.Default with { Tracer = userTracer });
+        tracer.StartNewBlockTrace(block);
+        ITxTracer txTracer = ((IBlockTracer)tracer).StartNewTxTrace(transaction);
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, Spec), txTracer);
+        tracer.EndTxTrace();
+        tracer.EndBlockTrace();
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+
+        Assert.That(JsonSerializer.Serialize(trace.CustomTracerResult?.Value), Is.EqualTo("[\"KECCAKF1600:81\"]"));
     }
 
     [Test]
