@@ -113,8 +113,7 @@ internal sealed class DirectBlockReceiptsResult(Block block, TxReceipt[] receipt
         bool positionalIndexes = !logIndexPerReceipt;
         for (int i = 0; i < receipts.Length; i++)
         {
-            TxReceipt? receipt = receipts[i];
-            if (receipt is null) throw new InvalidOperationException("A block receipt is missing.");
+            TxReceipt receipt = receipts[i] ?? throw new InvalidOperationException("A block receipt is missing.");
             if (positionalIndexes && receipt.Index != i) positionalIndexes = false;
         }
 
