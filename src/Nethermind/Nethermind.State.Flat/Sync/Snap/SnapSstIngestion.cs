@@ -273,8 +273,7 @@ public sealed class SnapSstIngestion
             SstSealStats seal = batch.Seal(splitAfter);
             long sealedAt = Stopwatch.GetTimestamp();
             batch.Ingest();
-            long ingestedAt = Stopwatch.GetTimestamp();
-            Stats.OnIngested(seal, sealedAt - start, ingestedAt - sealedAt);
+            Stats.OnIngested(seal, sealedAt - start, Stopwatch.GetTimestamp() - sealedAt);
         }
     }
 

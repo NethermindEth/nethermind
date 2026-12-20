@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Nethermind.Blockchain.Synchronization;
@@ -36,7 +35,6 @@ public class SnapSstIngestionTests
     private const int AccountCount = 600;
     // Small enough that as many nodes fill a few files per bucket.
     private const long SmallNodeBucketBytes = 1024;
-    // Small enough that the small buckets above are cut into several files.
     // Enough ranges that the few accounts of a small bucket fall in several.
     private const int SmallAccountRangeBits = 12;
 
@@ -383,7 +381,7 @@ public class SnapSstIngestionTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(seal.Entries, Is.EqualTo(slotsPerAccount.Sum()));
-                Assert.That(batch.FindIngestedLevels(), Has.All.InRange(1, 6), "disjoint files land below level 0");
+                Assert.That(FilesAtLevel(column, 0), Is.Zero, "disjoint files land below level 0");
             }
         }
 
@@ -430,12 +428,11 @@ public class SnapSstIngestionTests
         for (int i = 200; i < 300; i++) second.PutSpan(NodeKey(i), Value(i, 2));
         SstSealStats seal = second.Seal(cut ? NodeKey(199) : default);
         second.Ingest();
-        IReadOnlyList<int> levels = second.FindIngestedLevels();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(seal.Files, Is.EqualTo(cut ? 2 : 1));
-            Assert.That(levels[^1], cut ? Is.EqualTo(6) : Is.LessThan(6));
+            Assert.That(FilesAtLevel((IDb)column, LastLevel), Is.EqualTo(cut ? 2 : 1), "the first batch and, when cut, the rest of the second");
             Assert.That(((IDb)column).Get(NodeKey(150)), Is.EqualTo(Value(150, 2)));
             Assert.That(((IDb)column).Get(NodeKey(199)), Is.EqualTo(Value(199, 1)));
             Assert.That(((IDb)column).Get(NodeKey(299)), Is.EqualTo(Value(299, 2)));
@@ -448,6 +445,11 @@ public class SnapSstIngestionTests
             return key;
         }
     }
+
+    // RocksDB keeps 7 levels by default.
+    private const int LastLevel = 6;
+
+    private static int FilesAtLevel(IDb column, int level) => int.Parse(((ColumnDb)column).GatherProperty($"rocksdb.num-files-at-level{level}")!);
 
     private static byte[] Value(int index, int version) => Keccak.Compute([.. BitConverter.GetBytes(index), (byte)version]).BytesToArray();
 

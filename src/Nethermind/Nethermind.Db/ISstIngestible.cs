@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using Nethermind.Core;
 
 namespace Nethermind.Db;
@@ -41,9 +40,6 @@ public interface ISstIngestWriteBatch : IWriteBatch
 
     /// <summary>Ingests the staged files into the store in one atomic call, moving them into the database.</summary>
     void Ingest();
-
-    /// <summary>The level each ingested file is in now, or -1 for one not found; lists every live file of the store.</summary>
-    IReadOnlyList<int> FindIngestedLevels();
 
     /// <summary>Deletes the staged files that were never ingested (failure cleanup).</summary>
     void DeleteStagedFiles();

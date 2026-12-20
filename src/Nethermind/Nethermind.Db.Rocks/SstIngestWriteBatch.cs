@@ -39,7 +39,6 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
     private bool _isSealed;
     private readonly List<string> _stagedFiles = [];
     private readonly List<long> _stagedFileBytes = [];
-    private readonly List<long> _ingestedFileBytes = [];
 
     private struct Entry
     {
@@ -363,11 +362,8 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
         columnDb.IngestFiles(_stagedFiles);
         _stagedFiles.Clear();
-        _ingestedFileBytes.AddRange(_stagedFileBytes);
         _stagedFileBytes.Clear();
     }
-
-    public IReadOnlyList<int> FindIngestedLevels() => columnDb.FindLevels(_ingestedFileBytes);
 
     public void DeleteStagedFiles()
     {
