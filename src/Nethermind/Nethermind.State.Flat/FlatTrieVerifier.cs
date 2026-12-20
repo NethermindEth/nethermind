@@ -327,10 +327,53 @@ public partial class FlatTrieVerifier
         }
         else
         {
-            // Last partition ends at 0xFF...FF (inclusive via iterator semantics)
+            // The end is exclusive, so CreateAccountIterator reads the last flat account key apart.
             end = new ValueHash256(Bytes.FromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"));
         }
         return (start, end);
+    }
+
+    /// <summary>
+    /// Iterates the flat accounts from <paramref name="startKey"/> to <paramref name="endKey"/>, exclusive, and then the
+    /// account at the last flat key when <paramref name="toLastKey"/>.
+    /// </summary>
+    /// <remarks>
+    /// A flat account key keeps the first 20 bytes of the account hash, so the exclusive end of the last range leaves out
+    /// the all-0xFF key; it is read with a point lookup instead.
+    /// </remarks>
+    private static IPersistence.IFlatIterator CreateAccountIterator(IPersistence.IPersistenceReader reader, in ValueHash256 startKey, in ValueHash256 endKey, bool toLastKey)
+    {
+        IPersistence.IFlatIterator iterator = reader.CreateAccountIterator(startKey, endKey);
+        return toLastKey && reader.GetAccountRaw(LastFlatAccountKey) is { } lastAccount
+            ? new LastAccountIterator(iterator, lastAccount)
+            : iterator;
+    }
+
+    private static readonly ValueHash256 LastFlatAccountKey = CreateLastFlatAccountKey();
+
+    private static ValueHash256 CreateLastFlatAccountKey()
+    {
+        ValueHash256 key = default;
+        key.BytesAsSpan[..FlatKeyLength].Fill(0xFF);
+        return key;
+    }
+
+    /// <summary>Iterates <paramref name="inner"/>, then one more account at <see cref="LastFlatAccountKey"/>.</summary>
+    private sealed class LastAccountIterator(IPersistence.IFlatIterator inner, byte[] lastAccount) : IPersistence.IFlatIterator
+    {
+        private bool _onLastAccount;
+
+        public bool MoveNext()
+        {
+            if (_onLastAccount) return false;
+            if (inner.MoveNext()) return true;
+            _onLastAccount = true;
+            return true;
+        }
+
+        public ValueHash256 CurrentKey => _onLastAccount ? LastFlatAccountKey : inner.CurrentKey;
+        public ReadOnlySpan<byte> CurrentValue => _onLastAccount ? lastAccount : inner.CurrentValue;
+        public void Dispose() => inner.Dispose();
     }
 
     /// <summary>
@@ -367,7 +410,7 @@ public partial class FlatTrieVerifier
     {
         (ValueHash256 startKey, ValueHash256 endKey) = GetPartitionBounds(partition);
 
-        using IPersistence.IFlatIterator flatIter = reader.CreateAccountIterator(startKey, endKey);
+        using IPersistence.IFlatIterator flatIter = CreateAccountIterator(reader, startKey, endKey, toLastKey: partition == PartitionCount - 1);
         // Trie node keys are path-ordered, so this forward scan benefits from iterator readahead.
         TrieNodeResolverWithReadFlags readAheadTrieStore = new(trieStore, ReadFlags.HintReadAhead);
         TrieLeafIterator trieIter = new(readAheadTrieStore, stateRoot, LogTrieNodeException, startKey, endKey);
