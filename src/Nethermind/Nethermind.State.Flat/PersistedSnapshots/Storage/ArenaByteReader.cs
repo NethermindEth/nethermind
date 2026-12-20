@@ -66,6 +66,12 @@ public unsafe ref struct ArenaByteReader : IByteReader<NoOpPin>
         if (startPageBase == endPageBase && startPageBase == _lastPageBase) return;
         _lastPageBase = endPageBase;
 
+        if (startPageBase == endPageBase)
+        {
+            _reservation.TouchPage(startPageBase);
+            return;
+        }
+
         _reservation.TouchRange(localOffset, length);
     }
 }
