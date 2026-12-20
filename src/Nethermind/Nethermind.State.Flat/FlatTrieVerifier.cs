@@ -343,10 +343,9 @@ public partial class FlatTrieVerifier
     /// </remarks>
     private static IPersistence.IFlatIterator CreateAccountIterator(IPersistence.IPersistenceReader reader, in ValueHash256 startKey, in ValueHash256 endKey, bool toLastKey)
     {
+        byte[]? lastAccount = toLastKey ? reader.GetAccountRaw(LastFlatAccountKey) : null;
         IPersistence.IFlatIterator iterator = reader.CreateAccountIterator(startKey, endKey);
-        return toLastKey && reader.GetAccountRaw(LastFlatAccountKey) is { } lastAccount
-            ? new LastAccountIterator(iterator, lastAccount)
-            : iterator;
+        return lastAccount is null ? iterator : new LastAccountIterator(iterator, lastAccount);
     }
 
     private static readonly ValueHash256 LastFlatAccountKey = CreateLastFlatAccountKey();
