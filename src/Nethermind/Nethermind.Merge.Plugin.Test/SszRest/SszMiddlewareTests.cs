@@ -55,6 +55,7 @@ public class SszMiddlewareTests
     private IJsonRpcUrlCollection _urlCollection = null!;
     private IRpcAuthentication _auth = null!;
     private IProcessExitSource _processExitSource = null!;
+    private IJsonRpcLocalStats _localStats = null!;
     private SszMiddleware _middleware = null!;
     private IContainer? _container;
     private ServiceProvider? _services;
@@ -79,6 +80,7 @@ public class SszMiddlewareTests
         _auth = Substitute.For<IRpcAuthentication>();
         _processExitSource = Substitute.For<IProcessExitSource>();
         _processExitSource.Token.Returns(CancellationToken.None);
+        _localStats = Substitute.For<IJsonRpcLocalStats>();
 
         JsonRpcUrl engineUrl = new("http", "localhost", AuthenticatedPort, RpcEndpoint.Http, true, ["engine"]);
         _urlCollection.TryGetValue(AuthenticatedPort, out Arg.Any<JsonRpcUrl?>())
@@ -110,6 +112,7 @@ public class SszMiddlewareTests
             .AddSingleton(_witnessEnvFactory)
             .AddSingleton(_auth)
             .AddSingleton(_processExitSource)
+            .AddSingleton(_localStats)
             .Build();
 
         ServiceCollection services = [];
@@ -282,6 +285,36 @@ public class SszMiddlewareTests
         }
         await _engineModule.Received(version == 1 ? 1 : 0).engine_newPayloadV1(Arg.Any<ExecutionPayload>());
         await _engineModule.Received(version == 2 ? 1 : 0).engine_newPayloadV2(Arg.Any<ExecutionPayload>());
+    }
+
+    [TestCase(true, TestName = "NewPayload_success_is_reported_to_json_rpc_stats")]
+    [TestCase(false, TestName = "NewPayload_server_error_is_reported_to_json_rpc_stats")]
+    public async Task NewPayload_is_reported_to_json_rpc_stats_with_handling_time(bool succeeds)
+    {
+        PayloadStatusV1 status = new() { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA };
+        _engineModule.engine_newPayloadV1(Arg.Any<ExecutionPayload>())
+            .Returns(async _ =>
+            {
+                await Task.Delay(50);
+                return succeeds
+                    ? ResultWrapper<PayloadStatusV1>.Success(status)
+                    : throw new InvalidOperationException("simulated server error");
+            });
+
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", BuildMinimalV1NewPayloadRequest(), fork: "paris");
+
+        await _middleware.InvokeAsync(ctx);
+
+        RpcReport report = (RpcReport)_localStats.ReceivedCalls()
+            .Single(static c => c.GetMethodInfo().Name == nameof(IJsonRpcLocalStats.ReportCall))
+            .GetArguments()[0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(succeeds ? StatusCodes.Status200OK : StatusCodes.Status500InternalServerError));
+            Assert.That(report.Method, Is.EqualTo("POST /engine/v1/payloads v1"));
+            Assert.That(report.Success, Is.EqualTo(succeeds));
+            Assert.That(report.HandlingTimeMicroseconds, Is.GreaterThanOrEqualTo(40_000));
+        }
     }
 
     private static readonly TestCaseData[] GetPayloadRoutingCases =
@@ -909,7 +942,7 @@ public class SszMiddlewareTests
         // 204 No Content rather than 200 OK with Content-Length: 0.
         ZeroLengthEncodeHandler handler = new();
         SszMiddleware middleware = new(
-            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, LimboLogs.Instance);
+            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, _localStats, LimboLogs.Instance);
 
         DefaultHttpContext ctx = MakePostContext($"/engine/v1/{ZeroLengthEncodeHandler.ResourceName}", [], fork: "paris");
 

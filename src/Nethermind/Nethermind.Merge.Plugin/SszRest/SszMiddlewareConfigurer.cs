@@ -48,6 +48,7 @@ public sealed class SszMiddlewareConfigurer(IComponentContext ctx) : IJsonRpcSer
 
         services.Bridge<ILogManager>(ctx);
         services.Bridge<IRpcAuthentication>(ctx);
+        services.Bridge<IJsonRpcLocalStats>(ctx);
         services.Bridge<IEngineRpcModule>(ctx);
         services.Bridge<ISpecProvider>(ctx);
         services.Bridge<IProcessExitSource>(ctx);

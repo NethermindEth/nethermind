@@ -72,6 +72,7 @@ internal static class EngineBenchmarkHost
                     services.AddSingleton<IRpcAuthentication>(new StubRpcAuthentication());
                     services.AddSingleton<ILogManager>(NullLogManager.Instance);
                     services.AddSingleton<IProcessExitSource>(new StubProcessExitSource());
+                    services.AddSingleton<IJsonRpcLocalStats>(new NullJsonRpcLocalStats());
                     configureServices(services);
                 });
                 web.Configure(app =>
