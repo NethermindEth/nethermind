@@ -153,7 +153,13 @@ internal sealed class HardforkLabel<T> : IHardforkLabel
         foreach (string propertyName in EipPropertyNames)
         {
             Match match = EipPropertyPattern.Match(propertyName);
-            if (!match.Success) continue;
+            if (!match.Success)
+            {
+                if (propertyName == nameof(ChainParameters.BogotaTransitionTimestamp)) continue;
+
+                throw new InvalidOperationException(
+                    $"Hardfork label '{LabelName}' contains invalid EIP property name '{propertyName}'.");
+            }
 
             int canonicalEip = match.Groups["split"].Success ? 158 : int.Parse(match.Groups["eip"].Value);
             if (seenEips.Add(canonicalEip)) canonicalEips.Add(canonicalEip);

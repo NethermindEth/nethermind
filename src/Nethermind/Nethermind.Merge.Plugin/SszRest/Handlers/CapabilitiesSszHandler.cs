@@ -26,8 +26,8 @@ namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 /// </remarks>
 public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndpointHandlerBase
 {
-    private static readonly byte[] _standardResponseBody = BuildBody(focil: false);
-    private static readonly byte[] _focilResponseBody = BuildBody(focil: true);
+    private static readonly byte[] _standardResponseBody = BuildBody(Forks.Bogota.Instance);
+    private static readonly byte[] _focilResponseBody = BuildBody(Forks.Eip7805Prototype.Instance);
 
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.Capabilities;
@@ -37,16 +37,17 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     {
         ctx.Response.ContentType = "application/json";
         ctx.Response.StatusCode = StatusCodes.Status200OK;
-        byte[] responseBody = specProvider.GetFinalSpec().IsEip7805Enabled ? _focilResponseBody : _standardResponseBody;
+        byte[] responseBody = SszRestPaths.IsForkSupported(nameof(Forks.Bogota), specProvider.GetFinalSpec())
+            ? _focilResponseBody
+            : _standardResponseBody;
         ctx.Response.ContentLength = responseBody.Length;
         return ctx.Response.Body.WriteAsync(responseBody, 0, responseBody.Length, ctx.RequestAborted);
     }
 
-    private static byte[] BuildBody(bool focil)
+    private static byte[] BuildBody(IReleaseSpec spec)
     {
-        IReleaseSpec spec = focil ? Forks.Eip7805Prototype.Instance : Forks.Bogota.Instance;
         string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.GetSupportedForks(spec), SszRestJsonContext.Default.IEnumerableString);
-        string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(focil), SszRestJsonContext.Default.IEnumerableString);
+        string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(spec), SszRestJsonContext.Default.IEnumerableString);
         string blobVersionsJson = JsonSerializer.Serialize(BlobVersionNames(), SszRestJsonContext.Default.IEnumerableString);
 
         return Encoding.UTF8.GetBytes(
@@ -61,16 +62,17 @@ public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndp
     }
 
     // The spec advertises POST bodies/hash and GET bodies together as one "bodies" family.
-    private static IEnumerable<string> ForkScopedEndpointNames(bool focil)
+    private static IEnumerable<string> ForkScopedEndpointNames(IReleaseSpec spec)
     {
         List<string> names = [];
         HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase)];
 
         foreach ((string HttpMethod, string Resource) endpoint in SszRestPaths.ForkScopedEndpoints)
         {
-            if (!focil && endpoint.Resource.Equals(
+            if (endpoint.Resource.Equals(
                     SszRestPaths.InclusionList,
-                    StringComparison.OrdinalIgnoreCase))
+                    StringComparison.OrdinalIgnoreCase) &&
+                !SszRestPaths.IsForkSupported(nameof(Forks.Bogota), spec))
             {
                 continue;
             }

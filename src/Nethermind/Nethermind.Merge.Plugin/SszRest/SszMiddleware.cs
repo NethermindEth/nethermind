@@ -363,9 +363,7 @@ public sealed class SszMiddleware
             return false;
         }
 
-        if (!SszRestPaths.SupportedForks.Contains(headerValue) &&
-            (!_specProvider.GetFinalSpec().IsEip7805Enabled ||
-            !headerValue.Equals("bogota", StringComparison.OrdinalIgnoreCase)))
+        if (!SszRestPaths.IsForkSupported(headerValue, _specProvider.GetFinalSpec()))
         {
             error = SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
                 $"Fork '{headerValue}' is not supported by this EL", MergeErrorCodes.UnsupportedFork);

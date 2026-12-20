@@ -65,8 +65,12 @@ public static class SszRestPaths
     public static readonly FrozenSet<string> SupportedForks =
         SupportedForksOrdered.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    public static bool IsForkSupported(string fork, IReleaseSpec spec) =>
+        SupportedForks.Contains(fork) ||
+        (fork.Equals(_bogotaForkName, StringComparison.OrdinalIgnoreCase) && spec.IsEip7805Enabled);
+
     public static IReadOnlyList<string> GetSupportedForks(IReleaseSpec spec) =>
-        spec.IsEip7805Enabled ? SupportedForksWithBogota : SupportedForksOrdered;
+        IsForkSupported(_bogotaForkName, spec) ? SupportedForksWithBogota : SupportedForksOrdered;
 
     public const string BasePath = "/engine/v1/";
 
@@ -188,7 +192,7 @@ public static class SszRestPaths
         if (!recognizedResource) return null;
 
         Forks.NamedReleaseSpec? spec = _forkSpecByUrl.GetValueOrDefault(fork);
-        if (spec is null && activeSpec?.IsEip7805Enabled == true && ResourceEquals(fork.AsSpan(), _bogotaForkName))
+        if (spec is null && activeSpec is not null && IsForkSupported(fork, activeSpec) && !SupportedForks.Contains(fork))
             spec = Forks.Eip7805Prototype.Instance;
 
         return spec is not null

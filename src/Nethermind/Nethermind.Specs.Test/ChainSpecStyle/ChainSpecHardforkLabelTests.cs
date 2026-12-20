@@ -102,6 +102,14 @@ public class ChainSpecHardforkLabelTests
         }
     }
 
+    [Test]
+    public void Valid_eip_properties_are_parsed_and_deduplicated()
+    {
+        IHardforkLabel label = HardforkLabels.All.Single(static candidate => candidate.LabelName == nameof(SpuriousDragon));
+
+        Assert.That(label.Eips, Is.EqualTo([155, 158, 160]));
+    }
+
     /// <remarks>
     /// Pins every <see cref="IHardforkLabel.Eips"/> entry against the
     /// <see cref="NamedReleaseSpec"/> for its fork: each canonical EIP must be enabled (or, for
