@@ -22,7 +22,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 
     // EIP8141-DEVIATION: the spec bounds frame data only through gas, which is charged after
     // decoding; this mirrors the base tx data cap to guard the allocation.
-    private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
+    private static readonly RlpLimit _dataRlpLimit = RlpLimit.ForLocal<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
 
     protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => rlpBehaviors.IsTrustedInput()

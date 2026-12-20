@@ -72,21 +72,37 @@ public sealed class FrameTxContext(
     /// approval and the set-delegate operation.</remarks>
     public ValueHash256 SigHash => _sigHash ??= transaction.FrameSigHash is { } memo
         ? memo.ValueHash256
-        : new ValueHash256(SigHash40[..ValueHash256.MemorySize]);
+        : new ValueHash256(SigHashOfLength(FrameTxSigHash.WideLength)[..ValueHash256.MemorySize]);
 
     private ValueHash256? _sigHash = sigHash;
 
-    /// <summary>The 40-byte signature hash, which a proof frame with a 40-byte zero <c>msg</c> proves.</summary>
-    public ReadOnlySpan<byte> SigHash40 => _sigHash40 ??= ComputeSigHash40(transaction);
-
-    private byte[]? _sigHash40;
-
-    private static byte[] ComputeSigHash40(Transaction transaction)
+    /// <summary>The signature hash of <paramref name="length"/> bytes, which a proof frame with a zero <c>msg</c> of that
+    /// length proves.</summary>
+    /// <remarks>The 32-byte hash is <see cref="SigHash"/>, so only a 40-byte read encodes and hashes the transaction again.</remarks>
+    /// <param name="length">32 or 40.</param>
+    public ReadOnlySpan<byte> SigHashOfLength(int length)
     {
-        byte[] wide = new byte[FrameTxSigHash.WideLength];
-        FrameTxSigHash.Compute(transaction, wide);
-        return wide;
+        byte[] prefix = _sigHashPrefix ??= new byte[FrameTxSigHash.WideLength];
+        if (_sigHashPrefixLength < length)
+        {
+            if (length == ValueHash256.MemorySize)
+            {
+                ValueHash256 hash = SigHash;
+                hash.Bytes.CopyTo(prefix);
+            }
+            else
+            {
+                FrameTxSigHash.Compute(transaction, prefix);
+            }
+
+            _sigHashPrefixLength = Math.Max(_sigHashPrefixLength, length);
+        }
+
+        return prefix.AsSpan(0, length);
     }
+
+    private byte[]? _sigHashPrefix;
+    private int _sigHashPrefixLength;
 
     /// <summary>The <c>max_cost</c> an approving payer is charged up front: <c>required_max_fee</c> at the block's
     /// base fees plus the largest tip the <c>max_fee</c> budget allows.</summary>
@@ -167,8 +183,7 @@ public sealed class FrameTxContext(
 
         Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
         resolved = resolved[..length];
-        claim.CopyTo(resolved);
-        SigHash40[..claim[1]].CopyTo(resolved[(length - claim[1])..]);
+        ResolveClaim(claim, resolved);
         return claims.GetAlternateLookup<FrameClaimProbe>().Contains(new FrameClaimProbe(verifier, resolved));
     }
 
@@ -184,6 +199,15 @@ public sealed class FrameTxContext(
         return HasClaim(AddressWord(verifier), claim);
     }
 
+    /// <summary>EIP-8141 <c>resolve_claim</c> of <paramref name="claim"/> over this transaction's signature hash.</summary>
+    /// <param name="claim">Exactly one well-formed claim, <c>k || m || key || msg</c>.</param>
+    /// <param name="destination">At least <c>claim.Length</c> bytes.</param>
+    public void ResolveClaim(ReadOnlySpan<byte> claim, Span<byte> destination)
+    {
+        int msgLength = claim[1];
+        TxFrame.ResolveClaim(claim, TxFrame.IsSigHashMsg(claim[^msgLength..]) ? SigHashOfLength(msgLength) : default, destination);
+    }
+
     private HashSet<FrameClaim> ResolveClaims()
     {
         HashSet<FrameClaim> claims = [with(FrameClaimComparer.Instance)];
@@ -194,7 +218,7 @@ public sealed class FrameTxContext(
             if (frame.ProvesSigHash)
             {
                 byte[] resolved = new byte[claim.Length];
-                frame.ResolveClaim(SigHash40, resolved);
+                ResolveClaim(frame.GetClaim(), resolved);
                 claim = resolved;
             }
 
