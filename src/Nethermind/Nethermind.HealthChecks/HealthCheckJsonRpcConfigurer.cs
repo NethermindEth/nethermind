@@ -63,16 +63,22 @@ public class HealthCheckJsonRpcConfigurer(
 
             string endpoint = uiEndpoint is null ? BuildEndpointForUi() : BuildEndpointForUi(uiEndpoint);
 
+            string? webhooksUri = healthChecksConfig.WebhooksEnabled ? healthChecksConfig.WebhooksUri : null;
+            if (healthChecksConfig.WebhooksEnabled && string.IsNullOrWhiteSpace(webhooksUri))
+            {
+                if (_logger.IsWarn) _logger.Warn("HealthChecks webhooks are enabled but no URL is set, so none will be sent. (--HealthChecks.WebhooksUri=<url>)");
+            }
+
             int serviceCount = service.Count;
             HealthChecksUIBuilder uiBuilder = service.AddHealthChecksUI(setup =>
                 {
                     setup.AddHealthCheckEndpoint(NodeHealthReportCollector.EndpointName, endpoint);
                     setup.SetEvaluationTimeInSeconds(healthChecksConfig.PollingInterval);
                     setup.SetHeaderText("Nethermind Node Health");
-                    if (healthChecksConfig.WebhooksEnabled)
+                    if (!string.IsNullOrWhiteSpace(webhooksUri))
                     {
                         setup.AddWebhookNotification("webhook",
-                            uri: healthChecksConfig.WebhooksUri ?? string.Empty,
+                            uri: webhooksUri,
                             payload: healthChecksConfig.WebhooksPayload,
                             restorePayload: healthChecksConfig.WebhooksRestorePayload,
                             customDescriptionFunc: (livenessName, report) =>
