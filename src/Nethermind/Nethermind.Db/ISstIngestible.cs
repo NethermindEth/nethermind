@@ -11,8 +11,15 @@ namespace Nethermind.Db;
 public interface ISstIngestible
 {
     /// <param name="indexed">Whether the batch keeps a key index, so <see cref="ISstIngestWriteBatch.TryGetBuffered"/> can find what it holds.</param>
-    /// <param name="split">How the batch is cut into files at owner boundaries; the default writes one file.</param>
-    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, SstFileSplit split = default);
+    /// <param name="splitPrefixBits">
+    /// The number, at most 64, of leading key bits that name a key range; the batch writes one file per range it holds.
+    /// 0 writes one file.
+    /// </param>
+    /// <remarks>
+    /// RocksDB places an ingested file in the lowest level whose files its key range does not overlap, so narrow files
+    /// keep later batches from overlapping keys they do not write.
+    /// </remarks>
+    ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, int splitPrefixBits = 0);
 
     /// <summary>The directory staged files are written to, on the same file system as the store so ingestion can move them.</summary>
     string IngestStagingDir { get; }
@@ -47,17 +54,6 @@ public interface ISstIngestWriteBatch : IWriteBatch
     /// <param name="value">The value written, valid until the batch is disposed.</param>
     bool TryGetBuffered(ReadOnlySpan<byte> key, out bool isDelete, out ReadOnlySpan<byte> value);
 }
-
-/// <summary>How an SST ingest batch is cut into files of disjoint key ranges at owner boundaries.</summary>
-/// <param name="OwnerPrefixBits">The number, at most 64, of leading key bits naming an owner, such as an account or a range of accounts; 0 for no cuts.</param>
-/// <param name="OwnFileBytes">The bytes from which an owner's writes get a file of their own; 0 gives every owner its own file.</param>
-/// <param name="GroupFileBytes">The bytes after which a run of smaller owners is cut into another file.</param>
-/// <remarks>
-/// RocksDB places an ingested file in the lowest level whose files its key range does not overlap. One file of a whole
-/// batch spans every owner the batch wrote, so a later batch writing any owner in between overlaps it; narrow files
-/// keep the overlap to the owners actually written again.
-/// </remarks>
-public readonly record struct SstFileSplit(int OwnerPrefixBits, long OwnFileBytes, long GroupFileBytes);
 
 /// <param name="Entries">The keys written to the files, the latest write of each.</param>
 /// <param name="Deletes">The keys of <paramref name="Entries"/> written as deletes.</param>

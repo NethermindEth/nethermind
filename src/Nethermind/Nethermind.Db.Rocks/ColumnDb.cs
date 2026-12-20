@@ -25,7 +25,7 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
     /// <exception cref="NotSupportedException">Always thrown; clearing a single column family is not supported.</exception>
     public override void Clear() => throw new NotSupportedException();
 
-    public ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, SstFileSplit split = default) => new SstIngestWriteBatch(this, indexed, split);
+    public ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false, int splitPrefixBits = 0) => new SstIngestWriteBatch(this, indexed, splitPrefixBits);
 
     public string IngestStagingDir => Path.Combine(_instance.FullPath, "sst_ingest");
 

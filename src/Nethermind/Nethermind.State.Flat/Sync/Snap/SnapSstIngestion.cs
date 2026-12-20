@@ -7,7 +7,6 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
 using Nethermind.Logging;
-using Nethermind.State.Flat.Persistence;
 
 namespace Nethermind.State.Flat.Sync.Snap;
 
@@ -55,12 +54,13 @@ public sealed class SnapSstIngestion
     private const int IndexedEntryOverhead = 40;
     // Every this many batches of a column, the levels its files landed in are looked up, which lists every live file.
     private const int LevelSampleInterval = 32;
+    // 256 account ranges: on mainnet a batch writes about two of them, so splitting adds about one file per batch.
+    private const int AccountRangeBits = 8;
 
     private readonly IngestedColumn?[] _byColumn = new IngestedColumn?[Enum.GetValues<FlatDbColumns>().Length];
     private readonly IngestedColumn[] _columns;
     private readonly long _bucketBytes;
-    private readonly SstFileSplit _storageSplit;
-    private readonly bool _splitStragglers;
+    private readonly int _accountRangeBits;
     private readonly int _levelSampleInterval;
     private readonly ILogger _logger;
     private volatile bool _isActive;
@@ -69,31 +69,27 @@ public sealed class SnapSstIngestion
     /// <param name="sampleLevels">Whether to log the levels a sample of the files landed in.</param>
     public SnapSstIngestion(IColumnsDb<FlatDbColumns> db, IFlatDbConfig config, ILogManager logManager, bool sampleLevels = false)
         : this(db, config.SnapIngestLeaves, config.SnapIngestTrieNodes, BucketBytes, logManager,
-            StorageSplit(config), config.SnapIngestSplitStragglers, sampleLevels ? LevelSampleInterval : 0)
+            config.SnapIngestSplitFiles ? AccountRangeBits : 0, sampleLevels ? LevelSampleInterval : 0)
     {
     }
 
-    /// <remarks>
-    /// Account ranges cut a batch only where the leading bits of the account hash change, so a batch makes about as
-    /// many files as ranges it writes to; by account, every account above the own-file size gets a file.
-    /// </remarks>
-    private static SstFileSplit StorageSplit(IFlatDbConfig config) =>
-        config.SnapIngestSplitAccountRangeBits > 0
-            ? new SstFileSplit(config.SnapIngestSplitAccountRangeBits, OwnFileBytes: 0, GroupFileBytes: long.MaxValue)
-            : config.SnapIngestSplitByAccount
-                ? new SstFileSplit(8 * BasePersistence.StoragePrefixPortion, config.SnapIngestSplitOwnFileKiB * 1024L, config.SnapIngestSplitGroupFileKiB * 1024L)
-                : default;
-
-    /// <param name="storageSplit">How <see cref="FlatDbColumns.Storage"/> and <see cref="FlatDbColumns.StorageNodes"/> batches are cut into files by account.</param>
-    /// <param name="splitStragglers">Whether each file is cut at the highest key its bucket ingested before.</param>
+    /// <param name="accountRangeBits">
+    /// When above 0, files are split: <see cref="FlatDbColumns.Storage"/> and <see cref="FlatDbColumns.StorageNodes"/>
+    /// batches get one file per range of this many leading account hash bits, and every file is cut at the highest key
+    /// its bucket ingested before.
+    /// </param>
     /// <param name="levelSampleInterval">Every how many batches of a column the levels of its files are looked up; 0 for never.</param>
+    /// <remarks>
+    /// The account ranges keep a batch's storage of accounts far apart in separate files, so later batches overlap only
+    /// the ranges they write. The cut at the ingested keys puts keys written behind earlier files, such as trie node
+    /// parents written after their children, in a file of their own, so the rest of the batch overlaps nothing.
+    /// </remarks>
     internal SnapSstIngestion(IColumnsDb<FlatDbColumns> db, bool ingestLeaves, bool ingestTrieNodes, long bucketBytes, ILogManager logManager,
-        SstFileSplit storageSplit = default, bool splitStragglers = false, int levelSampleInterval = 0)
+        int accountRangeBits = 0, int levelSampleInterval = 0)
     {
         _logger = logManager.GetClassLogger<SnapSstIngestion>();
         _bucketBytes = bucketBytes;
-        _storageSplit = storageSplit;
-        _splitStragglers = splitStragglers;
+        _accountRangeBits = accountRangeBits;
         _levelSampleInterval = levelSampleInterval;
         List<IngestedColumn> columns = [];
         if (ingestLeaves) AddColumns(db, columns, indexed: false, FlatDbColumns.Account, FlatDbColumns.Storage);
@@ -214,8 +210,9 @@ public sealed class SnapSstIngestion
         public readonly ISstIngestible Target;
         public readonly ISortedKeyValueStore Live;
         public readonly bool IsIndexed;
-        public readonly SstFileSplit Split;
-        // Whether batches keep their key range: leaf reads check it, and straggler cuts need the highest key.
+        public readonly int SplitPrefixBits;
+        public readonly bool SplitsFiles;
+        // Whether batches keep their key range: leaf reads check it, and the cut at the ingested keys needs the highest key.
         public readonly bool TracksRange;
         public readonly int EntryOverhead;
         public readonly long BucketBytes;
@@ -234,8 +231,9 @@ public sealed class SnapSstIngestion
             Live = live;
             IsIndexed = indexed;
             // Storage and storage trie node keys start with the account prefix.
-            Split = column is FlatDbColumns.Storage or FlatDbColumns.StorageNodes ? owner._storageSplit : default;
-            TracksRange = !indexed || owner._splitStragglers;
+            SplitsFiles = owner._accountRangeBits > 0;
+            SplitPrefixBits = column is FlatDbColumns.Storage or FlatDbColumns.StorageNodes ? owner._accountRangeBits : 0;
+            TracksRange = !indexed || SplitsFiles;
             EntryOverhead = indexed ? IndexedEntryOverhead : SnapSstIngestion.EntryOverhead;
             // Trie node buckets are half the size, which keeps the buffers of all four columns within about 3 GiB.
             BucketBytes = indexed ? owner._bucketBytes / 2 : owner._bucketBytes;
@@ -334,7 +332,7 @@ public sealed class SnapSstIngestion
         private BufferedBatch? _live;
         private long _swapped;
         private long _ingested;
-        // The highest key of the batches ingested so far, kept under _ingestLock when cutting stragglers.
+        // The highest key of the batches ingested so far, kept under _ingestLock when files are split.
         private byte[] _highWaterMark = [];
 
         public void Put(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, bool isDelete)
@@ -342,7 +340,7 @@ public sealed class SnapSstIngestion
             long swapped;
             lock (_lock)
             {
-                BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.IsIndexed, column.Split));
+                BufferedBatch batch = _live ??= new BufferedBatch(column.Target.StartSstIngestBatch(column.IsIndexed, column.SplitPrefixBits));
                 if (isDelete) batch.Writes.Remove(key);
                 else batch.Writes.PutSpan(key, value);
                 if (column.TracksRange) batch.AddToRange(key);
@@ -381,7 +379,7 @@ public sealed class SnapSstIngestion
                     lock (_lock) oldest = _pending[0];
                     try
                     {
-                        if (column.Owner._splitStragglers)
+                        if (column.SplitsFiles)
                         {
                             column.Ingest(oldest.Writes, _highWaterMark);
                             if (oldest.Max.SequenceCompareTo(_highWaterMark) > 0) _highWaterMark = oldest.Max.ToArray();

@@ -137,20 +137,8 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "During the snap sync state ranges, write the `StateNodes` and `StorageNodes` trie nodes of the `Flat` layout DB to sorted SST files and ingest them, as SnapIngestLeaves does for the flat leaves.", DefaultValue = "false")]
     bool SnapIngestTrieNodes { get; set; }
 
-    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut each SST file of `Storage` and `StorageNodes` at account boundaries, so files of later batches do not overlap it and RocksDB places more of them below level 0.", DefaultValue = "false")]
-    bool SnapIngestSplitByAccount { get; set; }
-
-    [ConfigItem(Description = "With SnapIngestSplitByAccount, the KiB of one account's writes in a batch from which they get an SST file of their own.", DefaultValue = "256", HiddenFromDocs = true)]
-    int SnapIngestSplitOwnFileKiB { get; set; }
-
-    [ConfigItem(Description = "With SnapIngestSplitByAccount, the KiB after which a run of smaller accounts is cut into another SST file.", DefaultValue = "4096", HiddenFromDocs = true)]
-    int SnapIngestSplitGroupFileKiB { get; set; }
-
-    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut each SST file at the highest key its bucket ingested before, so keys written behind it, such as trie node parents written after their children, do not widen the file over earlier files.", DefaultValue = "false", HiddenFromDocs = true)]
-    bool SnapIngestSplitStragglers { get; set; }
-
-    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut each SST file of `Storage` and `StorageNodes` where the leading this many bits of the account hash change, so a batch makes one file per account range it writes to; 0 for off. Overrides SnapIngestSplitByAccount.", DefaultValue = "0", HiddenFromDocs = true)]
-    int SnapIngestSplitAccountRangeBits { get; set; }
+    [ConfigItem(Description = "With SnapIngestLeaves or SnapIngestTrieNodes, cut the SST files of `Storage` and `StorageNodes` at account hash ranges, and every file at the highest key its bucket ingested before, so later files do not overlap earlier ones and RocksDB places more of them below level 0.", DefaultValue = "false")]
+    bool SnapIngestSplitFiles { get; set; }
 
     [ConfigItem(Description = "Max in flight compact job", DefaultValue = "32")]
     int MaxInFlightCompactJob { get; set; }

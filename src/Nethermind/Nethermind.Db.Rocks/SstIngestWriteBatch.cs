@@ -16,9 +16,9 @@ namespace Nethermind.Db.Rocks;
 
 /// <summary>Buffers writes in memory and writes them sorted, the latest write of each key only, to staged SST files of disjoint key ranges.</summary>
 /// <param name="indexed">Whether to keep a hash index of the keys, for <see cref="TryGetBuffered"/>.</param>
-/// <param name="split">How the batch is cut into files at owner boundaries.</param>
+/// <param name="splitPrefixBits">The number of leading key bits naming a key range that gets files of its own; 0 for none.</param>
 /// <remarks>An indexed batch sorts a copy of its entries, so the index stays valid for lookups while the file is written.</remarks>
-internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false, SstFileSplit split = default) : ISstIngestWriteBatch
+internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false, int splitPrefixBits = 0) : ISstIngestWriteBatch
 {
     private const int SlabSize = 1 << 20;
     private const int InitialIndexSize = 1 << 16;
@@ -292,49 +292,20 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         return low;
     }
 
-    private ulong OwnerOf(in Entry e) => split.OwnerPrefixBits == 0 ? 0 : e.KeyPrefix >> (64 - split.OwnerPrefixBits);
+    private ulong RangeOf(in Entry e) => splitPrefixBits == 0 ? 0 : e.KeyPrefix >> (64 - splitPrefixBits);
 
-    /// <summary>
-    /// Writes the sorted entries to files cut at <paramref name="firstAbove"/> and, with an owner prefix, at owner
-    /// boundaries as <see cref="SstFileSplit"/> describes.
-    /// </summary>
-    /// <remarks>Writes of one key share an owner and a side of the cut, so they never land in different files.</remarks>
+    /// <summary>Writes the sorted entries to one file per key range, each cut again at <paramref name="firstAbove"/>.</summary>
+    /// <remarks>Writes of one key share a range and a side of the cut, so they never land in different files.</remarks>
     private void WriteFiles(EntryComparer comparer, Entry[] sorted, int firstAbove, ref long written, ref long deletes)
     {
-        bool byOwner = split.OwnerPrefixBits > 0;
         int fileStart = 0;
-        long fileBytes = 0;
-        for (int runStart = 0; runStart < _count;)
+        for (int i = 1; i <= _count; i++)
         {
-            // A run is one owner's entries on one side of the cut.
-            ulong owner = OwnerOf(in sorted[runStart]);
-            int runLimit = runStart < firstAbove ? firstAbove : _count;
-            int runEnd = runStart;
-            long runBytes = 0;
-            for (; runEnd < runLimit && OwnerOf(in sorted[runEnd]) == owner; runEnd++)
-                runBytes += sorted[runEnd].KeyLen + Math.Max(sorted[runEnd].ValLen, 0);
+            if (i < _count && i != firstAbove && RangeOf(in sorted[i]) == RangeOf(in sorted[fileStart])) continue;
 
-            bool ownFile = byOwner && runBytes >= split.OwnFileBytes;
-            bool cut = runStart == firstAbove || ownFile || (byOwner && fileBytes >= split.GroupFileBytes);
-            if (cut && runStart > fileStart)
-            {
-                WriteFile(comparer, sorted, fileStart, runStart, ref written, ref deletes);
-                fileStart = runStart;
-                fileBytes = 0;
-            }
-
-            fileBytes += runBytes;
-            if (ownFile)
-            {
-                WriteFile(comparer, sorted, fileStart, runEnd, ref written, ref deletes);
-                fileStart = runEnd;
-                fileBytes = 0;
-            }
-
-            runStart = runEnd;
+            WriteFile(comparer, sorted, fileStart, i, ref written, ref deletes);
+            fileStart = i;
         }
-
-        if (fileStart < _count) WriteFile(comparer, sorted, fileStart, _count, ref written, ref deletes);
     }
 
     private void WriteFile(EntryComparer comparer, Entry[] sorted, int from, int to, ref long written, ref long deletes)
