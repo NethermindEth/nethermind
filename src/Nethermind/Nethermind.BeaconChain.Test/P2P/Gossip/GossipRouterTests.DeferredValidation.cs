@@ -670,6 +670,36 @@ public partial class GossipRouterTests
 
     // phase0 p2p-interface.md beacon_block: future slots are IGNOREd and MAY be queued.
     [Test]
+    public void Early_blocks_are_bounded_and_can_be_retried_after_the_consumer_ends_one([Values] bool byBytes)
+    {
+        ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time));
+        List<GossipVerdict> raised = [];
+        router.Consumer().BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
+        byte[] transaction = new byte[byBytes ? 9 * 1024 * 1024 : 0];
+        new Random(42).NextBytes(transaction);
+        byte[] Message(int index)
+        {
+            SignedBeaconBlock block = CreateMinimalBlock(CurrentSlot + 1);
+            block.Message!.ProposerIndex = (ulong)index;
+            if (byBytes) block.Message.Body!.ExecutionPayload!.Transactions = [new SszTransaction { Bytes = transaction }];
+            return Snappy.CompressToArray(SignedBeaconBlock.Encode(block));
+        }
+
+        int capacity = byBytes ? 3 : 64;
+        for (int i = 0; i < capacity; i++)
+            Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, Message(i)), Is.EqualTo(MessageValidity.Ignored));
+        byte[] refused = Message(capacity);
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled));
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Throttled), "refusal releases the seen claim");
+
+        raised[0].Complete(MessageValidity.Ignored);
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(router.Handle(GossipTopics.BeaconBlock, gloasTopic: false, refused), Is.EqualTo(MessageValidity.Ignored), "ending a verdict returns its charge");
+        Assert.That(raised, Has.Count.EqualTo(capacity + 1));
+    }
+
+    [Test]
     public void Early_next_slot_block_is_ignored_and_raised_at_once([Values] bool refused)
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));

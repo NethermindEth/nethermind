@@ -107,6 +107,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     /// <remarks>Each one holds a slot of the import queue that gossip blocks share, so a flood of small envelopes must not take the room of a block.</remarks>
     internal const int UnseenBlockEnvelopeCount = 128;
 
+    // Early messages get no pending verdict to bound them, and share the consumer's queues with current-slot messages.
+    private const int MaxEarlyMessages = 64;
+    private const long MaxEarlyBytes = 32 * 1024 * 1024;
+
     private readonly ILogger _logger = logManager.GetClassLogger<GossipRouter>();
     private readonly LruKeyCache<ValueHash256> _seenMessages = new(SeenCacheSize, "beacon gossip seen messages");
 
@@ -124,6 +128,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
     private readonly ConcurrentDictionary<string, byte> _joinedNames = new();
 
     private readonly ByteBudget _unseenBlockEnvelopes = new(UnseenBlockEnvelopeBytes, UnseenBlockEnvelopeCount);
+    private readonly ByteBudget _earlyMessages = new(MaxEarlyBytes, MaxEarlyMessages);
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
     /// <inheritdoc/>
@@ -333,8 +338,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
 
         // A consumer that refuses the message for local load leaves no id in the pubsub router, so a later copy is checked again.
         Action releaseSeen = () => seenMessages.Delete(seenKey);
+        ByteBudget? budget = verdict switch
+        {
+            { UnseenBlock: true } => _unseenBlockEnvelopes,
+            { DeferToSlot: not null } => _earlyMessages,
+            _ => null,
+        };
         ByteBudget.Charge? charge = null;
-        if (verdict is { UnseenBlock: true } && (charge = _unseenBlockEnvelopes.TryCharge(payload!.Length)) is null)
+        if (budget is not null && (charge = budget.TryCharge(payload!.Length)) is null)
         {
             releaseSeen();
             releaseClaim?.Invoke(value);
@@ -349,6 +360,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             // waits as a FutureSlot retry to enter fork choice, so it may be executed up to a slot early.
             GossipVerdict held = GossipVerdict.Local();
             held.ReleaseOnThrottle(releaseSeen);
+            if (charge is not null)
+            {
+                held.ReleaseOnEnd(charge.Release);
+            }
+
             if (Raise(handler, value, held))
             {
                 Interlocked.Increment(ref Metrics.GossipAcceptedCount);
