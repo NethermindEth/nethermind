@@ -2802,14 +2802,23 @@ namespace Nethermind.Db.Test
             int count = split + 1000;
             IWriteBatch writeBatch = _db.StartWriteBatch();
 
-            for (int i = 0; i < count; i++)
+            void SetRange(int from, int to)
             {
-                writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), flags);
+                for (int i = from; i < to; i++)
+                {
+                    writeBatch.Set(i.ToBigEndianByteArray(), i.ToBigEndianByteArray(), flags);
+                }
             }
 
+            SetRange(0, split - 1);
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.Null, "no write before the split");
+
+            SetRange(split - 1, split);
+            Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.EqualTo(0.ToBigEndianByteArray()), "the split write is written");
+
+            SetRange(split, count);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(_db.Get(0.ToBigEndianByteArray()), Is.EqualTo(0.ToBigEndianByteArray()), "the first split is written");
                 Assert.That(_db.Get((split - 1).ToBigEndianByteArray()), Is.EqualTo((split - 1).ToBigEndianByteArray()), "the first split is written");
                 Assert.That(_db.Get((count - 1).ToBigEndianByteArray()), Is.Null, "the rest waits for disposal");
             }
