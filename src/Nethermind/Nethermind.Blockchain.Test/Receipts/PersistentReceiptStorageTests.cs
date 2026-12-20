@@ -652,6 +652,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         {
             Assert.That(storage.FindBlockHash(txHash), Is.EqualTo(block.Hash));
             Assert.That(blocks.SpanReads, Is.Zero);
+            Assert.That(blocks.ArrayReads, Is.Zero);
         }
     }
 
