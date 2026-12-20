@@ -149,6 +149,15 @@ public class DirectResultSerializationTests
         }
     }
 
+    private sealed class TrackingMemoryOwner(byte[] bytes) : IMemoryOwner<byte>
+    {
+        public Memory<byte> Memory => bytes;
+
+        public int DisposeCount { get; private set; }
+
+        public void Dispose() => DisposeCount++;
+    }
+
     public static IEnumerable<TestCaseData> SpecProviders()
     {
         yield return new TestCaseData(new TestSpecProvider(Amsterdam.Instance) { ChainId = ChainId }).SetArgDisplayNames("Amsterdam, never merges");
@@ -429,6 +438,27 @@ public class DirectResultSerializationTests
         foreach (TransactionForRpcContext context in contexts)
         {
             AssertSameAsModel(new DirectTransactionResult(transaction, context), $"context {context}");
+        }
+    }
+
+    [Test]
+    public void Direct_transaction_result_dispose_releases_a_delayed_transaction_hash()
+    {
+        byte[] encodedTransaction = [1, 2, 3];
+        TrackingMemoryOwner owner = new(encodedTransaction);
+        Transaction transaction = Build.A.Transaction.TestObject;
+        transaction.SetPreHashMemoryNoLock(owner.Memory, owner);
+        Hash256 expectedHash = Keccak.Compute(encodedTransaction);
+        using DirectTransactionResult result = new(transaction, new TransactionForRpcContext(ChainId));
+
+        Assert.That(transaction.IsHashCalculated, Is.False);
+        result.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(owner.DisposeCount, Is.EqualTo(1));
+            Assert.That(transaction.IsHashCalculated, Is.True);
+            Assert.That(transaction.Hash, Is.EqualTo(expectedHash));
         }
     }
 

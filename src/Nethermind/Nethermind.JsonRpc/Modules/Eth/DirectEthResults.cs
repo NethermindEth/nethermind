@@ -61,6 +61,13 @@ internal sealed class DirectTransactionResult(Transaction transaction, Transacti
     protected override TransactionForRpc? CreateData() => TransactionForRpc.FromTransaction(transaction, context);
 
     protected override void WriteResult(Utf8JsonWriter writer) => BlockJsonWriter.WriteTransaction(writer, transaction, in context);
+
+    protected override void DisposePayloads()
+    {
+        // The transaction may be shared, so preserve its hash before releasing delayed hash storage.
+        _ = transaction.Hash;
+        base.DisposePayloads();
+    }
 }
 
 /// <summary>A receipt written straight from <paramref name="receipt"/>, as <see cref="ReceiptForRpc"/> models it.</summary>
