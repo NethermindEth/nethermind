@@ -196,7 +196,8 @@ internal static class DirectJson
             && resolver.GetType().Assembly == typeof(DirectJson).Assembly
             && resolver.GetType().Name == "GeneratedRpcJsonContext"
         || resolver.GetType() == typeof(DefaultJsonTypeInfoResolver) && ((DefaultJsonTypeInfoResolver)resolver).Modifiers.Count == 0
-        || (modelType == typeof(Withdrawal) || modelType == typeof(Withdrawal[]))
+        // Engine API uses ordinary generated metadata for PayloadStatusV2.InclusionListSatisfied (bool?).
+        || (modelType == typeof(bool?) || modelType == typeof(Withdrawal) || modelType == typeof(Withdrawal[]))
             && resolver.GetType().FullName == "Nethermind.Merge.Plugin.Data.EngineApiJsonContext"
             && resolver.GetType().Assembly.GetName().Name == "Nethermind.Merge.Plugin";
 

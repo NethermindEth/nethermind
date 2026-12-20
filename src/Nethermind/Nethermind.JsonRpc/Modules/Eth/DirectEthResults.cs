@@ -75,11 +75,11 @@ internal sealed class DirectReceiptResult(Hash256 txHash, TxReceipt receipt, ulo
 
 /// <summary>A block's receipts written straight from the stored receipts, as <see cref="ReceiptsForRpc{TReceipt}"/> writes them.</summary>
 /// <param name="logIndexPerReceipt">Whether <c>logIndex</c> counts within the receipt (EIP-8116) rather than across the block.</param>
-/// <exception cref="NullReferenceException">A receipt is missing, as when the model is built.</exception>
+/// <exception cref="InvalidOperationException">A receipt is missing, so the response cannot be built.</exception>
 internal sealed class DirectBlockReceiptsResult(Block block, TxReceipt[] receipts, IReleaseSpec spec, bool logIndexPerReceipt, ulong? blockTimestampMs)
     : DirectResultWrapper<IEnumerable<ReceiptForRpc>?>
 {
-    private readonly bool _positionalIndexes = !logIndexPerReceipt && HasPositionalIndexes(receipts);
+    private readonly bool _positionalIndexes = ValidateReceipts(receipts, logIndexPerReceipt);
 
     protected override IEnumerable<ReceiptForRpc>? CreateData() =>
         ReceiptFinderExtensions.CreateReceiptsForRpc(block, receipts, spec, logIndexPerReceipt, blockTimestampMs);
@@ -108,13 +108,16 @@ internal sealed class DirectBlockReceiptsResult(Block block, TxReceipt[] receipt
         writer.WriteEndArray();
     }
 
-    private static bool HasPositionalIndexes(TxReceipt[] receipts)
+    private static bool ValidateReceipts(TxReceipt[] receipts, bool logIndexPerReceipt)
     {
+        bool positionalIndexes = !logIndexPerReceipt;
         for (int i = 0; i < receipts.Length; i++)
         {
-            if (receipts[i].Index != i) return false;
+            TxReceipt? receipt = receipts[i];
+            if (receipt is null) throw new InvalidOperationException("A block receipt is missing.");
+            if (positionalIndexes && receipt.Index != i) positionalIndexes = false;
         }
 
-        return true;
+        return positionalIndexes;
     }
 }

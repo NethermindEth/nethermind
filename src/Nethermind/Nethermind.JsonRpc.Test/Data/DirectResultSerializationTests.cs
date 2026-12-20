@@ -537,6 +537,20 @@ public class DirectResultSerializationTests
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Block_receipts_reject_null_after_non_positional_receipt(bool logIndexPerReceipt)
+    {
+        Transaction[] transactions = AllTransactions()[..2];
+        Block block = Build.A.Block.WithNumber(9).WithTransactions(transactions).TestObject;
+        IReleaseSpec spec = new TestSpecProvider(Amsterdam.Instance) { ChainId = ChainId }.GetSpec(block.Header);
+        TxReceipt[] receipts = [Receipts(transactions[0], index: 1, block).First(), null!];
+
+        Assert.That(
+            () => new DirectBlockReceiptsResult(block, receipts, spec, logIndexPerReceipt, null),
+            Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("A block receipt is missing."));
+    }
+
     [Test]
     public void Model_is_built_when_read_and_written_with_other_options()
     {
