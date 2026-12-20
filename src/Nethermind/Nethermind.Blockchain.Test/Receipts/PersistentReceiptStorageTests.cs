@@ -2146,7 +2146,6 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     public void When_NewHeadBlock_ClearOldTxIndex_And_KeepsReceipts()
     {
         _receiptConfig.TxLookupLimit = 1000ul;
-        CreateStorage();
         (Block block, TxReceipt[] receipts) = InsertBlock();
 
         Span<byte> txHashBytes = receipts[0].TxHash!.Bytes;
