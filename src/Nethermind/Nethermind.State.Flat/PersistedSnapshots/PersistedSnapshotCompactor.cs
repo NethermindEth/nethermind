@@ -44,7 +44,6 @@ public class PersistedSnapshotCompactor(
     IProcessExitSource processExitSource,
     ILogManager logManager) : IPersistedSnapshotCompactor
 {
-    // Held only to anchor the disposal order documented above (loader disposed after this).
     [SuppressMessage("CodeQuality", "IDE0052:Remove unread private member", Justification = "Anchors the container disposal order: the loader is disposed after this compactor.")]
     private readonly IPersistedSnapshotLoader _disposeOrderingAnchor = loader;
     private readonly ILogger _logger = logManager.GetClassLogger<PersistedSnapshotCompactor>();
