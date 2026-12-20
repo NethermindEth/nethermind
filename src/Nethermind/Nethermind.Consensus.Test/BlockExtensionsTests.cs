@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using NUnit.Framework;
 using System.Collections.Generic;
 using System.Text;
@@ -26,6 +27,22 @@ namespace Nethermind.Consensus.Test
         {
             Block block = Build.A.Block.WithExtraData(extraData).TestObject;
             return block.IsByNethermindNode();
+        }
+
+        [Test]
+        public void TrySetTransactions_keeps_the_sidecar_of_each_kept_transaction()
+        {
+            MempoolTransaction blobTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
+            Transaction otherTx = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
+            BlockToProduce block = new(Build.A.BlockHeader.TestObject, [blobTx, otherTx], []);
+
+            bool set = block.TrySetTransactions([blobTx.Transaction]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(set, Is.True);
+                Assert.That(block.Transactions, Is.EqualTo(new[] { blobTx }));
+            }
         }
     }
 }

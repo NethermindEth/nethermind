@@ -53,7 +53,9 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             Block firstBlock = blocksToProcess[0];
             if (!firstBlock.IsGenesis)
             {
-                BlockHeader? parentOfFirstBlock = _blockTree.FindHeader(firstBlock.ParentHash!, BlockTreeLookupOptions.None) ?? throw new InvalidBlockException(firstBlock, $"Rejected a block from a different fork: {firstBlock.ToString(Block.Format.FullHashAndNumber)}");
+                BlockHeader? parentOfFirstBlock = processingBranch.BaseBlock is { } baseBlock && baseBlock.Hash == firstBlock.ParentHash
+                    ? baseBlock
+                    : _blockTree.FindHeader(firstBlock.ParentHash!, BlockTreeLookupOptions.None) ?? throw new InvalidBlockException(firstBlock, $"Rejected a block from a different fork: {firstBlock.ToString(Block.Format.FullHashAndNumber)}");
                 if (!_stateReader.HasStateForBlock(parentOfFirstBlock))
                 {
                     ThrowOrphanedBlock(firstBlock);
@@ -84,7 +86,7 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
     public ProcessingBranch PrepareProcessingBranch(Block suggestedBlock, ProcessingOptions options)
     {
         BlockHeader? branchingPoint = null;
-        ArrayPoolList<Block> blocksToBeAddedToMain = new(InitialBranchCapacity);
+        ArrayPoolList<Block> blocksToBeAddedToMain = [with(InitialBranchCapacity)];
 
         bool branchingCondition;
 
@@ -107,6 +109,12 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             if (isTrace) TraceProcessingBlock(suggestedBlock, toBeProcessed);
             if (toBeProcessed.IsGenesis)
             {
+                // Only GenesisLoader processes genesis without a base state. A longer branch that reaches
+                // genesis found no state on its ancestry, and would replay genesis on an empty state.
+                if (blocksToBeAddedToMain.Count > 1)
+                {
+                    ThrowNoAncestorState(suggestedBlock);
+                }
                 break;
             }
 
@@ -120,23 +128,26 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
 
             if (isTrace) TraceParentSearch(toBeProcessed);
 
-            toBeProcessed = _blockTree.FindParent(toBeProcessed.Header, BlockTreeLookupOptions.None);
+            Block? parentBlock = _blockTree.FindParent(toBeProcessed.Header, BlockTreeLookupOptions.None);
 
-            if (isTrace) TraceParentBlock(toBeProcessed);
+            if (isTrace) TraceParentBlock(parentBlock);
 
-            if (toBeProcessed is null)
+            if (parentBlock is null)
             {
                 if (_logger.IsDebug) DebugParentNotFound(suggestedBlock);
                 break;
             }
+
+            toBeProcessed = parentBlock;
 
             // We only walk back far enough to find a base block that still has state: those are the blocks
             // that actually need (re)processing. Blocks deeper than that already have state and must not be
             // reprocessed - moving them onto the main chain (down to the real reorg boundary) is handled by
             // BlockTree.TryUpdateMainChain, which walks headers there cheaply. Hence MaxBranchSize now bounds
             // only the blocks-without-state we collect here, not the whole reorg depth.
-            bool hasState = toBeProcessed.StateRoot is null || _stateReader.HasStateForBlock(toBeProcessed.Header);
             bool notInForceProcessing = !options.ContainsFlag(ProcessingOptions.ForceProcessing);
+            bool hasState = toBeProcessed.StateRoot is null
+                || ((!notInForceProcessing || IsOwnState(toBeProcessed)) && _stateReader.HasStateForBlock(toBeProcessed.Header));
             branchingCondition = !hasState && notInForceProcessing;
 
             // notFoundTheBranchingPointYet no longer gates the loop; compute the IsMainChain lookup only for the trace.
@@ -149,7 +160,7 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             TraceBranchingPoint(branchingPoint);
         }
 
-        Hash256 stateRoot = branchingPoint?.StateRoot;
+        Hash256? stateRoot = branchingPoint?.StateRoot;
         if (isTrace) TraceStateRootLookup(stateRoot);
 
         if (blocksToBeAddedToMain.Count > 1)
@@ -168,7 +179,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
                 $" Current branching point: " +
                 $"{branchingPoint.Number}," +
                 $" {branchingPoint.Hash} " +
-                $"TD: {branchingPoint.TotalDifficulty} " +
                 $"Processing conditions " +
                 $"notFoundTheBranchingPointYet {notFoundTheBranchingPointYet}, " +
                 $"hasState: {hasState}, " +
@@ -197,8 +207,8 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
             => _logger.Trace($"Finding parent of {toBeProcessed.ToString(Block.Format.Short)}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void TraceParentBlock(Block toBeProcessed)
-            => _logger.Trace($"Found parent {toBeProcessed?.ToString(Block.Format.Short)}");
+        void TraceParentBlock(Block? parentBlock)
+            => _logger.Trace($"Found parent {parentBlock?.ToString(Block.Format.Short)}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStateRootLookup(Hash256? stateRoot)
@@ -207,22 +217,26 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
         [DoesNotReturn, StackTraceHidden]
         static void ThrowMaxBranchSizeReached()
             => throw new InvalidOperationException($"Maximum size of branch reached ({MaxBranchSize}). This is unexpected.");
+
+        [DoesNotReturn, StackTraceHidden]
+        static void ThrowNoAncestorState(Block suggestedBlock)
+            => throw new InvalidOperationException($"No ancestor of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} has state.");
     }
+
+    private bool IsOwnState(Block block) =>
+        _blockTree.IsMainChain(block.Header)
+        || _blockTree.WasProcessed(block.Number, block.Hash!)
+        || (block.Number == _blockTree.SyncPivot.BlockNumber && block.Hash == _blockTree.SyncPivot.BlockHash);
 
     [Todo(Improve.Refactor, "This probably can be made conditional (in DEBUG only)")]
     public bool RunSimpleChecksAheadOfProcessing(Block suggestedBlock, ProcessingOptions options)
     {
         /* a bit hacky way to get the invalid branch out of the processing loop */
         if (suggestedBlock.Number != 0 &&
-            !_blockTree.IsKnownBlock(suggestedBlock.Number - 1, suggestedBlock.ParentHash))
+            (suggestedBlock.ParentHash is null || !_blockTree.IsKnownBlock(suggestedBlock.Number - 1, suggestedBlock.ParentHash)))
         {
             if (_logger.IsDebug) LogUnknownParentBlock(suggestedBlock);
             return false;
-        }
-
-        if (suggestedBlock.Header.TotalDifficulty is null)
-        {
-            ThrowUnknownTotalDifficulty(suggestedBlock);
         }
 
         if (!options.ContainsFlag(ProcessingOptions.NoValidation) && suggestedBlock.Hash is null)
@@ -246,13 +260,6 @@ internal sealed class ProcessingBranchBuilder(IBlockTree blockTree, IStateReader
         [MethodImpl(MethodImplOptions.NoInlining)]
         void LogUnknownParentBlock(Block suggestedBlock)
             => _logger.Debug($"Skipping processing block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} with unknown parent");
-
-        [DoesNotReturn, StackTraceHidden]
-        void ThrowUnknownTotalDifficulty(Block suggestedBlock)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipping processing block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} without total difficulty");
-            throw new InvalidOperationException("Block without total difficulty calculated was suggested for processing");
-        }
 
         [DoesNotReturn, StackTraceHidden]
         void ThrowUnknownBlockHash(Block suggestedBlock)
@@ -296,7 +303,7 @@ internal readonly ref struct ProcessingBranch(BlockHeader? baseBlock, ArrayPoolL
 {
     public BlockHeader? BaseBlock { get; } = baseBlock;
     public ArrayPoolList<Block> Blocks { get; } = blocks;
-    public ArrayPoolList<Block> BlocksToProcess { get; } = new(blocks.Count);
+    public ArrayPoolList<Block> BlocksToProcess { get; } = [with(blocks.Count)];
 
     public void Dispose()
     {

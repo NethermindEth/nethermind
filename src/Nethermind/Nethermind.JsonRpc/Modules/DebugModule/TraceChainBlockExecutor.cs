@@ -23,8 +23,13 @@ internal sealed class TraceChainBlockExecutor(
         using Scope<GethStyleTracer.BlockProcessingComponents> scope = environment.BuildAndOverrideAtTarget(block.Header);
         if (block.Transactions.Length == 0) return [];
         BlockLogIndex logIndex = new();
-        GethTraceCancellation cancellation = new() { Token = token };
-        GethTraceOptions tracerOptions = options.ToTraceOptions() with { ExecutionCancellation = cancellation, CollectCompletedTransactions = true };
+        GethTraceDeadlineScope cancellation = new() { External = token };
+        GethTraceOptions tracerOptions = options.ToTraceOptions() with
+        {
+            ExecutionCancellationToken = token,
+            DeadlineScope = cancellation,
+            CollectCompletedTransactions = true
+        };
         IBlockTracer<GethLikeTxTrace> inner;
         try
         {
@@ -53,7 +58,7 @@ internal sealed class TraceChainBlockExecutor(
 }
 
 internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTxTrace> inner,
-    TraceChainOptions? options = null, CancellationToken token = default, GethTraceCancellation? cancellation = null) : IBlockTracer, IDisposable
+    TraceChainOptions? options = null, CancellationToken token = default, GethTraceDeadlineScope? cancellation = null) : IBlockTracer, IDisposable
 {
     private GethTraceDeadline? _transactionCancellation;
     private int _nextTransaction;
@@ -69,8 +74,8 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
     {
         token.ThrowIfCancellationRequested();
         TransactionIndex = transaction is null ? -1 : _nextTransaction++;
-        _transactionCancellation = new(token);
-        if (cancellation is not null) cancellation.Token = _transactionCancellation.Token;
+        _transactionCancellation = new(token, options?.DeadlineClock);
+        if (cancellation is not null) cancellation.Current = _transactionCancellation;
         ITxTracer tracer = inner.StartNewTxTrace(transaction);
         try
         {
@@ -90,6 +95,7 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
         inner.EndTxTrace();
         _transactionCancellation?.Dispose();
         _transactionCancellation = null;
+        if (cancellation is not null) cancellation.Current = null;
         TransactionIndex = -1;
     }
 
@@ -115,6 +121,7 @@ internal sealed class TraceChainBlockTracer(Block block, IBlockTracer<GethLikeTx
     public void Dispose()
     {
         _transactionCancellation?.Dispose();
+        if (cancellation is not null) cancellation.Current = null;
         try
         {
             if (!_transferred)

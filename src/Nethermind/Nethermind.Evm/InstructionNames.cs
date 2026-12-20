@@ -6,11 +6,9 @@ using System.Globalization;
 
 namespace Nethermind.Evm;
 
-/// <summary>Provides go-ethereum names for executed and unsupported opcode bytes.</summary>
-public static class InstructionNames
+internal static class InstructionNames
 {
-    /// <summary>Returns the opcode name, including Geth's names for unsupported EOF instructions.</summary>
-    public static string GetName(Instruction opcode) => (byte)opcode switch
+    internal static string GetName(Instruction opcode) => (byte)opcode switch
     {
         0x44 => "DIFFICULTY",
         0xd0 => "DATALOAD",

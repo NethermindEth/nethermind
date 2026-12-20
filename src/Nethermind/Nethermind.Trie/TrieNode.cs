@@ -13,6 +13,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Trie.Pruning;
 using static Nethermind.Trie.BranchData;
@@ -38,8 +39,6 @@ namespace Nethermind.Trie
         private const byte _dirtyMask = 0b001;
         private const byte _persistedMask = 0b010;
         private const byte _boundaryProof = 0b100;
-        // A warmer-owned node stays out of shared parent slots until it has been decoded.
-        private const byte _warmerOwnedMask = 0b0000_1000;
 
         private byte _blockAndFlags = 0;
 
@@ -98,27 +97,6 @@ namespace Nethermind.Trie
         }
 
         public bool IsDirty => (ReadBlockAndFlags() & _dirtyMask) != 0;
-
-        internal bool IsWarmerOwned => (ReadBlockAndFlags() & _warmerOwnedMask) != 0;
-
-        // The flag is set on a freshly constructed node before it is published to any shared structure, so a
-        // reader that can reach the node already sees it; this per-child gate needs no acquire.
-        private bool IsWarmerOwnedNonVolatile => (_blockAndFlags & _warmerOwnedMask) != 0;
-
-        internal void MarkWarmerOwned()
-        {
-            byte previousValue = ReadBlockAndFlags();
-            while (true)
-            {
-                if ((previousValue & _warmerOwnedMask) != 0) return;
-
-                byte newValue = (byte)(previousValue | _warmerOwnedMask);
-                byte currentValue = ExchangeBlockAndFlags(newValue, previousValue);
-                if (currentValue == previousValue) return;
-
-                previousValue = currentValue;
-            }
-        }
 
         /// <summary>
         /// Node will no longer be mutable
@@ -257,7 +235,11 @@ namespace Nethermind.Trie
         {
             _blockAndFlags = _dirtyMask;
             _nodeData = node._nodeData?.Clone();
+            CopyTakenChildrenFrom(node);
         }
+
+        /// <summary>Gives this clone the branch slots <paramref name="node"/> has recorded as changed.</summary>
+        partial void CopyTakenChildrenFrom(TrieNode node);
 
         public TrieNode(NodeType nodeType)
         {
@@ -342,6 +324,10 @@ namespace Nethermind.Trie
             ResolveUnknownNodeWithContext(tree, path, readFlags, bufferPool);
         }
 
+        /// <summary>Reports a node that is resolved from the RLP it holds rather than loaded, where this build does; see
+        /// <c>TrieNode.std.cs</c>.</summary>
+        partial void OnEmbeddedNodeResolving(ITrieNodeResolver tree, in TreePath path, CappedArray<byte> rlp);
+
         /// <summary>
         /// Highly optimized
         /// </summary>
@@ -368,6 +354,10 @@ namespace Nethermind.Trie
                 // A node referenced by hash is constructed persisted already.
                 if (!IsPersisted) IsPersisted = true;
             }
+            else
+            {
+                OnEmbeddedNodeResolving(tree, path, rlp);
+            }
 
             if (!DecodeRlp(rlp.AsSpan(), bufferPool, out int numberOfItems))
             {
@@ -375,16 +365,16 @@ namespace Nethermind.Trie
             }
 
             [DoesNotReturn, StackTraceHidden]
-            static Hash256 ThrowMissingKeccak() => throw new TrieException("Unable to resolve node without Keccak");
-
-            [DoesNotReturn, StackTraceHidden]
-            void ThrowNullRlp() => throw new TrieException($"Trie returned a NULL RLP for node {Keccak}");
-
-            [DoesNotReturn, StackTraceHidden]
             void ThrowUnexpectedNumberOfItems(int numberOfItems, in TreePath path) => throw new TrieNodeException(
                     $"Unexpected number of items = {numberOfItems} when decoding a node from RLP ({FullRlp.AsSpan().ToHexString()})",
                     path, Keccak ?? Nethermind.Core.Crypto.Keccak.Zero);
         }
+
+        [DoesNotReturn, StackTraceHidden]
+        private static Hash256 ThrowMissingKeccak() => throw new TrieException("Unable to resolve node without Keccak");
+
+        [DoesNotReturn, StackTraceHidden]
+        private byte[] ThrowNullRlp() => throw new TrieException($"Trie returned a NULL RLP for node {Keccak}");
 
         /// <summary>
         /// Highly optimized
@@ -421,16 +411,16 @@ namespace Nethermind.Trie
 
                 return TryDecodeRlp(in rlp, bufferPool);
             }
-            catch (RlpException)
+            catch (RlpReaderException)
             {
                 return false;
             }
         }
 
         /// <remarks>
-        /// Unverified persistence bytes reach the decoder, and a malformed body surfaces as an out-of-range read
-        /// rather than an <see cref="RlpException"/>: <c>LiteRlpReader</c> slices past the end on a truncated length
-        /// prefix, <c>HexPrefix</c> indexes an empty key. Both mean "not a node", which is what the <c>Try</c>
+        /// Unverified persistence bytes reach the decoder, and a malformed body can surface as an out-of-range read
+        /// rather than an <see cref="RlpReaderException"/>: <c>NodeRlpReader</c> slices past the end on an offset
+        /// past the data, <c>HexPrefix</c> indexes an empty key. Both mean "not a node", which is what the <c>Try</c>
         /// variant reports as <c>false</c>. Scoped to the decode so an out-of-range fault raised by the resolver
         /// still propagates instead of being reported as an absent node.
         /// </remarks>
@@ -463,7 +453,7 @@ namespace Nethermind.Trie
             }
             else
             {
-                LiteRlpReader reader = new(data);
+                NodeRlpReader reader = new(data);
                 reader.ReadSequenceLength(ref position, out _);
                 numberOfItems = itemsCount = CountUpToThreeItems(reader, position, data.Length);
             }
@@ -502,7 +492,7 @@ namespace Nethermind.Trie
         /// The third item's length is still read, so a malformed one throws as it did in the loop.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int CountUpToThreeItems(LiteRlpReader reader, int position, int end)
+        private static int CountUpToThreeItems(NodeRlpReader reader, int position, int end)
         {
             if (position >= end) return 0;
             position += reader.PeekNextRlpLength(position);
@@ -522,19 +512,17 @@ namespace Nethermind.Trie
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void DecodeLeafOrExtension(ReadOnlySpan<byte> data, int position, ICappedArrayPool? bufferPool)
         {
-            LiteRlpReader reader = new(data);
-            reader.DecodeByteArraySpan(ref position, out ReadOnlySpan<byte> valueSpan);
-            (byte[] key, bool isLeaf) = HexPrefix.FromBytes(valueSpan);
-            if (isLeaf)
+            NodeRlpReader reader = new(data);
+            reader.DecodeByteArraySpan(ref position, out ReadOnlySpan<byte> keySpan);
+            int keyEnd = position;
+            if ((keySpan[0] & 0x20) != 0)
             {
-                reader.DecodeByteArraySpan(ref position, out valueSpan);
-                CappedArray<byte> buffer = bufferPool.SafeRent(valueSpan.Length);
-                Bytes.Copy(valueSpan, buffer.AsSpan());
-                Volatile.Write(ref _nodeData, new LeafData(key, buffer));
+                reader.DecodeByteArraySpan(ref position, out ReadOnlySpan<byte> valueSpan);
+                Volatile.Write(ref _nodeData, CreateLeafData(keySpan, keyEnd, valueSpan, position, bufferPool));
             }
             else
             {
-                Volatile.Write(ref _nodeData, new ExtensionData(key));
+                Volatile.Write(ref _nodeData, new ExtensionData(HexPrefix.FromBytes(keySpan).key));
             }
         }
 
@@ -551,11 +539,22 @@ namespace Nethermind.Trie
             Keccak = GenerateKey(tree, ref path, bufferPool, canBeParallel);
         }
 
+        public void ResolveExpectedKey(ITrieNodeResolver resolver, ref TreePath path, Hash256 expected)
+        {
+            Hash256? actual = Keccak ?? GenerateKey(resolver, ref path);
+            if (actual != expected)
+            {
+                throw new InvalidOperationException($"Persisted node at {path} has hash {actual}, expected {expected}.");
+            }
+
+            Keccak = expected;
+        }
+
         public Hash256? GenerateKey(ITrieNodeResolver tree, ref TreePath path,
             ICappedArrayPool? bufferPool = null, bool canBeParallel = true)
         {
             bool isRoot = path.Length == 0;
-            CappedArray<byte> rlp = PrepareRlp(tree, ref path, bufferPool, canBeParallel, out PreviousRlp previous);
+            CappedArray<byte> rlp = PrepareRlp(tree, ref path, bufferPool, canBeParallel, hashedAtOnce: true, out PreviousRlp previous);
 
             // Descendant nodes with RLP shorter than a hash are embedded in their parent.
             if (rlp.Length >= 32 || isRoot)
@@ -569,34 +568,39 @@ namespace Nethermind.Trie
 
         internal CappedArray<byte> PrepareRlp(ITrieNodeResolver tree, ref TreePath path,
             ICappedArrayPool? bufferPool, bool canBeParallel) =>
-            PrepareRlp(tree, ref path, bufferPool, canBeParallel, out _);
+            PrepareRlp(tree, ref path, bufferPool, canBeParallel, hashedAtOnce: false, out _);
 
+        /// <param name="hashedAtOnce">Whether the caller hashes the returned RLP before encoding another node, and reads it no later.</param>
         /// <param name="previous">A re-encoded branch's RLP from before the re-encode, which <see cref="ComputeKeccak"/> may resume from.</param>
         [MethodImpl(PrepareRlpInlining)]
         private CappedArray<byte> PrepareRlp(ITrieNodeResolver tree, ref TreePath path,
-            ICappedArrayPool? bufferPool, bool canBeParallel, out PreviousRlp previous)
+            ICappedArrayPool? bufferPool, bool canBeParallel, bool hashedAtOnce, out PreviousRlp previous)
         {
             bool isRoot = path.Length == 0;
             previous = default;
             CappedArray<byte> rlp = ReadRlp();
             if (rlp.IsNull || IsDirty)
             {
-                CappedArray<byte> oldRlp = rlp.IsNotNull ? rlp : CappedArray<byte>.Empty;
                 CappedArray<byte> fullRlp;
                 if (IsBranch)
                 {
                     previous = ReadPreviousRlp();
                     fullRlp = TrieNodeDecoder.RlpEncodeBranch(this, tree, ref path, bufferPool,
                         canBeParallel: isRoot && canBeParallel);
+                    if (KeepsRlpOfHashedBranch)
+                    {
+                        if (hashedAtOnce && (isRoot || fullRlp.Length >= Hash256.Size)) return fullRlp;
+                        fullRlp = StorableBranchRlp(fullRlp, bufferPool);
+                    }
                 }
                 else
                 {
-                    fullRlp = RlpEncode(tree, ref path, bufferPool, canBeParallel);
+                    fullRlp = IsLeaf ? TrieNodeDecoder.EncodeLeaf(this, bufferPool) : RlpEncode(tree, ref path, bufferPool, canBeParallel);
                 }
 
-                if (oldRlp.IsNotNullOrEmpty)
+                if (bufferPool is not null && rlp.IsNotNullOrEmpty)
                 {
-                    bufferPool.SafeReturn(oldRlp);
+                    bufferPool.Return(in rlp);
                 }
 
                 WriteRlp(rlp = fullRlp);
@@ -649,7 +653,7 @@ namespace Nethermind.Trie
                 return null;
             }
 
-            LiteRlpReader nodeRlp = new(rlp);
+            NodeRlpReader nodeRlp = new(rlp);
             int position = SeekChildPosition(nodeRlp, i);
             if (!IsChildHashNext(nodeRlp, position))
             {
@@ -668,8 +672,8 @@ namespace Nethermind.Trie
         /// an embedded child.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsChildHashNext(LiteRlpReader nodeRlp, int position)
-            => nodeRlp.Data[position] == RlpHelpers.KeccakRlpPrefix
+        private static bool IsChildHashNext(NodeRlpReader nodeRlp, int position)
+            => nodeRlp.Data[position] == NodeRlpReader.KeccakRlpPrefix
                 || nodeRlp.PeekPrefixAndContentLength(position).ContentLength == Hash256.Size;
 
         public byte[]? GetInlineNodeRlp(int i)
@@ -680,7 +684,7 @@ namespace Nethermind.Trie
                 return null;
             }
 
-            LiteRlpReader nodeRlp = new(rlp);
+            NodeRlpReader nodeRlp = new(rlp);
             int position = SeekChildPosition(nodeRlp, i);
 
             if (!nodeRlp.IsSequenceNext(position))
@@ -700,7 +704,19 @@ namespace Nethermind.Trie
                 return false;
             }
 
-            LiteRlpReader nodeRlp = new(rlp);
+            ReadOnlySpan<byte> span = rlp.AsSpan();
+            if (span.Length == FullBranchRlpLength && (uint)i < BranchesCount)
+            {
+                // The length and index checks keep the child inside the span, so the reads need no bounds checks.
+                ref byte child = ref Unsafe.Add(ref MemoryMarshal.GetReference(span), 3 + i * Rlp.LengthOfKeccakRlp);
+                if (child == NodeRlpReader.KeccakRlpPrefix && IsBranch)
+                {
+                    keccak = Unsafe.ReadUnaligned<ValueHash256>(ref Unsafe.Add(ref child, 1));
+                    return true;
+                }
+            }
+
+            NodeRlpReader nodeRlp = new(span);
             int position = SeekChildPosition(nodeRlp, i);
             if (!IsChildHashNext(nodeRlp, position))
             {
@@ -724,7 +740,7 @@ namespace Nethermind.Trie
                 CappedArray<byte> rlp = ReadRlp();
                 if (rlp.IsNotNull)
                 {
-                    LiteRlpReader nodeRlp = new(rlp);
+                    NodeRlpReader nodeRlp = new(rlp);
                     return nodeRlp.PeekNextRlpLength(SeekChildPosition(nodeRlp, i)) == 1;
                 }
             }
@@ -747,7 +763,7 @@ namespace Nethermind.Trie
             }
 
             CappedArray<byte> rlp = ReadRlp();
-            LiteRlpReader nodeRlp = new(rlp);
+            NodeRlpReader nodeRlp = new(rlp);
             int position = rlp.IsNotNull ? SeekChildPosition(nodeRlp, 0) : 0;
             int onlyChild = -1;
             for (int i = 0; i < BranchesCount; i++)
@@ -814,13 +830,6 @@ namespace Nethermind.Trie
         public TrieNode? this[int i]
         {
             set { SetChild(i, value); }
-        }
-
-        public TreePath GetChildPath(in TreePath currentPath, int childIndex)
-        {
-            TreePath copy = currentPath;
-            AppendChildPath(ref copy, childIndex);
-            return copy;
         }
 
         public int AppendChildPath(ref TreePath currentPath, int childIndex)
@@ -895,16 +904,6 @@ namespace Nethermind.Trie
             }
         }
 
-        public void ReplaceChildRef(int i, TrieNode child)
-        {
-            if (child is null)
-            {
-                throw new InvalidOperationException();
-            }
-
-            SetItem(i, child);
-        }
-
         [MethodImpl(SetChildInlining)]
         public void SetChild(int i, TrieNode? node)
         {
@@ -935,6 +934,24 @@ namespace Nethermind.Trie
             return trieNode;
         }
 
+        public TrieNode CloneForReadOnly(ITrieNodeResolver resolver, in TreePath path, Hash256 keccak)
+        {
+            CappedArray<byte> fullRlp = FullRlp;
+            if (fullRlp.IsNull)
+            {
+                // // this happens in SyncProgressResolver
+                // throw new InvalidAsynchronousStateException("Read only trie store is trying to read a transient node.");
+                return new TrieNode(NodeType.Unknown, keccak);
+            }
+
+            // AsSpan forces an owned copy via the ReadOnlySpan ctor overload: FullRlp may be
+            // pool-backed and returned to the pool while this read-only clone is still in use.
+            TrieNode trieNode = new(NodeType.Unknown, keccak, fullRlp.AsSpan());
+            trieNode.ResolveNode(resolver, path);
+            trieNode.Keccak = keccak;
+            return trieNode;
+        }
+
         public TrieNode Clone()
         {
             TrieNode trieNode = new(this);
@@ -945,14 +962,6 @@ namespace Nethermind.Trie
                 trieNode.InitClonedRlp(rlp, this);
             }
 
-            return trieNode;
-        }
-
-        public TrieNode CloneWithChangedKeyAndValue(byte[] key, CappedArray<byte> changedValue)
-        {
-            TrieNode trieNode = Clone();
-            trieNode.Key = key;
-            trieNode.Value = changedValue;
             return trieNode;
         }
 
@@ -1275,7 +1284,7 @@ namespace Nethermind.Trie
         /// <summary>Returns the offset of child <paramref name="index"/> within this node's RLP.</summary>
         /// <param name="nodeRlp">This node's RLP; every caller has already established that it is present.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private int SeekChildPosition(LiteRlpReader nodeRlp, int index)
+        private int SeekChildPosition(NodeRlpReader nodeRlp, int index)
         {
             Debug.Assert(!nodeRlp.Data.IsEmpty, "Seeking a child of a node with no RLP");
             if (nodeRlp.Data.Length == FullBranchRlpLength && IsBranch)
@@ -1306,11 +1315,10 @@ namespace Nethermind.Trie
 
         /// <summary>Resolves child <paramref name="i"/> from this node's RLP and caches it in <paramref name="data"/>, its slot.</summary>
         /// <remarks>
-        /// Out of line so the resolved-child check above stays small enough to inline into every walk. A hashed child of
-        /// a full branch, the most common case, is resolved here; every other shape goes to
-        /// <see cref="ResolveChildFromAnyRlp"/>, whose item scan would otherwise make this frame save every register.
+        /// A hashed child of a full branch, the most common case, is resolved here; every other shape goes to
+        /// <see cref="ResolveChildFromSparseRlp"/>, so that no item scan makes this frame save every register.
         /// </remarks>
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(ResolveChildFromRlpInlining)]
         private object? ResolveChildFromRlp(ITrieNodeResolver tree, ref TreePath childPath, ref object? data, int i)
         {
             CappedArray<byte> rlp = ReadRlp();
@@ -1318,7 +1326,7 @@ namespace Nethermind.Trie
             int position = 3 + i * Rlp.LengthOfKeccakRlp;
             return span.Length == FullBranchRlpLength && IsBranch && span[position] == 160
                 ? ResolveHashedChild(tree, ref childPath, ref data, span.Slice(position + 1, Hash256.Size))
-                : ResolveChildFromAnyRlp(tree, ref childPath, ref data, i, rlp);
+                : ResolveChildFromSparseRlp(tree, ref childPath, ref data, i, rlp);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1328,7 +1336,7 @@ namespace Nethermind.Trie
             if (rlp.IsNotNull)
             {
                 // Allows to load children in parallel
-                LiteRlpReader nodeRlp = new(rlp);
+                NodeRlpReader nodeRlp = new(rlp);
                 int position = SeekChildPosition(nodeRlp, i);
 
                 switch (nodeRlp.Data[position])
@@ -1361,9 +1369,9 @@ namespace Nethermind.Trie
         private static TrieNode ResolveHashedChild(ITrieNodeResolver tree, ref TreePath childPath, ref object? data, ReadOnlySpan<byte> hash)
         {
             // Not interned: both interned hashes are of payloads short enough to be embedded rather than hashed.
-            Hash256 keccak = new(in MemoryMarshal.AsRef<ValueHash256>(hash));
+            Hash256 keccak = ReadChildHash(hash);
             TrieNode child = tree.FindCachedOrUnknown(childPath, keccak);
-            if (!child.IsWarmerOwnedNonVolatile || child.NodeType != NodeType.Unknown) data = child;
+            data = child;
             return child;
         }
 
@@ -1393,7 +1401,7 @@ namespace Nethermind.Trie
                 return chCount;
             }
 
-            LiteRlpReader nodeRlp = new(rlp);
+            NodeRlpReader nodeRlp = new(rlp);
             int position = 0;
             nodeRlp.SkipLength(ref position);
 
@@ -1470,7 +1478,7 @@ namespace Nethermind.Trie
             /// <summary>Sentinel for <see cref="_currentStreamIndex"/> before the first seek.</summary>
             private const int NoCursor = -1;
 
-            private LiteRlpReader _nodeRlp;
+            private NodeRlpReader _nodeRlp;
             private int _position;
 
             /// <summary>Index of the child <see cref="_position"/> sits at, or <see cref="NoCursor"/>.</summary>
@@ -1488,7 +1496,7 @@ namespace Nethermind.Trie
                     {
                         // The cursor is only meaningful against the buffer it was measured on, and
                         // ReadRlp() can hand back a different one once WriteRlp swaps the node's array.
-                        LiteRlpReader nodeRlp;
+                        NodeRlpReader nodeRlp;
                         int position;
                         if ((uint)_currentStreamIndex <= (uint)i)
                         {
@@ -1532,8 +1540,7 @@ namespace Nethermind.Trie
                                     _currentStreamIndex++;
 
                                     TrieNode child = tree.FindCachedOrUnknown(childPath, keccak);
-                                    childOrRef = child;
-                                    if (!child.IsWarmerOwnedNonVolatile || child.NodeType != NodeType.Unknown) data = child;
+                                    data = childOrRef = child;
 
                                     break;
                                 }

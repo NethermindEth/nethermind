@@ -20,9 +20,12 @@ internal sealed class TraceChainOptions
     public long Limit { get; init; }
     public string? Tracer { get; init; }
     public string? Timeout { get; init; }
+    [JsonConverter(typeof(GethTraceOptions.TracerConfigConverter))]
     public JsonElement? TracerConfig { get; init; }
 
-    internal TimeSpan ParseTimeout() => Timeout is null ? TimeSpan.FromSeconds(5) : GoTraceDuration.Parse(Timeout);
+    internal TimeProvider? DeadlineClock { get; set; }
+
+    internal TimeSpan ParseTimeout() => Timeout is null ? TimeSpan.FromSeconds(5) : CustomTimeDurationConverter.ParseGo(Timeout);
 
     internal GethTraceOptions ToTraceOptions() => new()
     {

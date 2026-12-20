@@ -9,14 +9,16 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Stateless.Execution.IO;
 
 namespace Nethermind.Stateless.Execution;
 
-public static class StatelessExecutor
+public static partial class StatelessExecutor
 {
     public static byte[] Execute(ReadOnlySpan<byte> data)
     {
@@ -28,8 +30,12 @@ public static class StatelessExecutor
         {
             // Also installs the run's hash seed, which every hash-keyed container below depends on.
             payload = InputDecoder.Decode(data);
+            // Nothing reads the input again but the state nodes kept at its front and the witness codes, which move to
+            // just past them; the rest is free to reuse.
+            ReadOnlySpan<byte> consumed = data[WitnessNode.EndPlacement(data)..];
+            KeccakHash.DonateConsumedInput(consumed[WitnessCode.PlaceInConsumedInput(payload.Witness.Codes, consumed)..]);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsOutOfMemory(ex))
         {
             Debug.WriteLine(ex.Message);
             return output;
@@ -59,10 +65,6 @@ public static class StatelessExecutor
             {
                 ISpecProvider specProvider = payload.SpecProvider;
                 IReleaseSpec spec = specProvider.GetSpec(block.Header);
-#if !ZK_EVM
-                if (spec.IsEip4844Enabled && !KzgPolynomialCommitments.IsInitialized)
-                    KzgPolynomialCommitments.InitializeAsync().GetAwaiter().GetResult();
-#endif
                 if (TryRecoverSenders(transactions, payload.EncodedTransactions, specProvider, spec))
                 {
                     using Witness witness = payload.Witness.ToWitness();
@@ -72,7 +74,7 @@ public static class StatelessExecutor
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsOutOfMemory(ex))
         {
             Debug.WriteLine(ex.Message);
         }
@@ -86,11 +88,25 @@ public static class StatelessExecutor
         return output;
     }
 
+    /// <summary>Returns whether <paramref name="exception"/> is running out of memory, which the validation result must not report.</summary>
+    /// <remarks>
+    /// Memory is a limit of the machine validating the block, not a property of the block, so a valid block can run out of it.
+    /// Reporting that as an invalid block would make the guest prove a valid block invalid; letting the exception through
+    /// aborts the run instead. Inner exceptions count too, at any depth, as decoders and initializers wrap what they catch.
+    /// </remarks>
+    private static bool IsOutOfMemory(Exception exception) => exception.IsOrWraps<OutOfMemoryException>();
+
+    /// <summary>Loads the KZG trusted setup the block's blob transactions need; the guest verifies none.</summary>
+    static partial void InitializeKzg(IReleaseSpec spec);
+
     public static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider)
         => Execute(suggestedBlock, witness, specProvider, validateHashes: true);
 
-    private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, bool validateHashes)
+    private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, bool validateHashes,
+        IBlockTracer? blockTracer = null)
     {
+        // Every entry point executes through here, so none can run a block without the setup.
+        InitializeKzg(specProvider.GetSpec(suggestedBlock.Header));
         using ArrayPoolList<BlockHeader> headers = witness.DecodeHeaders();
         BlockHeader parentHeader;
 
@@ -128,7 +144,7 @@ public static class StatelessExecutor
         }
 
         StatelessBlockProcessingEnv blockProcessingEnv = new(
-            witness, specProvider, Always.Valid, NullLogManager.Instance, blockTree);
+            witness, specProvider, Always.Valid, NullLogManager.Instance, blockTree, blockValidator);
 
         if (!blockProcessingEnv.WorldState.TryBeginScope(parentHeader, out IDisposable? scope))
         {
@@ -142,7 +158,7 @@ public static class StatelessExecutor
         (Block processedBlock, TxReceipt[] receipts) = blockProcessor.ProcessOne(
             suggestedBlock,
             ProcessingOptions.ReadOnlyChain,
-            NullBlockTracer.Instance,
+            blockTracer ?? NullBlockTracer.Instance,
             specProvider.GetSpec(suggestedBlock.Header));
 
         if (!blockValidator.ValidateProcessedBlock(processedBlock, receipts, suggestedBlock, out error))
@@ -166,17 +182,14 @@ public static class StatelessExecutor
     /// </remarks>
     public static ReadOnlyMemory<byte> FailureOutput { get; private set; }
 
-    private static readonly StatelessValidationResult _defaultFailureResult = new()
-    {
-        NewPayloadRequestRoot = Hash256.Zero,
-        IsSuccess = false,
-        ChainId = 0,
-        SchemaId = 0
-    };
-
     private static bool TryRecoverSenders(
         Transaction[] transactions, byte[][] encodedTransactions, ISpecProvider specProvider, IReleaseSpec spec)
     {
+        bool? recoveredInBatch = null;
+        TryRecoverSendersInBatch(transactions, encodedTransactions, specProvider, spec, ref recoveredInBatch);
+        if (recoveredInBatch is { } recoveredAll)
+            return recoveredAll;
+
         EthereumEcdsa ecdsa = new(specProvider.ChainId);
         Span<byte> recovered = stackalloc byte[PublicKey.PrefixedLengthInBytes];
 
@@ -192,6 +205,10 @@ public static class StatelessExecutor
 
         return true;
     }
+
+    /// <summary>Recovers every sender in one call where the guest can, setting <paramref name="recovered"/> to the outcome.</summary>
+    static partial void TryRecoverSendersInBatch(
+        Transaction[] transactions, byte[][] encodedTransactions, ISpecProvider specProvider, IReleaseSpec spec, ref bool? recovered);
 
     /// <summary>Returns whether <paramref name="transactions"/> commit to exactly <paramref name="expected"/>, in order.</summary>
     internal static bool BlobVersionedHashesMatch(Transaction[] transactions, ReadOnlySpan<Hash256> expected)

@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -34,13 +35,16 @@ public partial class FrameTxProcessorTests
     private static readonly Address ParitySponsor = TestItem.AddressD;
     private static readonly Address ParityReverter = TestItem.AddressF;
     private static readonly Address ParityTailCaller = TestItem.Addresses[10];
+    private static readonly Address ParityCodeless = new("0x000000000000000000000000000000000000beef");
+    private static readonly Address ParityDelegator = new("0x000000000000000000000000000000000000d313");
+    private static readonly Address ParityHalter = new("0x000000000000000000000000000000000000fe01");
     private const string RevertOutput = "0x00";
 
     /// <summary>Reverts with one byte of untouched memory, so its output is not empty.</summary>
     private static readonly byte[] RevertingWithOutput = Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.REVERT).Done;
 
     /// <summary>Frame transactions covering nested calls, a skipped frame, a frame that never enters the VM, a
-    /// sponsored payer, a frame ending on a CALL, a reverted POST_TX frame, a static frame calling a
+    /// sponsored payer, a frame ending on a CALL, a reverted ASSERT frame, a static frame calling a
     /// precompile, and keyed nonces whose calldata the processor measures only once it runs. <see cref="Observer"/> calls <see cref="Recipient"/>, so its frame has a subtrace.</summary>
     private Transaction ParityScenarioTx(string scenario)
     {
@@ -48,6 +52,17 @@ public partial class FrameTxProcessorTests
         TxFrame[] frames;
         switch (scenario)
         {
+            case "proof":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(TestItem.AddressD, Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done);
+                frames =
+                [
+                    FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7),
+                    FrameTxTestFrames.Proof(TestItem.AddressD, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000),
+                    SelfVerifyFrame(),
+                    Frame(FrameMode.Sender, target: Observer)
+                ];
+                break;
             case "sponsored":
                 DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
                 DeployContract(ParitySponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
@@ -75,15 +90,15 @@ public partial class FrameTxProcessorTests
                 DeployContract(ParityTailCaller, Prepare.EvmCode.Call(Recipient, 50_000).Done);
                 frames = [SelfVerifyFrame(), Frame(FrameMode.Sender, target: ParityTailCaller), Frame(FrameMode.Default, target: Recipient)];
                 break;
-            case "postTxReverted":
+            case "assertReverted":
                 DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
                 DeployContract(ParityReverter, RevertingWithOutput);
                 frames =
                 [
                     SelfVerifyFrame(),
                     Frame(FrameMode.Sender, target: Observer),
-                    Frame(FrameMode.PostTx, target: ParityReverter, stateGasLimit: 0),
-                    Frame(FrameMode.PostTx, target: Observer, stateGasLimit: 0)
+                    Frame(FrameMode.Assert, target: ParityReverter, stateGasLimit: 0),
+                    Frame(FrameMode.Assert, target: Observer, stateGasLimit: 0)
                 ];
                 break;
             case "precompileFrame":
@@ -92,7 +107,7 @@ public partial class FrameTxProcessorTests
                 [
                     SelfVerifyFrame(),
                     Frame(FrameMode.Sender, target: Observer),
-                    Frame(FrameMode.PostTx, target: IdentityPrecompile.Address, stateGasLimit: 0)
+                    Frame(FrameMode.Assert, target: IdentityPrecompile.Address, stateGasLimit: 0)
                 ];
                 break;
             case "keyedNonces":
@@ -102,6 +117,20 @@ public partial class FrameTxProcessorTests
             case "undispatched":
                 DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
                 frames = [SelfVerifyFrame(), UndispatchedFrame(PreDispatchExit.EntryAccessCharge, out _), Frame(FrameMode.Default, target: Observer)];
+                break;
+            case "codelessTarget":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                frames = [SelfVerifyFrame(), Frame(FrameMode.Sender, target: ParityCodeless, value: 7), Frame(FrameMode.Default, target: Observer)];
+                break;
+            case "delegatedCodeless":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(ParityDelegator, [0xef, 0x01, 0x00, .. ParityCodeless.Bytes]);
+                frames = [SelfVerifyFrame(), Frame(FrameMode.Sender, target: ParityDelegator), Frame(FrameMode.Default, target: Observer)];
+                break;
+            case "firstInstructionHalt":
+                DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+                DeployContract(ParityHalter, [(byte)Instruction.ADD]);
+                frames = [SelfVerifyFrame(), Frame(FrameMode.Sender, target: ParityHalter), Frame(FrameMode.Default, target: Observer)];
                 break;
             default:
                 DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
@@ -128,11 +157,15 @@ public partial class FrameTxProcessorTests
     }
 
     [TestCase("nested", new[] { 0, 1, 2 }, new[] { 1, 0 })]
+    [TestCase("proof", new[] { 1, 2, 3 }, new[] { 3, 0 })]
     [TestCase("skipped", new[] { 0, 1, 3 }, new[] { 3, 0 })]
     [TestCase("undispatched", new[] { 0, 2 }, new[] { 2, 0 })]
+    [TestCase("codelessTarget", new[] { 0, 2 }, new[] { 2, 0 })]
+    [TestCase("delegatedCodeless", new[] { 0, 1, 2 }, new[] { 2, 0 })]
+    [TestCase("firstInstructionHalt", new[] { 0, 1, 2 }, new[] { 2, 0 })]
     [TestCase("sponsored", new[] { 0, 1, 2 }, new[] { 2, 0 })]
     [TestCase("tailCall", new[] { 0, 1, 2 }, new[] { 1, 0 })]
-    [TestCase("postTxReverted", new[] { 0, 1, 2 }, new[] { 1, 0 })]
+    [TestCase("assertReverted", new[] { 0, 1, 2 }, new[] { 1, 0 })]
     [TestCase("precompileFrame", new[] { 0, 1, 2 }, new[] { 1, 0 })]
     [TestCase("keyedNonces", new[] { 0, 1 }, new[] { 1, 0 })]
     public void ParityTrace_FrameTx_RootsEveryFrameAtItsIndex(string scenario, int[] framesInVm, int[] nestedCall)
@@ -154,26 +187,26 @@ public partial class FrameTxProcessorTests
             Assert.That(root.Result?.GasUsed ?? 0, Is.LessThanOrEqualTo(root.Gas), "root gasUsed");
             Assert.That(root.Result?.GasUsed, Is.EqualTo(receipt.GasUsed), "root gasUsed");
             // The receipt's status is derived from the frames, and the root's error follows it.
-            Assert.That(root.Error, Is.EqualTo(scenario == "postTxReverted" ? "POST_TX frame reverted"
+            Assert.That(root.Error, Is.EqualTo(scenario == "assertReverted" ? "ASSERT frame reverted"
                 : receipt.StatusCode == StatusCode.Success ? null : "frame failed"), "root error");
 
             Assert.That(root.Subtraces, Has.Count.EqualTo(frames.Length));
-            Assert.That(frameReceipts.Count(static r => r.Status == TxFrameReceipt.StatusSkipped), Is.EqualTo(scenario is "skipped" or "postTxReverted" ? 1 : 0), "skipped frames");
+            Assert.That(frameReceipts.Count(static r => r.Status == TxFrameReceipt.StatusSkipped), Is.EqualTo(scenario is "skipped" or "assertReverted" ? 1 : 0), "skipped frames");
 
             for (int i = 0; i < root.Subtraces.Count; i++)
             {
                 ParityTraceAction frame = root.Subtraces[i];
-                bool isStatic = frames[i].Mode is FrameMode.Verify or FrameMode.PostTx;
+                bool isStatic = frames[i].Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof;
                 Assert.That(frame.TraceAddress, Is.SequenceEqualTo(new[] { i }), $"frame {i} address");
                 Assert.That(frame.CallType, Is.EqualTo(isStatic ? "staticcall" : "call"), $"frame {i} call type");
                 Assert.That(frame.From, Is.EqualTo(frames[i].Mode == FrameMode.Sender ? Sender : Eip8141Constants.EntryPointAddress), $"frame {i} from");
                 Assert.That(frame.To, Is.EqualTo(frames[i].Target ?? Sender), $"frame {i} to");
-                Assert.That(frame.Gas, Is.EqualTo(frames[i].GasLimit), $"frame {i} gas");
+                Assert.That(frame.Gas, Is.EqualTo(frames[i].ExecutionGasLimit), $"frame {i} gas");
                 switch (frameReceipts[i].Status)
                 {
                     case TxFrameReceipt.StatusSuccess:
                         Assert.That(frame.Error, Is.Null, $"frame {i} error");
-                        Assert.That(frame.Result?.GasUsed, Is.EqualTo(frameReceipts[i].GasUsed), $"frame {i} gasUsed");
+                        Assert.That(frame.Result?.GasUsed, Is.EqualTo(frameReceipts[i].ExecutionGasUsed), $"frame {i} gasUsed");
                         break;
                     case TxFrameReceipt.StatusSkipped:
                         Assert.That(frame.Error, Is.EqualTo("frame skipped"), $"frame {i} error");
@@ -182,7 +215,7 @@ public partial class FrameTxProcessorTests
                         Assert.That(frame.Error, Is.Not.Null, $"frame {i} error");
                         if (frame.Error == "Reverted")
                         {
-                            Assert.That(frame.Result?.GasUsed, Is.EqualTo(frameReceipts[i].GasUsed), $"frame {i} reverted gasUsed");
+                            Assert.That(frame.Result?.GasUsed, Is.EqualTo(frameReceipts[i].ExecutionGasUsed), $"frame {i} reverted gasUsed");
                             Assert.That(frame.Result?.Output?.ToHexString(true), Is.EqualTo(RevertOutput), $"frame {i} revert output");
                         }
                         else
@@ -200,11 +233,17 @@ public partial class FrameTxProcessorTests
             Assert.That(flat.Count(t => t.TraceAddress.ToArray().SequenceEqual(nestedCall) && t.Action.To == Recipient), Is.EqualTo(1), "nested call");
             Assert.That(trace.VmTrace!.Code ?? [], Is.Empty, "root code");
             Assert.That(trace.VmTrace.Operations.Select(static o => o.Pc), Is.EqualTo(framesInVm), "one root operation per frame that entered the VM");
-            // Per the execution-apis frame transaction trace profile: the frame's gas limit, less its receipt's gasUsed.
-            Assert.That(trace.VmTrace.Operations.Select(o => o.Cost), Is.EqualTo(framesInVm.Select(i => frames[i].GasLimit)), "root operation cost");
+            Assert.That(trace.VmTrace.Operations.Select(o => o.Cost), Is.EqualTo(framesInVm.Select(i => frames[i].ExecutionGasLimit)), "root operation cost");
             Assert.That(trace.VmTrace.Operations.Select(static o => o.Used),
-                Is.EqualTo(framesInVm.Select(i => frames[i].GasLimit - frameReceipts[i].GasUsed)), "root operation ex.used");
+                Is.EqualTo(framesInVm.Select(i => frames[i].ExecutionGasLimit - frameReceipts[i].ExecutionGasUsed)), "root operation ex.used");
             Assert.That(trace.VmTrace.Operations.All(static o => o.Sub is not null), Is.True, "every root operation carries its frame");
+            using JsonDocument vmTrace = JsonDocument.Parse(JsonSerializer.Serialize(trace.VmTrace, EthereumJsonSerializer.JsonOptions));
+            JsonElement[] rootOperations = [.. vmTrace.RootElement.GetProperty("ops").EnumerateArray()];
+            Assert.That(rootOperations.Select(static o => o.GetProperty("op").GetString()),
+                Is.EqualTo(framesInVm.Select(i => frames[i].Mode is FrameMode.Verify or FrameMode.Assert or FrameMode.Proof ? "STATICCALL" : "CALL")), "a root operation names its frame's call");
+            Assert.That(rootOperations.Select(static o => o.GetProperty("ex").GetProperty("push").GetRawText()), Is.All.EqualTo("[]"), "a root operation pushes nothing");
+            Assert.That(rootOperations.SelectMany(static o => o.GetProperty("sub").GetProperty("ops").EnumerateArray()).Select(static o => o.TryGetProperty("op", out _)),
+                Is.All.True, "a frame operation names its opcode");
             // Every frame's code opens with a PUSH, which a gas carry-over from the previous frame would misprice.
             Assert.That(trace.VmTrace.Operations.Where(static o => o.Sub.Operations.Count > 0).Select(static o => o.Sub.Operations[0].Cost),
                 Is.All.EqualTo(GasCostOf.VeryLow), "first operation of each frame");
@@ -213,7 +252,7 @@ public partial class FrameTxProcessorTests
 
     [Test]
     public void ParityTrace_FrameTx_StreamedMatchesBuffered(
-        [Values("nested", "skipped", "undispatched", "sponsored", "tailCall", "postTxReverted", "precompileFrame", "keyedNonces")] string scenario, [Values] ParityTraceStreamMode mode)
+        [Values("nested", "skipped", "undispatched", "codelessTarget", "delegatedCodeless", "firstInstructionHalt", "sponsored", "tailCall", "assertReverted", "precompileFrame", "keyedNonces")] string scenario, [Values] ParityTraceStreamMode mode)
     {
         string buffered = BufferedParityJson(mode, ParityScenarioTx(scenario));
         TearDown();
@@ -280,9 +319,45 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    /// <summary>A SENDER frame whose target has no code runs no instruction: callTracer renders it from the
+    /// transaction with no <c>output</c> and no <c>calls</c>, and structLogs has no step of it.</summary>
+    [Test]
+    public void GethTraces_FrameTx_CodelessTargetFrameRunsNoCode()
+    {
+        Transaction tx = ParityScenarioTx("codelessTarget");
+        (JsonDocument trace, _) = TraceCall(tx);
+        using (trace)
+        {
+            JsonElement frame = trace.RootElement.GetProperty("calls")[1];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frame.GetProperty("to").GetString(), Is.EqualTo(ParityCodeless.ToString()), "frame target");
+                Assert.That(frame.TryGetProperty("error", out _), Is.False, "frame error");
+                Assert.That(frame.TryGetProperty("output", out _), Is.False, "frame output");
+                Assert.That(frame.TryGetProperty("calls", out _), Is.False, "frame calls");
+            }
+        }
+    }
+
+    [Test]
+    public void StructLogs_FrameTx_CodelessTargetFrameAddsNoSteps()
+    {
+        Transaction tx = ParityScenarioTx("codelessTarget");
+        GethLikeBlockMemoryTracer blockTracer = new(GethTraceOptions.Default);
+        TxReceipt receipt = ProcessThroughReceiptsTracer(tx, _ => blockTracer);
+        using GethLikeTxTrace trace = blockTracer.BuildResult().Single();
+        GethTxTraceEntry[] frameStarts = [.. trace.Entries.Where(static e => e.Depth == 1 && e.ProgramCounter == 0)];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.FrameReceipts!.Select(static r => r.Status), Is.All.EqualTo(TxFrameReceipt.StatusSuccess), "frame statuses");
+            Assert.That(frameStarts, Has.Length.EqualTo(2), "only the VERIFY and DEFAULT frames add steps");
+        }
+    }
+
     [TestCase("nested")]
     [TestCase("undispatched")]
-    [TestCase("postTxReverted")]
+    [TestCase("assertReverted")]
     [TestCase("keyedNonces")]
     public void CallTrace_FrameTx_RootGasIsTheTransactionBudget(string scenario)
     {
@@ -303,7 +378,9 @@ public partial class FrameTxProcessorTests
     /// <summary>The gas the processor reserves for <paramref name="tx"/>: its frame limits plus the intrinsic gas.</summary>
     private ulong FrameGasBudget(Transaction tx)
     {
+#pragma warning disable NUnit2045 // Later checks and actions require these output variables in the enclosing scope.
         Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, Spec, out _, out _, out ulong maxGas), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(maxGas, Is.GreaterThan(tx.GasLimit), "the budget exceeds the frame limits");
         return maxGas;
     }
@@ -391,6 +468,42 @@ public partial class FrameTxProcessorTests
             $"streamed:{streamed}{System.Environment.NewLine}buffered:{buffered}");
     }
 
+    [Test]
+    public void ParityTrace_CollidingCreation_WritesNullVmTrace([Values] bool afterCall)
+    {
+        string buffered = BufferedParityJson(ParityTraceStreamMode.Replay, Transactions());
+        TearDown();
+        Setup();
+        string streamed = StreamedParityJson(ParityTraceStreamMode.Replay, Transactions());
+
+        using JsonDocument document = JsonDocument.Parse(streamed);
+        using JsonDocument expected = JsonDocument.Parse(buffered);
+        JsonElement traces = document.RootElement;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces.GetArrayLength(), Is.EqualTo(afterCall ? 2 : 1));
+            if (afterCall) Assert.That(traces[0].GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(traces[afterCall ? 1 : 0].GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(JsonElement.DeepEquals(traces, expected.RootElement), Is.True);
+        }
+
+        Transaction[] Transactions()
+        {
+            PrivateKey sender = TestItem.PrivateKeys[20];
+            DeployContract(sender.Address, [], 1.Ether);
+            ulong nonce = afterCall ? 1UL : 0UL;
+            DeployContract(ContractAddress.From(sender.Address, nonce), [0x00]);
+            Transaction create = Build.A.Transaction.WithNonce(nonce).WithCode([0x00])
+                .WithGasLimit(200_000).WithGasPrice(1).SignedAndResolved(sender).TestObject;
+            if (!afterCall) return [create];
+
+            DeployContract(Observer, [0x60, 0x01, 0x00]);
+            Transaction call = Build.A.Transaction.WithNonce(0).WithTo(Observer)
+                .WithGasLimit(200_000).WithGasPrice(1).SignedAndResolved(sender).TestObject;
+            return [call, create];
+        }
+    }
+
     /// <summary>A legacy call, a frame transaction, then another legacy call, each running code.</summary>
     private Transaction[] MixedBlockTxs()
     {
@@ -408,7 +521,7 @@ public partial class FrameTxProcessorTests
     public void ParityVmTrace_FrameTxWithoutReceipts_KeepsTheFrameLimitAndTheGasTheVmLeft()
     {
         DeploySmartSender(RevertingWithOutput);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        Transaction tx = FrameTx(nonce: 0, KeyedSelfVerifyFrame(freshKeyCount: 1));
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).WithBeneficiary(Beneficiary)
             .WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
         ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace, Spec);
@@ -422,7 +535,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.TransactionExecuted, Is.False, "a reverted VERIFY frame invalidates the transaction");
             Assert.That(frame.Error, Is.EqualTo("Reverted"));
-            Assert.That(operation.Cost, Is.EqualTo(tx.Frames![0].GasLimit), "cost");
+            Assert.That(operation.Cost, Is.EqualTo(tx.Frames![0].ExecutionGasLimit), "cost");
             Assert.That(operation.Used, Is.EqualTo(frame.Gas - frame.Result!.GasUsed).And.GreaterThan(0UL), "ex.used");
         }
     }

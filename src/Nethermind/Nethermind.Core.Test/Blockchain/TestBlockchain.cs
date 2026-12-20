@@ -329,7 +329,7 @@ public class TestBlockchain : IDisposable
     /// <summary>Deploys the system contracts that the execution requests of <paramref name="finalSpec"/> read from.</summary>
     /// <remarks>
     /// Keyed on the final spec, so a genesis built at any point of a fork schedule stays valid once a later fork reading
-    /// requests (EIP-7002, EIP-7251, EIP-8282) activates.
+    /// requests (EIP-7002, EIP-7251, EIP-8282, EIP-8483) activates.
     /// </remarks>
     public static void DeployRequestPredeploys(IWorldState state, IReleaseSpec? finalSpec, IReleaseSpec genesisSpec)
     {
@@ -352,6 +352,19 @@ public class TestBlockchain : IDisposable
 
             state.CreateAccount(Eip8282Constants.BuilderExitRequestPredeployAddress, 0, Eip8282TestConstants.BuilderExit.Nonce);
             state.InsertCode(Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282TestConstants.BuilderExit.CodeHash, Eip8282TestConstants.BuilderExit.Code, genesisSpec);
+        }
+
+        if (finalSpec?.PqRegistrationRequestsEnabled is true)
+        {
+            state.CreateAccount(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 0, Eip8483TestConstants.PqValidatorRegistration.Nonce);
+            state.InsertCode(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483TestConstants.PqValidatorRegistration.CodeHash, Eip8483TestConstants.PqValidatorRegistration.Code, genesisSpec);
+
+            state.CreateAccount(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 0, Eip8483TestConstants.PqBuilderRegistration.Nonce);
+            state.InsertCode(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483TestConstants.PqBuilderRegistration.CodeHash, Eip8483TestConstants.PqBuilderRegistration.Code, genesisSpec);
+
+            // Both contracts STATICCALL the verifier to check the proof of possession and revert when it has no code.
+            state.CreateAccount(Eip8483TestConstants.LeanXmssVerifier.Address, 0, Eip8483TestConstants.LeanXmssVerifier.Nonce);
+            state.InsertCode(Eip8483TestConstants.LeanXmssVerifier.Address, Eip8483TestConstants.LeanXmssVerifier.CodeHash, Eip8483TestConstants.LeanXmssVerifier.Code, genesisSpec);
         }
     }
 
@@ -414,6 +427,11 @@ public class TestBlockchain : IDisposable
             if (specProvider.GenesisSpec.IsEip7843Enabled)
             {
                 genesisBlockBuilder.WithSlotNumber(0);
+            }
+
+            if (specProvider.GenesisSpec.IsEip7668Enabled)
+            {
+                genesisBlockBuilder.WithBloom(Bloom.ZeroLength);
             }
 
             Block genesisBlock = genesisBlockBuilder.TestObject;
@@ -538,7 +556,6 @@ public class TestBlockchain : IDisposable
     {
         ulong nonce = StateReader.GetNonce(BlockTree.Head!.Header, TestItem.AddressA);
         Transaction tx = Builders.Build.A.Transaction
-            .SignedAndResolved(TestItem.PrivateKeyA)
             .To(address)
             .WithNonce(nonce + index)
             .WithMaxFeePerGas(20.GWei)
@@ -546,6 +563,7 @@ public class TestBlockchain : IDisposable
             .WithType(TxType.EIP1559)
             .WithValue(ether)
             .WithChainId(MainnetSpecProvider.Instance.ChainId)
+            .SignedAndResolved(TestItem.PrivateKeyA)
             .TestObject;
         return tx;
     }

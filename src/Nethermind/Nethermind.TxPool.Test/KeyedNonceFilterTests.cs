@@ -51,8 +51,8 @@ internal class KeyedNonceFilterTests
     private static AcceptTxResult Accept(Transaction tx, TestReadOnlyStateProvider state, ITxPoolConfig? config = null, params Transaction[] pending)
     {
         (TxDistinctSortedPool standard, TxDistinctSortedPool blob) = tx.CarriesBlobs
-            ? (Pool(blobs: false), Pool(blobs: true, pending))
-            : (Pool(blobs: false, pending), Pool(blobs: true));
+            ? (Pool(blobs: false), Pool(blobs: true, [.. pending]))
+            : (Pool(blobs: false, [.. pending]), Pool(blobs: true));
         KeyedNonceFilter filter = new(state, config ?? new TxPoolConfig(), standard, blob);
         TxFilteringState filteringState = new(tx, state, Eip8141Prototype.Instance);
         return filter.Accept(tx, ref filteringState, TxHandlingOptions.None);
@@ -77,7 +77,7 @@ internal class KeyedNonceFilterTests
 
     [Test]
     public void Leaves_the_account_nonce_domain_to_the_account_nonce_filters() =>
-        Assert.That((bool)Accept(KeyedTx([UInt256.Zero], 0), StateWith(0)), Is.True);
+        Assert.That((bool)Accept(KeyedTx([], 0), StateWith(0)), Is.True);
 
     /// <remarks>The decoder rejects a malformed set before the pool sees it, so this pins the filter's own guard
     /// rather than a reachable ingress path.</remarks>

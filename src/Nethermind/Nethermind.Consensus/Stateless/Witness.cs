@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Consensus.Stateless;
@@ -37,8 +39,12 @@ public static class WitnessExtensions
     {
         public INodeStorage CreateNodeStorage() => WitnessNodeStorage.Create(witness.State);
 
+        /// <remarks>Codes that can also be read as memory with their hashes are served as that memory, which code
+        /// decoded into executable code memory then runs from without another copy.</remarks>
         public IKeyValueStoreWithBatching CreateCodeDb()
         {
+            if (witness.Codes is IReadOnlyList<(ValueHash256 Hash, ReadOnlyMemory<byte> Code)> codes) return new WitnessCodeDb(codes);
+
             IKeyValueStoreWithBatching db = MemDb.WithCapacity(witness.Codes.Count);
             foreach (byte[] code in witness.Codes)
             {
@@ -74,7 +80,7 @@ public static class WitnessExtensions
                         ?? throw new InvalidOperationException($"No header decoded at index {i}");
                     reader.CheckEnd();
 
-                    if (i > 0 && (decodedHeaders[i].ParentHash is null || decodedHeaders[i].ParentHash.ValueHash256 != previousHeaderHash))
+                    if (i > 0 && decodedHeaders[i].ParentHash?.ValueHash256 != previousHeaderHash)
                         throw new InvalidOperationException("Witness headers are not contiguous");
 
                     if (i + 1 < headersSpan.Length)

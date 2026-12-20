@@ -27,17 +27,19 @@ public class SimpleDispatcherTests
     /// </summary>
     private class BlockingDownloader(int completeImmediately = 0) : ISyncDownloader<TestBatch>
     {
-        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly SemaphoreSlim _gate = new(0);
         private int _started;
 
         public int Started => Volatile.Read(ref _started);
 
-        public void ReleaseAll() => _gate.TrySetResult();
+        public void Release(int count) => _gate.Release(count);
+
+        public void ReleaseAll() => _gate.Release(int.MaxValue / 2);
 
         public async Task Dispatch(PeerInfo peerInfo, TestBatch request, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _started) <= completeImmediately) return;
-            await _gate.Task.WaitAsync(cancellationToken);
+            await _gate.WaitAsync(cancellationToken);
         }
 
         public async Task WaitForStarted(int count, CancellationToken cancellationToken)
@@ -63,6 +65,8 @@ public class SimpleDispatcherTests
         public int MaxConcurrentHandling => Volatile.Read(ref _maxConcurrentHandling);
         public int CurrentlyHandling => Volatile.Read(ref _handling);
 
+        public SyncResponseHandlingResult HandlingResult { get; set; } = SyncResponseHandlingResult.OK;
+
         public void LockHandleResponse() => _handleGate.Reset();
         public void UnlockHandleResponse() => _handleGate.Set();
 
@@ -87,7 +91,7 @@ public class SimpleDispatcherTests
             _handleGate.Wait();
             Interlocked.Increment(ref _handled);
             Interlocked.Decrement(ref _handling);
-            return SyncResponseHandlingResult.OK;
+            return HandlingResult;
         }
     }
 
@@ -107,7 +111,9 @@ public class SimpleDispatcherTests
             new TestSyncConfig { MaxProcessingThreads = MaxThreads, SyncDispatcherAllocateTimeoutMs = allocateTimeoutMs },
             LimboLogs.Instance);
 
-    [Test, CancelAfter(30_000)]
+    // Isolated, as the sibling allocation test: its waits run on the thread pool, which parallel fixtures in this
+    // assembly starve for longer than the 30 s budget on the slow lanes.
+    [Test, NonParallelizable, CancelAfter(30_000)]
     public async Task In_flight_dispatches_exceed_processing_threads_up_to_the_cap_and_run_drains_them_all(CancellationToken cancellationToken)
     {
         TestFeed feed = new(totalRequests: PeerCount);
@@ -126,14 +132,77 @@ public class SimpleDispatcherTests
         Task first = await Task.WhenAny(runTask, Task.Delay(200, cancellationToken));
         // Surfaces Run's exception in the failure if it faulted early.
         if (first == runTask) await runTask;
-        Assert.That(first, Is.Not.SameAs(runTask));
-        Assert.That(downloader.Started, Is.EqualTo(InFlightCap));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.Not.SameAs(runTask));
+            Assert.That(downloader.Started, Is.EqualTo(InFlightCap));
+        }
 
         downloader.ReleaseAll();
         await runTask.WaitAsync(cancellationToken);
 
-        Assert.That(feed.HandledCount, Is.EqualTo(PeerCount));
-        Assert.That(peerPool.FreedCount, Is.EqualTo(PeerCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(feed.HandledCount, Is.EqualTo(PeerCount));
+            Assert.That(peerPool.FreedCount, Is.EqualTo(PeerCount));
+        }
+    }
+
+    [Test, NonParallelizable, CancelAfter(30_000)]
+    public async Task In_flight_limit_grows_while_processing_is_idle_and_shrinks_when_responses_queue(CancellationToken cancellationToken)
+    {
+        const int addedSlots = InFlightCap;
+        TestFeed feed = new(totalRequests: int.MaxValue);
+        BlockingDownloader downloader = new();
+        await using TestSyncPeerPool peerPool = new(peerCount: 10 * InFlightCap);
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task runTask = CreateDispatcher(feed, downloader, peerPool).Run(cts.Token);
+
+        try
+        {
+            // A timed-out request is replaced by one request only, even though processing is idle.
+            feed.HandlingResult = SyncResponseHandlingResult.LesserQuality;
+            await downloader.WaitForStarted(InFlightCap, cancellationToken);
+            downloader.Release(1);
+            await downloader.WaitForStarted(InFlightCap + 1, cancellationToken);
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started, Is.EqualTo(InFlightCap + 1), "a timeout must not raise the limit");
+
+            // Each useful response finds processing idle and the limit reached, so two requests replace it.
+            feed.HandlingResult = SyncResponseHandlingResult.OK;
+            for (int added = 1; added <= addedSlots; added++)
+            {
+                downloader.Release(1);
+                await downloader.WaitForStarted(InFlightCap + 1 + 2 * added, cancellationToken);
+            }
+
+            // Processing stalls: two responses reach it and the rest queue, so nothing new starts.
+            feed.LockHandleResponse();
+            int startedAtStall = downloader.Started;
+            int handledAfterStall = feed.HandledCount + InFlightCap + addedSlots;
+            downloader.Release(InFlightCap + addedSlots);
+            while (feed.CurrentlyHandling < MaxThreads) await Task.Delay(10, cancellationToken);
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started, Is.EqualTo(startedAtStall), "queued responses must hold back new requests");
+
+            // The two handled responses may still add a slot each, but the queue behind them gives slots up.
+            int limitWithoutShrinking = InFlightCap + addedSlots + MaxThreads;
+            feed.UnlockHandleResponse();
+            while (feed.HandledCount < handledAfterStall || downloader.Started - feed.HandledCount < InFlightCap)
+            {
+                await Task.Delay(10, cancellationToken);
+            }
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started - feed.HandledCount, Is.InRange(InFlightCap, limitWithoutShrinking - 1));
+        }
+        finally
+        {
+            cts.Cancel();
+            feed.UnlockHandleResponse();
+            await runTask.WaitAsync(cancellationToken);
+        }
+
+        Assert.That(peerPool.FreedCount, Is.EqualTo(peerPool.AllocatedCount));
     }
 
     [Test, CancelAfter(30_000)]
@@ -164,8 +233,11 @@ public class SimpleDispatcherTests
         }
         await runTask.WaitAsync(cancellationToken);
 
-        Assert.That(feed.HandledCount, Is.EqualTo(PeerCount));
-        Assert.That(feed.MaxConcurrentHandling, Is.EqualTo(MaxThreads));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(feed.HandledCount, Is.EqualTo(PeerCount));
+            Assert.That(feed.MaxConcurrentHandling, Is.EqualTo(MaxThreads));
+        }
     }
 
     // With more peers than the cap the loop parks in the in-flight cap wait; with fewer it parks
@@ -189,8 +261,11 @@ public class SimpleDispatcherTests
         cts.Cancel();
         await runTask.WaitAsync(cancellationToken);
 
-        Assert.That(peerPool.FreedCount, Is.EqualTo(peerPool.AllocatedCount), "every allocation must be freed");
-        Assert.That(feed.HandledCount, Is.Zero, "cancelled dispatches must not reach HandleResponse");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peerPool.FreedCount, Is.EqualTo(peerPool.AllocatedCount), "every allocation must be freed");
+            Assert.That(feed.HandledCount, Is.Zero, "cancelled dispatches must not reach HandleResponse");
+        }
     }
 
     // Blocked response workers must not compete with other fixtures for thread-pool capacity.
@@ -224,9 +299,12 @@ public class SimpleDispatcherTests
         }
         await runTask.WaitAsync(cancellationToken);
 
-        Assert.That(feed.FailedAllocationCount, Is.EqualTo(1));
-        Assert.That(feed.HandledCount, Is.EqualTo(3));
-        Assert.That(peerPool.FreedCount, Is.EqualTo(peerPool.AllocatedCount), "a failed allocation must not be freed");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(feed.FailedAllocationCount, Is.EqualTo(1));
+            Assert.That(feed.HandledCount, Is.EqualTo(3));
+            Assert.That(peerPool.FreedCount, Is.EqualTo(peerPool.AllocatedCount), "a failed allocation must not be freed");
+        }
     }
 
     [Test, CancelAfter(30_000)]
@@ -257,9 +335,12 @@ public class SimpleDispatcherTests
         }
         await runTask.WaitAsync(cancellationToken);
 
-        Assert.That(feed.HandledCount, Is.EqualTo(InFlightCap));
-        Assert.That(feed.MaxConcurrentHandling, Is.EqualTo(MaxThreads));
-        Assert.That(peerPool.FreedCount, Is.EqualTo(InFlightCap));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(feed.HandledCount, Is.EqualTo(InFlightCap));
+            Assert.That(feed.MaxConcurrentHandling, Is.EqualTo(MaxThreads));
+            Assert.That(peerPool.FreedCount, Is.EqualTo(InFlightCap));
+        }
     }
 
     [Test, CancelAfter(30_000)]
@@ -427,8 +508,10 @@ public class SimpleDispatcherTests
             // after the loop rather than in the finally, the OperationCanceledException carries straight out of
             // Run and this is what catches it. Only the failing path pays the wait, and the unwind it is racing
             // is a handful of continuations with no IO, so the margin is four orders of magnitude.
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
             Assert.That(await Task.WhenAny(runTask, Task.Delay(WorkerHold, cancellationToken)), Is.Not.SameAs(runTask),
                 "Run returned while a worker was still inside HandleResponse");
+#pragma warning restore NUnit2045
 
             Assert.That(feed.HandleResponseCompleted, Is.EqualTo(0), "the gate is still closed");
         }
@@ -438,7 +521,7 @@ public class SimpleDispatcherTests
             feed.ReleaseHandleResponse.TrySetResult();
         }
 
-        Assert.ThrowsAsync<TaskCanceledException>(() => runTask.WaitAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<TaskCanceledException>(() => runTask.WaitAsync(CancellationToken.None));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await completedWhenRunReturned, Is.EqualTo(1), "Run must wait for in-flight HandleResponse");

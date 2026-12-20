@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
@@ -111,19 +112,37 @@ public static partial class EvmInstructions
         where TTracingInst : struct, IFlag
     {
         nint fusedOpCodeCount = 0;
-        return InstructionPush2Core<TGasPolicy, TTracingInst, OnFlag>(ref stack, ref gas, vm, ref programCounter, ref fusedOpCodeCount);
+        return InstructionPush2Core<TGasPolicy, TTracingInst, OnFlag, OffFlag, OffFlag>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount);
     }
 
+    /// <typeparam name="TCallSub">Whether an untraced EIP-7979 <c>CALLSUB</c> after the push runs fused with it.</typeparam>
+    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <see cref="ChargeFixedGas"/>.</typeparam>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [SkipLocalsInit]
-    internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount)
+    internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TUseVmCounter : struct, IFlag
+        where TCallSub : struct, IFlag
+        where TCarriedGas : struct, IFlag =>
+        InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount, out _);
+
+    /// <typeparam name="TCallSub">Whether an untraced EIP-7979 <c>CALLSUB</c> after the push runs fused with it.</typeparam>
+    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <see cref="ChargeFixedGas"/>.</typeparam>
+    /// <param name="tookJump">When the call returns <see cref="EvmExceptionType.None"/>, <see langword="true"/> if a fused jump or <c>CALLSUB</c> transferred control; <see langword="false"/> for an unfused push or untaken <c>JUMPI</c>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount, out bool tookJump)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+        where TUseVmCounter : struct, IFlag
+        where TCallSub : struct, IFlag
+        where TCarriedGas : struct, IFlag
     {
         const int Size = sizeof(ushort);
+        tookJump = false;
         // Deduct a very low gas cost for the push operation.
-        if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+        if (!ChargeFixedGas<TGasPolicy, VeryLowGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
         // Retrieve the code segment containing immediate data. Untraced code is padded, so the immediate and
         // the next opcode are readable even past the end: a truncated immediate reads zeros and is followed by STOP.
         ref byte bytes = ref stack.Code;
@@ -136,11 +155,15 @@ public static partial class EvmInstructions
             return EvmExceptionType.StackOverflow;
         }
         if (!TTracingInst.IsActive &&
-            ((nextInstruction = (Instruction)Unsafe.Add(ref bytes, programCounter + Size))
-                is Instruction.JUMP or Instruction.JUMPI))
+            (TCallSub.IsActive
+                // Non-short-circuit so the common unfused case takes one branch. The flag-off arm stays short-circuit,
+                // which the JIT compiles to tighter code there.
+                ? ((nextInstruction = (Instruction)Unsafe.Add(ref bytes, programCounter + Size)) is Instruction.JUMP or Instruction.JUMPI)
+                    | nextInstruction == Instruction.CALLSUB
+                : (nextInstruction = (Instruction)Unsafe.Add(ref bytes, programCounter + Size)) is Instruction.JUMP or Instruction.JUMPI))
         {
             // If next instruction is a JUMP we can skip the PUSH+POP from stack
-            ushort destination = Unsafe.As<byte, ushort>(ref Unsafe.Add(ref bytes, programCounter));
+            ushort destination = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref bytes, programCounter));
             destination = BinaryPrimitives.ReverseEndianness(destination);
             // With lazy analysis the destination may not be analyzed yet, and analyzing it here would put a call into
             // this handler, so unless a JUMPI will not be taken, and so never validates it, the push and the jump run
@@ -152,13 +175,23 @@ public static partial class EvmInstructions
 
             if (nextInstruction == Instruction.JUMP)
             {
-                IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(vm, ref fusedOpCodeCount);
-                if (!TGasPolicy.UpdateGas<JumpGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+                IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
+                if (!ChargeFixedGas<TGasPolicy, JumpGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+            }
+            else if (TCallSub.IsActive && nextInstruction == Instruction.CALLSUB)
+            {
+                IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
+                if (!ChargeFixedGas<TGasPolicy, CallSubGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
+                // The return address is the instruction after CALLSUB.
+                programCounter += Size + 1;
+                tookJump = true;
+                return CallSubTo<TGasPolicy, OnFlag, TUseVmCounter, TCarriedGas>(
+                    ref stack, ref gas, vm, JumpDestination((int)destination, ref stack), ref programCounter, ref fusedOpCodeCount);
             }
             else
             {
-                IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(vm, ref fusedOpCodeCount);
-                if (!TGasPolicy.UpdateGas<JumpIGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+                IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
+                if (!ChargeFixedGas<TGasPolicy, JumpIGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
                 if (!stack.EnsureDepth(1)) goto StackUnderflow;
                 if (EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
                 {
@@ -175,9 +208,10 @@ public static partial class EvmInstructions
                 goto InvalidJumpDestination;
             // Skip the JUMPDEST byte we just validated, charging its gas and count here.
             programCounter = jumpTarget + 1;
-            IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(vm, ref fusedOpCodeCount);
-            if (!TGasPolicy.UpdateGas<JumpDestGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+            IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
+            if (!ChargeFixedGas<TGasPolicy, JumpDestGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
 
+            tookJump = true;
             goto Success;
         }
 
@@ -210,7 +244,7 @@ public static partial class EvmInstructions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(VirtualMachine<TGasPolicy> vm, ref nint fusedOpCodeCount)
+    private static void IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref VirtualMachine<TGasPolicy> vm, ref nint fusedOpCodeCount)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TUseVmCounter : struct, IFlag
     {
@@ -1169,22 +1203,28 @@ public static partial class EvmInstructions
         where TOpCount : struct, IOpCount
     {
         VmState<TGasPolicy> vmState = vm.VmState;
-        if (DispatchFlags.ConstTracing && vm.IsTracingActions)
-        {
-            EvmStack traceStack = stack;
-            if (traceStack.Head >= TOpCount.Count + 2 && traceStack.PopMemoryPositionAndUInt256(out UInt256 tracePosition, out UInt256 traceLength))
-                TraceDynamicMemoryGas(vm, TGasPolicy.GetRemainingGas(in gas), 0,
-                    GasCostOf.Log + (ulong)TOpCount.Count * GasCostOf.LogTopic + traceLength.u0 * GasCostOf.LogData,
-                    in tracePosition, in traceLength);
-        }
         // Logging is not permitted in static call contexts.
-        if (vmState.IsStatic) goto StaticCallViolation;
+        if (vmState.IsStatic)
+        {
+            // Geth raises write protection while executing LOG, after it prices the step.
+            // Geth checks the stack first, but a static LOG missing operands halts with write protection here, as REVM does:
+            // Taiko's zk gas (RevmFailedStepGas) charges a static violation REVM's static gas, and an underflow the LOG body.
+            if (stack.Head < 2 + TOpCount.Count)
+                vm.TraceOperationReady(0);
+            else if (DispatchFlags.ConstTracing && (vm.IsTracingOperationGasCost || vm.IsTracingOperationStart))
+                TraceStaticLogGasCost<TGasPolicy, TOpCount>(vm, in stack);
+            goto StaticCallViolation;
+        }
 
         // Pop memory offset and length for the log data.
         if (!stack.PopMemoryPositionAndUInt256(out UInt256 position, out UInt256 length)) goto StackUnderflow;
 
         // The number of topics is defined by the generic parameter.
         ulong topicsCount = (ulong)TOpCount.Count;
+        ulong emissionCost = GasCostOf.Log + topicsCount * GasCostOf.LogTopic;
+        if (DispatchFlags.ConstTracing && (vm.IsTracingOperationGasCost || vm.IsTracingOperationStart)
+            && length <= (ulong.MaxValue - emissionCost) / GasCostOf.LogData)
+            vm.TraceMemoryOperationGasCost(in position, in length, emissionCost + (ulong)length * GasCostOf.LogData);
 
         // Ensure that the memory expansion for the log data is accounted for.
         if (!TGasPolicy.UpdateMemoryCost(ref gas, in position, length, ref vmState.Memory)) goto OutOfGas;
@@ -1198,26 +1238,30 @@ public static partial class EvmInstructions
             if (DispatchFlags.ConstTracing && vm.TxExecutionContext.MaterializeLogMemory)
                 vmState.Memory.LoadSpanAfterGas(in position, in length);
             for (int i = 0; i < TOpCount.Count; i++)
-                if (!stack.PopLimbo()) goto StackUnderflow;
+                if (!stack.PopLimbo()) return TopicStackUnderflow(ref stack, i);
             return EvmExceptionType.None;
         }
 
-        // Load the log data from memory.
-        Span<byte> data = vmState.Memory.LoadSpanAfterGas(in position, in length);
+        // Load the log data from memory, as the memory holds it: it is copied out below.
+        Span<byte> data = vmState.Memory.LoadLaidOutSpanAfterGas(in position, in length);
 
         // Prepare the topics array by popping the corresponding number of words from the stack.
         Hash256[] topics = topicsCount == 0 ? [] : new Hash256[topicsCount];
-        for (int i = 0; i < topics.Length; i++)
+        // Written through a span: an element store to a reference array checks its type at run time.
+        Span<Hash256> topicsSpan = topics;
+        for (int i = 0; i < topicsSpan.Length; i++)
         {
-            if (!stack.PopWord256(out Span<byte> topic)) goto StackUnderflow;
+            if (!stack.PopWord256(out Span<byte> topic)) return TopicStackUnderflow(ref stack, i);
             // Topic 0 is the event signature, which repeats across logs, so its instance is shared.
-            topics[i] = i == 0 ? LogTopicCache.Get(topic) : new Hash256(topic);
+            topicsSpan[i] = i == 0 ? LogTopicCache.Get(topic) : new Hash256(topic);
         }
 
         // Create a new log entry with the executing account, log data, and topics.
         LogEntry logEntry = new(
             vmState.Env.ExecutingAccount,
-            data.Length == 0 ? [] : data.ToArray(),
+            data.Length == 0 ? []
+                : EvmPooledMemory.IsSwizzled ? SwizzledMemory.ToArray(ref MemoryMarshal.GetReference(data), data.Length)
+                : data.ToArray(),
             topics);
 
         vm.AddLog(logEntry);
@@ -1230,5 +1274,38 @@ public static partial class EvmInstructions
         return EvmExceptionType.StaticCallViolation;
     OutOfGas:
         return EvmExceptionType.OutOfGas;
+    }
+
+    /// <summary>Restores the depth a LOG started with when a topic is missing, so underflow diagnostics report it.</summary>
+    /// <remarks>A topic pop fails only on an empty stack, after the data position and length and <paramref name="topicIndex"/> topics.</remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static EvmExceptionType TopicStackUnderflow(ref EvmStack stack, int topicIndex)
+    {
+        stack.Head = 2 + topicIndex;
+        return EvmExceptionType.StackUnderflow;
+    }
+
+    /// <summary>Reports a static LOG's cost from the step, as Geth's dynamic gas function prices it before write protection.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void TraceStaticLogGasCost<TGasPolicy, TOpCount>(VirtualMachine<TGasPolicy> vm, in EvmStack stack)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TOpCount : struct, IOpCount
+    {
+        // Reads a copy, so the stack keeps its operands; the caller checked they are all there.
+        EvmStack operands = stack;
+        if (!operands.PopMemoryPositionAndUInt256(out UInt256 position, out UInt256 length))
+            return;
+
+        ulong emissionCost = GasCostOf.Log + (ulong)TOpCount.Count * GasCostOf.LogTopic;
+        // Geth sizes the memory before its gas function prices it, and no gas limit pays an expansion past the
+        // allocation cap, so such a step runs out of gas before it reaches write protection.
+        if (!TryGetTraceMemorySize(in position, in length, out ulong size))
+            vm.TraceOperationReady(emissionCost, "gas uint64 overflow");
+        else if (size > 0x1FFFFFFFE0UL)
+            vm.TraceOperationReady(emissionCost, "out of gas: gas uint64 overflow");
+        else if (size > EvmPooledMemory.MaxMemorySize)
+            vm.TraceOperationReady(emissionCost, "out of gas");
+        else
+            vm.TraceMemoryOperationGasCost(in position, in length, emissionCost + (ulong)length * GasCostOf.LogData);
     }
 }

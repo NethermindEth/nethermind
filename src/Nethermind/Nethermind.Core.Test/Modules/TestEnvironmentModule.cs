@@ -33,6 +33,12 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
 {
     public const string NodeKey = "NodeKey";
 
+    /// <summary>
+    /// Whether discovery and the DotNetty RLPx transport run over in-memory channels. When disabled, they use real sockets
+    /// as in production, as the socket RLPx transport always does.
+    /// </summary>
+    public bool InMemoryNetwork { get; init; } = true;
+
     protected override void Load(ContainerBuilder builder)
     {
         base.Load(builder);
@@ -43,7 +49,6 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
             // These two don't use the DB provider
             .AddKeyedSingleton<IFullDb>(DbNames.PeersDb, (_) => new MemDb())
             .AddKeyedSingleton<IFullDb>(DbNames.DiscoveryNodes, (_) => new MemDb())
-            .AddSingleton<IChannelFactory, INetworkConfig>(networkConfig => new LocalChannelFactory(networkGroup ?? nameof(TestEnvironmentModule), networkConfig))
             .AddSingleton(NodeFilter.AcceptAll) // Disable inbound rate limiting for in-memory channels
 
             .AddSingleton<PseudoNethermindRunner>()
@@ -69,7 +74,7 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
                 IChainHeadSpecProvider specProvider = ctx.Resolve<IChainHeadSpecProvider>();
                 IBlockTree blockTree = ctx.Resolve<IBlockTree>();
                 IStateReader stateReader = ctx.Resolve<IStateReader>();
-                return new ChainHeadInfoProvider(specProvider, blockTree, stateReader, ctx.Resolve<IBlockBuildingTracker>())
+                return new ChainHeadInfoProvider(specProvider, blockTree, stateReader, ctx.Resolve<BlockProcessingTracker>(), ctx.Resolve<IBlockBuildingTracker>())
                 {
                     // It just need to override this.
                     HasSynced = true
@@ -123,5 +128,10 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
 
             .AddSingleton<IHardwareInfo>(new TestHardwareInfo(1.GiB))
             ;
+
+        if (InMemoryNetwork)
+        {
+            builder.AddSingleton<IChannelFactory, INetworkConfig>(networkConfig => new LocalChannelFactory(networkGroup ?? nameof(TestEnvironmentModule), networkConfig));
+        }
     }
 }

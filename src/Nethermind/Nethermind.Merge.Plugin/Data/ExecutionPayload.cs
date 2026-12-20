@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Int256;
-using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
@@ -26,7 +26,7 @@ public interface IExecutionPayloadFactory<out TExecutionPayload> where TExecutio
 /// <summary>
 /// Represents an object mapping the <c>ExecutionPayload</c> structure of the beacon chain spec.
 /// </summary>
-public class ExecutionPayload : IForkValidator, IExecutionPayloadParams, IExecutionPayloadFactory<ExecutionPayload>
+public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactory<ExecutionPayload>
 {
     public UInt256 BaseFeePerGas { get; set => field = Bind(value, PayloadFields.BaseFeePerGas); }
 
@@ -207,18 +207,28 @@ public class ExecutionPayload : IForkValidator, IExecutionPayloadParams, IExecut
             BaseFeePerGas = block.BaseFeePerGas,
             Withdrawals = block.Withdrawals,
         };
-        executionPayload.SetTransactions(block.Transactions);
+        if (!ZkEvmFlag.IsActive && block is BlockToProduce { CommittedTransactions: { } committed })
+        {
+            executionPayload.Transactions = Array.ConvertAll(committed.Encoded, static bytes => (byte[])bytes.Clone());
+            executionPayload._transactions = block.Transactions;
+        }
+        else
+        {
+            executionPayload.SetTransactions(block.Transactions);
+        }
         return executionPayload;
     }
 
     /// <summary>
     /// Creates the execution block from payload.
     /// </summary>
-    /// <param name="totalDifficulty">A total difficulty of the block.</param>
     /// <returns>The decoded execution block or a decoding error.</returns>
-    public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public virtual Result<Block> TryGetBlock()
     {
-        byte[][] encodedTransactions = Transactions;
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
+        {
+            return withdrawalsCountError;
+        }
 
         Result<Transaction[]> transactions = TryGetTransactions();
         if (transactions.IsError)
@@ -226,7 +236,30 @@ public class ExecutionPayload : IForkValidator, IExecutionPayloadParams, IExecut
             return transactions.Error;
         }
 
-        BlockHeader header = new(
+        Block block = new(BuildHeader(), new BlockBody(transactions.Data, [], Withdrawals))
+        {
+            EncodedTransactions = Transactions
+        };
+        return block;
+    }
+
+    /// <summary>Calculates the block hash from the payload fields without decoding the transactions or the block access list.</summary>
+    /// <returns>The block hash, or <c>null</c> when the withdrawals cannot form a block.</returns>
+    /// <remarks>Hashes the encoded transactions and the encoded block access list, so a rejection path does no decoding.</remarks>
+    internal Hash256? CalculateHashWithoutDecoding()
+    {
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is not null) return null;
+
+        BlockHeader header = BuildHeader();
+        if (BlockAccessList is { } encodedBlockAccessList) header.BlockAccessListHash = Keccak.Compute(encodedBlockAccessList);
+        // EIP-1559: every engine payload has a base fee, so the hash includes it even when it is zero.
+        return header.CalculateHash(RlpBehaviors.Eip1559Header);
+    }
+
+    /// <summary>Builds the block header from the payload fields.</summary>
+    /// <remarks>Does not set <see cref="BlockHeader.BlockAccessListHash"/>, which needs the block access list checked first.</remarks>
+    private protected virtual BlockHeader BuildHeader() =>
+        new(
             ParentHash,
             Keccak.OfAnEmptySequenceRlp,
             FeeRecipient,
@@ -246,23 +279,43 @@ public class ExecutionPayload : IForkValidator, IExecutionPayloadParams, IExecut
             MixHash = PrevRandao,
             Author = FeeRecipient,
             IsPostMerge = true,
-            TotalDifficulty = totalDifficulty,
-            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
+            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(Transactions) ?? TxTrie.CalculateRoot(Transactions),
         };
 
-        Block block = new(header, transactions.Data, Array.Empty<BlockHeader>(), Withdrawals)
-        {
-            EncodedTransactions = encodedTransactions
-        };
-        return block;
+    internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawals { get; set; }
+
+    protected virtual Hash256? BuildWithdrawalsRoot()
+    {
+        if (Withdrawals is not { } withdrawals) return null;
+        if (withdrawals.Length == 0) return Keccak.EmptyTreeHash;
+        return PreparedWithdrawals is { } commitment && commitment.Matches(withdrawals)
+            ? new Hash256(commitment.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
     }
 
-    protected virtual Hash256? BuildWithdrawalsRoot() => Withdrawals is null ? null : WithdrawalTrie.CalculateRoot(Withdrawals);
+    /// <summary>Returns an error when a withdrawal entry or its address is missing, otherwise <c>null</c>.</summary>
+    /// <remarks>The withdrawals root encodes each address, so a missing one cannot reach the block hash check.</remarks>
+    internal string? GetWithdrawalEntryError()
+    {
+        if (Withdrawals is not { } withdrawals) return null;
+
+        foreach (Withdrawal? withdrawal in withdrawals)
+        {
+            if (withdrawal?.Address is null) return "Withdrawal entries must have an address";
+        }
+
+        return null;
+    }
 
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
+    internal ITransactionRootSource? PendingRoot { get; set; }
+
+    internal interface ITransactionRootSource
+    {
+        Hash256? GetTransactionsRoot(byte[][] transactions);
+    }
 
     /// <summary>
     /// Decodes and returns an array of <see cref="Transaction"/> from <see cref="Transactions"/>.
@@ -283,9 +336,7 @@ public class ExecutionPayload : IForkValidator, IExecutionPayloadParams, IExecut
     /// <param name="transactions">An array of transactions to encode.</param>
     public void SetTransactions(params Transaction[] transactions)
     {
-        Transactions = transactions
-            .Select(static t => Rlp.Encode(t, RlpBehaviors.SkipTypedWrapping).Bytes)
-            .ToArray();
+        Transactions = Array.ConvertAll(transactions, static t => Rlp.Encode(t, RlpBehaviors.SkipTypedWrapping));
         _transactions = transactions;
     }
 
@@ -308,24 +359,18 @@ public class ExecutionPayload : IForkValidator, IExecutionPayloadParams, IExecut
             1 when spec.WithdrawalsEnabled => "ExecutionPayloadV2 expected",
             > 1 when !spec.WithdrawalsEnabled => "ExecutionPayloadV1 expected",
             _ => actualVersion > version ? $"ExecutionPayloadV{version} expected" : null
-        };
+        } ?? GetWithdrawalEntryError();
 
         return error is null ? ValidationResult.Success : ValidationResult.Fail;
     }
 
     protected virtual int GetExecutionPayloadVersion() => this switch
     {
-        { BlockAccessList: not null } => 4,
+        { BlockAccessList: not null } or { SlotNumber: not null } => 4,
         { BlobGasUsed: not null } or { ExcessBlobGas: not null } or { ParentBeaconBlockRoot: not null } => 3,
         { Withdrawals: not null } => 2,
         _ => 1
     };
-
-    /// <inheritdoc/>
-    /// <remarks>Answers for the getPayloadV1 shape only. Not virtual: subclasses gate newPayload through
-    /// <see cref="ValidateForkOnNewPayload"/> instead.</remarks>
-    public bool ValidateFork(ISpecProvider specProvider) =>
-        !specProvider.GetSpec(BlockNumber, Timestamp).IsCancunEnabled;
 
     /// <summary>Whether this payload may arrive on the given <c>engine_newPayload</c> version.</summary>
     public virtual bool ValidateForkOnNewPayload(ISpecProvider specProvider, int newPayloadVersion) =>

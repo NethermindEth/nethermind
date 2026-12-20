@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
-using Microsoft.IO;
 using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -16,7 +18,6 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Memory;
-using Nethermind.Core.Resettables;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
@@ -28,10 +29,12 @@ using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 using Nethermind.Evm.State;
 using Nethermind.Taiko.Config;
+using Nethermind.Taiko.TaikoSpec;
 using static Nethermind.Taiko.TaikoBlockValidator;
 
 namespace Nethermind.Taiko.Rpc;
@@ -264,7 +267,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
        ulong maxBytesPerTxList, Address[]? localAccounts, int maxTransactionsLists, ulong minTip)
     {
         // Fetch all the pending transactions except transactions from the GoldenTouchAccount
-        IEnumerable<KeyValuePair<AddressAsKey, Transaction[]>> pendingTxs = txPool.GetPendingTransactionsBySender()
+        IEnumerable<KeyValuePair<AddressAsKey, MempoolTransaction[]>> pendingTxs = txPool.GetPendingTransactionsBySender()
             .Where(txs => !txs.Key.Value.Equals(TaikoBlockValidator.GoldenTouchAccount));
 
         if (localAccounts is not null)
@@ -272,7 +275,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             pendingTxs = pendingTxs.OrderBy(txs => !localAccounts.Contains(txs.Key.Value));
         }
 
-        IEnumerable<Transaction> allTxs = pendingTxs.SelectMany(txs => txs.Value).Where(tx => !tx.SupportsBlobs && tx.CanPayBaseFee(baseFee));
+        IEnumerable<Transaction> allTxs = pendingTxs.SelectMany(txs => txs.Value).Select(static tx => tx.Transaction).Where(tx => !tx.SupportsBlobs && tx.CanPayBaseFee(baseFee));
 
         if (minTip is not 0)
         {
@@ -318,12 +321,13 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         }
 
         List<PreBuiltTxList> Batches = [];
+        using ZLibEncoder encoder = new();
 
         void CommitAndDisposeBatch(Batch batch)
         {
             Batches.Add(new PreBuiltTxList(batch.Transactions.Select(tx => TransactionForRpc.FromTransaction(tx)).ToArray(),
                                             blockHeader.GasUsed,
-                                            batch.GetCompressedTxsLength()));
+                                            batch.GetCompressedTxsLength(encoder)));
             blockHeader.GasUsed = 0;
             batch.Dispose();
         }
@@ -331,6 +335,8 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         BlockExecutionContext blkCtx = new(blockHeader, _specProvider.GetSpec(blockHeader));
 
         Batch batch = new(maxBytesPerTxList, txSource.Length, txDecoder);
+        Transaction? estimatedTx = null;
+        ulong estimatedLength = 0;
 
         void Restore(Snapshot snapshot, ulong gasUsed)
         {
@@ -387,7 +393,13 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                     continue;
                 }
 
-                if (!batch.TryAddTx(tx))
+                if (!ReferenceEquals(estimatedTx, tx))
+                {
+                    estimatedLength = Batch.EstimateTxLength(tx, txDecoder, encoder);
+                    estimatedTx = tx;
+                }
+
+                if (!batch.TryAddTx(tx, estimatedLength))
                 {
                     Restore(snapshot, gasUsedBefore);
 
@@ -430,11 +442,10 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         private readonly ulong _maxBytes = maxBytes;
         private ulong _length;
 
-        public ArrayPoolList<Transaction> Transactions { get; } = new(transactionsListCapacity);
+        public ArrayPoolList<Transaction> Transactions { get; } = [with(transactionsListCapacity)];
 
-        public bool TryAddTx(Transaction tx)
+        public bool TryAddTx(Transaction tx, ulong estimatedLength)
         {
-            ulong estimatedLength = EstimateTxLength(tx);
             if (_length + estimatedLength <= _maxBytes)
             {
                 Transactions.Add(tx);
@@ -447,41 +458,75 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
 
         private readonly int GetTxLength(Transaction tx) => txDecoder.GetLength(tx, RlpBehaviors.None);
 
-        public readonly ulong GetCompressedTxsLength()
+        public readonly ulong GetCompressedTxsLength(ZLibEncoder encoder)
         {
             int contentLength = Transactions.Sum(GetTxLength);
             using ArrayPoolSpan<byte> data = new(Rlp.LengthOfSequence(contentLength));
-            RlpWriter writer = new(data);
+            RlpWriter writer = RlpWriter.ContentWriter(data);
 
-            writer.StartSequence(contentLength);
+            RlpSequence sequence = writer.StartSequence(contentLength);
             foreach (Transaction tx in Transactions.AsSpan())
             {
                 txDecoder.Encode(ref writer, tx);
             }
+            writer.EndSequence(sequence);
 
-            return GetCompressedLength(data.Slice(0, writer.Position));
+            return GetCompressedLength(data.Slice(0, writer.Length), encoder);
         }
 
-        private readonly ulong EstimateTxLength(Transaction tx)
+        public static ulong EstimateTxLength(Transaction tx, IRlpDecoder<Transaction> txDecoder, ZLibEncoder encoder)
         {
             int contentLength = txDecoder.GetLength(tx, RlpBehaviors.None);
             using ArrayPoolSpan<byte> data = new(Rlp.LengthOfSequence(contentLength));
-            RlpWriter writer = new(data);
+            RlpWriter writer = RlpWriter.ContentWriter(data);
 
-            writer.StartSequence(contentLength);
+            RlpSequence sequence = writer.StartSequence(contentLength);
             txDecoder.Encode(ref writer, tx);
+            writer.EndSequence(sequence);
 
-            return GetCompressedLength(data.Slice(0, writer.Position));
+            return GetCompressedLength(data.Slice(0, writer.Length), encoder);
         }
 
-        private static ulong GetCompressedLength(ReadOnlySpan<byte> data)
+        [SkipLocalsInit]
+        private static ulong GetCompressedLength(ReadOnlySpan<byte> data, ZLibEncoder encoder)
         {
-            using RecyclableMemoryStream stream = RecyclableStream.GetStream(nameof(Batch));
-            using ZLibStream compressingStream = new(stream, CompressionMode.Compress, false);
+            encoder.Reset();
+            Span<byte> scratch = stackalloc byte[4096];
+            ulong total = 0;
 
-            compressingStream.Write(data);
-            compressingStream.Flush();
-            return (ulong)stream.Position;
+            ReadOnlySpan<byte> remaining = data;
+            while (!remaining.IsEmpty)
+            {
+                OperationStatus status = encoder.Compress(remaining, scratch, out int consumed, out int written, isFinalBlock: false);
+                remaining = remaining[consumed..];
+                total += (ulong)written;
+                if (status == OperationStatus.Done)
+                {
+                    break;
+                }
+
+                if (status != OperationStatus.DestinationTooSmall && status != OperationStatus.NeedMoreData)
+                {
+                    throw new InvalidDataException($"Unexpected zlib compression status: {status}.");
+                }
+            }
+
+            while (true)
+            {
+                OperationStatus status = encoder.Flush(scratch, out int written);
+                total += (ulong)written;
+                if (status == OperationStatus.Done)
+                {
+                    break;
+                }
+
+                if (status != OperationStatus.DestinationTooSmall)
+                {
+                    throw new InvalidDataException($"Unexpected zlib flush status: {status}.");
+                }
+            }
+
+            return total;
         }
 
         public readonly void Dispose() => Transactions.Dispose();
@@ -604,7 +649,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
 
         while (currentBlock is not null &&
                currentBlock.Transactions.Length > 0 &&
-               HasAnchorV4Prefix(currentBlock.Transactions[0].Data))
+               HasAnchorV4Prefix(currentBlock))
         {
             if (currentBlock.Number == 0)
             {
@@ -617,25 +662,27 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 return null;
             }
 
-            // Read L1Origin to check if this is a preconfirmation block
-            L1Origin? l1Origin = l1OriginStore.ReadL1Origin((UInt256)currentBlock.Number);
-
-            // Skip preconfirmation blocks
-            if (l1Origin is not null && l1Origin.IsPreconfBlock)
-            {
-                currentBlock = blockFinder.FindBlock(currentBlock.Number - 1);
-                continue;
-            }
-
             UInt256? proposalId = currentBlock.Header.DecodeShastaProposalID();
             if (proposalId is null)
             {
                 return null;
             }
 
+            // Proposal ids never decrease along the chain, so the batch cannot appear further back.
+            if (proposalId.Value < batchId)
+            {
+                return null;
+            }
+
             if (proposalId.Value == batchId)
             {
-                return (UInt256)currentBlock.Number;
+                L1Origin? l1Origin = l1OriginStore.ReadL1Origin((UInt256)currentBlock.Number);
+
+                // Skip preconfirmation blocks
+                if (l1Origin is null || !l1Origin.IsPreconfBlock)
+                {
+                    return (UInt256)currentBlock.Number;
+                }
             }
 
             currentBlock = blockFinder.FindBlock(currentBlock.Number - 1);
@@ -644,8 +691,13 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         return null;
     }
 
-    private static bool HasAnchorV4Prefix(ReadOnlyMemory<byte> data) => data.Length >= 4 && (AnchorV4Selector.AsSpan().SequenceEqual(data.Span[..4])
-            || AnchorV4WithSignalSlotsSelector.AsSpan().SequenceEqual(data.Span[..4]));
+    private bool HasAnchorV4Prefix(Block block)
+    {
+        ReadOnlySpan<byte> data = block.Transactions[0].Data.Span;
+        return data.Length >= 4 && (AnchorV4Selector.AsSpan().SequenceEqual(data[..4])
+            || (AnchorV4WithSignalSlotsSelector.AsSpan().SequenceEqual(data[..4])
+                && _specProvider.GetSpec(block.Header) is ITaikoReleaseSpec { IsAnchorV4WithSignalSlotsEnabled: true }));
+    }
 
     /// <inheritdoc />
     public ResultWrapper<bool> taikoDebug_clearTxPoolForReorg()

@@ -39,7 +39,7 @@ namespace Nethermind.Evm.Test
         }
 
         [Test]
-        public void Tracer_access_mode_controls_gas_charging(
+        public void Tracer_access_mode_does_not_change_gas_charging(
             [Values(Instruction.SLOAD, Instruction.BALANCE)] Instruction instruction, [Values] bool traceAccess)
         {
             TestState.CreateAccount(TestItem.AddressC, 100.Ether);
@@ -57,8 +57,7 @@ namespace Nethermind.Evm.Test
                 Assert.That(tracer.AccessReportCount, Is.EqualTo(traceAccess ? 1 : 0));
                 Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
                 AssertGas(tracer, GasCostOf.Transaction + GasCostOf.VeryLow + GasCostOf.Base
-                    + (traceAccess ? GasCostOf.WarmStateRead
-                        : instruction == Instruction.SLOAD ? GasCostOf.ColdSLoad : GasCostOf.ColdAccountAccess));
+                    + (instruction == Instruction.SLOAD ? GasCostOf.ColdSLoad : GasCostOf.ColdAccountAccess));
             }
         }
 
@@ -74,26 +73,58 @@ namespace Nethermind.Evm.Test
         }
 
         private ulong GasOfSloadAfterHaltedSubCall(Address subCall, int subCallSlot)
+            => GasOfCallerAccessAfterFailedSubCall(
+                subCall,
+                Prepare.EvmCode.PushData(subCallSlot).Op(Instruction.SLOAD).Done,
+                subCallGas: 1000,
+                Prepare.EvmCode.PushData(1).Op(Instruction.SLOAD).Done);
+
+        /// <remarks>The reverted or halted sub call reads the balance of account F; the caller's read of it must still pay cold.</remarks>
+        [Test]
+        public void Account_warmed_in_a_reverted_sub_call_is_cold_again([Values] bool outOfGas)
         {
-            byte[] subCallCode = Prepare.EvmCode.PushData(subCallSlot).Op(Instruction.SLOAD).Done;
+            ulong gasWhenSubCallTouchesTheAccount = GasOfBalanceAfterFailedSubCall(TestItem.AddressD, TestItem.AddressF);
+            ulong gasWhenSubCallTouchesAnotherAccount = GasOfBalanceAfterFailedSubCall(TestItem.AddressE, TestItem.AddressC);
+
+            Assert.That(gasWhenSubCallTouchesTheAccount, Is.EqualTo(gasWhenSubCallTouchesAnotherAccount),
+                "the reverted sub call must not leave the caller's account warm");
+
+            ulong GasOfBalanceAfterFailedSubCall(Address subCall, Address touched)
+            {
+                Prepare subCallCode = Prepare.EvmCode.PushData(touched).Op(Instruction.BALANCE).Op(Instruction.POP);
+                if (!outOfGas) subCallCode.PushData(0).PushData(0).Op(Instruction.REVERT);
+
+                // A cold BALANCE costs 2600: the out-of-gas sub call halts on the charge.
+                return GasOfCallerAccessAfterFailedSubCall(
+                    subCall,
+                    subCallCode.Done,
+                    subCallGas: outOfGas ? 1000 : 50_000,
+                    Prepare.EvmCode.PushData(TestItem.AddressF).Op(Instruction.BALANCE).Done);
+            }
+        }
+
+        /// <summary>Runs a delegate call to <paramref name="subCall"/> that fails, then <paramref name="callerAccess"/> in the caller.</summary>
+        /// <returns>The gas spent by the whole transaction.</returns>
+        private ulong GasOfCallerAccessAfterFailedSubCall(Address subCall, byte[] subCallCode, long subCallGas, byte[] callerAccess)
+        {
             TestState.CreateAccount(subCall, 1.Ether);
             TestState.InsertCode(subCall, subCallCode, Spec);
 
             byte[] code = Prepare.EvmCode
-                .DelegateCall(subCall, 1000)
+                .DelegateCall(subCall, subCallGas)
                 .Op(Instruction.POP)
-                .PushData(1)
-                .Op(Instruction.SLOAD)
+                .Data(callerAccess)
                 .Op(Instruction.POP)
                 .Done;
 
             TestAllTracerWithOutput result = Execute(code);
-            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), "precondition: only the sub call halts");
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), "precondition: only the sub call fails");
             return result.GasSpent;
         }
 
         private sealed class StorageObservationTracer(bool storage) : TestAllTracerWithOutput
         {
+            public override bool IsTracingActions => false;
             public override bool IsTracingInstructions => false;
             public override bool IsTracingOpLevelStorage => storage;
             public int StorageReads { get; private set; }
@@ -119,7 +150,7 @@ namespace Nethermind.Evm.Test
                 {
                     Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
                     Assert.That(tracer.StorageReads, Is.EqualTo(traceStorage ? 2 : 0));
-                    Assert.That(tracer.GasSpent, Is.EqualTo(traceAccess ? 21210UL : 23210UL));
+                    Assert.That(tracer.GasSpent, Is.EqualTo(23210UL));
                 }
             }
         }

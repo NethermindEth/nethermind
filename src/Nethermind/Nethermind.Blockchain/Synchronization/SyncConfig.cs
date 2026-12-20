@@ -19,6 +19,8 @@ namespace Nethermind.Blockchain.Synchronization
         public static ISyncConfig WithFastSync { get; } = new SyncConfig { FastSync = true };
         public static ISyncConfig WithEth2Merge { get; } = new SyncConfig { FastSync = false, BlockGossipEnabled = false };
 
+        public bool ReconstructFinalizedStateFromBlockAccessLists { get; set; } = false;
+
         public bool NetworkingEnabled { get; set; } = true;
 
         public bool SynchronizationEnabled
@@ -28,7 +30,8 @@ namespace Nethermind.Blockchain.Synchronization
         }
 
         public long? FastSyncCatchUpHeightDelta { get; set; } = 8192;
-        bool ISyncConfig.FastBlocks { get; set; }
+        [Obsolete]
+        public bool FastBlocks { get; set; }
         public bool UseGethLimitsInFastBlocks { get; set; } = true;
         public bool FastSync { get => _fastSync || SnapSync; set => _fastSync = value; }
         public bool DownloadHeadersInFastSync { get; set; } = true;
@@ -38,7 +41,7 @@ namespace Nethermind.Blockchain.Synchronization
         public ulong AncientBodiesBarrier { get; set; }
         public ulong AncientReceiptsBarrier { get; set; }
         public ulong AncientBlockAccessListsBarrier { get; set; }
-        public string PivotTotalDifficulty { get; set; }
+        public string? PivotTotalDifficulty { get; set; }
         private ulong _pivotNumber = 0;
         public ulong PivotNumber
         {
@@ -57,6 +60,7 @@ namespace Nethermind.Blockchain.Synchronization
         public bool StaticSnapPivot { get; set; } = false;
         public int SnapSyncAccountRangePartitionCount { get; set; } = 8;
         public bool BalHealing { get; set; } = true;
+        public bool SnapResume { get; set; } = true;
         public bool FixReceipts { get; set; } = false;
         public ulong? FixReceiptsStartingBlock { get; set; } = null;
         public ulong? FixReceiptsLastBlock { get; set; } = null;

@@ -3,14 +3,17 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Eip2930;
+using Nethermind.Core.Specs;
+using Nethermind.Evm.State;
 using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
-public struct StackAccessTracker(bool isTracingAccess) : IDisposable
+public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
 {
     public StackAccessTracker() : this(false) { }
 
@@ -20,24 +23,66 @@ public struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
-    private readonly bool _isTracingAccess = isTracingAccess;
+    /// <summary>EIP-7851 <c>SETSELFDELEGATE</c> recordings not yet written, or <see langword="null"/> if none was ever made.</summary>
+    internal readonly PendingDelegationJournal? PendingDelegations => _trackingState.PendingDelegations;
+
+    private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
 
-    private int _addressesSnapshots;
-    private int _storageKeysSnapshots;
-    private int _destroyListSnapshots;
-    private int _logsSnapshots;
+    // Word-sized: every call frame stores all five, and zkVMs charge a 32-bit store several times a 64-bit one.
+    private nint _addressesSnapshots;
+    private nint _storageKeysSnapshots;
+    private nint _destroyListSnapshots;
+    private nint _logsSnapshots;
+    private nint _pendingDelegationsSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
     public readonly bool IsCold(in StorageCell storageCell) => _trackingState.IsCold(in storageCell);
 
+    /// <summary>Returns whether <paramref name="address"/> is a precompile that counts as accessed without being in the set.</summary>
+    /// <remarks>
+    /// EIP-2929 adds the precompiles to the accessed addresses at transaction start. They are checked through the spec
+    /// instead of being inserted, until <see cref="ClearAccessList"/> empties the access list. The spec is asked first,
+    /// so an access to an address that is not a precompile reads nothing more than before.
+    /// </remarks>
+    public readonly bool IsPrewarmedPrecompile(Address address, IReleaseSpec spec) =>
+        spec.IsPrecompile(address) && !_trackingState.PrecompilesCleared;
+
+    /// <summary>Empties the accessed addresses and storage keys, the pre-warmed precompiles included.</summary>
+    /// <remarks>
+    /// Lets an engine start a call with an empty EIP-2929 access list rather than the transaction's pre-warmed one.
+    /// Call it only on entry to the top-level frame of a transaction that is not an EIP-8141 frame transaction: that
+    /// frame never restores its access snapshot. A frame transaction snapshots the access list before each frame and
+    /// restores it when the frame or its atomic batch fails, and a clear in between invalidates that snapshot.
+    /// </remarks>
+    public readonly void ClearAccessList()
+    {
+        _trackingState.ClearAccessedAddresses();
+        _trackingState.AccessedStorageCells.Clear();
+        _trackingState.PrecompilesCleared = true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool WarmUp(Address address)
-        => _trackingState.AccessedAddresses.Add(address);
+        => _trackingState.WarmUpAddress(address);
 
     /// <returns><see langword="true"/> when the cell was cold.</returns>
-    public readonly bool WarmUp(in StorageCell storageCell) => _trackingState.WarmUp(in storageCell);
+    /// <remarks>
+    /// An access list holds a slot only under its address, so a cold cell is added together with its account, as Geth's
+    /// <c>AddSlotToAccessList</c> does. Only after <see cref="ClearAccessList"/> can that account be cold: a frame's
+    /// storage account is otherwise warmed before the frame runs. The top-level account of a cleared call then turns warm
+    /// with its first storage access, and a later access to it is charged as warm.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly bool WarmUp(in StorageCell storageCell)
+    {
+        if (!_trackingState.WarmUp(in storageCell)) return false;
+        if (_trackingState.PrecompilesCleared) _trackingState.AccessedAddresses.Add(storageCell.Address);
+        return true;
+    }
 
+    [SkipLocalsInit]
     public readonly void WarmUp(AccessList? accessList)
     {
         if (accessList?.IsEmpty == false)
@@ -57,12 +102,60 @@ public struct StackAccessTracker(bool isTracingAccess) : IDisposable
 
     public readonly void WasCreated(Address address) => _trackingState.CreateList.Add(address);
 
+    internal readonly void RecordPendingDelegation(Address address, byte[] delegation)
+        => (_trackingState.PendingDelegations ??= new()).Record(address, delegation);
+
+    /// <summary>
+    /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
+    /// or <see langword="null"/> while no <c>TCREATE</c> has run.
+    /// </summary>
+    /// <remarks>
+    /// Not journaled, so call-frame snapshots carry no cost for it: a reverted creation keeps its entry, and
+    /// <see cref="IsTransientCreate"/> tells it apart through the nonce the world-state rollback reset.
+    /// </remarks>
+    public readonly Dictionary<AddressAsKey, UInt256>? TransientCreates => _trackingState.TransientCreates;
+
+    /// <summary>Records an EIP-8360 <c>TCREATE</c> account and the balance it had at the start of the transaction.</summary>
+    public readonly void WasTransientlyCreated(Address address, in UInt256 originalBalance) =>
+        (_trackingState.TransientCreates ??= [with(AddressAsKey.EqualityComparer)])[address] = originalBalance;
+
+    /// <summary>Returns whether <paramref name="address"/> is a live EIP-8360 <c>TCREATE</c> account.</summary>
+    /// <remarks>
+    /// EIP-8360 gives the account nonce 1 when its initcode starts and requires nonce 0 before (EIP-684), so a
+    /// recorded account whose nonce is 0 had its creation reverted.
+    /// </remarks>
+    /// <param name="worldState">The state the creation was made in.</param>
+    /// <param name="address">The account to check.</param>
+    /// <param name="originalBalance">The balance the account had at the start of the transaction, the EIP-8360 original balance.</param>
+    public readonly bool IsTransientCreate(IWorldState worldState, Address address, out UInt256 originalBalance)
+    {
+        if (_trackingState.TransientCreates?.TryGetValue(address, out originalBalance) == true && worldState.GetNonce(address) != 0)
+            return true;
+
+        originalBalance = default;
+        return false;
+    }
+
+    /// <summary>Makes this tracker share the tracked state of <paramref name="parent"/>; take a snapshot before use.</summary>
+    /// <remarks>
+    /// Copies no snapshot positions, as the caller overwrites them. Where cached frames keep their references
+    /// (<see cref="ExecutionEnvironment.KeepsCachedReferences"/>), it stores the state reference only when it changed:
+    /// a frame reused within a transaction already holds it, and the store takes a GC write barrier.
+    /// </remarks>
+    internal void ShareStateWith(in StackAccessTracker parent)
+    {
+        if (!ExecutionEnvironment.KeepsCachedReferences || !ReferenceEquals(_trackingState, parent._trackingState)) _trackingState = parent._trackingState;
+        _isTracingAccess = parent._isTracingAccess;
+    }
+
     public void TakeSnapshot()
     {
         _addressesSnapshots = _trackingState.AccessedAddresses.TakeSnapshot();
         _storageKeysSnapshots = _trackingState.AccessedStorageCells.TakeSnapshot();
         _destroyListSnapshots = _trackingState.DestroyList.TakeSnapshot();
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
+        // Allocated on the first recording, so a frame entered before it has nothing to restore beyond.
+        _pendingDelegationsSnapshots = _trackingState.PendingDelegations?.TakeSnapshot() ?? 0;
     }
 
     public readonly void Restore()
@@ -71,12 +164,12 @@ public struct StackAccessTracker(bool isTracingAccess) : IDisposable
         // The generated list will pre-warm all touched addresses.
         if (!_isTracingAccess)
         {
-            _trackingState.AccessedAddresses.Restore(_addressesSnapshots);
-            _trackingState.AccessedStorageCells.Restore(_storageKeysSnapshots);
-            _trackingState.ForgetWarm();
+            _trackingState.AccessedAddresses.Restore((int)_addressesSnapshots);
+            _trackingState.AccessedStorageCells.Restore((int)_storageKeysSnapshots);
         }
-        _trackingState.DestroyList.Restore(_destroyListSnapshots);
-        _trackingState.Logs.Restore(_logsSnapshots);
+        _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
+        _trackingState.Logs.Restore((int)_logsSnapshots);
+        _trackingState.PendingDelegations?.Restore((int)_pendingDelegationsSnapshots);
     }
 
     public void Dispose()
@@ -86,12 +179,8 @@ public struct StackAccessTracker(bool isTracingAccess) : IDisposable
         TrackingState.ResetAndReturn(state);
     }
 
-    private sealed class TrackingState
+    private sealed partial class TrackingState
     {
-        // Rented once per top-level execution, not per frame, so one slot per thread is the whole win;
-        // the collections a returned state keeps sized would otherwise be retained a slot at a time.
-        private static readonly EvmObjectPool<TrackingState> _trackerPool = new(localCapacity: 1);
-
         public static TrackingState RentState()
         {
             if (_trackerPool.TryDequeue(out TrackingState? tracker)) return tracker;
@@ -109,57 +198,31 @@ public struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalSet<StorageCell> AccessedStorageCells { get; } = new(StorageCell.EqualityComparer);
         public JournalCollection<LogEntry> Logs { get; } = [];
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
-        public HashSet<AddressAsKey> CreateList { get; } = new(AddressAsKey.EqualityComparer);
+        public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
+        public PendingDelegationJournal? PendingDelegations;
+        public Dictionary<AddressAsKey, UInt256>? TransientCreates;
+        public bool PrecompilesCleared;
 
-        private StorageCell _lastWarmCell;
-        private bool _hasLastWarmCell;
-
-        /// <remarks>
-        /// A loop reading one slot asks this of the same cell every iteration, and the set probe costs about as
-        /// much as the storage read that follows it. Remembering the last cell found warm answers the repeat
-        /// from an inlined compare. Only <see cref="StackAccessTracker.Restore"/> and the pooled reset can take a cell back out of
-        /// the set, and both forget it; adding never invalidates, so a remembered cell cannot go stale warm.
-        /// </remarks>
-        public bool IsCold(in StorageCell storageCell)
+        public void ClearAccessedAddresses()
         {
-            if (IsKnownWarm(in storageCell)) return false;
-
-            if (AccessedStorageCells.Contains(storageCell))
-            {
-                RememberWarm(in storageCell);
-                return false;
-            }
-
-            return true;
+            AccessedAddresses.Clear();
+            ForgetAddressHits();
         }
 
-        public bool WarmUp(in StorageCell storageCell)
-        {
-            if (IsKnownWarm(in storageCell)) return false;
-
-            bool wasCold = AccessedStorageCells.Add(storageCell);
-            RememberWarm(in storageCell);
-            return wasCold;
-        }
-
-        private bool IsKnownWarm(in StorageCell storageCell) => _hasLastWarmCell && _lastWarmCell.Equals(in storageCell);
-
-        private void RememberWarm(in StorageCell storageCell)
-        {
-            _lastWarmCell = storageCell;
-            _hasLastWarmCell = true;
-        }
-
-        public void ForgetWarm() => _hasLastWarmCell = false;
+        partial void ForgetAddressHits();
+        partial void ClearWarmthHints();
 
         private void Clear()
         {
-            ForgetWarm();
             AccessedAddresses.Clear();
             AccessedStorageCells.Clear();
             Logs.Clear();
             DestroyList.Clear();
             CreateList.Clear();
+            PendingDelegations?.Clear();
+            TransientCreates = null;
+            ClearWarmthHints();
+            PrecompilesCleared = false;
         }
     }
 }

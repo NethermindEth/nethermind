@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Autofac;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Api;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -99,7 +99,7 @@ public class ReadOnlySnapshotBundleSlotFilterBenchmark
             }
 
             FlatSnapshot snapshot = new(new StateId((ulong)layer, Keccak.Compute($"{layer}")), new StateId((ulong)layer + 1, Keccak.Compute($"{layer + 1}")),
-                content, resourcePool, ResourcePool.Usage.MainBlockProcessing);
+                content, resourcePool, ResourcePool.Usage.MainBlockProcessing, null);
             if (layer == Layers - 1)
             {
                 // The newest layer of a head bundle is usually a base snapshot, still in its mutable form.
@@ -129,7 +129,7 @@ public class ReadOnlySnapshotBundleSlotFilterBenchmark
 
         _persistence = new NoopPersistenceReader();
         _bundle = CreateBundle();
-        _snapshotBundle = new SnapshotBundle(CreateBundle(), new NullTrieNodeCache(), resourcePool,
+        _snapshotBundle = new SnapshotBundle(CreateBundle(), null, resourcePool,
             ResourcePool.Usage.ReadOnlyProcessingEnv, filterInMemorySlotReads: Filtered);
 
         // Build the filters now so the read benchmarks measure steady-state reads.
@@ -156,7 +156,7 @@ public class ReadOnlySnapshotBundleSlotFilterBenchmark
             snapshots.Add(layer);
         }
 
-        return new ReadOnlySnapshotBundle(snapshots, _persistence, recordDetailedMetrics: false, PersistedSnapshotStack.Empty(),
+        return new ReadOnlySnapshotBundle(snapshots, _persistence, recordDetailedMetrics: false, PersistedSnapshotStack.Empty(), bufferPin: null,
             slotFilterBitsPerKey: Filtered ? BitsPerKey : 0);
     }
 
@@ -202,6 +202,23 @@ public class ReadOnlySnapshotBundleSlotFilterBenchmark
         UInt256? value;
         if (Filtered) bundle.GetSlotFiltered(-1, _misses[_missIndex++ & (MissCount - 1)], out value);
         else bundle.GetSlot(-1, _misses[_missIndex++ & (MissCount - 1)], out value);
+        return value;
+    }
+
+    /// <summary>Four same-head misses that completed assembly before the first publication. Each caller then reads a slot.</summary>
+    [Benchmark]
+    public UInt256? PublishColdHeadBurst()
+    {
+        ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache = new();
+        StateId head = _layers[^1].To;
+        UInt256? value = null;
+        for (int i = 0; i < 4; i++)
+        {
+            using ReadOnlySnapshotBundle reader = FlatDbManager.PublishReadOnlyBundle(cache, head, CreateBundle());
+            if (Filtered) reader.GetSlotFiltered(-1, _misses[i], out value);
+            else reader.GetSlot(-1, _misses[i], out value);
+        }
+        cache[head].Dispose();
         return value;
     }
 }

@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Linq;
@@ -40,6 +41,7 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Serialization.Json;
@@ -56,8 +58,10 @@ namespace Nethermind.JsonRpc.Test.Modules;
 
 public class TraceRpcModuleTests
 {
-    private class Context
+    private class Context : IDisposable
     {
+        public void Dispose() => Blockchain?.Dispose();
+
         public async Task Build(ISpecProvider? specProvider = null, bool isAura = false, Action<ContainerBuilder>? configurer = null)
         {
             JsonRpcConfig = new JsonRpcConfig();
@@ -192,6 +196,34 @@ public class TraceRpcModuleTests
     }
 
     [Test]
+    public async Task Trace_call_executes_empty_contract_creation(
+        [Values("trace_call", "trace_callMany")] string method, [Values] bool streaming)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        object transaction = new { from = TestItem.AddressA, gas = "0x186a0", input = "0x" };
+        string[] traceTypes = ["trace"];
+        object[] parameters = method == "trace_call"
+            ? [transaction, traceTypes, "latest"]
+            : [new[] { new object[] { transaction, traceTypes } }, "latest"];
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, parameters);
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+        JToken? result = method == "trace_call" ? json["result"] : json["result"]?[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)result?["output"], Is.EqualTo("0x"), response);
+            Assert.That((JArray?)result?["trace"], Has.Count.EqualTo(1), response);
+            Assert.That((string?)result?["trace"]?[0]?["type"], Is.EqualTo("create"), response);
+            Assert.That((string?)result?["trace"]?[0]?["result"]?["code"], Is.EqualTo("0x"), response);
+            Assert.That((string?)result?["trace"]?[0]?["result"]?["gasUsed"], Is.EqualTo("0x0"), response);
+            Assert.That(result?["trace"]?[0]?["error"], Is.Null, response);
+        }
+    }
+
+    [Test]
     public async Task Trace_call_rejects_a_chain_id_for_another_chain_as_invalid_params(
         [Values("trace_call", "trace_callMany")] string method, [Values("0x0", "0x2")] string type, [Values] bool matching)
     {
@@ -227,12 +259,12 @@ public class TraceRpcModuleTests
         using TestRpcBlockchain blockchain = context.Blockchain;
         ulong chainId = blockchain.BlockTree.ChainId;
         string otherChainId = $"0x{chainId + 1:x}";
-        // A creation without data fails conversion, and block 0x100000 does not exist.
+        // Conflicting fee styles fail conversion, and block 0x100000 does not exist.
         object[] parameters = method == "trace_call"
-            ? [new { from = TestItem.AddressA, gas = "0x186a0", chainId = otherChainId }, new[] { "trace" }, blockParameter]
+            ? [new { from = TestItem.AddressA, gas = "0x186a0", gasPrice = "0x1", maxFeePerGas = "0x2", chainId = otherChainId }, new[] { "trace" }, blockParameter]
             : [new[]
             {
-                new object[] { new { from = TestItem.AddressA, gas = "0x186a0" }, new[] { "trace" } },
+                new object[] { new { from = TestItem.AddressA, gas = "0x186a0", gasPrice = "0x1", maxFeePerGas = "0x2" }, new[] { "trace" } },
                 new object[] { new { from = TestItem.AddressA, to = TestItem.AddressB, gas = "0x186a0", chainId = otherChainId }, new[] { "trace" } },
             }, blockParameter];
 
@@ -264,8 +296,139 @@ public class TraceRpcModuleTests
         ulong blockNumber = parentMissing ? head.Number : head.Number + 1;
 
         string response = await RpcTest.TestSerializedRequest(module, "trace_replayBlockTransactions", $"0x{blockNumber:x}", new[] { "trace" });
+        int code = parentMissing ? ErrorCodes.ResourceNotFound : ErrorCodes.StandardResourceNotFound;
         Assert.That(response, Is.EqualTo(
-            $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":{ErrorCodes.ResourceNotFound},\"message\":\"{BlockFinderExtensions.HeaderNotFound}\"}},\"id\":67}}"));
+            $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":{code},\"message\":\"{BlockFinderExtensions.HeaderNotFound}\"}},\"id\":67}}"));
+    }
+
+    public enum UnknownBlock { Number, Hash, SafeTag }
+
+    [Test]
+    public async Task Trace_methods_report_an_unknown_block_as_not_found(
+        [Values("trace_block", "trace_replayBlockTransactions", "trace_call", "trace_callMany")] string method,
+        [Values] UnknownBlock unknown)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        string block = unknown switch
+        {
+            UnknownBlock.Number => $"0x{blockchain.BlockTree.Head!.Number + 1:x}",
+            UnknownBlock.Hash => TestItem.KeccakH.ToString(),
+            _ => "safe",
+        };
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressB, gas = "0x5208" };
+
+        string response = method switch
+        {
+            "trace_call" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, call, new[] { "trace" }, block),
+            "trace_callMany" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, new[] { new object[] { call, new[] { "trace" } } }, block),
+            "trace_replayBlockTransactions" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, block, new[] { "trace" }),
+            _ => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, block),
+        };
+
+        Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.StandardResourceNotFound), response);
+    }
+
+    // The block is unknown when looked up and imported right after, as one at the tip can be.
+    [Test]
+    public async Task Trace_methods_report_a_block_unknown_at_lookup_as_not_found([Values("trace_call", "trace_callMany")] string method)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        BlockHeader imported = Build.A.BlockHeader.WithParent(blockchain.BlockTree.Head!.Header).TestObject;
+        using ILifetimeScope scope = WithStateAvailability(blockchain, _ => true, new ImportedAfterLookupBlockTree(blockchain.BlockTree, imported));
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressB, gas = "0x5208" };
+        string block = $"0x{imported.Number:x}";
+
+        string response = method == "trace_call"
+            ? await RpcTest.TestSerializedRequest(module, method, call, new[] { "trace" }, block)
+            : await RpcTest.TestSerializedRequest(module, method, new[] { new object[] { call, new[] { "trace" } } }, block);
+
+        Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.StandardResourceNotFound), response);
+    }
+
+    // The block is missing from the first lookup and imported right after, as one at the tip can be.
+    [Test]
+    public async Task Trace_methods_trace_a_block_imported_during_its_lookup([Values("trace_block", "trace_replayBlockTransactions")] string method)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        Block head = blockchain.BlockTree.Head!;
+        using ILifetimeScope scope = WithStateAvailability(blockchain, _ => true, new BlockImportedAfterLookupBlockTree(blockchain.BlockTree, head.Number));
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+        string block = $"0x{head.Number:x}";
+
+        string response = method == "trace_block"
+            ? await RpcTest.TestSerializedRequest(module, method, block)
+            : await RpcTest.TestSerializedRequest(module, method, block, new[] { "trace" });
+
+        Assert.That(JToken.Parse(response)["result"]?.Type, Is.EqualTo(JTokenType.Array), response);
+    }
+
+    private sealed class BlockImportedAfterLookupBlockTree(IBlockTree inner, ulong importedNumber) : BlockTreeTestDouble(inner)
+    {
+        private bool _lookedUp;
+
+        public override Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options)
+        {
+            if (blockNumber != importedNumber) return base.FindBlock(blockNumber, options);
+            bool known = _lookedUp;
+            _lookedUp = true;
+            return known ? base.FindBlock(blockNumber, options) : null;
+        }
+    }
+
+    [Test]
+    public async Task Trace_methods_report_a_safe_block_without_a_body_as_unavailable(
+        [Values("trace_block", "trace_replayBlockTransactions")] string method, [Values] bool isPruned)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        Block bodyless = blockchain.BlockTree.FindBlock(blockchain.BlockTree.Head!.Number - 1)!;
+        using ILifetimeScope scope = WithStateAvailability(blockchain, _ => true, new PrunedBodyBlockTree(blockchain.BlockTree, bodyless, isPruned, isSafe: true));
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+
+        string response = method == "trace_block"
+            ? await RpcTest.TestSerializedRequest(module, method, "safe")
+            : await RpcTest.TestSerializedRequest(module, method, "safe", new[] { "trace" });
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(isPruned ? ErrorCodes.PrunedHistoryUnavailable : ErrorCodes.ResourceNotFound), response);
+            Assert.That(error?["message"]?.Value<string>(), isPruned ? Does.StartWith(ErrorMessages.PrunedHistoryUnavailable) : Is.EqualTo(BlockFinderExtensions.BlockBodyNotFound), response);
+        }
+    }
+
+    private sealed class ImportedAfterLookupBlockTree(IBlockTree inner, BlockHeader imported) : BlockTreeTestDouble(inner)
+    {
+        private bool _lookedUp;
+
+        public override BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options)
+        {
+            if (blockNumber != imported.Number) return base.FindHeader(blockNumber, options);
+            bool known = _lookedUp;
+            _lookedUp = true;
+            return known ? imported : null;
+        }
+    }
+
+    [Test]
+    public async Task Trace_filter_reports_an_unknown_bound_as_not_found(
+        [Values("{\"fromBlock\":\"safe\",\"toBlock\":\"latest\"}", "{\"fromBlock\":\"0x1\",\"toBlock\":\"safe\"}")] string filter)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_filter", filter);
+
+        Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.StandardResourceNotFound), response);
     }
 
     [Test]
@@ -327,6 +490,166 @@ public class TraceRpcModuleTests
             new { fromBlock = $"0x{head.Number:x}", toBlock = "latest" });
         Assert.That(response, Is.EqualTo(
             $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":{ErrorCodes.ResourceNotFound},\"message\":\"{BlockFinderExtensions.HeaderNotFound}\"}},\"id\":67}}"));
+    }
+
+    [Test]
+    public async Task Trace_filter_reports_an_unavailable_body_in_the_range_before_missing_state(
+        [Values] bool streaming, [Values] bool isPruned)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        ulong headNumber = blockchain.BlockTree.Head!.Number;
+        Block bodyless = blockchain.BlockTree.FindBlock(headNumber - 1)!;
+        using ILifetimeScope scope = WithStateAvailability(blockchain, header => header.Number != headNumber - 3,
+            new PrunedBodyBlockTree(blockchain.BlockTree, bodyless, isPruned));
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+
+        string response = await RpcTest.TestSerializedRequest(module, "trace_filter",
+            new { fromBlock = $"0x{headNumber - 2:x}", toBlock = "latest" });
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.That(document.RootElement.TryGetProperty("error", out JsonElement error), Is.True, response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(isPruned ? ErrorCodes.PrunedHistoryUnavailable : ErrorCodes.ResourceNotFound), response);
+            Assert.That(error.GetProperty("message").GetString(), isPruned
+                ? Does.StartWith(ErrorMessages.PrunedHistoryUnavailable)
+                : Is.EqualTo(BlockFinderExtensions.BlockBodyNotFound), response);
+        }
+    }
+
+    [Test]
+    public async Task Trace_filter_reports_a_body_pruned_after_the_range_check_as_pruned_history()
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = false;
+        ulong headNumber = blockchain.BlockTree.Head!.Number;
+        using ILifetimeScope scope = WithStateAvailability(blockchain, _ => true,
+            new BodyPrunedAfterCheckBlockTree(blockchain.BlockTree, blockchain.BlockTree.FindHeader(headNumber - 1)!.Hash!));
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+
+        string response = await RpcTest.TestSerializedRequest(module, "trace_filter",
+            new { fromBlock = $"0x{headNumber - 2:x}", toBlock = "latest" });
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.That(document.RootElement.TryGetProperty("error", out JsonElement error), Is.True, response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.PrunedHistoryUnavailable), response);
+            Assert.That(error.GetProperty("message").GetString(), Does.StartWith(ErrorMessages.PrunedHistoryUnavailable), response);
+        }
+    }
+
+    /// <summary>Reports the body as stored, then fails to load it, as when the pruner deletes it mid-request.</summary>
+    private sealed class BodyPrunedAfterCheckBlockTree(IBlockTree inner, Hash256 prunedHash) : BlockTreeTestDouble(inner)
+    {
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
+            blockHash == prunedHash ? null : base.FindBlock(blockHash, options, blockNumber);
+    }
+
+    [Test]
+    public async Task Trace_filter_loads_block_bodies_only_while_streaming()
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = true;
+        BodyLoadRecordingBlockTree blockTree = new(blockchain.BlockTree);
+        using ILifetimeScope scope = WithStateAvailability(blockchain, _ => true, blockTree);
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+        ulong headNumber = blockchain.BlockTree.Head!.Number;
+        Hash256[] range = [.. Enumerable.Range(1, (int)headNumber).Select(n => blockchain.BlockTree.FindHeader((ulong)n)!.Hash!)];
+
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result = module.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = new BlockParameter(1),
+            ToBlock = BlockParameter.Latest
+        });
+        Assert.That(blockTree.LoadedBodies, Is.Empty);
+
+        ArrayBufferWriter<byte> buffer = new();
+        using (Utf8JsonWriter writer = new(buffer))
+        {
+            ((JsonStreamingResultBase)result.Data).WriteAsJson(writer);
+        }
+
+        Assert.That(blockTree.LoadedBodies, Is.SupersetOf(range));
+    }
+
+    [Test]
+    public async Task Trace_filter_finds_range_headers_while_writing_the_result([Values] bool streaming)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        HeaderAfterBodyRecordingBlockTree blockTree = new(blockchain.BlockTree);
+        using ILifetimeScope scope = WithStateAvailability(blockchain, _ => true, blockTree);
+        ITraceRpcModule module = scope.Resolve<TraceModuleFactory>().Create();
+
+        string response = await RpcTest.TestSerializedRequest(module, "trace_filter", new { fromBlock = "0x1", toBlock = "latest" });
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(document.RootElement.TryGetProperty("result", out JsonElement result) ? result.GetArrayLength() : 0, Is.GreaterThan(0), response);
+            Assert.That(blockTree.HeadersFoundAfterFirstBody, Is.GreaterThan(0));
+        }
+    }
+
+    [Test]
+    public async Task Trace_block_with_cancellation_stops_on_a_canceled_token()
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = false;
+        ICancellableBlockTracer module = (ICancellableBlockTracer)context.TraceRpcModule;
+        using CancellationTokenSource cancellation = new();
+        await cancellation.CancelAsync();
+
+        Assert.Throws<OperationCanceledException>(() => module.TraceBlockWithCancellation(BlockParameter.Latest, null, cancellation.Token));
+    }
+
+    private sealed class HeaderAfterBodyRecordingBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
+    {
+        private bool _bodyLoaded;
+
+        public int HeadersFoundAfterFirstBody { get; private set; }
+
+        public override BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            if (_bodyLoaded) HeadersFoundAfterFirstBody++;
+            return base.FindHeader(blockHash, options, blockNumber);
+        }
+
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            _bodyLoaded = true;
+            return base.FindBlock(blockHash, options, blockNumber);
+        }
+    }
+
+    private sealed class BodyLoadRecordingBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
+    {
+        public List<Hash256> LoadedBodies { get; } = [];
+
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+        {
+            LoadedBodies.Add(blockHash);
+            return base.FindBlock(blockHash, options, blockNumber);
+        }
+
+        public override Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options)
+        {
+            Block? block = base.FindBlock(blockNumber, options);
+            if (block is not null) LoadedBodies.Add(block.Hash!);
+            return block;
+        }
     }
 
     private static ILifetimeScope WithStateAvailability(TestRpcBlockchain blockchain, Func<BlockHeader, bool> hasState, IBlockFinder? blockFinder = null)
@@ -479,45 +802,79 @@ public class TraceRpcModuleTests
 
     [Test]
     [NonParallelizable]
-    public async Task Trace_get_disposes_materialized_stream([Values] bool replayFails)
+    public async Task Trace_get_disposes_materialized_stream()
     {
         Context context = new();
         await context.Build();
         using TestRpcBlockchain blockchain = context.Blockchain;
-        IJsonRpcConfig config = blockchain.Container.Resolve<IJsonRpcConfig>();
-        config.EnableTracingStreamMode = true;
-        // A zero timeout cancels the replay as soon as it starts.
-        if (replayFails) config.Timeout = 0;
-        using CancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = true;
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
         Hash256 txHash = blockchain.BlockTree.Head!.Transactions[0].Hash!;
 
-        if (replayFails)
-        {
-            Assert.That(() => context.TraceRpcModule.trace_get(txHash, []), Throws.InstanceOf<OperationCanceledException>());
-        }
-        else
+        try
         {
             using ResultWrapper<ParityTxTraceFromStore?> result = context.TraceRpcModule.trace_get(txHash, []);
-            Assert.That(result.Data!.TransactionHash, Is.EqualTo(txHash));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Data!.TransactionHash, Is.EqualTo(txHash));
+                Assert.Throws<ObjectDisposedException>(() => _ = timeout.Token);
+            }
         }
-
-        Assert.Throws<ObjectDisposedException>(() => _ = timeout.Token);
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
     }
 
+    // Not forced via Timeout = 0: a pooled timeout source is cancelled by a timer callback that may fire after the replay finishes.
     [Test]
-    public async Task Transaction_lookups_return_null_for_missing_transaction([Values] bool streaming, [Values] bool pending)
+    public void Trace_get_disposes_materialized_stream_when_replay_fails()
+    {
+        using TimeoutTestHelper.TrackingCancellationTokenSource timeout = new();
+        ParityTxTraceStreamingResult<ParityTxTraceFromStore> stream = new(static (_, _, _) => { }, timeout, LimboLogs.Instance.GetClassLogger<TraceRpcModuleTests>())
+        {
+            MaterializeForInProcess = static () => throw new OperationCanceledException()
+        };
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => TraceRpcModule.SelectTraceAddress(ResultWrapper<IEnumerable<ParityTxTraceFromStore>?>.Success(stream), []),
+                Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(timeout.DisposeCount, Is.EqualTo(1));
+        }
+    }
+
+    private static Action<ContainerBuilder> WithStoredTransactionIndex(IReceiptFinder receipts)
+    {
+        IPrefixStateSeedSource seeds = Substitute.For<IPrefixStateSeedSource>();
+        seeds.MayCover(Arg.Any<Block>()).Returns(true);
+        return builder => builder.AddSingleton<IReceiptFinder>(receipts).AddSingleton<IPrefixStateSeedSource>(seeds);
+    }
+
+    public enum MissingTransaction { Unknown, Pending, ReorgedOut }
+
+    [Test]
+    public async Task Transaction_lookups_return_null_for_missing_transaction([Values] bool streaming, [Values] MissingTransaction missing)
     {
         Context context = new();
-        await context.Build();
+        IReceiptFinder? receipts = missing == MissingTransaction.ReorgedOut ? Substitute.For<IReceiptFinder>() : null;
+        await context.Build(configurer: receipts is null ? null : WithStoredTransactionIndex(receipts));
         using TestRpcBlockchain blockchain = context.Blockchain;
         blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
         Hash256 txHash = TestItem.KeccakA;
-        if (pending)
+        if (missing == MissingTransaction.Pending)
         {
             Transaction transaction = Build.A.Transaction.WithNonce(blockchain.ReadOnlyState.GetNonce(TestItem.AddressB))
                 .WithTo(TestItem.AddressC).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
             Assert.That(blockchain.TxPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             txHash = transaction.Hash!;
+        }
+        else if (receipts is not null)
+        {
+            // A height-only lookup can point to the replacement block after a reorg.
+            receipts.FindBlockHash(txHash).Returns(blockchain.BlockTree.Head!.Hash);
+            // The stored position now holds a different transaction.
+            receipts.FindTransactionIndex(Arg.Any<Block>(), txHash).Returns(0);
         }
 
         const string expected = "{\"jsonrpc\":\"2.0\",\"result\":null,\"id\":67}";
@@ -527,6 +884,7 @@ public class TraceRpcModuleTests
             Assert.That(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_get", txHash, Array.Empty<string>()), Is.EqualTo(expected));
             Assert.That(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_get", txHash, new[] { "0x0" }), Is.EqualTo(expected));
             Assert.That(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "trace" }), Is.EqualTo(expected));
+            receipts?.Received().FindTransactionIndex(Arg.Any<Block>(), txHash);
         }
     }
 
@@ -576,10 +934,18 @@ public class TraceRpcModuleTests
 
     public enum UnavailableHistory { State, ParentHeader, PrunedBody }
 
-    private sealed class PrunedBodyBlockTree(IBlockTree inner, Block prunedBlock, bool isPruned = true) : BlockTreeTestDouble(inner)
+    private sealed class PrunedBodyBlockTree(IBlockTree inner, Block prunedBlock, bool isPruned = true, bool isSafe = false) : BlockTreeTestDouble(inner)
     {
+        public override Hash256? SafeHash => isSafe ? prunedBlock.Hash : base.SafeHash;
+
         public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
             blockHash == prunedBlock.Hash ? null : base.FindBlock(blockHash, options, blockNumber);
+
+        public override Block? FindBlock(ulong blockNumber, BlockTreeLookupOptions options) =>
+            blockNumber == prunedBlock.Number ? null : base.FindBlock(blockNumber, options);
+
+        public override bool HasBlock(ulong blockNumber, Hash256 blockHash) =>
+            blockHash != prunedBlock.Hash && base.HasBlock(blockNumber, blockHash);
 
         public override ulong GetLowestBlock() => isPruned ? prunedBlock.Number + 1 : base.GetLowestBlock();
     }
@@ -679,12 +1045,12 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Tx_positions_are_fine()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         string serialized = await RpcTest.TestSerializedRequest(
             context.TraceRpcModule,
             "trace_block", "latest");
-        Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xa1e0e640b433d5a8931881b8eee7b1a125474b04e430c0bf8afff52584c53273\",\"transactionPosition\":0,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x5cf5d4a0a93000beb1cfb373508ce4c0153ab491be99b3c927f482346c86a0e1\",\"transactionPosition\":1,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x02d2cde9120e37722f607771ebaa0d4e98c5d99a8a9e7df6872e8c8c9f5c0bc5\",\"transactionPosition\":2,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xe50a2a2d170011b1f9ee080c3810bed0c63dbb1b2b2c541c78ada5b222cc3fd2\",\"transactionPosition\":3,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xff0d4524d379fc15c41a9b0444b943e1a530779b7d09c8863858267c5ef92b24\",\"transactionPosition\":4,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xf9b69366c82084e3799dc4a7ad87dc173ef4923d853bc250de86b81786f2972a\",\"transactionPosition\":5,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x28171c29b23cd96f032fe43f444402af4555ee5f074d5d0d0a1089d940f136e7\",\"transactionPosition\":6,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x09b01caf4b7ecfe9d02251b2e478f2da0fdf08412e3fa1ff963fa80635dab031\",\"transactionPosition\":7,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xd82382905afbe4ca4c2b8e54cea43818c91e0014c3827e3020fbd82b732b8239\",\"transactionPosition\":8,\"type\":\"call\"},{\"action\":{\"author\":\"0x475674cb523a0a2736b7f7534390288fce16982c\",\"rewardType\":\"block\",\"value\":\"0x1bc16d674ec80000\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"subtraces\":0,\"traceAddress\":[],\"type\":\"reward\"}],\"id\":67}"));
+        Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xa1e0e640b433d5a8931881b8eee7b1a125474b04e430c0bf8afff52584c53273\",\"transactionPosition\":0,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x5cf5d4a0a93000beb1cfb373508ce4c0153ab491be99b3c927f482346c86a0e1\",\"transactionPosition\":1,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x02d2cde9120e37722f607771ebaa0d4e98c5d99a8a9e7df6872e8c8c9f5c0bc5\",\"transactionPosition\":2,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xe50a2a2d170011b1f9ee080c3810bed0c63dbb1b2b2c541c78ada5b222cc3fd2\",\"transactionPosition\":3,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xff0d4524d379fc15c41a9b0444b943e1a530779b7d09c8863858267c5ef92b24\",\"transactionPosition\":4,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xf9b69366c82084e3799dc4a7ad87dc173ef4923d853bc250de86b81786f2972a\",\"transactionPosition\":5,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x28171c29b23cd96f032fe43f444402af4555ee5f074d5d0d0a1089d940f136e7\",\"transactionPosition\":6,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x09b01caf4b7ecfe9d02251b2e478f2da0fdf08412e3fa1ff963fa80635dab031\",\"transactionPosition\":7,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xd82382905afbe4ca4c2b8e54cea43818c91e0014c3827e3020fbd82b732b8239\",\"transactionPosition\":8,\"type\":\"call\"},{\"action\":{\"author\":\"0x475674cb523a0a2736b7f7534390288fce16982c\",\"rewardType\":\"block\",\"value\":\"0x1bc16d674ec80000\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":null,\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":null,\"transactionPosition\":null,\"type\":\"reward\"}],\"id\":67}"));
     }
 
     // As in eth_getLogs, a bound past the head is invalid params, including a from bound that is also above to.
@@ -736,7 +1102,7 @@ public class TraceRpcModuleTests
     [TestCase("{\"toBlock\":\"0x2\"}", null, 2UL)]
     public async Task Trace_filter_return_invalid_params_from_block_higher_than_to_block(string request, ulong? fromBlock, ulong toBlock)
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         ulong from = fromBlock ?? context.Blockchain.BlockTree.Head!.Number;
         string serialized = await RpcTest.TestSerializedRequest(
@@ -749,7 +1115,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_return_empty_result_with_count_0()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         string request = "{\"count\":\"0x0\", \"fromBlock\":\"0x3\",\"toBlock\":\"0x3\"}";
         string serialized = await RpcTest.TestSerializedRequest(
@@ -812,7 +1178,7 @@ public class TraceRpcModuleTests
         }
     }
 
-    public enum UnservedBlock { Unknown, SideChain, Unprocessed, MissingState, PrunedBody, MissingBody }
+    public enum UnservedBlock { Unknown, SideChain, SideChainMissingBody, Unprocessed, MissingState, PrunedBody, MissingBody }
 
     // Neither [] nor another block's records: the hash names a block this node cannot trace as canonical.
     [Test]
@@ -825,10 +1191,10 @@ public class TraceRpcModuleTests
         Block block = blockchain.BlockTree.FindBlock(blockchain.BlockTree.Head!.Number - 2)!;
         Hash256 hash = block.Hash!;
         if (unserved == UnservedBlock.Unknown) hash = TestItem.KeccakH;
-        if (unserved == UnservedBlock.SideChain)
+        // A known sibling of the block, never executed.
+        Block sibling = Build.A.Block.WithParent(blockchain.BlockTree.FindHeader(block.ParentHash!)!).WithExtraData([1]).TestObject;
+        if (unserved is UnservedBlock.SideChain or UnservedBlock.SideChainMissingBody)
         {
-            // A known sibling of the block, never executed.
-            Block sibling = Build.A.Block.WithParent(blockchain.BlockTree.FindHeader(block.ParentHash!)!).WithExtraData([1]).TestObject;
             blockchain.BlockTree.SuggestBlock(sibling, BlockTreeSuggestOptions.ForceDontSetAsMain);
             hash = sibling.Hash!;
         }
@@ -841,6 +1207,7 @@ public class TraceRpcModuleTests
             UnservedBlock.MissingState => WithStateAvailability(blockchain, header => header.Hash != hash),
             UnservedBlock.PrunedBody => WithStateAvailability(blockchain, _ => true, new PrunedBodyBlockTree(blockchain.BlockTree, block)),
             UnservedBlock.MissingBody => WithStateAvailability(blockchain, _ => true, new PrunedBodyBlockTree(blockchain.BlockTree, block, isPruned: false)),
+            UnservedBlock.SideChainMissingBody => WithStateAvailability(blockchain, _ => true, new PrunedBodyBlockTree(blockchain.BlockTree, sibling, isPruned: false)),
             UnservedBlock.Unprocessed => WithStateAvailability(blockchain, _ => true, new UnprocessedCanonicalBlockTree(blockchain.BlockTree, next)),
             _ => WithStateAvailability(blockchain, _ => true),
         };
@@ -852,9 +1219,9 @@ public class TraceRpcModuleTests
         Assert.That(document.RootElement.TryGetProperty("error", out JsonElement error), Is.True, response);
         (int Code, IResolveConstraint Message) expected = unserved switch
         {
-            UnservedBlock.Unknown => (ErrorCodes.ResourceNotFound, Is.EqualTo(BlockFinderExtensions.HeaderNotFound)),
-            UnservedBlock.SideChain => (ErrorCodes.InvalidInput, Is.EqualTo($"{hash} block is not canonical")),
-            UnservedBlock.Unprocessed => (ErrorCodes.ResourceUnavailable, Is.EqualTo($"{hash} block is not processed")),
+            UnservedBlock.Unknown => (ErrorCodes.StandardResourceNotFound, Is.EqualTo(BlockFinderExtensions.HeaderNotFound)),
+            UnservedBlock.SideChain or UnservedBlock.SideChainMissingBody => (ErrorCodes.StandardResourceNotFound, Is.EqualTo($"{hash} block is not canonical")),
+            UnservedBlock.Unprocessed => (ErrorCodes.StandardResourceNotFound, Is.EqualTo($"{hash} block is not processed")),
             UnservedBlock.MissingState => (ErrorCodes.ResourceUnavailable, Does.Contain($"No state available for block {block.Number} ")),
             UnservedBlock.MissingBody => (ErrorCodes.ResourceNotFound, Is.EqualTo(BlockFinderExtensions.BlockBodyNotFound)),
             _ => (ErrorCodes.PrunedHistoryUnavailable, Does.StartWith(ErrorMessages.PrunedHistoryUnavailable)),
@@ -863,6 +1230,36 @@ public class TraceRpcModuleTests
         {
             Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(expected.Code), response);
             Assert.That(error.GetProperty("message").GetString(), expected.Message, response);
+        }
+    }
+
+    // Unlike a trace_filter block hash, an EIP-1898 hash that must be canonical keeps reporting a side-chain block as an invalid input.
+    [Test]
+    public async Task Trace_methods_report_a_required_canonical_hash_of_a_side_chain_block_as_invalid_input(
+        [Values("trace_call", "trace_callMany", "trace_block", "trace_replayBlockTransactions")] string method)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        Block block = blockchain.BlockTree.FindBlock(blockchain.BlockTree.Head!.Number - 2)!;
+        Block sibling = Build.A.Block.WithParent(blockchain.BlockTree.FindHeader(block.ParentHash!)!).WithExtraData([1]).TestObject;
+        blockchain.BlockTree.SuggestBlock(sibling, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressB, gas = "0x5208" };
+        object selector = new { blockHash = sibling.Hash, requireCanonical = true };
+
+        string response = method switch
+        {
+            "trace_call" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, call, new[] { "trace" }, selector),
+            "trace_callMany" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, new[] { new object[] { call, new[] { "trace" } } }, selector),
+            "trace_replayBlockTransactions" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, selector, new[] { "trace" }),
+            _ => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, selector),
+        };
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"{sibling.Hash} block is not canonical"), response);
         }
     }
 
@@ -961,7 +1358,7 @@ public class TraceRpcModuleTests
         {
             Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams), response);
             if (expectedMessage is not null)
-                Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(expectedMessage), response);
+                Assert.That(error.GetProperty("message").GetString(), Is.EqualTo($"invalid argument 0: {expectedMessage}"), response);
         }
     }
 
@@ -1044,20 +1441,20 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_return_expected_json()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TraceFilterForRpc traceFilterRequest = new();
         string serialized = await RpcTest.TestSerializedRequest(
             context.TraceRpcModule,
             "trace_filter", new EthereumJsonSerializer().Serialize(traceFilterRequest));
 
-        Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xa1e0e640b433d5a8931881b8eee7b1a125474b04e430c0bf8afff52584c53273\",\"transactionPosition\":0,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x5cf5d4a0a93000beb1cfb373508ce4c0153ab491be99b3c927f482346c86a0e1\",\"transactionPosition\":1,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x02d2cde9120e37722f607771ebaa0d4e98c5d99a8a9e7df6872e8c8c9f5c0bc5\",\"transactionPosition\":2,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xe50a2a2d170011b1f9ee080c3810bed0c63dbb1b2b2c541c78ada5b222cc3fd2\",\"transactionPosition\":3,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xff0d4524d379fc15c41a9b0444b943e1a530779b7d09c8863858267c5ef92b24\",\"transactionPosition\":4,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xf9b69366c82084e3799dc4a7ad87dc173ef4923d853bc250de86b81786f2972a\",\"transactionPosition\":5,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x28171c29b23cd96f032fe43f444402af4555ee5f074d5d0d0a1089d940f136e7\",\"transactionPosition\":6,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x09b01caf4b7ecfe9d02251b2e478f2da0fdf08412e3fa1ff963fa80635dab031\",\"transactionPosition\":7,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xd82382905afbe4ca4c2b8e54cea43818c91e0014c3827e3020fbd82b732b8239\",\"transactionPosition\":8,\"type\":\"call\"},{\"action\":{\"author\":\"0x475674cb523a0a2736b7f7534390288fce16982c\",\"rewardType\":\"block\",\"value\":\"0x1bc16d674ec80000\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"subtraces\":0,\"traceAddress\":[],\"type\":\"reward\"}],\"id\":67}"), serialized.Replace("\"", "\\\""));
+        Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xa1e0e640b433d5a8931881b8eee7b1a125474b04e430c0bf8afff52584c53273\",\"transactionPosition\":0,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x5cf5d4a0a93000beb1cfb373508ce4c0153ab491be99b3c927f482346c86a0e1\",\"transactionPosition\":1,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x02d2cde9120e37722f607771ebaa0d4e98c5d99a8a9e7df6872e8c8c9f5c0bc5\",\"transactionPosition\":2,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xe50a2a2d170011b1f9ee080c3810bed0c63dbb1b2b2c541c78ada5b222cc3fd2\",\"transactionPosition\":3,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xff0d4524d379fc15c41a9b0444b943e1a530779b7d09c8863858267c5ef92b24\",\"transactionPosition\":4,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xf9b69366c82084e3799dc4a7ad87dc173ef4923d853bc250de86b81786f2972a\",\"transactionPosition\":5,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x28171c29b23cd96f032fe43f444402af4555ee5f074d5d0d0a1089d940f136e7\",\"transactionPosition\":6,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0x09b01caf4b7ecfe9d02251b2e478f2da0fdf08412e3fa1ff963fa80635dab031\",\"transactionPosition\":7,\"type\":\"call\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358\",\"gas\":\"0x0\",\"input\":\"0x\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"0x1\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":\"0xd82382905afbe4ca4c2b8e54cea43818c91e0014c3827e3020fbd82b732b8239\",\"transactionPosition\":8,\"type\":\"call\"},{\"action\":{\"author\":\"0x475674cb523a0a2736b7f7534390288fce16982c\",\"rewardType\":\"block\",\"value\":\"0x1bc16d674ec80000\"},\"blockHash\":\"0xcd3d2c10309822aec4cbbfa80ba905ba1de62834a3b40f8012520734db2763ca\",\"blockNumber\":15,\"result\":null,\"subtraces\":0,\"traceAddress\":[],\"transactionHash\":null,\"transactionPosition\":null,\"type\":\"reward\"}],\"id\":67}"), serialized.Replace("\"", "\\\""));
     }
 
     [Test]
     public async Task Trace_filter_skip_expected_number_of_traces()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TraceFilterForRpc traceRequest = new();
         traceRequest.After = 3;
@@ -1067,7 +1464,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_get_given_amount_of_traces()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TraceFilterForRpc traceFilterRequest = new();
         traceFilterRequest.Count = 3;
@@ -1077,7 +1474,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_skip_and_get_the_rest_of_traces()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TraceFilterForRpc traceFilterRequest = new();
         traceFilterRequest.Count = 3;
@@ -1089,7 +1486,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_with_filtering_by_receiver_address()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1109,7 +1506,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_with_filtering_by_sender()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1131,7 +1528,7 @@ public class TraceRpcModuleTests
     public async Task Trace_filter_with_filtering_by_internal_transaction_receiver()
     {
 
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1177,7 +1574,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_with_filtering_by_sender_and_receiver()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1305,13 +1702,13 @@ public class TraceRpcModuleTests
 
         string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_filter", filter.RootElement);
 
-        Assert.That(response, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid trace filter mode, expected \"intersection\" or \"union\""},"id":67}"""));
+        Assert.That(response, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 0: invalid trace filter mode, expected \"intersection\" or \"union\""},"id":67}"""));
     }
 
     [Test]
     public async Task Trace_filter_complex_scenario()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TraceFilterForRpc traceFilterRequest = new();
         TestRpcBlockchain blockchain = context.Blockchain;
@@ -1393,7 +1790,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_filter_complex_scenario_openethereum()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TraceFilterForRpc traceFilterRequest = new();
         TestRpcBlockchain blockchain = context.Blockchain;
@@ -1421,7 +1818,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task trace_transaction_and_get_simple_tx()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1438,7 +1835,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_get_can_trace_simple_tx()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1458,7 +1855,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task trace_transaction_and_get_internal_tx()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1492,7 +1889,9 @@ public class TraceRpcModuleTests
         await blockchain.AddBlock(transaction2);
 
         IEnumerable<ParityTxTraceFromStore> traces = context.TraceRpcModule.trace_transaction(transaction2.Hash!).Data!;
+#pragma warning disable NUnit2045 // Check the trace count before accessing its elements.
         Assert.That(System.Linq.Enumerable.Count(traces), Is.EqualTo(3));
+#pragma warning restore NUnit2045
         Assert.That(traces.ElementAt(0).TransactionHash, Is.EqualTo(transaction2.Hash!));
 
         using ResultWrapper<ParityTxTraceFromStore?> traceGet = context.TraceRpcModule.trace_get(transaction2.Hash!, [0]);
@@ -1504,7 +1903,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_transaction_with_error_reverted()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1537,7 +1936,9 @@ public class TraceRpcModuleTests
             .WithGasLimit(93548).TestObject;
         await blockchain.AddBlock(transaction2);
         IEnumerable<ParityTxTraceFromStore> traces = context.TraceRpcModule.trace_transaction(transaction2.Hash!).Data!;
+#pragma warning disable NUnit2045 // Check the trace count before accessing its elements.
         Assert.That(System.Linq.Enumerable.Count(traces), Is.EqualTo(3));
+#pragma warning restore NUnit2045
         Assert.That(traces.ElementAt(0).TransactionHash, Is.EqualTo(transaction2.Hash!));
         string serialized = new EthereumJsonSerializer().Serialize(traces);
 
@@ -1597,7 +1998,7 @@ public class TraceRpcModuleTests
             Assert.That(frames[1].TryGetProperty("error", out _), Is.False, response);
             Assert.That(frames[1].GetProperty("result").GetProperty("code").GetString(), Is.EqualTo("0x2a"), response);
             Assert.That(frames[2].GetProperty("error").GetString(), Is.EqualTo("Stack underflow"), response);
-            Assert.That(frames[2].TryGetProperty("result", out _), Is.False, response);
+            Assert.That(frames[2].GetProperty("result").ValueKind, Is.EqualTo(JsonValueKind.Null), response);
         }
     }
 
@@ -1644,7 +2045,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task trace_timeout_is_separate_for_rpc_calls()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         IJsonRpcConfig jsonRpcConfig = context.JsonRpcConfig;
         jsonRpcConfig.Timeout = 25;
@@ -1658,7 +2059,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_replayTransaction_test()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1695,7 +2096,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_replayTransaction_reward_test()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1726,7 +2127,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task trace_replayBlockTransactions_zeroGasUsed_test()
     {
-        Context context = new();
+        using Context context = new();
         OverridableReleaseSpec releaseSpec = new(London.Instance);
         releaseSpec.Eip1559TransitionBlock = 1;
         TestSpecProvider specProvider = new(releaseSpec);
@@ -1750,7 +2151,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_call_without_blockParameter_provided_test()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -1793,7 +2194,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_call_runs_on_top_of_specified_block()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
 
@@ -1823,7 +2224,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_callMany_runs_on_top_of_specified_block()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
 
@@ -1854,7 +2255,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_rawTransaction_runs_on_top_of_specified_block()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
 
@@ -1874,16 +2275,73 @@ public class TraceRpcModuleTests
             .TestObject;
 
         ResultWrapper<ParityTxTraceFromReplay> traces = context.TraceRpcModule.trace_rawTransaction(
-            TxDecoder.Instance.Encode(transaction).Bytes, traceTypes
+            TxDecoder.Instance.Encode(transaction), traceTypes
         );
 
         AssertBalanceChange(traces.Data.StateChanges?.GetValueOrDefault(address), balance, balance - send);
     }
 
     [Test]
+    public async Task Trace_call_and_rawTransaction_ignore_the_rewards_trace_type(
+        [Values("trace_call", "trace_rawTransaction")] string method,
+        [Values("trace,rewards", "stateDiff,rewards", "rewards", "all")] string traceTypes,
+        [Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+
+        // The head pays a block reward on this chain, so tracing rewards adds a reward trace to the block.
+        string blockTraces = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_block", "latest");
+        Assert.That(JToken.Parse(blockTraces)["result"]!.Select(static t => (string?)t["type"]), Does.Contain("reward"), blockTraces);
+
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressC, value = "0x1", gas = "0x186a0" };
+        Transaction transaction = Build.A.Transaction
+            .WithNonce(blockchain.ReadOnlyState.GetNonce(TestItem.AddressA))
+            .WithTo(TestItem.AddressC)
+            .WithValue(1)
+            .WithGasLimit(100_000)
+            .WithMaxFeePerGas(0)
+            .WithMaxPriorityFeePerGas(0)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .TestObject;
+        Task<string> Trace(string[] types) => method == "trace_call"
+            ? RpcTest.TestSerializedRequest(context.TraceRpcModule, method, call, types, "latest")
+            : RpcTest.TestSerializedRequest(context.TraceRpcModule, method, TxDecoder.Instance.Encode(transaction), types);
+
+        string response = await Trace(traceTypes.Split(','));
+        string withoutRewards = await Trace(traceTypes == "all" ? ["vmTrace", "stateDiff", "trace"] : traceTypes.Split(',')[..^1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(response)["result"]?.Type, Is.EqualTo(JTokenType.Object), response);
+            Assert.That(response, Is.EqualTo(withoutRewards));
+        }
+    }
+
+    [Test]
+    public async Task Trace_call_streams_its_own_trace_with_rewards_on_a_block_without_reward()
+    {
+        using Context context = new();
+        await context.Build();
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = true;
+
+        // Genesis stands in for a block that pays no reward, as no block after the merge does.
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressC, value = "0x0", gas = "0x186a0" };
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "stateDiff", "rewards" }, "earliest");
+        string withoutRewards = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "stateDiff" }, "earliest");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Is.EqualTo(withoutRewards));
+            Assert.That(JToken.Parse(response)["result"]?["stateDiff"]?.Type, Is.EqualTo(JTokenType.Object), response);
+        }
+    }
+
+    [Test]
     public async Task Trace_rawTransaction_returns_invalid_rlp_for_empty_list()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
 
         ResultWrapper<ParityTxTraceFromReplay> traces = context.TraceRpcModule.trace_rawTransaction([0xC0], ["trace"]);
@@ -2040,17 +2498,20 @@ public class TraceRpcModuleTests
             .TestObject;
 
     private static ResultWrapper<ParityTxTraceFromReplay> TraceRaw(Context context, Transaction transaction) =>
-        context.TraceRpcModule.trace_rawTransaction(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).Bytes, ["trace"]);
+        context.TraceRpcModule.trace_rawTransaction(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping), ["trace"]);
 
     private static void AssertTracedFromAddressA(ResultWrapper<ParityTxTraceFromReplay> traces)
     {
-        Assert.That(traces.Result.ResultType, Is.EqualTo(ResultType.Success), traces.Result.Error);
-        Assert.That(traces.Data?.Action?.From, Is.EqualTo(TestItem.AddressA));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(traces.Result.ResultType, Is.EqualTo(ResultType.Success), traces.Result.Error);
+            Assert.That(traces.Data?.Action?.From, Is.EqualTo(TestItem.AddressA));
+        }
     }
 
     private static async Task<JToken> TraceRawSerialized(Context context, Transaction transaction) =>
         JToken.Parse(await RpcTest.TestSerializedRequest(context.TraceRpcModule,
-            "trace_rawTransaction", TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).Bytes, new[] { "trace" }));
+            "trace_rawTransaction", TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping), new[] { "trace" }));
 
     private static void AssertRejected(JToken response, string error)
     {
@@ -2296,14 +2757,14 @@ public class TraceRpcModuleTests
     }
 
     [Test]
-    public async Task Trace_call_rejects_differing_data_and_input(
+    public async Task Trace_call_prefers_input_when_data_differs(
         [ValueSource(typeof(TransactionForRpcDeserializationTests), nameof(TransactionForRpcDeserializationTests.DifferingCallData))] string calldata,
         [Values("trace_call", "trace_callMany")] string method)
     {
         Context context = new();
         await context.Build(new TestSpecProvider(Prague.Instance));
         using TestRpcBlockchain blockchain = context.Blockchain;
-        using JsonDocument call = JsonDocument.Parse($"{{\"from\":\"{TestItem.AddressA}\",\"gas\":\"0x493e0\",{calldata}}}");
+        using JsonDocument call = JsonDocument.Parse($"{{\"from\":\"{TestItem.AddressA}\",\"gas\":\"0x493e0\",\"to\":\"{TestItem.AddressB}\",{calldata}}}");
         string[] traceTypes = ["trace"];
         object[] parameters = method == "trace_call"
             ? [call.RootElement, traceTypes, "latest"]
@@ -2311,12 +2772,36 @@ public class TraceRpcModuleTests
 
         string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, parameters);
 
-        JToken? error = JToken.Parse(response)["error"];
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+        JToken result = method == "trace_call" ? json["result"]! : json["result"]![0]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), response);
-            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo(RpcTransactionErrors.DataAndInputDiffer), response);
+            Assert.That((string?)result["trace"]?[0]?["action"]?["input"], Is.EqualTo(call.RootElement.GetProperty("input").GetString()));
+            Assert.That((string?)result["output"], Is.EqualTo("0x"));
         }
+    }
+
+    // Shaped like trace-interop's fork-blob-fee-only probes: a blob fee cap only describes a blob transaction, which
+    // carries at least one versioned hash, so a cap alone is rejected, zero or not.
+    [Test]
+    public async Task Trace_call_rejects_a_lone_blob_fee_cap(
+        [Values("0x0", "0x1")] string cap,
+        [Values("trace_call", "trace_callMany")] string method)
+    {
+        Context context = new();
+        await context.Build(new TestSpecProvider(Cancun.Instance));
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        using JsonDocument call = JsonDocument.Parse($"{{\"from\":\"{TestItem.AddressA}\",\"to\":\"{TestItem.AddressB}\",\"gas\":\"0x493e0\",\"maxFeePerBlobGas\":\"{cap}\"}}");
+        string[] traceTypes = ["trace"];
+        object[] parameters = method == "trace_call"
+            ? [call.RootElement, traceTypes, "latest"]
+            : [new[] { new object[] { call.RootElement, traceTypes } }, "latest"];
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, parameters);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(),
+            Does.Contain(RpcTransactionErrors.BlobFeeCapWithoutBlobHashes), response);
     }
 
     // Shaped like trace-interop's field-null-blobVersionedHashes-unpriced and field-null-authorizationList-unpriced probes.
@@ -2351,7 +2836,7 @@ public class TraceRpcModuleTests
     [TestCaseSource(nameof(Trace_call_without_blockParameter_test_cases))]
     public async Task Trace_call_without_blockParameter_test((object transaction, string[] traceTypes, string expectedResult) testCase)
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         string serialized = await RpcTest.TestSerializedRequest(
             context.TraceRpcModule,
@@ -2363,7 +2848,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_callMany_internal_transactions_test()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
 
         TestRpcBlockchain blockchain = context.Blockchain;
@@ -2396,7 +2881,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_callMany_is_blockParameter_optional_test()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         string calls = $"[[{{\"from\":\"{TestItem.AddressA}\",\"to\":\"0x8cf85548ae57a91f8132d0831634c0fcef06e505\",\"gas\":\"0xf4240\"}},[\"trace\"]],[{{\"from\":\"{TestItem.AddressB}\",\"to\":\"0xab736519b5433974059da38da74b8db5376942cd\",\"gasPrice\":\"0xb2b29a6dc\",\"gas\":\"0xf4240\"}},[\"trace\"]]]";
 
@@ -2418,7 +2903,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_callMany_accumulates_state_changes()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
 
         string calls = $"[[{{\"from\":\"{TestItem.AddressA}\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"1\",\"gas\":\"0xf4240\"}},[\"statediff\"]],[{{\"from\":\"{TestItem.AddressA}\",\"to\":\"0x0000000000000000000000000000000000000000\",\"value\":\"1\",\"gas\":\"0xf4240\"}},[\"statediff\"]]]";
@@ -2729,7 +3214,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_replayBlockTransactions_transactions_deploying_contract()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -2757,7 +3242,9 @@ public class TraceRpcModuleTests
         await blockchain.AddBlock(transaction1, transaction2);
 
         ResultWrapper<IEnumerable<ParityTxTraceFromReplay>> traces = context.TraceRpcModule.trace_replayBlockTransactions(new BlockParameter(blockchain.BlockFinder.FindLatestBlock()!.Number), traceTypes);
+#pragma warning disable NUnit2045 // Check the trace count before accessing its elements.
         Assert.That(System.Linq.Enumerable.Count(traces.Data), Is.EqualTo(2));
+#pragma warning restore NUnit2045
         Assert.That(traces.Data.ElementAt(0).Action!.From, Is.EqualTo(traces.Data.ElementAt(1).Action!.From));
         string serialized = new EthereumJsonSerializer().Serialize(traces.Data);
         Assert.That(serialized, Is.EqualTo("[{\"output\":\"0x\",\"stateDiff\":null,\"trace\":[{\"action\":{\"creationMethod\":\"create\",\"from\":\"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099\",\"gas\":\"0x9c70\",\"init\":\"0x60006000600060006000730ffd3e46594919c04bcfd4e146203c825567082861c350f1\",\"value\":\"0x1\"},\"result\":{\"address\":\"0x0ffd3e46594919c04bcfd4e146203c8255670828\",\"code\":\"0x\",\"gasUsed\":\"0x79\"},\"subtraces\":1,\"traceAddress\":[],\"type\":\"create\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x0ffd3e46594919c04bcfd4e146203c8255670828\",\"gas\":\"0x9988\",\"input\":\"0x\",\"to\":\"0x0ffd3e46594919c04bcfd4e146203c8255670828\",\"value\":\"0x0\"},\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[0],\"type\":\"call\"}],\"transactionHash\":\"0x8513c9083ec27fa8e3ca7e3ffa732d61562e2d17e2e1af6e773bc810dc4c3452\",\"vmTrace\":null},{\"output\":\"0x\",\"stateDiff\":null,\"trace\":[{\"action\":{\"creationMethod\":\"create\",\"from\":\"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099\",\"gas\":\"0x9c70\",\"init\":\"0x60006000600060006000730ffd3e46594919c04bcfd4e146203c825567082861c350f1\",\"value\":\"0x1\"},\"result\":{\"address\":\"0x6b5887043de753ecfa6269f947129068263ffbe2\",\"code\":\"0x\",\"gasUsed\":\"0xa3d\"},\"subtraces\":1,\"traceAddress\":[],\"type\":\"create\"},{\"action\":{\"callType\":\"call\",\"from\":\"0x6b5887043de753ecfa6269f947129068263ffbe2\",\"gas\":\"0x8feb\",\"input\":\"0x\",\"to\":\"0x0ffd3e46594919c04bcfd4e146203c8255670828\",\"value\":\"0x0\"},\"result\":{\"gasUsed\":\"0x0\",\"output\":\"0x\"},\"subtraces\":0,\"traceAddress\":[0],\"type\":\"call\"}],\"transactionHash\":\"0xa6a56c7927deae778a749bcdab7bbf409c0d8a5d2420021a3ba328240ae832d8\",\"vmTrace\":null}]"));
@@ -2766,7 +3253,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_replayBlockTransactions_stateDiff()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         TestRpcBlockchain blockchain = context.Blockchain;
         ulong currentNonceAddressA = blockchain.ReadOnlyState.GetNonce(TestItem.AddressA);
@@ -2837,7 +3324,7 @@ public class TraceRpcModuleTests
             Assert.That(traces, Has.Length.EqualTo(3), response);
             Assert.That(traces[0].GetProperty("subtraces").GetInt32(), Is.EqualTo(2), "root subtraces");
             Assert.That(traces[1].GetProperty("error").GetString(), Is.EqualTo("Insufficient balance for transfer"), "[0] error");
-            Assert.That(traces[1].TryGetProperty("result", out _), Is.False, "[0] result");
+            Assert.That(traces[1].GetProperty("result").ValueKind, Is.EqualTo(JsonValueKind.Null), "[0] result");
             Assert.That(traces[1].GetProperty("subtraces").GetInt32(), Is.Zero, "[0] subtraces");
             Assert.That(traces[1].GetProperty("traceAddress").EnumerateArray().Select(static a => a.GetInt32()), Is.EqualTo(new[] { 0 }), "[0] address");
             Assert.That(traces[1].GetProperty("action").GetProperty("value").GetString(), Is.EqualTo("0xde0b6b3a7640000"), "[0] value");
@@ -2876,6 +3363,13 @@ public class TraceRpcModuleTests
         """{"jsonrpc":"2.0","result":{"output":"0x","stateDiff":{"0x7f554713be84160fdf0178cc8df86f5aabd33397":{"balance":{"\u002B":"0x0"},"code":{"\u002B":"0x"},"nonce":{"\u002B":"0x1"},"storage":{}},"0xc200000000000000000000000000000000000000":{"balance":"=","code":"=","nonce":"=","storage":{"0x0000000000000000000000000000000000000000000000000000000000000000":{"*":{"from":"0x0000000000000000000000000000000000000000000000000000000000123456","to":"0x1122334455667788990011223344556677889900112233445566778899001122"}}}}},"trace":[],"vmTrace":null},"id":67}"""
     )]
     [TestCase(
+        "Uses storage diff from state override",
+        """{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000","input":"0x60fe47b1112233445566778899001122334455667788990011223344556677889900112233445566778899001122","gas":"0xf4240"}""",
+        "stateDiff",
+        """{"0xc200000000000000000000000000000000000000":{"stateDiff": {"0x0000000000000000000000000000000000000000000000000000000000000000": "0x0000000000000000000000000000000000000000000000000000000000123456"}, "code":"0x6080604052348015600e575f80fd5b50600436106030575f3560e01c80632a1afcd914603457806360fe47b114604d575b5f80fd5b603b5f5481565b60405190815260200160405180910390f35b605c6058366004605e565b5f55565b005b5f60208284031215606d575f80fd5b503591905056fea2646970667358221220fd4e5f3894be8e57fc7460afebb5c90d96c3486d79bf47b00c2ed666ab2f82b364736f6c634300081a0033"}}""",
+        """{"jsonrpc":"2.0","result":{"output":"0x","stateDiff":{"0x7f554713be84160fdf0178cc8df86f5aabd33397":{"balance":{"\u002B":"0x0"},"code":{"\u002B":"0x"},"nonce":{"\u002B":"0x1"},"storage":{}},"0xc200000000000000000000000000000000000000":{"balance":"=","code":"=","nonce":"=","storage":{"0x0000000000000000000000000000000000000000000000000000000000000000":{"*":{"from":"0x0000000000000000000000000000000000000000000000000000000000123456","to":"0x1122334455667788990011223344556677889900112233445566778899001122"}}}}},"trace":[],"vmTrace":null},"id":67}"""
+    )]
+    [TestCase(
         "Executes precompile using overridden address",
         """{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0x0000000000000000000000000000000000123456","input":"0xB6E16D27AC5AB427A7F68900AC5559CE272DC6C37C82B3E052246C82244C50E4000000000000000000000000000000000000000000000000000000000000001C7B8B1991EB44757BC688016D27940DF8FB971D7C87F77A6BC4E938E3202C44037E9267B0AEAA82FA765361918F2D8ABD9CDD86E64AA6F2B81D3C4E0B69A7B055","gas":"0xf4240"}""",
         "trace",
@@ -2889,6 +3383,7 @@ public class TraceRpcModuleTests
 
         Context context = new();
         await context.Build(new TestSpecProvider(Prague.Instance));
+        using TestRpcBlockchain blockchain = context.Blockchain;
         string serialized = await RpcTest.TestSerializedRequest(
             context.TraceRpcModule,
             "trace_call", transaction, new[] { traceType }, "latest", stateOverride);
@@ -2901,7 +3396,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_call_create_address_collision_reports_the_error_without_a_result([Values] bool streaming)
     {
-        Context context = new();
+        using Context context = new();
         await context.Build(new TestSpecProvider(Prague.Instance));
         context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
         Address sender = TestItem.AddressF;
@@ -2915,7 +3410,7 @@ public class TraceRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(root?["error"]?.Value<string>(), Is.Not.Null, response);
-            Assert.That(root?["result"], Is.Null, response);
+            Assert.That(root?["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
         }
     }
 
@@ -2934,7 +3429,7 @@ public class TraceRpcModuleTests
         object? transaction = JsonSerializer.Deserialize<object>(transactionJson);
         object? stateOverride = JsonSerializer.Deserialize<object>(stateOverrideJson);
 
-        Context context = new();
+        using Context context = new();
         await context.Build();
 
         string[] traceTypes = new[] { traceType };
@@ -2955,10 +3450,165 @@ public class TraceRpcModuleTests
         }
     }
 
+    /// <summary>One module instance, so the block access list worker built by the first call serves the later ones.</summary>
+    [Test]
+    public async Task Trace_call_applies_precompile_overrides_on_bal_path()
+    {
+        using Context context = new();
+        await context.Build(BalPrecompileOverrideCases.CreateSpecProvider());
+        ITraceRpcModule module = context.TraceRpcModule;
+        (string Overrides, string To, string Expected)[] sequence =
+        [
+            ("none", BalPrecompileOverrideCases.Destination, "0x"),
+            ("move", BalPrecompileOverrideCases.Destination, BalPrecompileOverrideCases.Input),
+            ("move", BalPrecompileOverrideCases.Origin, "0x"),
+            ("code", BalPrecompileOverrideCases.Origin, BalPrecompileOverrideCases.Word42),
+            ("none", BalPrecompileOverrideCases.Origin, BalPrecompileOverrideCases.Input),
+            ("none", BalPrecompileOverrideCases.Destination, "0x"),
+        ];
+
+        List<string?> outputs = [];
+        foreach ((string overrides, string to, _) in sequence)
+        {
+            JToken json = JToken.Parse(await TraceCall(module, to, overrides));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, json.ToString());
+                // An empty output is an expected value, and a failed call can return one too.
+                Assert.That(json["result"]?["trace"]?[0], Is.Not.Null, json.ToString());
+                Assert.That((string?)json["result"]?["trace"]?[0]?["error"], Is.Null, json.ToString());
+            }
+
+            outputs.Add((string?)json["result"]?["output"]);
+        }
+
+        Assert.That(outputs, Is.EqualTo(sequence.Select(static step => step.Expected)));
+    }
+
+    /// <summary>Only the call scope wraps its workers' repositories, which makes them overridable; the workers of the
+    /// transaction replay (the replay scope) and of the block replays on the shared parallel tracers of both namespaces
+    /// keep theirs, and with it their eligibility for the simple-transfer path.</summary>
+    /// <remarks>Each environment builds its workers at its first block access list use, so the transaction replay runs
+    /// first. A budget of two workers lets the block replays of the seeded block reach the shared tracers on any
+    /// machine.</remarks>
+    [Test]
+    public async Task Bal_workers_are_overridable_only_where_calls_run()
+    {
+        ConcurrentQueue<RecordedWorker> recorded = new();
+        using ParallelTraceBudget budget = new(2);
+        using Context context = new();
+        await context.Build(BalPrecompileOverrideCases.CreateSpecProvider(), configurer: builder => builder
+            .AddSingleton(budget)
+            .AddDecorator<ITransactionProcessorFactory>((_, inner) => new RecordingTransactionProcessorFactory(inner, recorded)));
+        TestRpcBlockchain chain = context.Blockchain;
+        ulong nonce = chain.StateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(Transfer(nonce), Transfer(nonce + 1), Transfer(nonce + 2));
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        ITraceRpcModule trace = context.TraceRpcModule;
+        Nethermind.JsonRpc.Modules.DebugModule.IDebugRpcModule debug = chain.DebugRpcModule;
+
+        (string replayTx, RecordedWorker[] replayTxWorkers) = await Record(() => RpcTest.TestSerializedRequest(trace, "trace_replayTransaction", block.Transactions[0].Hash!, new[] { "trace" }));
+        (string replay, RecordedWorker[] replayWorkers) = await Record(() => RpcTest.TestSerializedRequest(trace, "trace_replayBlockTransactions", block.Number, new[] { "trace" }));
+        (string debugReplay, RecordedWorker[] debugReplayWorkers) = await Record(() => RpcTest.TestSerializedRequest(debug, "debug_traceBlockByNumber", block.Number, new { tracer = "callTracer" }));
+        (string call, RecordedWorker[] callWorkers) = await Record(() => TraceCall(trace, BalPrecompileOverrideCases.Destination, "none"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(replayTx)["error"], Is.Null, replayTx);
+            Assert.That(replayTxWorkers, Is.Not.Empty, "transaction replay workers");
+            Assert.That(replayTxWorkers.Select(static w => w.Overridable), Has.None.True, "transaction replay workers stay plain");
+            Assert.That(JToken.Parse(replay)["error"], Is.Null, replay);
+            Assert.That(replayWorkers, Is.Not.Empty, "block replay workers");
+            Assert.That(replayWorkers.Select(static w => w.Overridable), Has.None.True, "block replay workers stay plain");
+            Assert.That(JToken.Parse(debugReplay)["error"], Is.Null, debugReplay);
+            Assert.That(debugReplayWorkers, Is.Not.Empty, "debug block replay workers");
+            Assert.That(debugReplayWorkers.Select(static w => w.Overridable), Has.None.True, "debug block replay workers stay plain");
+            Assert.That(JToken.Parse(call)["error"], Is.Null, call);
+            Assert.That(callWorkers, Is.Not.Empty, "call workers");
+            Assert.That(callWorkers.Select(static w => w.Repository), Has.All.InstanceOf<MovedPrecompileCodeInfoRepository>(), "call workers apply precompile overrides");
+            Assert.That(callWorkers.Select(static w => w.Overridable), Has.All.True, "call workers are overridable when built");
+        }
+
+        static Transaction Transfer(ulong n) => Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(n)
+            .WithGasPrice(1_000_000_000).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+
+        async Task<(string Response, RecordedWorker[] Workers)> Record(Func<Task<string>> request)
+        {
+            recorded.Clear();
+            string response = await request();
+            return (response, [.. recorded]);
+        }
+    }
+
+    private static Task<string> TraceCall(ITraceRpcModule module, string to, string overrides)
+    {
+        Dictionary<string, object>? stateOverrides = BalPrecompileOverrideCases.Overrides(overrides);
+        object call = BalPrecompileOverrideCases.Call(to);
+        return stateOverrides is null
+            ? RpcTest.TestSerializedRequest(module, "trace_call", call, new[] { "trace" }, "latest")
+            : RpcTest.TestSerializedRequest(module, "trace_call", call, new[] { "trace" }, "latest", stateOverrides);
+    }
+
+    /// <summary>A worker's code repository, with the capability it reported when the worker's processor was built.</summary>
+    private readonly record struct RecordedWorker(ICodeInfoRepository Repository, bool Overridable);
+
+    /// <summary>Records each worker's code repository and the capability it reports when the worker's processor is built.</summary>
+    /// <remarks>The processor latches <see cref="ICodeInfoRepository.IsCodeOverridable"/> in its constructor, so the
+    /// capability is read before <c>inner</c> builds it.</remarks>
+    private sealed class RecordingTransactionProcessorFactory(ITransactionProcessorFactory inner, ConcurrentQueue<RecordedWorker> recorded)
+        : ITransactionProcessorFactory
+    {
+        public ITransactionProcessor Create(ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator, ISpecProvider specProvider,
+            IWorldState worldState, IVirtualMachine virtualMachine, ICodeInfoRepository codeInfoRepository, ILogManager logManager, bool parallel)
+        {
+            recorded.Enqueue(new RecordedWorker(codeInfoRepository, codeInfoRepository.IsCodeOverridable));
+            return inner.Create(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel);
+        }
+    }
+
+    [TestCase("latest", false, "trace")]
+    [TestCase("latest", true, "trace")]
+    [TestCase("latest", false, "bogus")]
+    [TestCase("0x1000", false, "trace")]
+    public async Task Trace_call_rejects_conflicting_storage_overrides_after_the_header_lookup(string block, bool tipAboveFeeCap, string traceType)
+    {
+        Context context = new();
+        await context.Build(new TestSpecProvider(Prague.Instance));
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        Dictionary<string, object> call = new() { ["from"] = TestItem.AddressA.ToString(), ["to"] = TestItem.AddressC.ToString(), ["gas"] = "0x5208" };
+        if (tipAboveFeeCap)
+        {
+            call["maxFeePerGas"] = "0x1";
+            call["maxPriorityFeePerGas"] = "0x2";
+        }
+
+        // The higher address goes first: the error names the lowest conflicting one.
+        Address lower = new("0xbe5c953dd0ddb0ce033a98f36c981f1b74d3b33f");
+        object conflict = new { state = new { }, stateDiff = new { } };
+        Dictionary<string, object> stateOverride = new() { ["0xc200000000000000000000000000000000000000"] = conflict, [lower.ToString()] = conflict };
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { traceType }, block, stateOverride);
+
+        JToken? error = JToken.Parse(response)["error"];
+        if (block == "latest")
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+                Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"account {lower.ToString(withEip55Checksum: true)} has both 'state' and 'stateDiff'"), response);
+            }
+        }
+        else
+        {
+            JToken? headerError = JToken.Parse(await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "trace" }, block))["error"];
+            Assert.That(error, Is.Not.Null.And.EqualTo(headerError).Using(JToken.EqualityComparer), response);
+        }
+    }
+
     [Test]
     public async Task Trace_call_caps_gas_to_gas_cap()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         ulong gasCap = 50_000;
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
@@ -2979,7 +3629,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_callMany_caps_gas_to_gas_cap()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         ulong gasCap = 50_000;
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
@@ -2993,7 +3643,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task Trace_callMany_without_gas_defaults_to_gas_cap_not_block_gas_limit()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         ulong blockGasLimit = context.Blockchain.BlockTree.Head!.Header.GasLimit;
         ulong gasCap = blockGasLimit * 10;
@@ -3003,15 +3653,18 @@ public class TraceRpcModuleTests
         ResultWrapper<IEnumerable<ParityTxTraceFromReplay>> omittedGasTraces = TraceCallMany(context);
         ResultWrapper<IEnumerable<ParityTxTraceFromReplay>> explicitGasCapTraces = TraceCallMany(context, gas: gasCap);
 
-        Assert.That(omittedGasTraces.Result.Error, Is.Null);
-        Assert.That(explicitGasCapTraces.Result.Error, Is.Null);
-        Assert.That(omittedGasTraces.Data.Single().Action!.Gas, Is.EqualTo(explicitGasCapTraces.Data.Single().Action!.Gas));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(omittedGasTraces.Result.Error, Is.Null);
+            Assert.That(explicitGasCapTraces.Result.Error, Is.Null);
+            Assert.That(omittedGasTraces.Data.Single().Action!.Gas, Is.EqualTo(explicitGasCapTraces.Data.Single().Action!.Gas));
+        }
     }
 
     [Test]
     public async Task Trace_callMany_with_zero_gas_keeps_literal_zero_gas_semantics()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
         config.GasCap = 50_000;
@@ -3021,6 +3674,20 @@ public class TraceRpcModuleTests
         Assert.That(() => TraceCallMany(context, gas: 0).Data.Single(),
             Throws.InstanceOf<InvalidTransactionException>()
                 .With.Message.Contains("intrinsic gas too low"));
+    }
+
+    [TestCase("[null]")]
+    [TestCase("""[[null,["trace"]]]""")]
+    public async Task TraceCallMany_rejects_null_entries(string json)
+    {
+        using Context context = new();
+        await context.Build();
+        using JsonDocument calls = JsonDocument.Parse(json);
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_callMany", calls.RootElement, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.That(document.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
     private static ResultWrapper<IEnumerable<ParityTxTraceFromReplay>> TraceCallMany(Context context, ulong? gas = null) =>
@@ -3080,7 +3747,7 @@ public class TraceRpcModuleTests
             .TestObject;
 
         string serialized = await RpcTest.TestSerializedRequest(context.TraceRpcModule,
-            "trace_rawTransaction", TxDecoder.Instance.Encode(transaction).Bytes, new[] { traceType });
+            "trace_rawTransaction", TxDecoder.Instance.Encode(transaction), new[] { traceType });
         using JsonDocument document = JsonDocument.Parse(serialized);
         using (Assert.EnterMultipleScope())
         {
@@ -3114,7 +3781,7 @@ public class TraceRpcModuleTests
             .TestObject;
 
         string serialized = await RpcTest.TestSerializedRequest(context.TraceRpcModule,
-            "trace_rawTransaction", TxDecoder.Instance.Encode(transaction).Bytes, new[] { "trace" });
+            "trace_rawTransaction", TxDecoder.Instance.Encode(transaction), new[] { "trace" });
         using JsonDocument document = JsonDocument.Parse(serialized);
         JsonElement response = document.RootElement;
         if (gasCap is > 0 and < 100_000)
@@ -3129,10 +3796,35 @@ public class TraceRpcModuleTests
         }
         else
         {
+#pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
             Assert.That(response.TryGetProperty("result", out JsonElement result), Is.True, serialized);
+#pragma warning restore NUnit2045
             Assert.That(result.GetProperty("trace")[0].GetProperty("action").GetProperty("gas").GetString(),
                 Is.EqualTo("0x13498")); // 100,000 signed gas minus 21,000 intrinsic gas.
         }
+    }
+
+    /// <summary>A signed call of <c>trace_call</c> and <c>trace_callMany</c> runs as its <c>from</c>, the zero address when omitted.</summary>
+    [Test]
+    public async Task Trace_call_runs_a_signed_call_as_its_from(
+        [Values("trace_call", "trace_callMany")] string method, [Values] bool fromOmitted, [Values] bool streaming)
+    {
+        Context context = new();
+        await context.Build(new TestSpecProvider(Cancun.Instance));
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        Address from = fromOmitted ? Address.Zero : TestItem.AddressF;
+        EIP1559TransactionForRpc call = SignedCallScenario.BuildCall(blockchain.EthereumEcdsa, blockchain.SpecProvider.ChainId, fromOmitted ? null : from, unpriced: true);
+        string[] traceTypes = ["trace"];
+        object[] parameters = method == "trace_call"
+            ? [call, traceTypes, "latest"]
+            : [new[] { new object[] { call, traceTypes } }, "latest"];
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, parameters);
+
+        JToken? result = JToken.Parse(response)["result"];
+        string? caller = (string?)(method == "trace_call" ? result : result?[0])?["trace"]?[0]?["action"]?["from"];
+        Assert.That(caller is null ? null : new Address(caller), Is.EqualTo(from), response);
     }
 
     [Test]
@@ -3342,7 +4034,7 @@ public class TraceRpcModuleTests
     [TestCaseSource(nameof(StreamingEquivalenceCases))]
     public async Task Streaming_matches_buffered(string method, object?[] parameters, bool byteIdentical)
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
 
@@ -3362,10 +4054,59 @@ public class TraceRpcModuleTests
         }
     }
 
+    [TestCase("all")]
+    [TestCase("trace,rewards")]
+    public async Task Streaming_replayBlockTransactions_with_rewards_matches_buffered(string typesCsv)
+    {
+        using Context context = new();
+        await context.Build();
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        string[] types = typesCsv.Split(',');
+
+        config.EnableTracingStreamMode = false;
+        string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayBlockTransactions", "latest", types);
+
+        config.EnableTracingStreamMode = true;
+        string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayBlockTransactions", "latest", types);
+
+        JToken bufferedToken = JToken.Parse(buffered);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bufferedToken["result"]!.Children().Any(static t => t["trace"]?[0]?["type"]?.Value<string>() == "reward"), Is.True, buffered);
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
+        }
+    }
+
+    [Test]
+    public async Task Streaming_replayTransaction_with_rewards_matches_buffered()
+    {
+        using Context context = new();
+        IReceiptFinder receipts = Substitute.For<IReceiptFinder>();
+        await context.Build(configurer: WithStoredTransactionIndex(receipts));
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        Block block = context.Blockchain.BlockTree.Head!;
+        Hash256 txHash = block.Transactions[0].Hash!;
+        receipts.FindBlockHash(txHash).Returns(block.Hash);
+
+        config.EnableTracingStreamMode = false;
+        string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
+
+        config.EnableTracingStreamMode = true;
+        string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
+
+        JToken bufferedToken = JToken.Parse(buffered);
+        using (Assert.EnterMultipleScope())
+        {
+            receipts.DidNotReceive().FindTransactionIndex(Arg.Any<Block>(), txHash);
+            Assert.That(bufferedToken["result"]?["trace"]?[0]?["type"]?.Value<string>(), Is.EqualTo("reward"), buffered);
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
+        }
+    }
+
     [Test]
     public async Task Streaming_vmTrace_matches_buffered_with_real_opcodes()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
 
@@ -3457,11 +4198,81 @@ public class TraceRpcModuleTests
         Assert.That(call["ex"]!["mem"], Is.EqualTo(JToken.Parse($$"""{"data":"0xffee{{tail[4..]}}","off":256}""")).Using(JToken.EqualityComparer));
     }
 
+    // A creation whose initcode reverts, so the CREATE's operation is completed after a sub-trace with operations of its own,
+    // either before the next operation or, when the code ends with it, as its frame ends.
+    [Test]
+    public async Task VmTrace_operations_name_their_opcode([Values] bool streaming, [Values] bool endsWithCreate)
+    {
+        Context context = new();
+        await context.Build();
+        using TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        Prepare creation = Prepare.EvmCode.Create(RevertDeadbeefCode, 0);
+        byte[] code = endsWithCreate ? creation.Done : creation.Op(Instruction.STOP).Done;
+
+        JToken vmTrace = await TraceCallVmTrace(context, code.ToHexString(true), "vmTrace");
+
+        JToken create = vmTrace["ops"]!.Single(static op => op["sub"]!.Type == JTokenType.Object);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)create["op"], Is.EqualTo("CREATE"), vmTrace.ToString());
+            Assert.That(create["sub"]!["ops"]!.Select(static op => (string?)op["op"]), Is.EqualTo(new[] { "PUSH4", "PUSH1", "MSTORE", "PUSH1", "PUSH1", "REVERT" }), vmTrace.ToString());
+            AssertOperationsNameTheirOpcode(vmTrace);
+        }
+
+        static void AssertOperationsNameTheirOpcode(JToken frame)
+        {
+            byte[] frameCode = Bytes.FromHexString((string)frame["code"]!);
+            foreach (JToken op in frame["ops"]!)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(((JObject)op).Properties().Select(static p => p.Name), Is.EquivalentTo(new[] { "pc", "cost", "op", "ex", "sub" }), op.ToString());
+                    Assert.That((string?)op["op"], Is.EqualTo(OpcodeJsonNames.GetName((Instruction)frameCode[(int)op["pc"]!])), op.ToString());
+                }
+                if (op["sub"]!.Type == JTokenType.Object) AssertOperationsNameTheirOpcode(op["sub"]!);
+            }
+        }
+    }
+
     private static async Task<JToken> TraceCallVmTrace(Context context, string bytecode, params string[] traceTypes)
     {
         string calls = $"[[{{\"from\":\"{TestItem.AddressA}\",\"to\":null,\"data\":\"{bytecode}\",\"gas\":\"0xf4240\"}},{JsonSerializer.Serialize(traceTypes)}]]";
         string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_callMany", calls);
         return JToken.Parse(response)["result"]![0]!["vmTrace"]!;
+    }
+
+    [Test]
+    public async Task Trace_call_distinguishes_bls_input_failure_from_out_of_gas(
+        [Values] bool streaming, [Values] bool includeVmTrace)
+    {
+        using Context context = new();
+        await context.Build(new TestSpecProvider(Prague.Instance));
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        string[] types = includeVmTrace ? ["trace", "vmTrace"] : ["trace"];
+        const int minimumGas = 21_000 + 16 + 375; // Intrinsic gas for one nonzero byte plus BLS12_G1ADD.
+
+        await Check("0x" + new string('0', 512), 500_000, null, "0x" + new string('0', 256));
+        await Check("0x01", minimumGas - 1, "Out of gas", "0x");
+        await Check("0x01", minimumGas, "Built-in failed", "0x");
+        await Check("0x01", 500_000, "Built-in failed", "0x");
+
+        async Task Check(string data, int gas, string? error, string output)
+        {
+            object call = new { to = Bls12381G1AddPrecompile.Address, data, gas = $"0x{gas:x}" };
+            string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, types, "latest");
+            JToken parsed = JToken.Parse(response);
+            JToken? frame = parsed["result"]?["trace"]?[0];
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(parsed["error"], Is.Null, response);
+            Assert.That(frame, Is.Not.Null, response);
+            Assert.That(frame?["error"]?.Value<string>(), Is.EqualTo(error), response);
+            Assert.That(parsed["result"]?["output"]?.Value<string>(), Is.EqualTo(output), response);
+            if (error is null)
+                Assert.That(frame?["result"]?["output"]?.Value<string>(), Is.EqualTo(output), response);
+            else
+                Assert.That(frame?["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
+        }
     }
 
     [Test]
@@ -3485,14 +4296,14 @@ public class TraceRpcModuleTests
             Assert.That(parsed["result"]?["output"]?.Value<string>(), Is.EqualTo("0x"), response);
             Assert.That(parsed["result"]?["vmTrace"]?["ops"], Is.Empty, response);
             if (includeTrace)
-                Assert.That(parsed["result"]?["trace"]?[0]?["error"]?.Value<string>(), Is.EqualTo("Out of gas"), response);
+                Assert.That(parsed["result"]?["trace"]?[0]?["error"]?.Value<string>(), Is.EqualTo("Built-in failed"), response);
         }
     }
 
     [Test]
     public async Task Streaming_vmTrace_matches_buffered_across_nested_call_frame()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
 
@@ -3507,15 +4318,18 @@ public class TraceRpcModuleTests
         string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_callMany", calls);
 
         JToken bufferedTrace = JToken.Parse(buffered);
-        Assert.That(bufferedTrace["result"]![0]!["vmTrace"]!["ops"]![7]!["ex"]!["push"]![0]!.Value<string>(), Is.EqualTo("0x1"));
-        Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedTrace).Using(JToken.EqualityComparer));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bufferedTrace["result"]![0]!["vmTrace"]!["ops"]![7]!["ex"]!["push"]![0]!.Value<string>(), Is.EqualTo("0x1"));
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedTrace).Using(JToken.EqualityComparer));
+        }
     }
 
     private static IEnumerable<TestCaseData> StreamingResourceSafetyCases()
     {
         yield return new TestCaseData((Func<Task>)(async () =>
         {
-            Context context = new();
+            using Context context = new();
             await context.Build();
             IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
             config.EnableTracingStreamMode = true;
@@ -3528,7 +4342,7 @@ public class TraceRpcModuleTests
             System.IO.Pipelines.Pipe pipe = new();
             try
             {
-                Assert.ThrowsAsync<OperationCanceledException>(async () => await streaming.WriteToAsync(pipe.Writer, cts.Token));
+                await Assert.ThrowsAsync<OperationCanceledException>(async () => await streaming.WriteToAsync(pipe.Writer, cts.Token));
             }
             finally
             {
@@ -3552,11 +4366,26 @@ public class TraceRpcModuleTests
             tracer.ReleaseResources();
             return Task.CompletedTask;
         })).SetName("ReleaseResources: idempotent across repeated calls");
+
+        yield return new TestCaseData((Func<Task>)(() =>
+        {
+            ArrayBufferWriter<byte> sink = new();
+            using Utf8JsonWriter writer = new(sink, new JsonWriterOptions { SkipValidation = true });
+            using CancellationTokenSource cts = new();
+            cts.Cancel();
+            using StreamingParityLikeBlockTracer tracer = new(ParityTraceTypes.Trace, ParityTraceStreamMode.Store, includeTxHash: false, writer, pipeWriter: null, cts.Token);
+            IReadOnlyCollection<ParityLikeTxTrace> traces = Substitute.For<IReadOnlyCollection<ParityLikeTxTrace>, IDisposable>();
+            traces.GetEnumerator().Returns(_ => new List<ParityLikeTxTrace> { new() }.GetEnumerator());
+
+            Assert.Throws<OperationCanceledException>(() => tracer.Write(traces));
+            ((IDisposable)traces).Received(1).Dispose();
+            return Task.CompletedTask;
+        })).SetName("Write: disposes the traces when writing them is cancelled");
     }
 
     [TestCaseSource(nameof(StreamingResourceSafetyCases))]
-    public void Streaming_resource_safety(Func<Task> scenario) =>
-        Assert.DoesNotThrowAsync(() => scenario());
+    public async Task Streaming_resource_safety(Func<Task> scenario) =>
+        await Assert.DoesNotThrowAsync(() => scenario());
 
     private static TraceRpcModule BuildModuleWithNonCanonicalReceipt(Hash256 txHash, Hash256 nonCanonicalBlockHash, bool traceNonCanonical = false)
     {
@@ -3601,7 +4430,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task trace_block_with_valid_fork_name_returns_success([Values(nameof(Berlin), nameof(Istanbul), nameof(Cancun))] string forkName)
     {
-        Context context = new();
+        using Context context = new();
         await context.Build(new ForkAwareTestSpecProvider(Berlin.Instance, MainnetSpecProvider.Instance));
 
         ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result =
@@ -3614,6 +4443,7 @@ public class TraceRpcModuleTests
     public async Task trace_block_fork_parameter_json_applies_berlin_gas_rules()
     {
         (Context context, BlockParameter block) = await BuildModExpBlockAsync();
+        using TestRpcBlockchain blockchain = context.Blockchain;
 
         string blockHex = "0x" + context.Blockchain.BlockTree.Head!.Number.ToString("x");
         string serialized = await RpcTest.TestSerializedRequest(
@@ -3627,7 +4457,7 @@ public class TraceRpcModuleTests
     public async Task trace_block_unknown_fork_returns_invalid_params_failure_listing_known_forks(
         [Values(BlockParameterType.Latest, BlockParameterType.Earliest)] BlockParameterType blockType)
     {
-        Context context = new();
+        using Context context = new();
         await context.Build(new ForkAwareTestSpecProvider(Berlin.Instance, MainnetSpecProvider.Instance));
 
         ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result =
@@ -3645,7 +4475,7 @@ public class TraceRpcModuleTests
     [Test]
     public async Task trace_block_non_fork_aware_provider_returns_invalid_params_failure_mentioning_not_supported()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build(new TestSpecProvider(Berlin.Instance));
 
         ResultWrapper<IEnumerable<ParityTxTraceFromStore>> result =
@@ -3702,6 +4532,7 @@ public class TraceRpcModuleTests
     public async Task trace_block_modexp_gas_cost_respects_fork_override(string forkName, ulong expectedGas, string reason)
     {
         (Context context, BlockParameter block) = await BuildModExpBlockAsync();
+        using TestRpcBlockchain blockchain = context.Blockchain;
 
         ulong gasUsed = ModExpGasUsed(context, block, forkName);
 
@@ -3712,6 +4543,7 @@ public class TraceRpcModuleTests
     public async Task trace_block_fork_override_does_not_persist_between_calls()
     {
         (Context context, BlockParameter block) = await BuildModExpBlockAsync();
+        using TestRpcBlockchain blockchain = context.Blockchain;
 
         ulong firstIstanbulGas = ModExpGasUsed(context, block, nameof(Istanbul));
         ModExpGasUsed(context, block, nameof(Berlin));
@@ -3727,7 +4559,7 @@ public class TraceRpcModuleTests
         OverridableReleaseSpec londonSpec = new(London.Instance) { Eip1559TransitionBlock = 1 };
         ForkAwareTestSpecProvider specProvider = new(londonSpec, MainnetSpecProvider.Instance);
 
-        Context context = new();
+        using Context context = new();
         await context.Build(specProvider);
 
         BlockHeader? block1 = context.Blockchain.BlockTree.FindHeader(1, BlockTreeLookupOptions.None);
@@ -3744,12 +4576,63 @@ public class TraceRpcModuleTests
             "tracing a London block with a pre-EIP-1559 fork override must succeed (AdjustHeaderForSpec zeroes BaseFeePerGas)");
     }
 
+    private static IEnumerable<TestCaseData> ReplayCopiesCases()
+    {
+        foreach (bool streaming in new[] { false, true })
+        {
+            string mode = streaming ? "streamed" : "buffered";
+            yield return new TestCaseData("trace_block", false, streaming).SetArgDisplayNames("trace_block", "no fork override", mode);
+            yield return new TestCaseData("trace_block", true, streaming).SetArgDisplayNames("trace_block", "fork override", mode);
+            yield return new TestCaseData("trace_replayBlockTransactions", false, streaming).SetArgDisplayNames("trace_replayBlockTransactions", "no fork override", mode);
+            yield return new TestCaseData("trace_transaction", false, streaming).SetArgDisplayNames("trace_transaction", "no fork override", mode);
+        }
+    }
+
+    /// <summary>
+    /// A replay writes into each transaction it runs the nonce it loads from state, the sender it recovers and the gas it
+    /// spends, under the block's own fork or another, so it runs on copies that keep the transaction's type and state.
+    /// </summary>
+    [TestCaseSource(nameof(ReplayCopiesCases))]
+    public async Task Trace_replays_copies_of_the_block_transactions(string method, bool forkOverride, bool streaming)
+    {
+        List<Transaction> replayed = [];
+        Context context = new();
+        await context.Build(new ForkAwareTestSpecProvider(Berlin.Instance, MainnetSpecProvider.Instance),
+            configurer: builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new ExecutedTransactionsAdapter(inner, replayed)));
+        using TestRpcBlockchain chain = context.Blockchain;
+        chain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+
+        ReplayCopies.Stored stored = await ReplayCopies.MineSubclassTransaction(chain, TestItem.PrivateKeyB, replayed);
+        Block head = chain.BlockTree.Head!;
+        string number = "0x" + head.Number.ToString("x");
+
+        // The serialized response is the whole stream, read to its end.
+        string response = method switch
+        {
+            "trace_block" when forkOverride => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, number, nameof(Istanbul)),
+            "trace_block" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, number),
+            "trace_replayBlockTransactions" => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, number, new[] { "trace" }),
+            _ => await RpcTest.TestSerializedRequest(context.TraceRpcModule, method, stored.Hash),
+        };
+
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That(json["result"]?.Children().Select(static trace => (string?)trace["transactionHash"]), Has.Some.EqualTo(stored.Hash.ToString()),
+                "the replay traced the transaction");
+            Assert.That(chain.BlockTree.FindBlock(head.Hash!, BlockTreeLookupOptions.None)!.Transactions[0], Is.SameAs(stored.Instance),
+                "the block tree keeps its own transaction");
+            ReplayCopies.AssertReplayedCopies(replayed, 1, stored);
+        }
+    }
+
     // regression test ensuring asynchronous streaming pipe doesn't crash tracing
     // was caused by synchronously waiting non-completed IValueTaskSource-backed ValueTask
     [Test]
     public async Task trace_block_to_async_stream()
     {
-        Context context = new();
+        using Context context = new();
         await context.Build();
         context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = true;
 
@@ -3763,7 +4646,7 @@ public class TraceRpcModuleTests
         await using AsyncCompletingStream stream = new();
         PipeWriter writer = PipeWriter.Create(stream);
 
-        Assert.DoesNotThrowAsync(async () => await streaming.WriteToAsync(writer, CancellationToken.None));
+        await Assert.DoesNotThrowAsync(async () => await streaming.WriteToAsync(writer, CancellationToken.None));
 
         await writer.CompleteAsync();
     }

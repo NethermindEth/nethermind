@@ -3,7 +3,9 @@
 
 using System;
 using System.IO;
+using System.IO.Abstractions;
 using Autofac;
+using Nethermind.Api.Monitoring;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.FullPruning;
@@ -19,10 +21,12 @@ using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.Logging;
-using Nethermind.Monitoring.Config;
 using Nethermind.Api;
 using Nethermind.State.Flat;
+using Nethermind.State.Flat.Migration;
+using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.ScopeProvider;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
@@ -33,6 +37,10 @@ namespace Nethermind.Init.Modules;
 
 public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
 {
+    private const string VerifyTrieDirectory = "verify-trie";
+    private const string PersistedSnapshotDirectory = "persistedSnapshot";
+    private const string TrieNodeLogDirectory = "flatTrieNodeLog";
+
     protected override void Load(ContainerBuilder builder)
     {
         builder
@@ -40,6 +48,9 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             // Implementation of nethermind interfaces
             .AddSingleton<FlatStateReader>()
             .AddSingleton<FlatWorldStateManager>()
+            .AddSingleton<SnapFlatStateServer>()
+            .AddSingleton<FlatTrieVerifier, IFlatDbManager, IPersistence, ILogManager, IInitConfig, IComponentContext>((flatDbManager, persistence, logManager, initConfig, ctx) =>
+                new FlatTrieVerifier(flatDbManager, persistence, logManager, VerifyTrieDirectory.GetApplicationResourcePath(initConfig.BaseDbPath), ctx.ResolveOptionalKeyed<IDb>(DbNames.Code)))
             .AddSingleton<FlatStateBoundary>()
 
             // Stub out the pruning trie store admin RPC with a disabled response.
@@ -49,7 +60,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             .AddSingleton<IFlatDbManager>((ctx) => new FlatDbManager(
                 ctx.Resolve<IResourcePool>(),
                 ctx.Resolve<IProcessExitSource>(),
-                ctx.Resolve<ITrieNodeCache>(),
+                ctx.Resolve<INodeRecordBuffer>(),
                 ctx.Resolve<ISnapshotCompactor>(),
                 ctx.Resolve<ISnapshotRepository>(),
                 ctx.Resolve<IPersistenceManager>(),
@@ -58,19 +69,20 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<IBlocksConfig>(),
                 ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IMetricsConfig>().EnableDetailedMetric))
+            .AddSingleton<FlatSyncState>()
             .AddSingleton<IResourcePool, ResourcePool>()
-            .AddSingleton<ITrieNodeCache, TrieNodeCache>()
+            .AddSingleton<INodeRecordBuffer, IFlatDbConfig>(c => new NodeRecordBuffer(c.TrieNodeLogEnabled ? 0 : c.CompressedNodeRecordBufferMemoryBudget, NodeRecordBuffer.DefaultGenerationBytes))
             .AddSingleton<ICompactionSchedule, CompactionSchedule>()
             .AddSingleton<ISnapshotCompactor, SnapshotCompactor>()
             .AddSingleton<IPersistenceManager, PersistenceManager>()
             .AddSingleton<IArenaManager, IFlatDbConfig, IInitConfig, ILogManager>((cfg, initConfig, logManager) =>
             {
-                string basePath = Path.Combine(initConfig.BaseDbPath, "persistedSnapshot");
+                string basePath = PersistedSnapshotDirectory.GetApplicationResourcePath(initConfig.BaseDbPath);
                 return new ArenaManager(Path.Combine(basePath, "arena"), cfg, logManager);
             })
             .AddSingleton<BlobArenaManager, IFlatDbConfig, IInitConfig>((cfg, initConfig) =>
             {
-                string basePath = Path.Combine(initConfig.BaseDbPath, "persistedSnapshot");
+                string basePath = PersistedSnapshotDirectory.GetApplicationResourcePath(initConfig.BaseDbPath);
                 return new BlobArenaManager(
                     Path.Combine(basePath, "blob"),
                     cfg.ArenaFileSizeBytes);
@@ -91,7 +103,9 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             .AddSingleton<IFlatStateRootIndex>((ctx) => new FlatStateRootIndex(
                 ctx.Resolve<IBlockTree>(),
                 ctx.Resolve<ISyncConfig>().SnapServingMaxDepth))
-            .AddSingleton<FlatTreeSyncStore>()
+            .AddSingleton<FlatTreeSyncStore, IPersistence, IPersistenceManager, ILogManager, FlatTrieVerifier, FlatSyncState, IComponentContext>(
+                (persistence, persistenceManager, logManager, trieVerifier, syncState, ctx) =>
+                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier, syncState))
             .AddSingleton<FlatFullStateFinder>()
 
             // Persistences
@@ -100,13 +114,31 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 .Resolve<IDbFactory>()
                 .CreateDb(new DbSettings(
                     nameof(DbNames.PersistedSnapshotCatalog),
-                    Path.Combine("persistedSnapshot", "catalog"))))
+                    Path.Combine(PersistedSnapshotDirectory, "catalog"))))
             .AddSingleton<SnapshotCatalog>()
             .AddSingleton<ISnapshotCatalog>(ctx => ctx.Resolve<SnapshotCatalog>())
+            .AddSingleton<ITrieNodeLog, IFlatDbConfig, IInitConfig, IColumnsDb<FlatDbColumns>, IFileSystem, ILogManager>((cfg, initConfig, db, fileSystem, logManager) =>
+            {
+                string basePath = TrieNodeLogDirectory.GetApplicationResourcePath(initConfig.BaseDbPath);
+                // The log is recovered across restarts, keeping its deduplication window, unless it is now disabled or
+                // its shard layout changed; then whatever the previous run left is merged into RocksDB first.
+                if (!cfg.TrieNodeLogEnabled || !TrieNodeLog.MatchesOnDiskLayout(basePath, fileSystem, cfg))
+                    TrieNodeLog.MergeAllOnDisk(basePath, fileSystem, db, logManager);
+                return cfg.TrieNodeLogEnabled
+                    ? new TrieNodeLog(basePath, fileSystem, db, cfg, logManager)
+                    : NullTrieNodeLog.Instance;
+            })
             .AddSingleton<RocksDbPersistence>()
             .AddSingleton<FlatInTriePersistence>()
+            .AddSingleton<HalfPathMigrationCursor>()
             .Add<CarryForwardCachingPersistence>()
+            .Add<HalfPathFallbackPersistence>()
             .AddDecorator<IRocksDbConfigFactory, FlatRocksDbConfigAdjuster>()
+            .AddSingleton<FlatLayoutResolver>()
+            .Intercept<IFlatDbConfig>((config, ctx) =>
+            {
+                if (config.Layout == FlatLayout.Auto) ctx.Resolve<FlatLayoutResolver>().Resolve(config);
+            })
 
             .AddSingleton<IPersistence, IFlatDbConfig, IProcessExitSource, ILogManager, IComponentContext>((flatDbConfig, exitSource, logManager, ctx) =>
             {
@@ -115,13 +147,18 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                     FlatLayout.Flat => ctx.Resolve<RocksDbPersistence>(),
                     FlatLayout.FlatInTrie => ctx.Resolve<FlatInTriePersistence>(),
                     FlatLayout.PreimageFlatV1 or FlatLayout.PreimageFlat =>
-                        new PreimageRocksdbPersistence(ctx.Resolve<IColumnsDb<FlatDbColumns>>(), logManager, flatDbConfig.Layout),
+                        new PreimageRocksdbPersistence(ctx.Resolve<IColumnsDb<FlatDbColumns>>(), logManager, flatDbConfig.Layout, ctx.Resolve<ITrieNodeLog>()),
                     _ => throw new NotSupportedException($"Unsupported layout {flatDbConfig.Layout}")
                 };
 
+                // Below the reader caches, so what they cache already includes the fallback.
+                if (ctx.Resolve<HalfPathMigrationCursor>().Current is not null)
+                    persistence = ctx.Resolve<HalfPathFallbackPersistence>(TypedParameter.From<IPersistence>(persistence));
+
                 IPersistence cachedReader = new CachedReaderPersistence(persistence, exitSource, logManager);
                 return flatDbConfig.EnableCarryForwardCache
-                    ? ctx.Resolve<CarryForwardCachingPersistence>(TypedParameter.From<IPersistence>(cachedReader))
+                    ? ctx.Resolve<CarryForwardCachingPersistence>(TypedParameter.From<IPersistence>(cachedReader),
+                        new NamedParameter("slotCapacity", flatDbConfig.CarryForwardSlotCapacity))
                     : cachedReader;
             })
             ;
@@ -142,6 +179,12 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
 
         if (flatDbConfig.ImportFromPruningTrieState)
             builder.SelectStepTarget(typeof(ImportFlatDb));
+
+        // Registered unconditionally: a migration, once started, continues whether or not it is still configured.
+        builder
+            .AddSingleton<HalfPathMigrator>()
+            .AddStep(typeof(PreparePruningTrieStateMigration))
+            .AddStep(typeof(StartPruningTrieStateMigration));
 
         // Only pulls the state DB open during init; PruningTrieStoreModule still decides.
         if (flatDbConfig.DropPruningTrieState)

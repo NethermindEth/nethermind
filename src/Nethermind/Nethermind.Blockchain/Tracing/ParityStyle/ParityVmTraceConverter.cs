@@ -13,11 +13,33 @@ public class ParityVmTraceConverter : JsonConverter<ParityVmTrace>
 {
     public override void Write(Utf8JsonWriter writer, ParityVmTrace value, JsonSerializerOptions options)
     {
+        byte[] code = value.Code ?? [];
         writer.WriteStartObject();
         writer.WritePropertyName("code"u8);
-        TypeInfoJsonSerializer.Serialize(writer, value.Code ?? [], options);
+        TypeInfoJsonSerializer.Serialize(writer, code, options);
         writer.WritePropertyName("ops"u8);
-        TypeInfoJsonSerializer.Serialize(writer, value.Operations, options);
+        if (value.Operations is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStartArray();
+            foreach (ParityVmOperationTrace? operation in value.Operations)
+            {
+                if (operation is null)
+                {
+                    writer.WriteNullValue();
+                }
+                else
+                {
+                    ParityVmOperationTraceConverter.WriteOperation(writer, operation, code, options);
+                }
+            }
+
+            writer.WriteEndArray();
+        }
+
         writer.WriteEndObject();
     }
 
@@ -64,14 +86,14 @@ public class ParityVmTraceConverter : JsonConverter<ParityVmTrace>
         return value;
     }
 
-    private static List<ParityVmOperationTrace> ReadOperations(ref Utf8JsonReader reader, JsonSerializerOptions options)
+    private static List<ParityVmOperationTrace?> ReadOperations(ref Utf8JsonReader reader, JsonSerializerOptions options)
     {
         if (reader.TokenType != JsonTokenType.StartArray)
         {
             throw new JsonException($"Cannot deserialize {nameof(ParityVmTrace)}.");
         }
 
-        List<ParityVmOperationTrace> operations = [];
+        List<ParityVmOperationTrace?> operations = [];
 
         reader.Read();
         while (reader.TokenType != JsonTokenType.EndArray)

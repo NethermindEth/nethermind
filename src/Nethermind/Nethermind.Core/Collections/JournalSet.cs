@@ -22,27 +22,39 @@ namespace Nethermind.Core.Collections
     public sealed partial class JournalSet<T>(EqualityComparer<T> equalityComparer) : ICollection<T>, IJournal<int> where T : notnull, IEquatable<T>
     {
         private readonly List<T> _items = [];
-        private readonly OptimizedHashSet<T> _set = new(GenericEqualityComparer.GetOptimized(equalityComparer));
+        private readonly OptimizedHashSet<T> _set = [with(GenericEqualityComparer.GetOptimized(equalityComparer))];
 
-        public int TakeSnapshot() => Position;
+        /// <summary>Changes when a previously added item can have left the journal.</summary>
+        internal ulong RemovalVersion { get; private set; }
 
-        private int Position => Count - 1;
+        internal ReadOnlySpan<T> Items => CollectionsMarshal.AsSpan(_items);
+
+        // The list holds what the set does; its count is one field where the set's is two.
+        public int TakeSnapshot() => _items.Count - 1;
 
         [SkipLocalsInit]
         public void Restore(int snapshot)
         {
+            if (snapshot == -1)
+            {
+                Clear();
+                return;
+            }
+
             if (snapshot >= Count)
             {
                 ThrowInvalidRestore(snapshot);
             }
 
+            if (snapshot == TakeSnapshot()) return;
+            RemovalVersion++;
             // Remove items added after snapshot.
             foreach (T item in CollectionsMarshal.AsSpan(_items)[(snapshot + 1)..])
             {
                 _set.Remove(item);
             }
 
-            CollectionsMarshal.SetCount(_items, snapshot + 1);
+            Truncate(snapshot + 1);
         }
 
         [DoesNotReturn, StackTraceHidden]
@@ -54,14 +66,22 @@ namespace Nethermind.Core.Collections
             if (_set.Add(item))
             {
                 // we use dictionary in order to track item positions
-                _items.Add(item);
+                AddItem(in item);
                 return true;
             }
 
             return false;
         }
 
-        public partial void Clear();
+        public void Clear()
+        {
+            if (_items.Count != 0) RemovalVersion++;
+            ClearItems();
+        }
+
+        private partial void ClearItems();
+        private partial void Truncate(int count);
+        private partial void AddItem(in T item);
 
         /// <summary>Enumerates the items in the order they were first added, excluding those dropped by <see cref="Restore"/>.</summary>
         public List<T>.Enumerator GetEnumerator() => _items.GetEnumerator();

@@ -1,21 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Healing;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.SnapSync;
+using Nethermind.Trie;
 
 namespace Nethermind.State.Flat.Sync.Snap;
 
@@ -27,17 +32,23 @@ public class FlatBalHealing(
     IPersistence persistence,
     ITreeSyncStore store,
     [KeyFilter(DbNames.Code)] IDb codeDb,
+    Lazy<ICodeRecovery> codeRecovery,
     ILogManager logManager) : IBalHealing
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FlatBalHealing>();
 
-    private const int BalsChunkSize = 16;
+    // EIP-8298: hashes of adopted code the code database lacked when the chunk adopting it was applied.
+    private readonly HashSet<ValueHash256> _missingCode = [];
+
+    internal const int BalsChunkSize = 16;
     private const int MaxInitialCapacity = 1024;
 
     public bool IsAvailable => true;
 
     public Hash256? Reassemble(IReadOnlyCollection<Hash256> updatedStorages, CancellationToken token)
     {
+        // A new healing run starts here; hashes from an abandoned run may no longer be referenced.
+        _missingCode.Clear();
         Hash256? reassembledRoot = trieReassembler.TryReassemble(updatedStorages, token);
         if (reassembledRoot is null)
         {
@@ -65,6 +76,24 @@ public class FlatBalHealing(
     }
 
     public void FinalizeSync(BlockHeader pivot) => store.FinalizeSync(pivot);
+
+    /// <inheritdoc/>
+    public async Task<bool> TryRecoverMissingCode(CancellationToken token)
+    {
+        foreach (ValueHash256 codeHash in _missingCode.ToArray())
+        {
+            if (!codeDb.KeyExists(codeHash.Bytes))
+            {
+                if (await codeRecovery.Value.Recover(codeHash, token) is not { } code) continue;
+                codeDb.Set(codeHash.Bytes, code);
+            }
+
+            _missingCode.Remove(codeHash);
+        }
+
+        if (_missingCode.Count > 0 && _logger.IsDebug) _logger.Debug($"BAL healing: {_missingCode.Count} adopted bytecodes still missing, retrying.");
+        return _missingCode.Count == 0;
+    }
 
     private bool TryCollectBals(BlockHeader from, BlockHeader to, ArrayPoolList<(ulong Number, Hash256 Hash)> toApply, CancellationToken token)
     {
@@ -127,132 +156,357 @@ public class FlatBalHealing(
         return (false, currentRoot);
     }
 
+    [SkipLocalsInit]
     private Hash256? ApplyChunk(Hash256 baseRoot, ReadOnlySpan<(ulong Number, Hash256 Hash)> chunk, CancellationToken token)
     {
-        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
-        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
-
-        StateTree stateTree = new(new PersistenceTrieStoreAdapter(reader, batch, enableDoubleWriteCheck: false), logManager)
-        {
-            RootHash = baseRoot
-        };
-
-        Dictionary<AddressAsKey, AccountDelta> deltas = [];
-        foreach ((ulong number, Hash256 hash) in chunk)
+        ReadOnlyBlockAccessList[] bals = new ReadOnlyBlockAccessList[chunk.Length];
+        for (int i = 0; i < chunk.Length; i++)
         {
             token.ThrowIfCancellationRequested();
 
+            (ulong number, Hash256 hash) = chunk[i];
             ReadOnlyBlockAccessList? bal = balStore.Get(number, hash);
-
             if (bal is null)
             {
-                if (_logger.IsWarn) _logger.Warn($"BAL for block {number} ({hash}) disappeared after being collected for healing.");
+                LogDisappearedBal(number, hash);
                 return null;
             }
 
-            foreach (ReadOnlyAccountChanges acc in bal.AccountChanges)
-            {
-                if (!acc.HasStateChanges) continue;
-
-                ref AccountDelta? delta = ref CollectionsMarshal.GetValueRefOrAddDefault(deltas, acc.Address, out _);
-                delta ??= new AccountDelta(reader.GetAccount(acc.Address) ?? Account.TotallyEmpty);
-                delta.Apply(acc);
-            }
+            bals[i] = bal;
         }
 
-        Span<byte> slotValue = stackalloc byte[EvmWord.Count];
-        foreach ((AddressAsKey key, AccountDelta delta) in deltas)
+        Dictionary<AddressAsKey, Account?> preAccounts = [];
+        using ArrayPoolListRef<Address> uniqueAddresses = new(MaxInitialCapacity);
+        for (int i = 0; i < bals.Length; i++)
         {
-            token.ThrowIfCancellationRequested();
-
-            Address address = key.Value;
-
-            Account account = delta.PostImage;
-            if (delta.Code is { } codeChange)
-                codeDb.Set(codeChange.CodeHash.Bytes, codeChange.Code);
-
-            // SelfDestruct scans the pre-batch snapshot; wipe before writing any revived account's slots.
-            if (delta.WipeStorage || account.IsEmpty) batch.SelfDestruct(address);
-            if (account.IsEmpty)
+            ReadOnlySpan<ReadOnlyAccountChanges> accountChanges = bals[i].AccountChanges.AsSpan();
+            for (int j = 0; j < accountChanges.Length; j++)
             {
-                stateTree.Set(address, null);
-                batch.SetAccount(address, null);
-                continue;
-            }
-
-            if (delta.Slots is { Count: > 0 } slots)
-            {
-                StorageTree storage = new(
-                    new PersistenceStorageTrieStoreAdapter(reader, batch, address.ToAccountPath.ToCommitment(), enableDoubleWriteCheck: false),
-                    account.StorageRoot,
-                    logManager);
-
-                foreach ((UInt256 slot, UInt256 word) in slots)
+                ReadOnlyAccountChanges changes = accountChanges[j];
+                if (changes.HasStateChanges && preAccounts.TryAdd(changes.Address, null))
                 {
-                    word.ToBigEndian(slotValue);
-                    ReadOnlySpan<byte> trimmed = slotValue.WithoutLeadingZeros();
-                    storage.Set(slot, trimmed);
-                    batch.SetStorage(address, slot, word.IsZero ? null : word);
+                    uniqueAddresses.Add(changes.Address);
                 }
-
-                storage.Commit(false, WriteFlags.DisableWAL);
-                account = account.WithChangedStorageRoot(storage.RootHash);
             }
-
-            stateTree.Set(address, account);
-            batch.SetAccount(address, account);
         }
 
-        stateTree.Commit(false, WriteFlags.DisableWAL);
-        return stateTree.RootHash;
+        return uniqueAddresses.Count == 0
+            ? baseRoot
+            : ApplyChunkChanges(baseRoot, bals, uniqueAddresses.AsSpan(), preAccounts, token);
     }
 
-    private sealed class AccountDelta(Account account)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LogDisappearedBal(ulong number, Hash256 hash)
     {
-        public Account PostImage = account;
-        public bool WipeStorage;
-        public CodeChange? Code;
-        public Dictionary<UInt256, UInt256>? Slots;
+        if (_logger.IsWarn) _logger.Warn($"BAL for block {number} ({hash}) disappeared after being collected for healing.");
+    }
 
-        public void Apply(ReadOnlyAccountChanges changes)
+    [SkipLocalsInit]
+    private Hash256 ApplyChunkChanges(
+        Hash256 baseRoot,
+        ReadOnlyBlockAccessList[] bals,
+        Span<Address> uniqueAddresses,
+        Dictionary<AddressAsKey, Account?> preAccounts,
+        CancellationToken token)
+    {
+        using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
+
+        ReadPreChunkAccounts(reader, uniqueAddresses, preAccounts, token);
+
+        BlockAccessListDelta deltas = new();
+        Func<Address, Account?> getAccount = address => preAccounts[address];
+        for (int i = 0; i < bals.Length; i++)
         {
-            int balance = 0, nonce = 0, code = 0;
-            uint? lastWipe = null;
-            while (balance < changes.BalanceChanges.Length || nonce < changes.NonceChanges.Length || code < changes.CodeChanges.Length)
+            deltas.Add(bals[i], getAccount);
+        }
+
+        // Not cancellable from here on: the batch commits as it goes, so a cancellation would leave part of the chunk written.
+        Dictionary<AddressAsKey, Account?> dirtyAccounts = [with(deltas.Accounts.Count)];
+        using ArrayPoolList<StorageWork> storageJobs = new(deltas.Accounts.Count);
+        try
+        {
+            foreach (KeyValuePair<AddressAsKey, BlockAccessListDelta.AccountDelta> kv in deltas.Accounts)
             {
-                uint index = uint.MaxValue;
-                if (balance < changes.BalanceChanges.Length) index = Math.Min(index, changes.BalanceChanges[balance].Index);
-                if (nonce < changes.NonceChanges.Length) index = Math.Min(index, changes.NonceChanges[nonce].Index);
-                if (code < changes.CodeChanges.Length) index = Math.Min(index, changes.CodeChanges[code].Index);
-
-                if (balance < changes.BalanceChanges.Length && changes.BalanceChanges[balance].Index == index)
-                    PostImage = PostImage.WithChangedBalance(changes.BalanceChanges[balance++].Value);
-                if (nonce < changes.NonceChanges.Length && changes.NonceChanges[nonce].Index == index)
-                    PostImage = PostImage.WithChangedNonce(changes.NonceChanges[nonce++].Value);
-                if (code < changes.CodeChanges.Length && changes.CodeChanges[code].Index == index)
+                AddressAsKey key = kv.Key;
+                BlockAccessListDelta.AccountDelta delta = kv.Value;
+                dirtyAccounts[key] = delta.Account;
+                if (delta.Account is { } account && delta.RawSlots is { Count: > 0 } slots)
                 {
-                    Code = changes.CodeChanges[code++];
-                    PostImage = PostImage.WithChangedCodeHash(Code.Value.CodeHash.ToCommitment());
-                }
-
-                // EIP-161 cleanup runs after all changes at a transaction index, regardless of storage.
-                if (PostImage.IsEmpty)
-                {
-                    WipeStorage = true;
-                    lastWipe = index;
-                    PostImage = Account.TotallyEmpty;
-                    Code = null;
-                    Slots?.Clear();
+                    Address address = key.Value;
+                    storageJobs.Add(new StorageWork(
+                        key,
+                        address,
+                        address.ToAccountPath,
+                        account,
+                        slots,
+                        [with(slots.Count * 2)]));
                 }
             }
 
-            foreach (ReadOnlySlotChanges slot in changes.StorageChanges)
+            if (storageJobs.Count > 0)
             {
-                if (slot.Changes.Length == 0) continue;
-                StorageChange change = slot.Changes[^1];
-                if (lastWipe is null || change.Index > lastWipe)
-                    (Slots ??= [])[slot.Key] = change.Value;
+                UpdateStorageTries(reader, storageJobs, dirtyAccounts);
+            }
+
+            using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+            try
+            {
+                StateTree stateTree = new(new PersistenceTrieStoreAdapter(reader, batch, enableDoubleWriteCheck: false), logManager)
+                {
+                    RootHash = baseRoot
+                };
+                stateTree.WriteAccounts(dirtyAccounts);
+                stateTree.UpdateRootHash();
+
+                HashSet<ValueHash256>? handledCodes = null;
+                foreach (KeyValuePair<AddressAsKey, BlockAccessListDelta.AccountDelta> kv in deltas.Accounts)
+                {
+                    AddressAsKey key = kv.Key;
+                    BlockAccessListDelta.AccountDelta delta = kv.Value;
+                    Address address = key.Value;
+
+                    if (delta.Code is { } codeChange && (handledCodes ??= []).Add(codeChange.CodeHash))
+                    {
+                        // Adopted code not deposited in the chunk predates it, but snap may not have fetched it: its source
+                        // can have replaced its own code before being downloaded. A miss is recovered before the sync finalizes.
+                        if (deltas.TryGetCode(codeChange, out byte[]? code))
+                            codeDb.Set(codeChange.CodeHash.Bytes, code);
+                        else if (!codeDb.KeyExists(codeChange.CodeHash.Bytes))
+                            _missingCode.Add(codeChange.CodeHash);
+                    }
+
+                    // SelfDestruct scans the pre-batch snapshot; wipe before writing any revived account's slots.
+                    if (delta.WipesStorage || delta.Account is null) batch.SelfDestruct(address);
+                    batch.SetAccount(address, dirtyAccounts[key]);
+                }
+
+                foreach (StorageWork job in storageJobs.AsSpan())
+                {
+                    foreach (KeyValuePair<UInt256, UInt256> slotKv in job.Slots)
+                    {
+                        UInt256 word = slotKv.Value;
+                        batch.SetStorage(job.Address, slotKv.Key, word.IsZero ? null : word);
+                    }
+
+                    foreach ((TreePath path, CappedArray<byte> rlp) in job.StagedNodes.AsSpan())
+                    {
+                        batch.SetStorageTrieNode(in job.AddressHash, in path, rlp.AsSpan());
+                    }
+                }
+
+                stateTree.Commit(false, WriteFlags.DisableWAL);
+                return stateTree.RootHash;
+            }
+            catch
+            {
+                batch.Abort();
+                throw;
             }
         }
+        finally
+        {
+            foreach (StorageWork job in storageJobs.AsSpan())
+            {
+                job.StagedNodes.Dispose();
+            }
+        }
+    }
+
+    private const int MinParallelAccounts = 4;
+    private const int MinWritesToHashInParallel = 64;
+
+    [SkipLocalsInit]
+    private static void ReadPreChunkAccounts(
+        IPersistence.IPersistenceReader reader,
+        Span<Address> uniqueAddresses,
+        Dictionary<AddressAsKey, Account?> preAccounts,
+        CancellationToken token)
+    {
+        int count = uniqueAddresses.Length;
+        using ArrayPoolList<(Address Address, Account? Account)> fetched = new(count, count);
+        Span<(Address Address, Account? Account)> fetchedSpan = fetched.AsSpan();
+        for (int i = 0; i < count; i++)
+        {
+            fetchedSpan[i] = (uniqueAddresses[i], null);
+        }
+
+        if (reader is IPersistence.IPrefetchingReader { SupportsPrefetch: true } prefetcher)
+        {
+            BasePersistence.AccountSamples samples = default;
+            Span<Address> sampleSpan = samples;
+            sampleSpan = sampleSpan[..BasePersistence.FillSamples<Address>(uniqueAddresses, sampleSpan)];
+            IPersistence.PrefetchColumns columns = prefetcher.PlanPrefetch(sampleSpan, default);
+            if ((columns & IPersistence.PrefetchColumns.Accounts) != 0)
+            {
+                prefetcher.Prefetch(columns, uniqueAddresses, default, token);
+            }
+        }
+
+        if (count < MinParallelAccounts || RuntimeInformation.IsSingleProcessor)
+        {
+            for (int i = 0; i < fetchedSpan.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                Address address = fetchedSpan[i].Address;
+                fetchedSpan[i] = (address, reader.GetAccount(address));
+            }
+        }
+        else
+        {
+            ParallelOptions options = new()
+            {
+                MaxDegreeOfParallelism = RuntimeInformation.ProcessorCount,
+                CancellationToken = token,
+            };
+            ParallelUnbalancedWork.For(0, count, options,
+                (Reader: reader, Fetched: fetched.AsMemory()),
+                static (i, state) =>
+                {
+                    ref (Address Address, Account? Account) entry = ref state.Fetched.Span[i];
+                    entry.Account = state.Reader.GetAccount(entry.Address);
+                    return state;
+                });
+        }
+
+        foreach ((Address address, Account? account) in fetched.AsSpan())
+        {
+            preAccounts[address] = account;
+        }
+    }
+
+    [SkipLocalsInit]
+    private void UpdateStorageTries(
+        IPersistence.IPersistenceReader reader,
+        ArrayPoolList<StorageWork> storageJobs,
+        Dictionary<AddressAsKey, Account?> dirtyAccounts)
+    {
+        int count = storageJobs.Count;
+        if (count >= 2)
+        {
+            storageJobs.AsSpan().Sort(static (a, b) => b.Slots.Count.CompareTo(a.Slots.Count));
+        }
+
+        BasePersistence.IOwnedTrieRlpReader? ownedReader = PersistenceTrieStoreAdapter.UnwrapOwnedReader(reader);
+        ILogManager storageLogManager = _logger.IsTrace ? logManager : NullLogManager.Instance;
+        using ArrayPoolList<Account> updatedAccounts = new(count, count);
+        if (count == 1 || RuntimeInformation.IsSingleProcessor)
+        {
+            Span<StorageWork> jobs = storageJobs.AsSpan();
+            Span<Account> updated = updatedAccounts.AsSpan();
+            for (int i = 0; i < jobs.Length; i++)
+            {
+                updated[i] = ApplyStorageWork(reader, ownedReader, storageLogManager, in jobs[i]);
+            }
+        }
+        else
+        {
+            ParallelUnbalancedWork.For(0, count, RuntimeInformation.ParallelOptionsLogicalCores,
+                (Reader: reader, OwnedReader: ownedReader, LogManager: storageLogManager, Jobs: storageJobs.AsMemory(), Updated: updatedAccounts.AsMemory()),
+                static (i, state) =>
+                {
+                    state.Updated.Span[i] = ApplyStorageWork(state.Reader, state.OwnedReader, state.LogManager, in state.Jobs.Span[i]);
+                    return state;
+                });
+        }
+
+        ReadOnlySpan<StorageWork> completedJobs = storageJobs.AsSpan();
+        ReadOnlySpan<Account> completedAccounts = updatedAccounts.AsSpan();
+        for (int i = 0; i < count; i++)
+        {
+            dirtyAccounts[completedJobs[i].Key] = completedAccounts[i];
+        }
+    }
+
+    [SkipLocalsInit]
+    private static Account ApplyStorageWork(
+        IPersistence.IPersistenceReader reader,
+        BasePersistence.IOwnedTrieRlpReader? ownedReader,
+        ILogManager logManager,
+        in StorageWork job)
+    {
+        StorageTree storage = new(
+            new StagingStorageTrieStoreAdapter(reader, ownedReader, in job.AddressHash, job.StagedNodes),
+            job.Account.StorageRoot,
+            logManager);
+
+        Dictionary<UInt256, UInt256> slots = job.Slots;
+        if (slots.Count <= TrieStoreScopeProvider.StorageTreeBulkWriteBatch.MIN_ENTRIES_TO_BATCH)
+        {
+            Unsafe.SkipInit(out EvmWord word);
+            foreach (KeyValuePair<UInt256, UInt256> kv in slots)
+            {
+                bool isZero = kv.Value.IsZero;
+                ReadOnlySpan<byte> encoded = isZero ? StorageTree.ZeroBytes : kv.Value.ToMinimalBigEndian(ref word);
+                storage.Set(kv.Key, encoded, isZero);
+            }
+        }
+        else
+        {
+            using ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = BuildStorageEntries(slots);
+            storage.BulkSet(entries);
+            if (slots.Count > MinWritesToHashInParallel)
+            {
+                storage.UpdateRootHash(canBeParallel: true);
+            }
+        }
+
+        storage.Commit(false, WriteFlags.DisableWAL);
+        return job.Account.WithChangedStorageRoot(storage.RootHash);
+    }
+
+    [SkipLocalsInit]
+    private static ArrayPoolListRef<PatriciaTree.BulkSetEntry> BuildStorageEntries(Dictionary<UInt256, UInt256> slots)
+    {
+        int count = slots.Count;
+        ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries = new(count, count);
+        Span<PatriciaTree.BulkSetEntry> span = entries.AsSpan();
+        Unsafe.SkipInit(out EvmWord word);
+        Unsafe.SkipInit(out KeyHashBatch hashBatch);
+        hashBatch.Initialize(Hash256.Size);
+        ValueHash256 key = default;
+        bool useBatchHash = KeccakHash.MaxBatchWidth != 0;
+        int index = 0;
+
+        foreach (KeyValuePair<UInt256, UInt256> kv in slots)
+        {
+            bool isZero = kv.Value.IsZero;
+            ReadOnlySpan<byte> encoded = isZero ? StorageTree.ZeroBytes : kv.Value.ToMinimalBigEndian(ref word);
+            if (useBatchHash)
+            {
+                if (!StorageTree.TryGetCachedKey(kv.Key, out key, out ValueHash256 preimage))
+                {
+                    span[index] = StorageTree.CreateBulkSetEntry(default, encoded, isZero);
+                    hashBatch.AddMissing(preimage.BytesAsSpan, index++);
+                    if (hashBatch.IsFull) hashBatch.Flush(span);
+                    continue;
+                }
+            }
+            else
+            {
+                StorageTree.ComputeKeyWithLookup(kv.Key, ref key);
+            }
+
+            span[index++] = StorageTree.CreateBulkSetEntry(in key, encoded, isZero);
+        }
+
+        hashBatch.Flush(span);
+        return entries;
+    }
+
+    private readonly struct StorageWork(
+        AddressAsKey key,
+        Address address,
+        in ValueHash256 addressHash,
+        Account account,
+        Dictionary<UInt256, UInt256> slots,
+        ArrayPoolList<(TreePath Path, CappedArray<byte> Rlp)> stagedNodes)
+    {
+        public readonly AddressAsKey Key = key;
+        public readonly Address Address = address;
+        public readonly ValueHash256 AddressHash = addressHash;
+        public readonly Account Account = account;
+        public readonly Dictionary<UInt256, UInt256> Slots = slots;
+        public readonly ArrayPoolList<(TreePath Path, CappedArray<byte> Rlp)> StagedNodes = stagedNodes;
     }
 }

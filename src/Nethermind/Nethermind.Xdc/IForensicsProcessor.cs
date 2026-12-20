@@ -15,6 +15,4 @@ public interface IForensicsProcessor
     Task ForensicsMonitoring(IEnumerable<XdcBlockHeader> headerQcToBeCommitted, QuorumCertificate incomingQC);
 
     Task ProcessVoteEquivocation(Vote incomingVote);
-
-    Task DetectEquivocationInVotePool(Vote vote, IEnumerable<Vote> votePool);
 }

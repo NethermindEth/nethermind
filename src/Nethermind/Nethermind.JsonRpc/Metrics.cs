@@ -31,6 +31,12 @@ namespace Nethermind.JsonRpc
         internal static void IncrementJsonRpcOverloadRejections() => Interlocked.Increment(ref _jsonRpcOverloadRejections);
 
         [CounterMetric]
+        [Description("Number of JSON RPC requests abandoned while queued for a module because their client went away. They are counted as neither successes nor errors.")]
+        public static long JsonRpcAbandonedRequests => _jsonRpcAbandonedRequests;
+        private static long _jsonRpcAbandonedRequests;
+        internal static void IncrementJsonRpcAbandonedRequests() => Interlocked.Increment(ref _jsonRpcAbandonedRequests);
+
+        [CounterMetric]
         [Description("Number of JSON RPC requests processed with errors.")]
         public static long JsonRpcErrors { get; set; }
 
@@ -53,6 +59,11 @@ namespace Nethermind.JsonRpc
         [CounterMetric]
         [Description("Number of JSON RPC bytes sent through IPC.")]
         public static long JsonRpcBytesSentIpc;
+
+        [CounterMetric]
+        [KeyIsLabel("limit")]
+        [Description("Number of HTTP JSON-RPC responses that were not sent, and whose connections were closed, because the unsent responses were above a limit, by limit: node (JsonRpc.MaxUnsentResponsesSize), address_size (the share of one address) or address_responses (JsonRpc.MaxUnsentResponsesPerAddress).")]
+        public static ConcurrentDictionary<string, long> JsonRpcHttpUnsentLimitAborts { get; } = new();
 
         [CounterMetric]
         [Description("Number of JSON RPC bytes received.")]

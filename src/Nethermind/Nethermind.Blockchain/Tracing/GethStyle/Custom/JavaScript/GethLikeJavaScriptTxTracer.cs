@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using FastEnumUtility;
 using Microsoft.ClearScript;
@@ -21,23 +25,39 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
 public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperationStart, ITraceOperationGasCost, ITraceRevertFault
 {
-    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// The Geth-style error texts that <c>exit</c> reports, by the exception name a failed substate reports as its error.
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> ErrorDescriptionsBySubstateError = FastEnum.GetValues<EvmExceptionType>()
+        .Where(static type => type.GetEvmExceptionDescription() is not null)
+        .ToFrozenDictionary(static type => type.FastToString(), static type => type.GetEvmExceptionDescription()!);
+
+    // The serializer writes host objects and arrays with nested calls, so a host result nests far less than a script result.
+    private const int MaxHostResultDepth = 256;
+
+    private static HostResultOptionsCopy? _hostResultOptions;
 
     private readonly dynamic _tracer;
     private readonly Log _log = new();
     private readonly Engine _engine;
-    private readonly CancellationToken _executionToken;
     private readonly Db _db;
     private readonly CallFrame _frame = new();
     private readonly FrameResult _result = new();
     private readonly GethTraceDeadline? _deadline;
+    private readonly bool _ownsDeadline;
+    private readonly CancellationToken _external;
     private readonly CancellationTokenRegistration _ctsRegistration;
     private bool _disposed;
+    private readonly bool _captureErrors;
+    private readonly bool _enforceExecutionDeadline;
+    private readonly Dictionary<TracerFunctions, ScriptObject> _callbacks = [];
+    private string? _traceError;
     private bool _failedBeforeExecution;
     private bool _pendingStep;
-    private string? _rootError;
-    private string? _actionErrorDetails;
-    private ulong _actionRemainingGas;
+    private bool _pendingPostStep;
+    private bool _pendingSelfDestruct;
+    private bool _rootReverted;
+    private string? _codeDepositError;
     private TraceStack _operationStack;
     private Stack<ulong>? _frameGas;
     private Stack<Log.Contract>? _contracts;
@@ -47,56 +67,162 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     private readonly Context _ctx;
     private readonly TracerFunctions _functions;
 
+    internal bool IsFrameTransaction { get; init; }
+
     /// <summary>Creates a JavaScript tracer using the supplied execution context and engine.</summary>
+    /// <remarks>SELFDESTRUCT refunds are credited at transaction finalization, avoiding a second credit at the opcode boundary.</remarks>
     public GethLikeJavaScriptTxTracer(
         Engine engine,
         Db db,
         Context ctx,
-        GethTraceOptions options) : base(options, destroyRefund: engine.SelfDestructRefund)
+        GethTraceOptions options) : base(options, destroyRefund: 0)
     {
         IsTracingRefunds = true;
         IsTracingActions = true;
         IsTracingMemory = true;
         IsTracingStack = true;
+        // The script sees storage through db and has no return data on log, so the per-operation hooks would only
+        // build values for empty callbacks.
+        IsTracingOpLevelStorage = false;
+        IsTracingReturnData = false;
 
         _engine = engine;
         _db = db;
         _ctx = ctx;
+        _captureErrors = options.CaptureJavaScriptErrors;
+        _enforceExecutionDeadline = options.EnforceExecutionDeadline;
+        _external = options.DeadlineScope?.External ?? options.ExecutionCancellationToken;
+        if (_captureErrors)
+        {
+            _log.stack.InputErrorEngine = engine;
+            _log.memory.InputErrorEngine = engine;
+        }
 
-        _deadline = options.ExecutionCancellation is null ? new GethTraceDeadline() : null;
-        CancellationToken token = _executionToken = options.ExecutionCancellation?.Token ?? _deadline!.Token;
         try
         {
-            _ctsRegistration = token.Register(static e => ((Engine)e!).Interrupt(), engine);
-            token.ThrowIfCancellationRequested();
+            _external.ThrowIfCancellationRequested();
+            _ownsDeadline = options.DeadlineScope is null;
+            _deadline = _ownsDeadline ? new(_external, options.DeadlineClock) : options.DeadlineScope!.Current;
+            _ctsRegistration = (_deadline?.Token ?? _external).Register(static e => ((Engine)e!).Interrupt(), engine);
             Engine.CurrentEngine = _engine;
-            _tracer = engine.CreateTracer(options.Tracer);
-            _functions = GetAvailableFunctions((object)_tracer);
+            engine.PrepareNullThrowCapture();
+            try
+            {
+                _tracer = engine.CreateTracer(options.Tracer ?? throw new ArgumentException("No tracer is selected."));
+                _functions = CaptureFunctions((object)_tracer);
+            }
+            catch (Exception exception) when (_captureErrors && exception is ArgumentException or InvalidDataException)
+            {
+                throw new JavaScriptTraceFailure(exception);
+            }
             if (_functions.HasFlag(TracerFunctions.setup))
             {
-                Engine.CurrentEngine = _engine;
-                Invoke(TracerFunctions.setup, options.TracerConfig?.ToString() ?? "{}");
+                Invoke(TracerFunctions.setup, options.TracerConfig?.GetRawText() ?? "{}");
             }
-            _deadline?.Start(options.Timeout ?? DefaultTimeout);
+
+            TimeSpan timeout;
+            try
+            {
+                timeout = options.ResolveTimeout() ?? GethTraceDeadline.DefaultTimeout;
+            }
+            catch (TraceDurationFormatException exception) when (_captureErrors)
+            {
+                throw new JavaScriptTraceFailure(exception);
+            }
+            if (_ownsDeadline && !options.DeferTimeoutValidation) _deadline!.Start(timeout);
         }
-        catch
+        catch (Exception exception)
         {
             _ctsRegistration.Dispose();
-            _deadline?.Dispose();
+            if (_ownsDeadline) _deadline?.Dispose();
+            DisposeCallbacks();
+            if (_external.IsCancellationRequested && JavaScriptTraceFailure.IsInterruption(exception))
+                throw new OperationCanceledException(_external);
             throw;
         }
     }
 
     public override GethLikeTxTrace BuildResult()
     {
+        CheckDeadline();
         GethLikeTxTrace result = base.BuildResult();
 
         result.TxHash = _ctx.TxHash;
-        Engine.CurrentEngine = _engine;
-        result.CustomTracerResult = new GethLikeCustomTrace { Value = MaterializeResult(Invoke(TracerFunctions.result)) };
-        Dispose();
+        if (!_captureErrors)
+        {
+            try
+            {
+                result.CustomTracerResult = new GethLikeCustomTrace { Value = MaterializeResult(Invoke(TracerFunctions.result)) };
+            }
+            catch (Exception exception) when (_external.IsCancellationRequested && JavaScriptTraceFailure.IsInterruption(exception))
+            {
+                throw new OperationCanceledException(_external);
+            }
+            finally
+            {
+                Dispose();
+            }
+            return result;
+        }
+        try
+        {
+            object? value = Invoke(TracerFunctions.result);
+            if (_traceError is null)
+                result.CustomTracerResult = new GethLikeCustomTrace { Value = MaterializeResult(value) };
+            CheckDeadline();
+        }
+        catch (Exception exception) when (_external.IsCancellationRequested && JavaScriptTraceFailure.IsInterruption(exception))
+        {
+            throw new OperationCanceledException(_external);
+        }
+        catch (Exception exception) when (IsOwnDeadlineInterruption(exception))
+        {
+            _external.ThrowIfCancellationRequested();
+            throw new GethTraceDeadlineException();
+        }
+        catch (Exception exception) when (JavaScriptTraceFailure.IsRecoverable(exception))
+        {
+            CheckDeadline();
+            _traceError = exception.Message;
+        }
+        finally
+        {
+            Dispose();
+        }
+        result.TraceError = _traceError;
 
         return result;
+    }
+
+    private static JsonSerializerOptions GetHostResultOptions()
+    {
+        JsonSerializerOptions source = EthereumJsonSerializer.JsonOptions;
+        HostResultOptionsCopy? copy = Volatile.Read(ref _hostResultOptions);
+        if (copy is null || !ReferenceEquals(copy.Source, source))
+        {
+            copy = new HostResultOptionsCopy(source, new JsonSerializerOptions(source) { MaxDepth = MaxHostResultDepth });
+            Volatile.Write(ref _hostResultOptions, copy);
+        }
+
+        return copy.Options;
+    }
+
+    private static ReadOnlyMemory<byte> SerializeHostResult(object scriptResult)
+    {
+        JsonSerializerOptions options = GetHostResultOptions();
+        ArrayBufferWriter<byte> buffer = new();
+        using Utf8JsonWriter writer = new(buffer, new JsonWriterOptions { Encoder = options.Encoder, MaxDepth = MaxHostResultDepth });
+        try
+        {
+            TypeInfoJsonSerializer.Serialize(writer, scriptResult, options);
+        }
+        catch (JsonException exception) when (exception is not JavaScriptResultDepthException && writer.CurrentDepth >= MaxHostResultDepth)
+        {
+            throw new JavaScriptResultDepthException(MaxHostResultDepth);
+        }
+
+        writer.Flush();
+        return buffer.WrittenMemory;
     }
 
     /// <summary>
@@ -104,17 +230,65 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     /// the trace keeps nothing in the V8 heap. The bytes are written to the response verbatim.
     /// </summary>
     /// <remarks>
-    /// Renders with the static <see cref="EthereumJsonSerializer.JsonOptions"/>, since the request's serializer
-    /// is not reachable from the tracer; the response serializer's depth limit is applied when the bytes are
-    /// written, see <see cref="RenderedJsonConverter"/>.
+    /// Script objects use JavaScript JSON semantics with the depth bound from <see cref="EthereumJsonSerializer.JsonOptions"/>;
+    /// host values, primitives included, use their host representation with the lower <see cref="MaxHostResultDepth"/> bound.
+    /// ClearScript also exports root Number/String boxes as primitives, losing their custom coercion hooks and treating
+    /// nonfinite Number boxes as primitive errors.
+    /// The request's serializer is not reachable here, so
+    /// its depth limit is applied when the bytes are written, see <see cref="RenderedJsonConverter"/>.
+    /// A result nested too deep to render, or cyclic, fails the trace like an error the script throws.
     /// </remarks>
-    private static RenderedJson MaterializeResult(object? scriptResult)
+    private RenderedJson MaterializeResult(object? scriptResult)
     {
+        // Rendering runs script getters; none starts after an interrupt was requested.
+        _engine.ThrowIfInterrupted();
         NumberConversion previousConversion = ForcedNumberConversion.Value;
         ForcedNumberConversion.Value = NumberConversion.Raw;
+        bool observedNullThrow = false;
         try
         {
-            return new RenderedJson(TypeInfoJsonSerializer.SerializeToUtf8Bytes(scriptResult, EthereumJsonSerializer.JsonOptions));
+            // Geth marshals primitive Goja values directly; only objects use JavaScript stringify semantics.
+            if (scriptResult is null) return new RenderedJson("{}"u8.ToArray());
+            if (scriptResult is double number && !double.IsFinite(number))
+            {
+                string value = double.IsNaN(number) ? "NaN" : number > 0 ? "+Inf" : "-Inf";
+                InvalidDataException failure = new($"json: unsupported value: {value}");
+                if (_captureErrors) throw new JavaScriptTraceFailure(failure);
+                throw failure;
+            }
+            ReadOnlyMemory<byte> json = scriptResult is IJavaScriptObject
+                ? Encoding.UTF8.GetBytes(_engine.StringifyResult(scriptResult, EthereumJsonSerializer.JsonOptions.MaxDepth, out observedNullThrow))
+                : SerializeHostResult(scriptResult);
+            if (_captureErrors)
+            {
+                _engine.ThrowIfInputFailed();
+                CheckDeadline();
+            }
+            return new RenderedJson(json);
+        }
+        catch (JavaScriptResultDepthException exception)
+        {
+            _engine.ThrowIfInterrupted();
+            throw new JavaScriptTraceFailure(exception);
+        }
+        catch (Exception exception) when (IsOwnDeadlineInterruption(exception))
+        {
+            _external.ThrowIfCancellationRequested();
+            throw new GethTraceDeadlineException();
+        }
+        catch (Exception exception) when (!_captureErrors && JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow))
+        {
+            CheckDeadline();
+            _engine.ThrowIfInterrupted();
+            throw new InvalidDataException(exception.Message, exception);
+        }
+        catch (Exception exception) when (_captureErrors
+            && (_engine.TryGetInputError(exception, out string? inputError, observedNullThrow)
+                || JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow)))
+        {
+            CheckDeadline();
+            _engine.ThrowIfInterrupted();
+            throw new JavaScriptTraceFailure(exception, inputError ?? exception.Message);
         }
         finally
         {
@@ -125,8 +299,6 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
     {
         _depth++;
-        _actionErrorDetails = null;
-        _actionRemainingGas = 0;
 
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
 
@@ -154,34 +326,39 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
                 _frame.Value = callType == ExecutionType.STATICCALL ? null : value;
                 _frame.Gas = gas;
                 _frame.Type = callType.FastToString();
-                Engine.CurrentEngine = _engine;
                 Invoke(TracerFunctions.enter);
                 _frameGas ??= new Stack<ulong>();
                 _frameGas.Push(gas);
             }
         }
 
-        _log.contract = callType == ExecutionType.DELEGATECALL
-            ? new Log.Contract(_log.contract.Caller, from, value, input)
-            : new Log.Contract(from, to, value, isAnyCreate ? null : input);
+        _log.contract = callType switch
+        {
+            ExecutionType.DELEGATECALL => new Log.Contract(_log.contract.Caller, from, value, input),
+            // CALLCODE runs the callee's code in the caller's account.
+            ExecutionType.CALLCODE => new Log.Contract(from, from, value, input),
+            _ => new Log.Contract(from, to, value, isAnyCreate ? null : input)
+        };
     }
 
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
     {
+        CheckDeadline();
         _log.refund = CurrentRefund;
         _log.pc = pc;
-        _log.op = new Log.Opcode(opcode);
+        _log.op = Log.Opcode.Of(opcode);
         _log.gas = gas;
         _log.depth = env.GetGethTraceDepth();
         _log.error = null;
         _log.gasCost = null;
         _failedBeforeExecution = false;
-        _pendingStep = opcode is Instruction.RETURNDATACOPY or Instruction.RETURN or Instruction.REVERT
+        _pendingPostStep = false;
+        _pendingStep = opcode is Instruction.KECCAK256 or Instruction.RETURNDATACOPY or Instruction.RETURN or Instruction.REVERT
             or Instruction.MLOAD or Instruction.MSTORE or Instruction.MSTORE8 or Instruction.CALLDATACOPY or Instruction.CODECOPY
-            or Instruction.KECCAK256 or Instruction.EXP or Instruction.MCOPY or Instruction.EXTCODECOPY
-            or Instruction.LOG0 or Instruction.LOG1 or Instruction.LOG2 or Instruction.LOG3 or Instruction.LOG4
-            or Instruction.CREATE or Instruction.CREATE2 or Instruction.SELFDESTRUCT
-            or Instruction.BALANCE or Instruction.EXTCODESIZE or Instruction.EXTCODEHASH or Instruction.SLOAD or Instruction.SSTORE or Instruction.STATICCALL or Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL;
+            or Instruction.BALANCE or Instruction.EXTCODESIZE or Instruction.EXTCODEHASH or Instruction.SLOAD or Instruction.SSTORE or Instruction.STATICCALL or Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL
+            or Instruction.EXP or Instruction.EXTCODECOPY or Instruction.MCOPY or Instruction.CREATE or Instruction.CREATE2
+            or Instruction.LOG0 or Instruction.LOG1 or Instruction.LOG2 or Instruction.LOG3 or Instruction.LOG4 or Instruction.SELFDESTRUCT
+            or Instruction.BLOCKHASH;
     }
 
     /// <inheritdoc/>
@@ -214,18 +391,23 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
 
     public override void ReportOperationRemainingGas(ulong gas)
     {
-        if (!_pendingStep)
-            _log.gasCost ??= _log.gas - gas;
-        if (_functions.HasFlag(TracerFunctions.postStep))
+        // A step still pending failed before it could run; postStep follows the step that reports the error.
+        if (_pendingStep)
         {
-            Engine.CurrentEngine = _engine;
-            Invoke(TracerFunctions.postStep);
+            _pendingPostStep = true;
+            return;
         }
+
+        _log.gasCost ??= _log.gas - gas;
+        InvokePostStep();
     }
 
     public override void ReportOperationError(EvmExceptionType error)
     {
         base.ReportOperationError(error);
+        // A transaction that runs no opcode, such as a top-level precompile call, faults no step; Geth reports it through ctx.error only.
+        if (_log.op is null)
+            return;
         if (error is EvmExceptionType.NotEnoughBalance or EvmExceptionType.CallDepthExceeded && _log.op?.Value is
             Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.STATICCALL)
             return;
@@ -242,9 +424,18 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         }
         if (_pendingStep)
         {
+            if (error != EvmExceptionType.BadInstruction)
+            {
+                InvokeStep();
+                _failedBeforeExecution = true;
+                return;
+            }
+
+            // Geth raises an invalid opcode while executing it, after a step that carries no error.
+            string? executionError = _log.error;
+            _log.error = null;
             InvokeStep();
-            _failedBeforeExecution = true;
-            return;
+            _log.error = executionError;
         }
         if (error == EvmExceptionType.AccessViolation && _log.op?.Value == Instruction.RETURNDATACOPY)
         {
@@ -255,10 +446,9 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
                 UInt256.AddOverflow(sourceOffset, _operationStack.PeekUInt256(2), out UInt256 endOffset);
                 byte[] faultStack = _operationStack.ToRawBytes();
                 endOffset.ToBigEndian(faultStack.AsSpan((_operationStack.Count - 2) * EvmStack.WordSize, EvmStack.WordSize));
-                _log.stack = new Log.Stack(new TraceStack(faultStack));
+                _log.stack.Items = new TraceStack(faultStack);
             }
         }
-        Engine.CurrentEngine = _engine;
         Invoke(TracerFunctions.fault);
     }
 
@@ -279,36 +469,73 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     public override void ReportActionRevert(ulong gasLeft, ReadOnlyMemory<byte> output)
     {
         base.ReportActionRevert(gasLeft, output);
+        if (_depth == 0 && !IsFrameTransaction) _rootReverted = true;
         InvokeExit(gasLeft, output, EvmExceptionType.Revert.GetEvmExceptionDescription());
     }
 
     /// <inheritdoc/>
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to,
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to,
         ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
-        ReportAction(gas, value, from, to!, input, callType, isPrecompileCall);
+        ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
         base.ReportActionError(error);
         InvokeExit(gasLeft, ReadOnlyMemory<byte>.Empty, error.GetEvmExceptionDescription());
     }
 
-    /// <inheritdoc/>
-    public override void ReportActionRemainingGas(ulong gas) => _actionRemainingGas = gas;
-
-    /// <inheritdoc/>
-    public override void ReportActionErrorDetails(string error) => _actionErrorDetails = error;
-
     public override void ReportActionError(EvmExceptionType evmExceptionType)
     {
         base.ReportActionError(evmExceptionType);
-        // A rejected CREATE never started a child opcode; its diagnostic checkpoint may refund all gas.
-        ulong remainingGas = _actionErrorDetails is not null && _log.depth != _depth + 1 ? _actionRemainingGas : 0;
-        InvokeExit(remainingGas, Array.Empty<byte>(), _actionErrorDetails ?? (_log.depth == _depth + 1 && _log.error is not null
-            ? _log.error : evmExceptionType.GetEvmExceptionDescription()));
+        string? error = _codeDepositError ?? evmExceptionType.GetEvmExceptionDescription();
+        // A precompile can fail without running an opcode; its parent's last step is not its error.
+        if (_log.depth == _depth + 1) error = _codeDepositError ?? _log.error ?? error;
+        // The root's error stays for ctx.error, which MarkAsFailed sets.
+        if (_depth > 0)
+            _codeDepositError = null;
+        InvokeExit(0, Array.Empty<byte>(), error);
+    }
+
+    /// <inheritdoc/>
+    public override void ReportCodeDepositError(string error) => _codeDepositError = error;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Geth reports SELFDESTRUCT to <c>enter</c> and <c>exit</c> as a frame of its own. The frame is reported when the
+    /// halted frame ends, since the opcode can still run out of gas after this call, and Geth reports no frame then.
+    /// </remarks>
+    public override void ReportSelfDestruct(Address address, UInt256 balance, Address refundAddress)
+    {
+        base.ReportSelfDestruct(address, balance, refundAddress);
+        if (!_functions.HasFlag(TracerFunctions.enter))
+            return;
+
+        _frame.Type = nameof(Instruction.SELFDESTRUCT);
+        _frame.From = address;
+        _frame.To = refundAddress;
+        _frame.Input = ReadOnlyMemory<byte>.Empty;
+        _frame.Value = balance;
+        _frame.Gas = 0;
+        _pendingSelfDestruct = true;
+    }
+
+    private void InvokeSelfDestructFrame()
+    {
+        Invoke(TracerFunctions.enter);
+        _result.GasUsed = 0;
+        _result.Output = [];
+        _result.Error = null;
+        Invoke(TracerFunctions.exit);
     }
 
     private void InvokeExit(ulong gas, ReadOnlyMemory<byte> output, string? error = null)
     {
-        if (_contracts?.TryPop(out Log.Contract contract) == true)
+        if (_pendingSelfDestruct)
+        {
+            _pendingSelfDestruct = false;
+            if (error is null)
+                InvokeSelfDestructFrame();
+        }
+
+        if (_contracts?.TryPop(out Log.Contract? contract) == true)
         {
             _log.contract = contract;
         }
@@ -318,13 +545,9 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             _result.GasUsed = _frameGas.Pop() - gas;
             _result.Output = output.ToArray();
             _result.Error = error;
-            Engine.CurrentEngine = _engine;
             Invoke(TracerFunctions.exit);
         }
 
-        if (_depth == 0) _rootError = error;
-        _actionErrorDetails = null;
-        _actionRemainingGas = 0;
         _depth--;
     }
 
@@ -332,15 +555,17 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     {
         base.MarkAsFailed(recipient, gasSpent, output, error, stateRoot);
         _ctx.gasUsed = gasSpent.SpentGas;
-        _ctx.Output = output;
-        _ctx.error = _rootError ?? error;
+        _ctx.Output = output.AsSpan().ToArray();
+        // A failed code deposit and the halting step carry Geth's detailed text; a precompile call has neither.
+        _ctx.error = _rootReverted ? EvmExceptionType.Revert.GetEvmExceptionDescription()
+            : output.Length == 0 && error is not null && ErrorDescriptionsBySubstateError.TryGetValue(error, out string? description) ? _codeDepositError ?? _log.error ?? description : error;
     }
 
     public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
         base.MarkAsSuccess(recipient, gasSpent, output, logs, stateRoot);
         _ctx.gasUsed = gasSpent.SpentGas;
-        _ctx.Output = output;
+        _ctx.Output = output.AsSpan().ToArray();
     }
 
     public override void SetOperationMemory(TraceMemory memoryTrace)
@@ -353,7 +578,10 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     {
         base.SetOperationStack(stack);
         _operationStack = stack;
-        _log.stack = new Log.Stack(stack);
+        _log.stack.Items = stack;
+        _log.stack.Salt = _log.op?.Value is Instruction.CREATE2 or Instruction.TCREATE && stack.Count > Log.Stack.SaltIndex
+            ? stack.PeekUInt256(Log.Stack.SaltIndex)
+            : null;
 
         if (!_pendingStep || _failedBeforeExecution)
             InvokeStep();
@@ -364,8 +592,21 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         _pendingStep = false;
         if (_functions.HasFlag(TracerFunctions.step))
         {
-            Engine.CurrentEngine = _engine;
             Invoke(TracerFunctions.step);
+        }
+
+        if (_pendingPostStep)
+        {
+            _pendingPostStep = false;
+            InvokePostStep();
+        }
+    }
+
+    private void InvokePostStep()
+    {
+        if (_functions.HasFlag(TracerFunctions.postStep))
+        {
+            Invoke(TracerFunctions.postStep);
         }
     }
 
@@ -374,32 +615,45 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
 
     public override void ReportRefund(long refund)
     {
-        if (_depth < 0) return;
         base.ReportRefund(refund);
         _log.refund = CurrentRefund;
     }
 
-    private static TracerFunctions GetAvailableFunctions(object tracer)
+    private TracerFunctions CaptureFunctions(object tracer)
     {
-        bool HasFunction(string name) => tracer is ScriptObject script
-            && script.GetProperty(name) is IJavaScriptObject { Kind: JavaScriptObjectKind.Function };
-
-        if (!HasFunction("result"))
-            throw new ArgumentException("trace object must expose a function result()");
-        if (!HasFunction("fault"))
-            throw new ArgumentException("trace object must expose a function fault()");
-
-        TracerFunctions result = TracerFunctions.result | TracerFunctions.fault;
-        foreach (TracerFunctions function in FastEnum.GetValues<TracerFunctions>())
+        TracerFunctions functions = Capture(TracerFunctions.result, required: true) | Capture(TracerFunctions.fault, required: true);
+        functions |= Capture(TracerFunctions.step) | Capture(TracerFunctions.enter) | Capture(TracerFunctions.exit);
+        if (functions.HasFlag(TracerFunctions.enter) != functions.HasFlag(TracerFunctions.exit))
         {
-            if (function > TracerFunctions.result && HasFunction(FastEnum.GetName(function)))
-                result |= function;
+            const string message = "trace object must expose either both or none of enter() and exit()";
+            if (_captureErrors) throw new ArgumentException(message);
+            throw new InvalidDataException(message);
         }
 
-        if (result.HasFlag(TracerFunctions.enter) != result.HasFlag(TracerFunctions.exit))
-            throw new ArgumentException("trace object must expose either both or none of enter() and exit()");
+        return functions | Capture(TracerFunctions.postStep) | Capture(TracerFunctions.setup);
 
-        return result;
+        TracerFunctions Capture(TracerFunctions function, bool required = false)
+        {
+            string name = FastEnum.GetName(function) ?? function.ToString();
+            if (tracer is ScriptObject script && script.GetProperty(name) is ScriptObject callback
+                && callback is IJavaScriptObject { Kind: JavaScriptObjectKind.Function })
+            {
+                _callbacks.Add(function, callback);
+                return function;
+            }
+            if (required)
+            {
+                if (_captureErrors) throw new ArgumentException($"trace object must expose a function {name}()");
+                throw new InvalidDataException($"trace object must expose a function {name}()");
+            }
+            return TracerFunctions.none;
+        }
+    }
+
+    private void DisposeCallbacks()
+    {
+        foreach (ScriptObject callback in _callbacks.Values) callback.Dispose();
+        _callbacks.Clear();
     }
 
     public override void Dispose()
@@ -414,12 +668,13 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         {
             base.Dispose();
             _ctsRegistration.Dispose();
-            _deadline?.Dispose();
+            if (_ownsDeadline) _deadline?.Dispose();
         }
         finally
         {
             try
             {
+                DisposeCallbacks();
                 ((object)_tracer as IDisposable)?.Dispose();
             }
             finally
@@ -429,64 +684,69 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         }
     }
 
-    private object? Invoke(TracerFunctions function, string? config = null)
+    private void CheckDeadline()
     {
-        try
-        {
-            object? result = function switch
-            {
-                TracerFunctions.setup => _tracer.setup(config),
-                TracerFunctions.result => _tracer.result(_ctx, _db),
-                TracerFunctions.enter => _tracer.enter(_frame),
-                TracerFunctions.exit => _tracer.exit(_result),
-                TracerFunctions.step => _tracer.step(_log, _db),
-                TracerFunctions.postStep => _tracer.postStep(_log, _db),
-                TracerFunctions.fault => _tracer.fault(_log, _db),
-                _ => throw new ArgumentOutOfRangeException(nameof(function))
-            };
-            if (_engine.PendingInputError is { } inputError)
-            {
-                _executionToken.ThrowIfCancellationRequested();
-                throw new InvalidDataException($"{inputError}    in server-side tracer function '{function}'");
-            }
-            return result;
-        }
-        catch (ScriptInterruptedException ex) when (!_executionToken.IsCancellationRequested
-            && ex is IScriptEngineException { IsFatal: false } && _engine.PendingInputError is { } message)
-        {
-            throw new InvalidDataException($"{message}    in server-side tracer function '{function}'", ex);
-        }
-        catch (ScriptEngineException ex) when (!_executionToken.IsCancellationRequested && TryGetUserError(ex, out string message))
-        {
-            throw new InvalidDataException($"{message}    in server-side tracer function '{function}'", ex);
-        }
+        _external.ThrowIfCancellationRequested();
+        bool recordedErrorWins = !_enforceExecutionDeadline && _traceError is not null;
+        if (!recordedErrorWins && _deadline?.Expired == true) throw new GethTraceDeadlineException();
     }
 
-    private bool TryGetUserError(ScriptEngineException exception, out string message)
+    private bool IsOwnDeadlineInterruption(Exception exception) =>
+        _deadline?.Expired == true && JavaScriptTraceFailure.IsInterruption(exception);
+
+    private object? Invoke(TracerFunctions function, string? config = null)
     {
-        message = exception.Message;
-        Exception current = exception;
-        while (true)
+        CheckDeadline();
+        // A failed JS hook must not abort canonical execution or corrupt later transactions' prestate.
+        if (_traceError is not null) return null;
+        Engine.CurrentEngine = _engine;
+        bool observedNullThrow = false;
+        try
         {
-            if (current is ScriptInterruptedException interrupted)
+            // No hook starts after an interrupt was requested; the catches below give each source its own answer.
+            _engine.ThrowIfInterrupted();
+            (object? First, object? Second, bool HasSecond) arguments = function switch
             {
-                if (interrupted is not IScriptEngineException { IsFatal: false } || _engine.PendingInputError is not { } inputError) return false;
-                message = inputError;
-                return true;
-            }
-            if (current is JavaScriptInputException input)
+                TracerFunctions.setup => (config, null, false),
+                TracerFunctions.result => (_ctx, _db, true),
+                TracerFunctions.enter => (_frame, null, false),
+                TracerFunctions.exit => (_result, null, false),
+                TracerFunctions.step or TracerFunctions.postStep or TracerFunctions.fault => (_log, _db, true),
+                _ => throw new ArgumentOutOfRangeException(nameof(function))
+            };
+            object? value = _engine.InvokeCapturingNull((object)_tracer, _callbacks[function], arguments.First, arguments.Second, arguments.HasSecond, out observedNullThrow);
+            if (_captureErrors)
             {
-                message = input.Message;
-                return true;
+                _engine.ThrowIfInputFailed();
+                CheckDeadline();
             }
-            if (current is ScriptEngineException script)
-            {
-                if (script.IsFatal) return false;
-                if (script.InnerException is null) return script.ScriptExceptionAsObject is not null;
-                current = script.InnerException;
-            }
-            else if (current is TargetInvocationException { InnerException: { } inner }) current = inner;
-            else return false;
+            return value;
+        }
+        catch (Exception exception) when (_external.IsCancellationRequested && JavaScriptTraceFailure.IsInterruption(exception))
+        {
+            throw new OperationCanceledException(_external);
+        }
+        catch (Exception exception) when (IsOwnDeadlineInterruption(exception))
+        {
+            _external.ThrowIfCancellationRequested();
+            throw new GethTraceDeadlineException();
+        }
+        catch (Exception exception) when (!_captureErrors && JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow))
+        {
+            string message = function == TracerFunctions.setup ? exception.Message
+                : $"{exception.Message} in server-side tracer function '{function}'";
+            throw new InvalidDataException(message, exception);
+        }
+        catch (Exception exception) when (_captureErrors
+            && (_engine.TryGetInputError(exception, out string? inputError, observedNullThrow)
+                || JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow)))
+        {
+            CheckDeadline();
+            _engine.ThrowIfInterrupted();
+            if (function == TracerFunctions.setup)
+                throw new JavaScriptTraceFailure(exception, inputError ?? exception.Message);
+            _traceError = inputError ?? exception.Message;
+            return null;
         }
     }
 
@@ -503,4 +763,6 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         postStep = 32,
         setup = 64
     }
+
+    private sealed record HostResultOptionsCopy(JsonSerializerOptions Source, JsonSerializerOptions Options);
 }

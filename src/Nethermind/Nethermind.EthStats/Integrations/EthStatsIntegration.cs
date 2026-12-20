@@ -106,8 +106,13 @@ namespace Nethermind.EthStats.Integrations
 
             _websocketClient.DisconnectionHappened.Subscribe(reason =>
             {
-                _connected = false;
-                if (_logger.IsInfo) _logger.Info($"ETH Stats disconnected, reason: {reason}");
+                // Failed reconnect attempts raise a disconnection each time, so only the first one after a connection is logged at Info.
+                if (_connected)
+                {
+                    _connected = false;
+                    if (_logger.IsInfo) _logger.Info($"ETH Stats disconnected, reason: {reason}");
+                }
+                else if (_logger.IsDebug) _logger.Debug($"ETH Stats disconnected, reason: {reason}");
             });
 
             _messageSubscription = _websocketClient.MessageReceived.Subscribe(message => _ = HandleIncomingMessageAsync(message.Text));
@@ -195,9 +200,15 @@ namespace Nethermind.EthStats.Integrations
 
         private Task SendHistoryAsync(EthStatsHistoryRequest request)
         {
+            if (_sender.IsBackedUp)
+            {
+                if (_logger.IsDebug) _logger.Debug("ETH Stats skipping 'history' request: the server has not received the earlier messages yet.");
+                return Task.CompletedTask;
+            }
+
             NormalizeHistoryRange(request, out ulong min, out ulong max);
 
-            List<EthStatsBlock> history = new((int)(max - min + 1));
+            List<EthStatsBlock> history = [with((int)(max - min + 1))];
             for (ulong blockNumber = min; blockNumber <= max; blockNumber++)
             {
                 CoreBlock? block = _blockTree.FindBlock(blockNumber, BlockTreeLookupOptions.RequireCanonical);
@@ -307,15 +318,15 @@ namespace Nethermind.EthStats.Integrations
             }
         }
 
-        private static EthStatsBlock CreateBlockModel(CoreBlock block)
+        private EthStatsBlock CreateBlockModel(CoreBlock block)
         {
-            List<EthStatsTransaction> transactions = new(block.Transactions.Length);
+            List<EthStatsTransaction> transactions = [with(block.Transactions.Length)];
             foreach (CoreTransaction transaction in block.Transactions)
             {
                 transactions.Add(new EthStatsTransaction((transaction.Hash ?? Keccak.Zero).ToString()));
             }
 
-            List<Uncle> uncles = new(block.Uncles.Length);
+            List<Uncle> uncles = [with(block.Uncles.Length)];
             foreach (BlockHeader _ in block.Uncles)
             {
                 uncles.Add(new Uncle());
@@ -330,7 +341,7 @@ namespace Nethermind.EthStats.Integrations
                 block.GasUsed,
                 block.GasLimit,
                 block.Difficulty.ToString(),
-                (block.TotalDifficulty ?? 0).ToString(),
+                (_blockTree.GetTotalDifficulty(block.Header) ?? 0).ToString(),
                 transactions,
                 (block.TxRoot ?? Keccak.Zero).ToString(),
                 (block.StateRoot ?? Keccak.Zero).ToString(),

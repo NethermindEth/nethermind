@@ -17,15 +17,50 @@ internal class EraWriterTests
     public void Add_TotalDifficultyIsLowerThanBlock_ThrowsException()
     {
         using MemoryStream stream = new();
-        EraWriter sut = new(stream, Substitute.For<ISpecProvider>());
+        using EraWriter sut = new(stream, Substitute.For<ISpecProvider>());
 
-        Block block = Build.A.Block.WithNumber(1)
-            .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject;
-        block.Header.TotalDifficulty = 0;
+        Block block = Build.A.Block.WithNumber(1).TestObject;
 
         Assert.That(async () => await sut.Add(
             block,
+            0,
             Array.Empty<TxReceipt>()), Throws.TypeOf<ArgumentOutOfRangeException>());
+
+        Assert.That(stream.Length, Is.Zero);
+        Assert.That(async () => await sut.Finalize(), Throws.TypeOf<EraException>());
+    }
+
+    [Test]
+    public async Task Add_InvalidBlock_DoesNotChangeFirstBlockOrIndex()
+    {
+        using TempPath tmpFile = TempPath.GetTempFile();
+        Block invalidBlock = Build.A.Block.WithNumber(10).TestObject;
+        Block validBlock = Build.A.Block.WithNumber(11).TestObject;
+
+        using (EraWriter sut = new(tmpFile.Path, Substitute.For<ISpecProvider>()))
+        {
+            Assert.That(async () => await sut.Add(invalidBlock, 0, Array.Empty<TxReceipt>()),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+
+            await sut.Add(validBlock, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
+            await sut.Finalize();
+        }
+
+        using (E2StoreReader fileReader = new(tmpFile.Path))
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fileReader.First, Is.EqualTo(validBlock.Number));
+            Assert.That(fileReader.LastBlock, Is.EqualTo(validBlock.Number));
+            Assert.That(fileReader.BlockCount, Is.EqualTo(1));
+        }
+
+        using EraReader reader = new(tmpFile.Path);
+        (Block block, TxReceipt[] receipts) = await reader.GetBlockByNumber(validBlock.Number);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Number, Is.EqualTo(validBlock.Number));
+            Assert.That(receipts, Is.Empty);
+        }
     }
 
     [Test]
@@ -33,10 +68,9 @@ internal class EraWriterTests
     {
         using MemoryStream stream = new();
         using EraWriter sut = new(stream, Substitute.For<ISpecProvider>());
-        Block block1 = Build.A.Block.WithNumber(1)
-            .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject;
+        Block block1 = Build.A.Block.WithNumber(1).TestObject;
 
-        await sut.Add(block1, Array.Empty<TxReceipt>());
+        await sut.Add(block1, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
     }
 
     [Test]
@@ -49,13 +83,12 @@ internal class EraWriterTests
         EraWriter sut = new(stream, Substitute.For<ISpecProvider>());
         for (uint i = 0; i < EraWriter.MaxEra1Size; i++)
         {
-            Block block = Build.A.Block.WithNumber(i)
-                .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject;
-            await sut.Add(block, Array.Empty<TxReceipt>());
+            Block block = Build.A.Block.WithNumber(i).TestObject;
+            await sut.Add(block, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
         }
 
         Assert.That(
-            () => sut.Add(Build.A.Block.WithNumber(0).WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject, Array.Empty<TxReceipt>()),
+            () => sut.Add(Build.A.Block.WithNumber(0).TestObject, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>()),
             Throws.TypeOf<ArgumentException>());
     }
 
@@ -64,13 +97,12 @@ internal class EraWriterTests
     {
         using MemoryStream stream = new();
         EraWriter sut = new(stream, Substitute.For<ISpecProvider>());
-        Block block = Build.A.Block.WithNumber(1)
-            .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject;
+        Block block = Build.A.Block.WithNumber(1).TestObject;
 
-        await sut.Add(block, Array.Empty<TxReceipt>());
+        await sut.Add(block, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
         await sut.Finalize();
 
-        Assert.That(async () => await sut.Add(block, Array.Empty<TxReceipt>()), Throws.TypeOf<EraException>());
+        Assert.That(async () => await sut.Add(block, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>()), Throws.TypeOf<EraException>());
     }
 
     [Test]
@@ -84,15 +116,55 @@ internal class EraWriterTests
     }
 
     [Test]
+    public async Task Finalize_CalledTwice_RejectsSecondCallWithoutChangingFile()
+    {
+        using TempPath tmpFile = TempPath.GetTempFile();
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+
+        using (FileStream stream = new(tmpFile.Path, FileMode.Create))
+        using (EraWriter sut = new(stream, Substitute.For<ISpecProvider>()))
+        {
+            await sut.Add(block, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
+            await sut.Finalize();
+            byte[] finalizedBytes = await ReadArchiveBytes(stream);
+
+            Assert.That(async () => await sut.Finalize(), Throws.TypeOf<EraException>());
+            Assert.That(await ReadArchiveBytes(stream), Is.EqualTo(finalizedBytes));
+        }
+
+        using E2StoreReader fileReader = new(tmpFile.Path);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fileReader.First, Is.EqualTo(block.Number));
+            Assert.That(fileReader.BlockCount, Is.EqualTo(1));
+        }
+
+        using EraReader reader = new(tmpFile.Path);
+        (Block readBlock, TxReceipt[] receipts) = await reader.GetBlockByNumber(block.Number);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readBlock.Number, Is.EqualTo(block.Number));
+            Assert.That(receipts, Is.Empty);
+        }
+
+        static async Task<byte[]> ReadArchiveBytes(FileStream archiveStream)
+        {
+            byte[] bytes = new byte[archiveStream.Length];
+            archiveStream.Position = 0;
+            await archiveStream.ReadExactlyAsync(bytes);
+            return bytes;
+        }
+    }
+
+    [Test]
     public async Task Finalize_AddOneBlock_WritesAccumulatorEntry()
     {
         using MemoryStream stream = new();
         EraWriter sut = new(stream, Substitute.For<ISpecProvider>());
         byte[] buffer = new byte[40];
 
-        Block block = Build.A.Block.WithNumber(1)
-            .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject;
-        await sut.Add(block, Array.Empty<TxReceipt>());
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        await sut.Add(block, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
 
         await sut.Finalize();
         stream.Seek(-buffer.Length - 4 * 8, SeekOrigin.End);
@@ -108,9 +180,8 @@ internal class EraWriterTests
 
         using (EraWriter sut = new(tmpFile.Path, Substitute.For<ISpecProvider>()))
         {
-            Block block = Build.A.Block.WithNumber(0)
-                .WithTotalDifficulty(BlockHeaderBuilder.DefaultDifficulty).TestObject;
-            await sut.Add(block, Array.Empty<TxReceipt>());
+            Block block = Build.A.Block.WithNumber(0).TestObject;
+            await sut.Add(block, BlockHeaderBuilder.DefaultDifficulty, Array.Empty<TxReceipt>());
             await sut.Finalize();
         }
 

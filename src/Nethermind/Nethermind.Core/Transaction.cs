@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.ObjectPool;
@@ -35,18 +36,20 @@ namespace Nethermind.Core
         // Taiko Anchor transaction
         public bool IsAnchorTx { get; set; }
 
-        // Optimism deposit transaction fields
-        // SourceHash uniquely identifies the source of the deposit
-        public Hash256? SourceHash { get; set; }
-        // Mint is minted on L2, locked on L1, nil if no minting.
-        public UInt256 Mint { get; set; }
-        // Field indicating if this transaction is exempt from the L2 gas limit.
-        public bool IsOPSystemTransaction { get; set; }
+        /// <summary>
+        /// Plugin-owned transaction data that is not part of the core transaction model.
+        /// </summary>
+        /// <remarks>
+        /// Plugins must assign immutable data. Copies share the same reference, and the transaction pool clears
+        /// the reference when a transaction is returned to the pool.
+        /// </remarks>
+        public object? ExtensionData { get; set; }
 
-        private UInt256 _gasPrice;
+        /// <summary>Whether this transaction is a system transaction for fee and execution rules.</summary>
+        public bool IsSystemTransaction { get; set; }
+
         public ulong Nonce { get; set; }
         public UInt256 GasPrice { get => _gasPrice; set => _gasPrice = value; }
-        public UInt256? GasBottleneck { get; set; }
         public ref readonly UInt256 MaxPriorityFeePerGas => ref _gasPrice;
         public UInt256 DecodedMaxFeePerGas { get; set; }
         public UInt256 MaxFeePerGas => Supports1559 ? DecodedMaxFeePerGas : GasPrice;
@@ -71,7 +74,10 @@ namespace Nethermind.Core
         /// </summary>
         [JsonIgnore]
         public ulong BlockGasUsed { get => _blockGasUsed > 0 ? _blockGasUsed : GasLimit; set => _blockGasUsed = value; }
+        /// <summary>Whether <see cref="BlockGasUsed"/> was set by an execution rather than falling back to <see cref="GasLimit"/>.</summary>
+        internal bool HasBlockGasUsed => _blockGasUsed > 0;
         public Address? To { get; set; }
+        private UInt256 _gasPrice;
         private UInt256 _value;
         public UInt256 Value { get => _value; set => _value = value; }
         [JsonIgnore]
@@ -101,7 +107,7 @@ namespace Nethermind.Core
 
         [JsonIgnore]
         internal bool IsHashCalculated => _hash is not null;
-        internal Hash256 CalculateHashInternal()
+        private Hash256 CalculateHashInternal()
         {
             Hash256? hash = _hash;
             if (hash is not null) return hash;
@@ -112,6 +118,46 @@ namespace Nethermind.Core
         /// <summary>Computes and memoizes the hash, holding whatever exclusion the target needs.</summary>
         /// <remarks>Split per target: see <c>Transaction.std.cs</c> and <c>Transaction.zkevm.cs</c>.</remarks>
         private partial Hash256 CalculateHashSynchronized();
+
+        internal bool TryGetUnownedPreHash(ref byte[]? sharedSource, out ArraySegment<byte> preHash, out Hash256? hash)
+        {
+            hash = _hash;
+            if (hash is not null)
+            {
+                preHash = default;
+                return false;
+            }
+
+            return TryGetUnownedPreHashSynchronized(ref sharedSource, out preHash, out hash);
+        }
+
+        private partial bool TryGetUnownedPreHashSynchronized(ref byte[]? sharedSource, out ArraySegment<byte> preHash, out Hash256? hash);
+
+        private bool TryGetUnownedPreHashCore(ref byte[]? sharedSource, out ArraySegment<byte> preHash, out Hash256? hash)
+        {
+            hash = _hash;
+            if (hash is not null)
+            {
+                preHash = default;
+                return false;
+            }
+
+            if (_preHashMemoryOwner is null
+                && _preHash.Length > 0
+                && MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)_preHash, out preHash)
+                && preHash.Array is not null)
+            {
+                sharedSource ??= preHash.Array;
+                if (ReferenceEquals(sharedSource, preHash.Array))
+                {
+                    return true;
+                }
+            }
+
+            preHash = default;
+            hash = ComputeAndMemoizeHash();
+            return false;
+        }
 
         /// <summary>The memoizing computation itself, with no exclusion of its own.</summary>
         private Hash256 ComputeAndMemoizeHash()
@@ -143,6 +189,7 @@ namespace Nethermind.Core
                 {
                     ClearPreHash();
                     IntrinsicGasMemo = null;
+                    FrameSigHash = null;
                     _hash = value;
                 }
             }
@@ -150,6 +197,10 @@ namespace Nethermind.Core
 
         private Memory<byte> _preHash;
         internal ref readonly Memory<byte> PreHash => ref _preHash;
+
+        /// <summary>Sets the hash while keeping the encoding the transaction root reads.</summary>
+        /// <remarks>For an EIP-8141 frame transaction, whose hash is not that of its encoding.</remarks>
+        internal void SetHashKeepingPreHashNoLock(Hash256 hash) => _hash = hash;
         private IMemoryOwner<byte>? _preHashMemoryOwner;
         public void SetPreHash(ReadOnlySpan<byte> transactionSequence)
         {
@@ -164,6 +215,7 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
 
             int size = transactionSequence.Length;
             _preHashMemoryOwner = MemoryPool<byte>.Shared.Rent(size);
@@ -176,8 +228,20 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
             _preHash = transactionSequence;
             _preHashMemoryOwner = preHashMemoryOwner;
+        }
+
+        /// <summary>Publishes a batched hash only if this transaction still borrows exactly the bytes hashed.</summary>
+        internal void TrySetBorrowedHash(byte[] source, in ValueHash256 hash)
+        {
+            lock (this)
+            {
+                if (_hash is not null || _preHashMemoryOwner is not null || _preHash.IsEmpty || !_preHash.Equals(source.AsMemory())) return;
+                _hash = new Hash256(hash);
+                _preHash = default;
+            }
         }
 
         public void ClearPreHash()
@@ -201,28 +265,21 @@ namespace Nethermind.Core
             }
         }
 
-        public UInt256 Timestamp { get; set; }
-
         public int DataLength => Data.Length;
 
         public AccessList? AccessList { get; set; } // eip2930
 
         public UInt256? MaxFeePerBlobGas { get; set; } // eip4844
 
+        /// <summary>
+        /// The EIP-8141 <c>max_fee</c>: the total fee, in wei, a frame transaction pays at most for its execution,
+        /// state and blob gas. Zero for every other type.
+        /// </summary>
+        /// <remarks>A frame transaction has no <c>max_fee_per_gas</c>; <see cref="DecodedMaxFeePerGas"/> holds
+        /// <see cref="FrameTxValidation.ImpliedMaxFeePerGas"/>, the per-gas view mempool and block-building policy read.</remarks>
+        public UInt256 MaxFee { get; set; }
+
         public byte[]?[]? BlobVersionedHashes { get; set; } // eip4844
-
-        private object? _networkWrapper;
-
-        /// <remarks>Replacing the sidecar changes the mempool-form length, so the memoized size is dropped.</remarks>
-        public object? NetworkWrapper
-        {
-            get => _networkWrapper;
-            set
-            {
-                _networkWrapper = value;
-                _size = null;
-            }
-        }
 
         /// <summary>
         /// List of EOA code authorizations.
@@ -230,34 +287,42 @@ namespace Nethermind.Core
         /// </summary>
         public AuthorizationTuple[]? AuthorizationList { get; set; }
 
+        private sealed class FrameData
+        {
+            public TxFrame[]? Frames;
+            public UInt256[]? NonceKeys;
+            public Hash256? SigHash;
+            public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
+
+            public FrameData Copy() => (FrameData)MemberwiseClone();
+        }
+
+        private FrameData? _frameData;
+
         /// <summary>
         /// List of frames of a frame transaction.
         /// https://eips.ethereum.org/EIPS/eip-8141
         /// </summary>
-        public TxFrame[]? Frames { get; set; }
+        public TxFrame[]? Frames
+        {
+            get => _frameData?.Frames;
+            set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).Frames = value;
+            }
+        }
 
-        /// <summary>
-        /// List of protocol-validated signatures available to a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8141
-        /// </summary>
-        public TxFrameSignature[]? FrameSignatures { get; set; }
-
-        /// <summary>
-        /// Fee-payer resolved at mempool admission for an EIP-8141 frame transaction; <c>null</c> until
-        /// resolved or when it cannot be resolved natively. In-memory only (not encoded).
-        /// </summary>
-        public Address? PayerAddress { get; set; }
-
-        /// <summary>
-        /// The maximum cost mempool admission priced this transaction at, released unchanged from
-        /// <see cref="PayerAddress"/>'s exposure when the transaction leaves the pool. Recorded with no payer too,
-        /// where it reserves nothing and only prices the sender's pending total. In-memory only (not encoded).
-        /// </summary>
-        /// <remarks>
-        /// Held rather than re-derived on release: the pool keeps a blob-carrying frame transaction as a light
-        /// record with no frames, which cannot be priced, and the pricing spec moves with the head besides.
-        /// </remarks>
-        public UInt256? PayerExposure { get; set; }
+        /// <summary>The EIP-8141 signature hash memoized when <see cref="Hash"/> was last computed from the transaction's fields.</summary>
+        /// <remarks>Whatever resets the hash drops it; a caller that changes a signed field but keeps the hash must drop it
+        /// too. Held by reference, so a concurrent reader never sees a torn value.</remarks>
+        public Hash256? FrameSigHash
+        {
+            get => _frameData?.SigHash;
+            internal set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).SigHash = value;
+            }
+        }
 
         /// <summary>The EIP-8141 expiry deadline recovered from storage, for a transaction reloaded without
         /// its frames. Null for every in-memory transaction, which carries the deadline in its frames.</summary>
@@ -272,24 +337,26 @@ namespace Nethermind.Core
         /// https://eips.ethereum.org/EIPS/eip-8250
         /// </summary>
         /// <remarks><see langword="null"/> for the EIP-8141 envelope, whose single nonce is the sender's
-        /// linear account nonce — the same domain EIP-8250 addresses as the key <c>0</c>.</remarks>
-        public UInt256[]? NonceKeys { get; set; }
-
-        /// <summary>
-        /// Recent-root references declared by a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8272
-        /// </summary>
-        /// <remarks><see langword="null"/> for an envelope that predates EIP-8272, which is a different
-        /// signing payload from one carrying an empty reference list.</remarks>
-        public RecentRootReference[]? RecentRootReferences { get; set; }
-
-        /// <summary>Zero and non-zero byte counts of the EIP-8272 recent-root reference calldata, priced in addition to
-        /// frame and signature data. In-memory only; set from the canonical encoding rather than recomputed.</summary>
-        public (int ZeroBytes, int NonZeroBytes) ReferenceCalldataStats { get; set; }
+        /// linear account nonce — the domain EIP-8250 selects with the empty key set.</remarks>
+        public UInt256[]? NonceKeys
+        {
+            get => _frameData?.NonceKeys;
+            set
+            {
+                if (value is not null || _frameData is not null) (_frameData ??= new()).NonceKeys = value;
+            }
+        }
 
         /// <summary>Zero and non-zero byte counts of EIP-8250's <c>nonce_calldata</c>, priced in addition to frame and
         /// signature data. In-memory only; set from the canonical encoding rather than recomputed.</summary>
-        public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats { get; set; }
+        public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats
+        {
+            get => _frameData?.FrameCalldataStats ?? default;
+            set
+            {
+                if (value != default || _frameData is not null) (_frameData ??= new()).FrameCalldataStats = value;
+            }
+        }
 
         /// <summary>
         /// Service transactions are free. The field added to handle baseFee validation after 1559
@@ -297,20 +364,12 @@ namespace Nethermind.Core
         /// <remarks>Used for AuRa consensus.</remarks>
         public bool IsServiceTransaction { get; set; }
 
-        /// <summary>
-        /// In-memory only property, representing order of transactions going to TxPool.
-        /// </summary>
-        /// <remarks>Used for sorting in edge cases.</remarks>
-        public ulong PoolIndex { get; set; }
-
         protected int? _size = null;
 
         /// <summary>
         /// Encoded transaction length
         /// </summary>
-        public int GetLength(ITransactionSizeCalculator sizeCalculator, bool shouldCountBlobs) => shouldCountBlobs
-              ? _size ??= sizeCalculator.GetLength(this, true)
-              : sizeCalculator.GetLength(this, false);
+        public int GetLength(ITransactionSizeCalculator sizeCalculator) => _size ??= sizeCalculator.GetLength(this);
 
         /// <summary>
         /// Clears the cached encoded length after mutating fields that affect network serialization.
@@ -341,9 +400,7 @@ namespace Nethermind.Core
                 builder.AppendLine($"{indent}Gas Price: {GasPrice}");
             }
 
-            builder.AppendLine($"{indent}SourceHash: {SourceHash}");
-            builder.AppendLine($"{indent}Mint:      {Mint}");
-            builder.AppendLine($"{indent}OpSystem:  {IsOPSystemTransaction}");
+            builder.AppendLine($"{indent}System:    {IsSystemTransaction}");
             builder.AppendLine($"{indent}Gas Limit: {GasLimit}");
             builder.AppendLine($"{indent}Nonce:     {Nonce}");
             builder.AppendLine($"{indent}Value:     {Value}");
@@ -351,7 +408,6 @@ namespace Nethermind.Core
             builder.AppendLine($"{indent}Signature: {Signature?.Bytes.ToHexString()}");
             builder.AppendLine($"{indent}V:         {Signature?.V}");
             builder.AppendLine($"{indent}ChainId:   {Signature?.ChainId}");
-            builder.AppendLine($"{indent}Timestamp: {Timestamp}");
 
             if (AccessList is not null)
             {
@@ -368,8 +424,6 @@ namespace Nethermind.Core
         }
 
         public override string ToString() => ToString(string.Empty);
-
-        public bool MayHaveNetworkForm => Type is TxType.Blob or TxType.FrameTx;
 
         public class PoolPolicy : IPooledObjectPolicy<Transaction>
         {
@@ -389,12 +443,10 @@ namespace Nethermind.Core
                 obj.ChainId = default;
                 obj.Type = default;
                 obj.IsAnchorTx = default;
-                obj.SourceHash = default;
-                obj.Mint = default;
-                obj.IsOPSystemTransaction = default;
+                obj.ExtensionData = default;
+                obj.IsSystemTransaction = default;
                 obj.Nonce = default;
                 obj.GasPrice = default;
-                obj.GasBottleneck = default;
                 obj.DecodedMaxFeePerGas = default;
                 obj.GasLimit = default;
                 obj._spentGas = default;
@@ -404,24 +456,14 @@ namespace Nethermind.Core
                 obj.Data = default;
                 obj.SenderAddress = default;
                 obj.Signature = default;
-                obj.Timestamp = default;
                 obj.AccessList = default;
                 obj.MaxFeePerBlobGas = default;
+                obj.MaxFee = default;
                 obj.BlobVersionedHashes = default;
-                PooledBlobBuffers.Return(obj);
-                obj.NetworkWrapper = default;
                 obj.IsServiceTransaction = default;
-                obj.PoolIndex = default;
                 obj._size = default;
                 obj.AuthorizationList = default;
-                obj.Frames = default;
-                obj.FrameSignatures = default;
-                obj.PayerAddress = default;
-                obj.PayerExposure = default;
-                obj.NonceKeys = default;
-                obj.RecentRootReferences = default;
-                obj.ReferenceCalldataStats = default;
-                obj.FrameCalldataStats = default;
+                obj._frameData = null;
 
                 return true;
             }
@@ -440,8 +482,6 @@ namespace Nethermind.Core
         /// <param name="copyHash">Whether to copy the cached transaction hash.</param>
         public void CopyTo(Transaction tx, bool copyHash)
         {
-            // Copies share the network payload and can outlive the original transaction.
-            PooledBlobBuffers.Disown(this);
             if (copyHash)
             {
                 tx.Hash = Hash;
@@ -450,12 +490,10 @@ namespace Nethermind.Core
             tx.ChainId = ChainId;
             tx.Type = Type;
             tx.IsAnchorTx = IsAnchorTx;
-            tx.SourceHash = SourceHash;
-            tx.Mint = Mint;
-            tx.IsOPSystemTransaction = IsOPSystemTransaction;
+            tx.ExtensionData = ExtensionData;
+            tx.IsSystemTransaction = IsSystemTransaction;
             tx.Nonce = Nonce;
             tx.GasPrice = GasPrice;
-            tx.GasBottleneck = GasBottleneck;
             tx.DecodedMaxFeePerGas = DecodedMaxFeePerGas;
             tx.GasLimit = GasLimit;
             tx.To = To;
@@ -463,29 +501,34 @@ namespace Nethermind.Core
             tx.Data = Data;
             tx.SenderAddress = SenderAddress;
             tx.Signature = Signature;
-            tx.Timestamp = Timestamp;
             tx.AccessList = AccessList;
             tx.MaxFeePerBlobGas = MaxFeePerBlobGas;
+            tx.MaxFee = MaxFee;
             tx.BlobVersionedHashes = BlobVersionedHashes;
-            tx.NetworkWrapper = NetworkWrapper;
             tx.IsServiceTransaction = IsServiceTransaction;
-            tx.PoolIndex = PoolIndex;
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
-            tx.Frames = Frames;
-            tx.FrameSignatures = FrameSignatures;
-            tx.PayerAddress = PayerAddress;
-            tx.PayerExposure = PayerExposure;
-            tx.NonceKeys = NonceKeys;
-            tx.RecentRootReferences = RecentRootReferences;
-            tx.ReferenceCalldataStats = ReferenceCalldataStats;
-            tx.FrameCalldataStats = FrameCalldataStats;
+            tx._frameData = _frameData?.Copy();
+            if (!copyHash) tx.FrameSigHash = null;
         }
 
-        public virtual ProofVersion? GetProofVersion() =>
-            NetworkWrapper is ShardBlobNetworkWrapper { Version: var version }
-                ? version
-                : null;
+        /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>
+        /// <remarks>
+        /// Unlike <see cref="CopyTo(Transaction, bool)"/> into a new <see cref="Transaction"/>, it keeps the state of a
+        /// subclass. Like it, it is shallow: reference-typed fields are shared. It also keeps
+        /// <see cref="IntrinsicGasMemo"/>, which holds for the copy as long as its payload is not changed.
+        /// </remarks>
+        internal Transaction ShallowCopy()
+        {
+            lock (this)
+            {
+                // The pre-hash memory has a single owner, so it is hashed and released here rather than shared.
+                CalculateHashInternal();
+                Transaction copy = (Transaction)MemberwiseClone();
+                copy._frameData = _frameData?.Copy();
+                return copy;
+            }
+        }
     }
 
     /// <summary>
@@ -512,7 +555,7 @@ namespace Nethermind.Core
     /// <remarks>Created because of cyclic dependencies between Core and Rlp modules</remarks>
     public interface ITransactionSizeCalculator
     {
-        int GetLength(Transaction tx, bool shouldCountBlobs = true);
+        int GetLength(Transaction tx);
     }
 
     /// <summary>
@@ -520,23 +563,33 @@ namespace Nethermind.Core
     /// </summary>
     /// <param name="Blobs">Complete blob payloads, or empty entries when only cells are available.</param>
     /// <param name="Commitments">One KZG commitment per blob.</param>
-    /// <param name="Proofs">Blob proofs for V0 or all cell proofs in blob-major order for V1.</param>
+    /// <param name="Proofs">
+    /// Blob proofs for V0 or all cell proofs in blob-major order for V1, each <see cref="BytesPerProof"/> bytes long,
+    /// back to back.
+    /// </param>
     /// <param name="Version">The proof representation used by this wrapper.</param>
     /// <param name="CellMask">The cell indices available for every blob when full blobs are absent.</param>
     /// <param name="Cells">Sparse cells in blob-major order and ascending cell-index order.</param>
     public record ShardBlobNetworkWrapper(
         byte[][] Blobs,
         byte[][] Commitments,
-        byte[][] Proofs,
+        byte[] Proofs,
         ProofVersion Version,
         BlobCellMask CellMask = default,
         byte[][]? Cells = null)
     {
+        /// <summary>The length of one KZG proof in <see cref="Proofs"/>.</summary>
+        public const int BytesPerProof = 48;
+
         /// <remarks>
         /// Record copies share this token. Disown the transaction before publishing any additional
         /// reference to its wrapper or blob arrays; idempotent returns alone do not prevent use after return.
         /// </remarks>
         internal PooledBlobBuffers? PooledBuffers { get; init; }
+
+        /// <summary>Returns the pooled blob buffers this wrapper was decoded into, if any.</summary>
+        /// <remarks>The caller must drop the wrapper: its blob arrays may be reused by the pool.</remarks>
+        public void ReturnPooledBuffers() => PooledBuffers?.Return();
 
         /// <inheritdoc/>
         /// <remarks>Pool ownership is excluded so equality depends only on the payload and record type.</remarks>
@@ -561,7 +614,7 @@ namespace Nethermind.Core
         /// <param name="commitments">One KZG commitment per blob.</param>
         /// <param name="proofs">Proofs corresponding to <paramref name="version"/>.</param>
         /// <param name="version">The proof representation used by this wrapper.</param>
-        public ShardBlobNetworkWrapper(byte[][] blobs, byte[][] commitments, byte[][] proofs, ProofVersion version)
+        public ShardBlobNetworkWrapper(byte[][] blobs, byte[][] commitments, byte[] proofs, ProofVersion version)
             : this(blobs, commitments, proofs, version, default, null)
         {
         }
@@ -573,12 +626,55 @@ namespace Nethermind.Core
         /// <param name="commitments">KZG commitments.</param>
         /// <param name="proofs">Blob or cell proofs.</param>
         /// <param name="version">The proof representation.</param>
-        public void Deconstruct(out byte[][] blobs, out byte[][] commitments, out byte[][] proofs, out ProofVersion version)
+        public void Deconstruct(out byte[][] blobs, out byte[][] commitments, out byte[] proofs, out ProofVersion version)
         {
             blobs = Blobs;
             commitments = Commitments;
             proofs = Proofs;
             version = Version;
+        }
+
+        /// <summary>The number of proofs in <see cref="Proofs"/>.</summary>
+        public int ProofCount => Proofs.Length / BytesPerProof;
+
+        /// <summary>Returns <paramref name="count"/> proofs from index <paramref name="start"/>, back to back, without a copy.</summary>
+        public ReadOnlyMemory<byte> GetProofs(int start, int count = 1) =>
+            Proofs.AsMemory(start * BytesPerProof, count * BytesPerProof);
+
+        /// <summary>Copies each proof in <see cref="Proofs"/> to an array of its own.</summary>
+        public byte[][] SplitProofs() => SplitProofs(Proofs);
+
+        /// <summary>Copies each proof in <paramref name="proofs"/>, held back to back as in <see cref="Proofs"/>, to an array of its own.</summary>
+        public static byte[][] SplitProofs(ReadOnlySpan<byte> proofs)
+        {
+            byte[][] split = new byte[proofs.Length / BytesPerProof][];
+            for (int i = 0; i < split.Length; i++)
+            {
+                split[i] = proofs.Slice(i * BytesPerProof, BytesPerProof).ToArray();
+            }
+
+            return split;
+        }
+
+        /// <summary>Copies separate proofs back to back, as <see cref="Proofs"/> holds them.</summary>
+        /// <returns><see langword="false"/> when a proof is missing or is not <see cref="BytesPerProof"/> bytes long.</returns>
+        public static bool TryJoinProofs(ReadOnlySpan<byte[]?> proofs, [NotNullWhen(true)] out byte[]? joined)
+        {
+            joined = null;
+            // Checked before the allocation, so that invalid input cannot make a large buffer.
+            foreach (byte[]? proof in proofs)
+            {
+                if (proof is not { Length: BytesPerProof }) return false;
+            }
+
+            byte[] buffer = new byte[proofs.Length * BytesPerProof];
+            for (int i = 0; i < proofs.Length; i++)
+            {
+                proofs[i]!.CopyTo(buffer, i * BytesPerProof);
+            }
+
+            joined = buffer;
+            return true;
         }
 
         /// <summary>

@@ -5,6 +5,7 @@ using System;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Logging;
+using Nethermind.TxPool.Collections;
 
 namespace Nethermind.TxPool.Filters;
 
@@ -15,15 +16,24 @@ namespace Nethermind.TxPool.Filters;
 /// frame may spend here — with no simulator-side floor under it, unlike execution gas, so zeroing
 /// <see cref="ITxPoolConfig.FrameTxMaxVerifyStateGas"/> lifts that bound entirely. Runs inside the pool's
 /// head read lock, so the simulator has to bound its own wait.
-/// The simulation re-verifies the frame signatures unless <see cref="FrameTxSignatureFilter"/> already has.
+/// The simulation re-verifies the proof frames unless <see cref="FrameTxProofFilter"/> already has.
 /// Admitting an opaque transaction with no verdict leaves no payer, so <see cref="FrameTxPayerExposureFilter"/>
 /// reserves nothing against it: the exposure bound lapses while this node's own simulator is faulting.
-/// A gossiped transaction's simulation yields to block processing and to this node's block building, and is deferred.</remarks>
-internal sealed class FrameTxSimulationFilter(IFrameTxPrefixSimulator? simulator, ILogger logger, IChainHeadInfoProvider? headInfo = null) : IIncomingTxFilter
+/// A gossiped transaction's simulation yields to block processing and to this node's block building, and is deferred.
+/// An accepted prefix's code dependencies (EIP-8298 targets, EIP-8151 ecRecover signers) are reserved against <paramref name="maxPendingPerCode"/>,
+/// with the slots of the pending transaction it replaces counted as free.</remarks>
+internal sealed class FrameTxSimulationFilter(
+    IFrameTxPrefixSimulator? simulator,
+    ILogger logger,
+    IChainHeadInfoProvider? headInfo = null,
+    PendingCodeDependencyCache? codeDependencies = null,
+    int maxPendingPerCode = 0,
+    TxDistinctSortedPool? standardPool = null,
+    TxDistinctSortedPool? blobPool = null) : IIncomingTxFilter
 {
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
 
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
         // Fast path: legible prefixes resolved natively (payer already set) never reach the EVM.
         if (!tx.SupportsFrames || tx.PayerAddress is not null || simulator is null)
@@ -32,17 +42,17 @@ internal sealed class FrameTxSimulationFilter(IFrameTxPrefixSimulator? simulator
         }
 
         // An unresolved payer is either provably invalid (NoPayer) or opaque; only the latter is simulated.
-        if (FrameTxPayerResolver.Resolve(tx, state.SenderAccount).Outcome != FrameTxPayerOutcome.RequiresSimulation)
+        if (FrameTxPayerResolver.Resolve(tx.Transaction, state.SenderAccount).Outcome != FrameTxPayerOutcome.RequiresSimulation)
         {
             return AcceptTxResult.Accepted;
         }
 
         bool local = (txHandlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
         FrameTxSimulationResult result = simulator.Simulate(
-            tx,
-            signaturesPreValidated: state.FrameSignaturesVerified,
+            tx.Transaction,
+            proofsPreVerified: state.FrameProofsVerified,
             local: local,
-            preempt: local ? null : _blockWorkInProgress);
+            preempt: local || state.ReAddedFromReorg ? null : _blockWorkInProgress);
         switch (result.Outcome)
         {
             case FrameTxSimulationOutcome.Rejected:
@@ -52,11 +62,12 @@ internal sealed class FrameTxSimulationFilter(IFrameTxPrefixSimulator? simulator
                 if (result.NodeBound)
                 {
                     Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxSimulationDeferred);
-                    state.FrameSimulationYielded = result.Yielded && !local && !tx.CarriesBlobs;
+                    state.FrameValidationYielded = result.Yielded && !local && !tx.CarriesBlobs;
                     if (logger.IsTrace) logger.Trace($"Deferred frame transaction {tx.Hash}, this node's validation-prefix simulation bounds were spent: {result.Reason}.");
                     return AcceptTxResult.FrameSimulationDeferred.WithMessage(result.Reason ?? TxPoolErrorMessages.FrameSimulationDeferred);
                 }
 
+                state.FrameValidationRan = true;
                 Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxSimulationFailed);
                 if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, validation-prefix simulation rejected it: {result.Reason}.");
                 return AcceptTxResult.FrameSimulationFailed.WithMessage(result.Reason ?? TxPoolErrorMessages.FrameSimulationFailed);
@@ -68,6 +79,20 @@ internal sealed class FrameTxSimulationFilter(IFrameTxPrefixSimulator? simulator
                 return AcceptTxResult.Accepted;
 
             case FrameTxSimulationOutcome.Accepted:
+                state.FrameValidationRan = true;
+                if (result.CodeDependencies.Count > 0 && codeDependencies is not null)
+                {
+                    MempoolTransaction? replaced = standardPool is null || blobPool is null ? null : PendingReplacement.Find(tx.Transaction, standardPool, blobPool);
+                    if (!codeDependencies.TryReserve(tx.Hash!.ValueHash256, result.CodeDependencies, replaced?.Hash?.ValueHash256, maxPendingPerCode, out bool recorded))
+                    {
+                        Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxCodeDependencyLimitReached);
+                        if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, an account its prefix relies on, whose code can change, that ecRecover returned or that a paymaster delegates to, already has all its slots taken by other pending transactions.");
+                        return AcceptTxResult.FrameTxCodeDependencyLimitReached;
+                    }
+
+                    state.CodeDependenciesReserved = recorded;
+                }
+
                 tx.PayerAddress = result.Payer;
                 if (logger.IsTrace) logger.Trace($"Simulated frame transaction {tx.Hash} validation prefix; resolved payer {result.Payer}.");
                 return AcceptTxResult.Accepted;

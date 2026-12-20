@@ -190,6 +190,8 @@ public class ChainParameters
     public ulong? Eip8024TransitionTimestamp { get; set; }
     public ulong? Eip8246TransitionTimestamp { get; set; }
     public ulong? Eip8253TransitionTimestamp { get; set; }
+    public Address[]? ZeroNonceStorageAccounts { get; set; }
+    public ulong? Eip7709TransitionTimestamp { get; set; }
     public ulong? Eip8038TransitionTimestamp { get; set; }
     public ulong? Eip8282TransitionTimestamp { get; set; }
     public ulong? Eip8141TransitionTimestamp { get; set; }
@@ -197,11 +199,26 @@ public class ChainParameters
 
     public ulong? Eip8272TransitionTimestamp { get; set; }
     public ulong? Eip7906TransitionTimestamp { get; set; }
+    public ulong? Eip8151TransitionTimestamp { get; set; }
     public ulong? Eip7979TransitionTimestamp { get; set; }
     public ulong? Eip7843TransitionTimestamp { get; set; }
     public ulong? Eip7954TransitionTimestamp { get; set; }
     public ulong? Eip2780TransitionTimestamp { get; set; }
+    public ulong? Eip5920TransitionTimestamp { get; set; }
+    public ulong? Eip8116TransitionTimestamp { get; set; }
+    public ulong? Eip8360TransitionTimestamp { get; set; }
     public ulong? Eip3298TransitionTimestamp { get; set; }
     public ulong? Eip8131TransitionTimestamp { get; set; }
+    public ulong? Eip8279TransitionTimestamp { get; set; }
     public ulong? Eip7805TransitionTimestamp { get; set; }
+    public ulong? Eip8298TransitionTimestamp { get; set; }
+    /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
+    public ulong? Eip4758TransitionTimestamp { get; set; }
+    /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
+    public ulong? Eip8483TransitionTimestamp { get; set; }
+    /// <summary>The EIP-8483 validator registration predeploy the end-of-block system call targets; the loaders default it to <see cref="Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress"/>.</summary>
+    public Address? Eip8483ValidatorContractAddress { get; set; }
+    /// <summary>The EIP-8483 builder registration predeploy the end-of-block system call targets; the loaders default it to <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>.</summary>
+    public Address? Eip8483BuilderContractAddress { get; set; }
+    public ulong? Eip7851TransitionTimestamp { get; set; }
 }

@@ -22,7 +22,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
     private readonly ulong _currentBlockTimestamp;
     private readonly ulong _txIndex;
     private readonly ulong _logIndexStart;
-    private readonly List<(LogEntry Entry, ulong Index)> _logs;
+    private readonly List<LogEntry> _logs;
     private readonly Transaction _tx;
     private readonly bool _isTracingTransfers;
     private List<Log>? _frameTxLogs;
@@ -54,13 +54,14 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         _logIndexStart = logIndexStart;
         _isTracingTransfers = isTracingTransfers;
         IsTracingReceipt = true;
-        IsTracingLogs = true;
-        IsTracingActions = true;
+        // Call tracing turns off EVM fast paths, so it is kept only where the result needs it: synthetic transfer
+        // logs, frame results, and creations, whose address collision fails with no action to report its error.
+        bool isTracingCalls = isTracingTransfers || tx.SupportsFrames || tx.IsContractCreation;
+        IsTracingLogs = isTracingCalls;
+        IsTracingActions = isTracingCalls;
         _logs = [];
     }
 
-    /// <summary>The number of block log indices this transaction consumed, including those of logs a revert dropped.</summary>
-    public int LogCount { get; private set; }
     public SimulateCallResult? TraceResult { get; set; }
 
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
@@ -69,10 +70,12 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         // Logs and synthetic transfers emitted by a reverted call frame do not survive in the transaction result.
         (_callLogStarts ??= new Stack<int>()).Push(_logs.Count);
         if (!_isTracingTransfers) return;
-        if (callType == ExecutionType.DELEGATECALL) return;
+        // DELEGATECALL reports the caller's value without moving it, and CALLCODE
+        // credits its value back to the caller, so neither moves ether.
+        if (callType is ExecutionType.DELEGATECALL or ExecutionType.CALLCODE) return;
         if (!value.IsZero)
         {
-            AddLog(TransferLog.CreateSimulateTransfer(from, to, value));
+            _logs.Add(TransferLog.CreateSimulateTransfer(from, to, value));
         }
     }
 
@@ -82,14 +85,14 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         if (!_isTracingTransfers) return;
         if (!balance.IsZero)
         {
-            AddLog(TransferLog.CreateSimulateTransfer(address, refundAddress, balance));
+            _logs.Add(TransferLog.CreateSimulateTransfer(address, refundAddress, balance));
         }
     }
 
     public override void ReportLog(LogEntry log)
     {
         base.ReportLog(log);
-        AddLog(log);
+        _logs.Add(log);
     }
 
     /// <inheritdoc/>
@@ -158,24 +161,23 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         _frameLogEnd = _logs.Count;
     }
 
-    private void AddLog(LogEntry log) => _logs.Add((log, _logIndexStart + (ulong)LogCount++));
+    private void TruncateLogs(int count) => _logs.RemoveRange(count, _logs.Count - count);
 
-    private void TruncateLogs(int count)
+    public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
-        _logs.RemoveRange(count, _logs.Count - count);
-        // Like geth, a dropped log keeps its index; a frame transaction's logs are numbered as its receipt's are.
-        if (_tx.SupportsFrames) LogCount = count;
+        // The receipt logs exclude the logs of reverted call frames, as the reported logs do once their frames end.
+        if (!IsTracingLogs) _logs.AddRange(logs);
+
+        TraceResult = new SimulateCallResult
+        {
+            GasUsed = gasSpent.SpentGas,
+            MaxUsedGas = gasSpent.EffectiveMaxUsedGas,
+            ReturnData = _frameResults is { Length: > 0 } ? _frameResults[^1].ReturnData : output,
+            FrameResults = _frameResults,
+            Status = StatusCode.Success,
+            Logs = _frameTxLogs ?? BuildLogs()
+        };
     }
-
-    public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) => TraceResult = new SimulateCallResult
-    {
-        GasUsed = gasSpent.SpentGas,
-        MaxUsedGas = gasSpent.EffectiveMaxUsedGas,
-        ReturnData = _frameResults is { Length: > 0 } ? _frameResults[^1].ReturnData : output,
-        FrameResults = _frameResults,
-        Status = StatusCode.Success,
-        Logs = _frameTxLogs ?? BuildLogs()
-    };
 
     public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
     {
@@ -188,7 +190,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
             {
                 Message = FailureMessage(error),
                 // A frame transaction fails for the frame that failed, not for whichever call last errored.
-                EvmException = _frameError ?? _exceptionType,
+                EvmException = _frameError ?? (IsTracingActions ? _exceptionType : TopLevelException(output, error)),
                 // The processor reports no output for a frame transaction, so the revert data is the frame's own.
                 Data = _frameError is null ? output : failedFrameOutput
             },
@@ -204,25 +206,45 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         ? frameError.GetEvmExceptionDescription() ?? frameError.ToString()
         : error is TransactionSubstate.Revert ? "execution reverted" : "execution reverted: " + error;
 
-    private List<Log> BuildLogs() => _logs.Select(log => new Log
+    /// <summary>The exception that failed the top-level call, read from the failure the processor reports.</summary>
+    /// <remarks>
+    /// For a transaction traced without actions. A revert reports its output, or no output and the
+    /// <see cref="TransactionSubstate.Revert"/> error. An exceptional halt reports no output and the
+    /// <see cref="EvmExceptionTypeExtensions.FastToString"/> name of its exception.
+    /// </remarks>
+    private static EvmExceptionType TopLevelException(byte[] output, string? error) =>
+        output.Length > 0 || error is TransactionSubstate.Revert ? EvmExceptionType.Revert
+        : EvmExceptionTypeExtensions.FastParse(error);
+
+    private List<Log> BuildLogs()
     {
-        Address = log.Entry.Address,
-        Topics = log.Entry.Topics,
-        Data = log.Entry.Data,
-        LogIndex = log.Index,
-        TransactionHash = _tx.Hash!,
-        TransactionIndex = _txIndex,
-        BlockHash = _currentBlockHash,
-        BlockNumber = _currentBlockNumber,
-        BlockTimestamp = _currentBlockTimestamp
-    }).ToList();
+        List<Log> logs = [with(_logs.Count)];
+        for (int i = 0; i < _logs.Count; i++)
+        {
+            LogEntry entry = _logs[i];
+            logs.Add(new Log
+            {
+                Address = entry.Address,
+                Topics = entry.Topics,
+                Data = entry.Data,
+                LogIndex = _logIndexStart + (ulong)i,
+                TransactionHash = _tx.Hash!,
+                TransactionIndex = _txIndex,
+                BlockHash = _currentBlockHash,
+                BlockNumber = _currentBlockNumber,
+                BlockTimestamp = _currentBlockTimestamp
+            });
+        }
+
+        return logs;
+    }
 
     private EvmExceptionType _exceptionType = EvmExceptionType.None;
 
     public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output)
     {
         base.ReportActionEnd(gas, output);
-        if (_callLogStarts is not null && _callLogStarts.TryPop(out _) && _callLogStarts.Count == 0)
+        if (_callLogStarts is not null && _callLogStarts.TryPop(out _) && _callLogStarts.Count == 0 && _tx.SupportsFrames)
             _frameOutput = output.ToArray();
     }
 
@@ -251,7 +273,7 @@ public sealed class SimulateTxTracer : TxTracer, IFrameTxReceiptTracer
         if (_callLogStarts is null || !_callLogStarts.TryPop(out int logStart)) return;
 
         TruncateLogs(logStart);
-        if (_callLogStarts.Count == 0)
+        if (_callLogStarts.Count == 0 && _tx.SupportsFrames)
         {
             _frameOutput = output.ToArray();
         }

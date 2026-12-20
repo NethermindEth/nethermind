@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -56,12 +57,8 @@ namespace Nethermind.Synchronization.Test.FastSync
                 mock.SetFilter(((MemDb)remote.StateDb).Keys.Take(((MemDb)remote.StateDb).Keys.Count - 4).Select(HashKey).ToArray()));
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEFORE FIRST SYNC", true);
-
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
-
-            local.CompareTrees(remote, _logger, "AFTER FIRST SYNC", true);
 
             for (byte i = 0; i < 8; i++)
                 remote.StateTree
@@ -79,8 +76,6 @@ namespace Nethermind.Synchronization.Test.FastSync
             ctx.Pool.WakeUpAll();
 
             await ActivateAndWait(ctx);
-
-            local.CompareTrees(remote, _logger, "AFTER SECOND SYNC", true);
 
             for (byte i = 0; i < 16; i++)
                 remote.StateTree
@@ -121,7 +116,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -141,14 +136,17 @@ namespace Nethermind.Synchronization.Test.FastSync
             local.CompareTrees(remote, _logger, "END");
         }
 
-        [Test]
-        public async Task Calls_verify_trie_on_state_sync_finished()
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Finalizes_synced_state_only_once_verify_trie_passes(bool verified)
         {
             RemoteDbContext remote = new(_logManager);
             remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
             remote.StateTree.Commit();
 
-            IVerifyTrieStarter verifyTrieStarter = Substitute.For<IVerifyTrieStarter>();
+            // Finalizing the patricia store records the pivot as the oldest state block.
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            List<BlockHeader> verifiedPivots = [];
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
@@ -158,13 +156,228 @@ namespace Nethermind.Synchronization.Test.FastSync
                         cfg.VerifyTrieOnStateSyncFinished = true;
                         return cfg;
                     })
-                    .AddSingleton<IVerifyTrieStarter>(verifyTrieStarter);
+                    .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+                    {
+                        verifiedPivots.Add(pivot);
+                        return verified;
+                    }))
+                    .AddSingleton<IStateBoundaryWriter>(stateBoundary);
             });
 
             SafeContext ctx = container.Resolve<SafeContext>();
-            await ActivateAndWait(ctx);
+            Task sync = ctx.RunFeed(ctx.CancellationToken).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
-            verifyTrieStarter.Received(1).TryStartVerifyTrie(Arg.Any<BlockHeader>());
+            if (verified)
+            {
+                await sync;
+            }
+            else
+            {
+                Assert.That(async () => await sync, Throws.InvalidOperationException.With.Message.Contains("did not pass verification"));
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verifiedPivots, Has.Count.EqualTo(1));
+                Assert.That(verifiedPivots[0].StateRoot, Is.EqualTo(remote.StateTree.RootHash));
+            }
+            stateBoundary.Received(verified ? 1 : 0).OldestStateBlock = Arg.Any<ulong?>();
+        }
+
+        [Test]
+        public void Patricia_sync_stages_root_until_matching_finalization(
+            [Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme keyScheme)
+        {
+            (Hash256 firstRoot, byte[] firstRootData) = CreateSingleAccountRoot(1);
+            (Hash256 secondRoot, byte[] secondRootData) = CreateSingleAccountRoot(2);
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            INodeStorage nodeStorage = new NodeStorage(stateDb, keyScheme);
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsInfo.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, new OneLoggerLogManager(new ILogger(logger)), codeDb, syncConfig);
+            BlockHeader firstPivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(firstRoot).TestObject;
+            BlockHeader secondPivot = Build.A.BlockHeader.WithNumber(2).WithStateRoot(secondRoot).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, firstRoot.ValueHash256, firstRootData);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+                Assert.That(store.VerifyState(firstPivot, CancellationToken.None), Is.True);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+            }
+            logger.Received(1).Info(Arg.Is<string>(static message => message.StartsWith("Stats after finishing state ")));
+
+            // Abandoning the first attempt must not publish its root. The next attempt stages only its own root.
+            store.SaveNode(null, TreePath.Empty, secondRoot.ValueHash256, secondRootData);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+                Assert.That(store.VerifyState(secondPivot, CancellationToken.None), Is.True);
+            }
+            store.FinalizeSync(secondPivot);
+            Assert.That(store.VerifyState(secondPivot, CancellationToken.None), Is.True);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, secondRoot.ValueHash256), Is.True);
+            }
+        }
+
+        [Test]
+        public void Patricia_sync_rejects_a_hash_referenced_descendant_with_the_wrong_hash(
+            [Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme keyScheme,
+            [Values(false, true)] bool corruptStorageDescendant)
+        {
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            INodeStorage nodeStorage = new NodeStorage(stateDb, keyScheme);
+            Hash256 accountWithoutStorage = new("0100000000000000000000000000000000000000000000000000000000000001");
+            Hash256 storageAddress = new("8100000000000000000000000000000000000000000000000000000000000008");
+            StorageTree storageSource = new(new RawScopedTrieStore(nodeStorage, storageAddress), LimboLogs.Instance);
+            storageSource.Set((UInt256)1, [1]);
+            storageSource.Commit();
+
+            StateTree source = new(new RawScopedTrieStore(nodeStorage), LimboLogs.Instance);
+            source.Set(accountWithoutStorage, Build.An.Account.WithBalance((UInt256)1).TestObject);
+            source.Set(storageAddress, Build.An.Account.WithBalance((UInt256)2).WithStorageRoot(storageSource.RootHash).TestObject);
+
+            source.Commit();
+            Hash256 root = source.RootHash;
+            TrieNode rootNode = source.RootRef!;
+            rootNode.ResolveNode(source.TrieStore, TreePath.Empty);
+            byte[] rootData = rootNode.FullRlp.AsSpan().ToArray();
+
+            TreePath statePath = TreePath.Empty.Append(0);
+            TreePath parentPath = TreePath.Empty;
+            TrieNode? stateDescendant = rootNode.GetChild(source.TrieStore, ref parentPath, 0);
+            Assert.That(stateDescendant, Is.Not.Null);
+            stateDescendant!.ResolveNode(source.TrieStore, statePath);
+
+            Hash256 storageRoot = storageSource.RootHash;
+            Hash256? stateHash = stateDescendant.Keccak;
+            byte[]? stateData = stateHash is { } stateNodeHash
+                ? nodeStorage.Get(null, statePath, stateNodeHash.ValueHash256)
+                : null;
+            byte[]? storageData = nodeStorage.Get(storageAddress, TreePath.Empty, storageRoot.ValueHash256);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rootNode.NodeType, Is.EqualTo(NodeType.Branch));
+                Assert.That(stateDescendant.NodeType, Is.EqualTo(NodeType.Leaf));
+                Assert.That(stateHash, Is.Not.Null);
+                Assert.That(ValueKeccak.Compute(rootData), Is.EqualTo(root.ValueHash256));
+                Assert.That(stateData, Is.Not.Null);
+                Assert.That(stateData is not null && stateHash is not null && ValueKeccak.Compute(stateData) == stateHash.ValueHash256, Is.True);
+                Assert.That(storageData, Is.Not.Null);
+                Assert.That(storageData is not null && ValueKeccak.Compute(storageData) == storageRoot.ValueHash256, Is.True);
+            }
+
+            Hash256 stateHashValue = stateHash!;
+            byte[] stateDataValue = stateData!;
+            byte[] storageDataValue = storageData!;
+
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, LimboLogs.Instance, codeDb, syncConfig);
+            BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(root).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, rootData);
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.True);
+
+            Hash256 targetHash = corruptStorageDescendant ? storageRoot : stateHashValue;
+            Hash256? targetAddress = corruptStorageDescendant ? storageAddress : null;
+            TreePath targetPath = corruptStorageDescendant ? TreePath.Empty : statePath;
+            byte[] targetData = corruptStorageDescendant ? storageDataValue : stateDataValue;
+            byte[] corruptedData = targetData.ToArray();
+            corruptedData[^1] ^= 1;
+            nodeStorage.Set(targetAddress, targetPath, targetHash.ValueHash256, corruptedData);
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, rootData);
+
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.False);
+            Assert.That(() => store.PublishVerifiedRoot(pivot), Throws.InvalidOperationException);
+        }
+
+        [Test]
+        public void Patricia_sync_rejects_mismatched_bytecode_before_publication(
+            [Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme keyScheme)
+        {
+            byte[] code = [1, 2, 3];
+            byte[] mismatchedCode = [4, 5, 6];
+            Hash256 codeHash = Keccak.Compute(code);
+
+            StateTree stateTree = new();
+            stateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(1).WithCode(code).TestObject);
+            stateTree.UpdateRootHash();
+            Hash256 root = stateTree.RootHash;
+            byte[] rootData = stateTree.RootRef!.FullRlp.AsSpan().ToArray();
+
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            codeDb[codeHash.Bytes] = code;
+            INodeStorage nodeStorage = new NodeStorage(stateDb, keyScheme);
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, LimboLogs.Instance, codeDb, syncConfig);
+            BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(root).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, rootData);
+            bool verified = store.VerifyState(pivot, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verified, Is.True);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, root.ValueHash256), Is.False);
+            }
+
+            codeDb[codeHash.Bytes] = mismatchedCode;
+
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.False);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => store.PublishVerifiedRoot(pivot), Throws.InvalidOperationException);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, root.ValueHash256), Is.False);
+            }
+        }
+
+        [Test]
+        public void Patricia_sync_does_not_log_stats_for_failed_verification()
+        {
+            (Hash256 root, byte[] rootData) = CreateSingleAccountRoot(1);
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            INodeStorage nodeStorage = new NodeStorage(stateDb);
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsInfo.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, new OneLoggerLogManager(new ILogger(logger)), codeDb, syncConfig);
+            BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(root).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, [.. rootData.Select(static value => (byte)(value ^ 1))]);
+
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.False);
+
+            using CancellationTokenSource cancellation = new();
+            cancellation.Cancel();
+            BlockHeader emptyPivot = Build.A.BlockHeader.WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+            Assert.That(() => store.VerifyState(emptyPivot, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
+            logger.DidNotReceive().Info(Arg.Any<string>());
+        }
+
+        private static (Hash256 Root, byte[] RootData) CreateSingleAccountRoot(ulong balance)
+        {
+            StateTree stateTree = new();
+            stateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(balance).TestObject);
+            stateTree.UpdateRootHash();
+            return (stateTree.RootHash, stateTree.RootRef!.FullRlp.AsSpan().ToArray());
         }
 
         [Test]
@@ -205,7 +418,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote, static mock => mock.MaxResponseLength = 1);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -223,7 +436,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -231,6 +444,41 @@ namespace Nethermind.Synchronization.Test.FastSync
             local.CompareTrees(remote, _logger, "END");
 
             Assert.That(ctx.TreeFeed.IsRootComplete, Is.True);
+        }
+
+        [Test]
+        public async Task Releases_saved_node_caches_after_sync_and_can_sync_again()
+        {
+            string[] fieldNames = ["_alreadySavedNode", "_alreadySavedCode"];
+            object?[] GetCollections(TreeSync treeSync) =>
+                fieldNames.Select(f => typeof(TreeSync).GetField(f, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(treeSync)).ToArray();
+
+            RemoteDbContext remote = new(_logManager);
+            remote.CodeDb.Set(Keccak.Compute(TrieScenarios.Code0), TrieScenarios.Code0);
+            remote.StateTree.Set(TestItem.AddressA, TrieScenarios.AccountJustState0.WithChangedCodeHash(Keccak.Compute(TrieScenarios.Code0)));
+            remote.StateTree.Commit();
+
+            await using IContainer container = PrepareDownloader(remote);
+            IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
+            SafeContext ctx = container.Resolve<SafeContext>();
+            object?[] collectionsDuringSync = GetCollections(ctx.TreeFeed);
+
+            await ActivateAndWait(ctx);
+            local.CompareTrees(remote, _logger, "FIRST");
+
+            object?[] collectionsAfterSync = GetCollections(ctx.TreeFeed);
+            for (int i = 0; i < fieldNames.Length; i++)
+            {
+                Assert.That(collectionsAfterSync[i], Is.Not.SameAs(collectionsDuringSync[i]), fieldNames[i]);
+            }
+
+            remote.CodeDb.Set(Keccak.Compute(TrieScenarios.Code1), TrieScenarios.Code1);
+            remote.StateTree.Set(TestItem.AddressB, TrieScenarios.AccountJustState0.WithChangedCodeHash(Keccak.Compute(TrieScenarios.Code1)));
+            remote.StateTree.Commit();
+            await ctx.SuggestBlocksWithUpdatedRootHash(remote.StateTree.RootHash);
+
+            await ActivateAndWait(ctx);
+            local.CompareTrees(remote, _logger, "SECOND");
         }
 
         [Test]
@@ -246,22 +494,22 @@ namespace Nethermind.Synchronization.Test.FastSync
                 mock.SetFilter(((MemDb)remote.StateDb).Keys.Take(((MemDb)remote.StateDb).Keys.Count - 1).Select(k => HashKey(k)).ToArray()));
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEFORE FIRST SYNC");
+            local.DumpTrees(remote, _logger, "BEFORE FIRST SYNC");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx, TimeoutLength);
 
-            local.CompareTrees(remote, _logger, "AFTER FIRST SYNC");
+            local.DumpTrees(remote, _logger, "AFTER FIRST SYNC");
 
             remote.StateTree.Set(TestItem.AddressA, TrieScenarios.AccountJustState0.WithChangedBalance(123.Ether));
             remote.StateTree.Set(TestItem.AddressB, TrieScenarios.AccountJustState1.WithChangedBalance(123.Ether));
             remote.StateTree.Set(TestItem.AddressC, TrieScenarios.AccountJustState2.WithChangedBalance(123.Ether));
 
-            local.CompareTrees(remote, _logger, "BEFORE ROOT HASH UPDATE");
+            local.DumpTrees(remote, _logger, "BEFORE ROOT HASH UPDATE");
 
             remote.StateTree.UpdateRootHash();
 
-            local.CompareTrees(remote, _logger, "BEFORE COMMIT");
+            local.DumpTrees(remote, _logger, "BEFORE COMMIT");
 
             remote.StateTree.Commit();
 
@@ -290,9 +538,9 @@ namespace Nethermind.Synchronization.Test.FastSync
 
             StorageTree remoteStorageTree = new(remote.TrieStore.GetTrieStore(TestItem.AddressD), Keccak.EmptyTreeHash, LimboLogs.Instance);
             remoteStorageTree.Set(
-                Bytes.FromHexString("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb000"), new byte[] { 1 });
+                Bytes.FromHexString("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb0000000000000"), new byte[] { 1 });
             remoteStorageTree.Set(
-                Bytes.FromHexString("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb111"), new byte[] { 1 });
+                Bytes.FromHexString("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb1111111111111"), new byte[] { 1 });
             remoteStorageTree.Set(
                 Bytes.FromHexString("eeeeeeeeeeeeeeeeeeeeeb000000000000000000000000000000000000000000"), new byte[] { 1 });
             remoteStorageTree.Set(
@@ -305,7 +553,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -331,7 +579,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -359,7 +607,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -386,7 +634,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await using IContainer container = PrepareDownloader(remote);
             IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
 
-            local.CompareTrees(remote, _logger, "BEGIN");
+            local.DumpTrees(remote, _logger, "BEGIN");
 
             SafeContext ctx = container.Resolve<SafeContext>();
             await ActivateAndWait(ctx);
@@ -407,9 +655,13 @@ namespace Nethermind.Synchronization.Test.FastSync
             ctx.TreeFeed.ResetStateRootToBestSuggested();
 
             using StateSyncBatch? request = await ctx.Feed.PrepareRequest(ctx.CancellationToken);
+#pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
             Assert.That(request, Is.Not.Null);
+#pragma warning restore NUnit2045
 
             Assert.That(ctx.Feed.HandleResponse(request, new PeerInfo(Substitute.For<ISyncPeer>())), Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
+            Assert.That((data.NotAssignedCount, data.NoResponseCount), Is.EqualTo((0L, 1L)));
         }
 
         [Test]
@@ -425,9 +677,13 @@ namespace Nethermind.Synchronization.Test.FastSync
             ctx.TreeFeed.ResetStateRootToBestSuggested();
 
             using StateSyncBatch? request = await ctx.Feed.PrepareRequest(ctx.CancellationToken);
+#pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
             Assert.That(request, Is.Not.Null);
+#pragma warning restore NUnit2045
 
             Assert.That(ctx.Feed.HandleResponse(request, peer: null), Is.EqualTo(SyncResponseHandlingResult.NotAssigned));
+            DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
+            Assert.That((data.NotAssignedCount, data.NoResponseCount), Is.EqualTo((1L, 0L)));
         }
 
         [Test]
@@ -486,7 +742,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             state.Set(TestItem.KeccakB, Build.An.Account.WithNonce(2).TestObject);
             state.Commit();
 
-            List<Hash256> clearedAddresses = [];
+            List<ValueHash256> clearedAddresses = [];
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
@@ -509,7 +765,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             await ActivateAndWait(ctx);
 
             local.CompareTrees(remote, _logger, "END");
-            Assert.That(clearedAddresses, Does.Contain(TestItem.KeccakA), "EnsureStorageEmpty should be called for account with empty storage root in UpdatedStorages");
+            Assert.That(clearedAddresses, Does.Contain(TestItem.KeccakA.ValueHash256), "EnsureStorageEmpty should be called for account with empty storage root in UpdatedStorages");
         }
 
         [Test]
@@ -524,7 +780,7 @@ namespace Nethermind.Synchronization.Test.FastSync
             state.Set(TestItem.KeccakB, Build.An.Account.WithNonce(2).TestObject);
             state.Commit();
 
-            List<Hash256> clearedAddresses = [];
+            List<ValueHash256> clearedAddresses = [];
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
@@ -545,14 +801,15 @@ namespace Nethermind.Synchronization.Test.FastSync
             await ActivateAndWait(ctx);
 
             local.CompareTrees(remote, _logger, "END");
-            Assert.That(clearedAddresses, Does.Contain(TestItem.KeccakA), "EnsureStorageEmpty should be called when the account no longer exists in final state");
+            Assert.That(clearedAddresses, Does.Contain(TestItem.KeccakA.ValueHash256), "EnsureStorageEmpty should be called when the account no longer exists in final state");
         }
 
-        private class TrackingTreeSyncStore(ITreeSyncStore inner, List<Hash256> clearedAddresses) : ITreeSyncStore
+        private class TrackingTreeSyncStore(ITreeSyncStore inner, List<ValueHash256> clearedAddresses) : ITreeSyncStore
         {
             public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
+            public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
             public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
-            public void EnsureStorageEmpty(Hash256 address) { clearedAddresses.Add(address); inner.EnsureStorageEmpty(address); }
+            public void EnsureStorageEmpty(in ValueHash256 address) { clearedAddresses.Add(address); inner.EnsureStorageEmpty(address); }
             public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
             public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
         }

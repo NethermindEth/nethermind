@@ -5,9 +5,11 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.State;
 
 namespace Nethermind.Evm;
 
@@ -15,41 +17,6 @@ using Int256;
 
 public static partial class EvmInstructions
 {
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void TraceDynamicMemoryGas<TGasPolicy>(VirtualMachine<TGasPolicy> vm, ulong initialGas,
-        ulong constantCost, ulong baseCost, in UInt256 position, in UInt256 length, ulong upfrontGas = 0)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-    {
-        ulong cost = constantCost;
-        string? error;
-        if (initialGas < constantCost)
-            error = "out of gas";
-        else if (!TryGetTraceMemorySize(in position, in length, out ulong size))
-            error = "gas uint64 overflow";
-        else if (initialGas - constantCost < upfrontGas)
-            error = "out of gas: out of gas";
-        else if (size > 0x1FFFFFFFE0UL)
-            error = "out of gas: gas uint64 overflow";
-        else
-        {
-            // Geth computes diagnostic gas beyond Nethermind's allocation cap without allocating memory.
-            ulong oldWords = vm.VmState.Memory.Size / 32;
-            ulong newWords = Math.Max(oldWords, (size + 31) / 32);
-            ulong memoryCost = (newWords - oldWords) * GasCostOf.Memory +
-                newWords * newWords / 512 - oldWords * oldWords / 512;
-            if (baseCost > ulong.MaxValue - memoryCost)
-                error = "out of gas: gas uint64 overflow";
-            else
-            {
-                cost = baseCost + memoryCost;
-                error = initialGas < cost ? "out of gas" : null;
-            }
-        }
-        vm.TraceOperationGasCost(cost);
-        if (error is not null) vm.TraceActionErrorDetails(error);
-        vm.TraceOperationReady(cost, error);
-    }
-
     /// <summary>
     /// Shared copy-to-memory core used by CODECOPY and CALLDATACOPY. Pops three parameters from
     /// the stack (destination offset, source offset, length), deducts the fixed + per-word gas,
@@ -61,18 +28,19 @@ public static partial class EvmInstructions
         VirtualMachine<TGasPolicy> vm,
         ref EvmStack stack,
         ref TGasPolicy gas,
-        scoped ReadOnlySpan<byte> source)
+        scoped ReadOnlySpan<byte> source,
+        bool sourceInMemoryLayout = false)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
         if (!stack.PopMemoryPositionAndUInt256(out UInt256 a, out UInt256 b, out UInt256 result))
             return EvmExceptionType.StackUnderflow;
 
-        return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in a, in b, in result, source);
+        return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in a, in b, in result, source, sourceInMemoryLayout);
     }
 
     /// <summary>Copy-to-memory core with the three copy operands already popped, for callers that pop
-    /// preceding operands first (SIGPARAM, FRAMEDATACOPY).</summary>
+    /// preceding operands first (FRAMEDATACOPY).</summary>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static EvmExceptionType DataCopyCore<TGasPolicy, TTracingInst>(
@@ -81,13 +49,19 @@ public static partial class EvmInstructions
         in UInt256 a,
         in UInt256 b,
         in UInt256 result,
-        scoped ReadOnlySpan<byte> source)
+        scoped ReadOnlySpan<byte> source,
+        bool sourceInMemoryLayout = false)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
         ulong words = EvmCalculations.Div32Ceiling(in result, out bool outOfGas);
-        if (TTracingInst.IsActive && !outOfGas && words <= (ulong.MaxValue - GasCostOf.VeryLow) / GasCostOf.Memory)
-            vm.TraceMemoryOperationGasCost(in a, in result, GasCostOf.VeryLow + GasCostOf.Memory * words);
+        if (TTracingInst.IsActive)
+        {
+            if (TGasPolicy.GetRemainingGas(in gas) < GasCostOf.VeryLow)
+                vm.TraceOperationGasCost(GasCostOf.VeryLow);
+            else if (!outOfGas && words <= (ulong.MaxValue - GasCostOf.VeryLow) / GasCostOf.Memory)
+                vm.TraceMemoryOperationGasCost(in a, in result, GasCostOf.VeryLow + GasCostOf.Memory * words);
+        }
         if (!TGasPolicy.TryConsumeDataCopyGas(ref gas, vm.Spec, isExternalCode: false, words)) return EvmExceptionType.OutOfGas;
         if (outOfGas) goto OutOfGas;
 
@@ -96,7 +70,7 @@ public static partial class EvmInstructions
             if (!TGasPolicy.UpdateMemoryCost(ref gas, in a, result, ref vm.VmState.Memory))
                 goto OutOfGas;
 
-            vm.VmState.Memory.CopyFromZeroExtendedAfterGas(in a, source, in b, (int)result);
+            vm.VmState.Memory.CopyFromZeroExtendedAfterGas(in a, source, in b, (int)result, sourceInMemoryLayout);
 
             if (TTracingInst.IsActive)
             {
@@ -123,22 +97,27 @@ public static partial class EvmInstructions
         in UInt256 destOffset,
         in UInt256 sourceOffset,
         in UInt256 size,
-        scoped ReadOnlySpan<byte> source,
-        bool traceReturnData = false)
+        scoped ReadOnlySpan<byte> source)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
-        ulong traceInitialGas = TTracingInst.IsActive && traceReturnData ? TGasPolicy.GetRemainingGas(in gas) : 0;
+        bool traceError = DispatchFlags.ConstTracing && (TTracingInst.IsActive || vm.IsTracingActions);
+        ulong traceInitialGas = traceError ? TGasPolicy.GetRemainingGas(in gas) : 0;
         ulong words = EvmCalculations.Div32Ceiling(in size, out bool outOfGas);
-        if (TTracingInst.IsActive && traceReturnData && !outOfGas && words <= (ulong.MaxValue - GasCostOf.VeryLow) / GasCostOf.Memory)
-            vm.TraceMemoryOperationGasCost(in destOffset, in size, GasCostOf.VeryLow + GasCostOf.Memory * words);
+        if (TTracingInst.IsActive)
+        {
+            if (TGasPolicy.GetRemainingGas(in gas) < GasCostOf.VeryLow)
+                vm.TraceOperationGasCost(GasCostOf.VeryLow);
+            else if (!outOfGas && words <= (ulong.MaxValue - GasCostOf.VeryLow) / GasCostOf.Memory)
+                vm.TraceMemoryOperationGasCost(in destOffset, in size, GasCostOf.VeryLow + GasCostOf.Memory * words);
+        }
         if (!TGasPolicy.TryConsumeDataCopyGas(ref gas, vm.Spec, isExternalCode: false, words)) goto OutOfGas;
         if (outOfGas) goto OutOfGas;
 
         // Ahead of the zero-length short-circuit: a zero-length read past the end still halts.
         if (UInt256.AddOverflow(size, sourceOffset, out UInt256 end) || end > source.Length)
         {
-            if (TTracingInst.IsActive && traceReturnData)
+            if (traceError)
             {
                 // Geth calculates memory expansion before checking return-data bounds.
                 EvmPooledMemory traceMemory = vm.VmState.Memory;
@@ -146,7 +125,8 @@ public static partial class EvmInstructions
                 ulong remainingGas = TGasPolicy.GetRemainingGas(in gas);
                 if (!memoryOverflow)
                 {
-                    vm.TraceOperationGasCost(traceInitialGas - remainingGas + memoryCost);
+                    if (TTracingInst.IsActive)
+                        vm.TraceOperationGasCost(traceInitialGas - remainingGas + memoryCost);
                     if (memoryCost > remainingGas)
                         vm.TraceActionErrorDetails("out of gas");
                 }
@@ -171,9 +151,31 @@ public static partial class EvmInstructions
         return EvmExceptionType.None;
         // Jump forward to be unpredicted by the branch predictor.
     OutOfGas:
+        if (traceError) TraceCopyMemoryError(vm, in destOffset, in size, TGasPolicy.GetRemainingGas(in gas));
         return EvmExceptionType.OutOfGas;
     AccessViolation:
+        if (traceError) TraceCopyMemoryError(vm, in destOffset, in size, TGasPolicy.GetRemainingGas(in gas));
         return EvmExceptionType.AccessViolation;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void TraceCopyMemoryError<TGasPolicy>(VirtualMachine<TGasPolicy> vm, in UInt256 offset, in UInt256 length, ulong remainingGas)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        // Geth sizes memory before dynamic gas and return-data bounds checks.
+        if (!TryGetTraceMemorySize(in offset, in length, out ulong size))
+            vm.TraceActionErrorDetails("gas uint64 overflow");
+        else if (size > 0x1FFFFFFFE0UL)
+            vm.TraceActionErrorDetails("out of gas: gas uint64 overflow");
+        else if (size > EvmPooledMemory.MaxMemorySize)
+        {
+            // Price beyond the host allocation limit without expanding memory; RPC gas can exceed block limits.
+            ulong words = (size + 31) / 32;
+            ulong oldWords = vm.VmState.Memory.Size / 32;
+            ulong expansion = words * GasCostOf.Memory + words * words / 512
+                - oldWords * GasCostOf.Memory - oldWords * oldWords / 512;
+            if (expansion > remainingGas) vm.TraceActionErrorDetails("out of gas");
+        }
     }
 
     /// <summary>
@@ -198,7 +200,7 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
         => DataCopy<TGasPolicy, TTracingInst>(vm, ref stack, ref gas,
-            MemoryMarshal.CreateReadOnlySpan(in stack.InputData, (int)stack.InputDataLength));
+            MemoryMarshal.CreateReadOnlySpan(in stack.InputData, (int)stack.InputDataLength), EvmPooledMemory.IsSwizzled);
 
     /// <summary>
     /// Copies data from the previous call's return buffer into memory.
@@ -213,7 +215,7 @@ public static partial class EvmInstructions
         if (!stack.PopMemoryPositionAndUInt256(out UInt256 destOffset, out UInt256 sourceOffset, out UInt256 size))
             return EvmExceptionType.StackUnderflow;
 
-        return BoundedDataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in destOffset, in sourceOffset, in size, vm.ReturnDataBuffer.Span, traceReturnData: true);
+        return BoundedDataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in destOffset, in sourceOffset, in size, vm.ReturnDataBuffer.Span);
     }
 
     /// <summary>
@@ -225,6 +227,9 @@ public static partial class EvmInstructions
     /// <typeparam name="TTracingInst">
     /// A struct implementing <see cref="IFlag"/> that indicates whether tracing is active.
     /// </typeparam>
+    /// <typeparam name="Eip8038">Whether EIP-8038 access costs apply.</typeparam>
+    /// <typeparam name="Eip2929">Whether EIP-2929 warm/cold account access applies.</typeparam>
+    /// <typeparam name="Eip8279">Whether EIP-8279 block access list metering applies.</typeparam>
     /// <param name="vm">The current virtual machine instance.</param>
     /// <param name="stack">The EVM stack for operand retrieval and memory copy operations.</param>
     /// <param name="gas">The gas which is updated by the operation's cost.</param>
@@ -232,25 +237,13 @@ public static partial class EvmInstructions
     /// <see cref="EvmExceptionType.None"/> on success, or an appropriate error code on failure.
     /// </returns>
     [SkipLocalsInit]
-    public static EvmExceptionType InstructionExtCodeCopy<TGasPolicy, TTracingInst>(
-        ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TTracingInst : struct, IFlag
-        => (vm.Spec.IsEip8038Enabled, vm.Spec.UseHotAndColdStorage) switch
-        {
-            (true, true) => InstructionExtCodeCopy<TGasPolicy, TTracingInst, OnFlag, OnFlag>(ref stack, ref gas, vm),
-            (true, false) => InstructionExtCodeCopy<TGasPolicy, TTracingInst, OnFlag, OffFlag>(ref stack, ref gas, vm),
-            (false, true) => InstructionExtCodeCopy<TGasPolicy, TTracingInst, OffFlag, OnFlag>(ref stack, ref gas, vm),
-            (false, false) => InstructionExtCodeCopy<TGasPolicy, TTracingInst, OffFlag, OffFlag>(ref stack, ref gas, vm),
-        };
-
-    [SkipLocalsInit]
-    internal static EvmExceptionType InstructionExtCodeCopy<TGasPolicy, TTracingInst, Eip8038, Eip2929>(
+    internal static EvmExceptionType InstructionExtCodeCopy<TGasPolicy, TTracingInst, Eip8038, Eip2929, Eip8279>(
         ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
         where Eip8038 : struct, IFlag
         where Eip2929 : struct, IFlag
+        where Eip8279 : struct, IFlag
     {
         IReleaseSpec spec = vm.Spec;
         // Retrieve the target account address.
@@ -264,19 +257,17 @@ public static partial class EvmInstructions
 
         // Deduct gas cost: cost for external code access plus memory expansion cost.
         ulong words = EvmCalculations.Div32Ceiling(in result, out bool outOfGas);
-        if (TTracingInst.IsActive)
+        if (TTracingInst.IsActive && vm.IsTracingOperationStart && !outOfGas)
         {
-            ulong constantCost = spec.UseHotAndColdStorage ? GasCostOf.WarmStateRead : spec.GasCosts.ExtCodeCost;
-            ulong accessCost = vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.ExtCodeCost,
-                Eip8038.IsActive ? Eip8038Constants.WarmAccess : 0);
-            TraceDynamicMemoryGas(vm, TGasPolicy.GetRemainingGas(in gas), constantCost,
-                accessCost + GasCostOf.Memory * words, in a, in result, accessCost - constantCost);
+            ulong accessCost = vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.ExtCodeCost, Eip8038.IsActive ? Eip8038Constants.WarmAccess : 0);
+            if (words <= (ulong.MaxValue - accessCost) / GasCostOf.Memory)
+                vm.TraceMemoryOperationGasCost(in a, in result, accessCost + GasCostOf.Memory * words);
         }
         if (!TGasPolicy.TryConsumeDataCopyGas(ref gas, spec, isExternalCode: true, words)) return EvmExceptionType.OutOfGas;
         if (outOfGas) goto OutOfGas;
 
         // Charge gas for account access (considering hot/cold storage costs).
-        if (!TGasPolicy.TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref gas, spec, in vm.VmState.AccessTracker, vm.IsTracingAccess, address))
+        if (!TGasPolicy.TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref gas, spec, in vm.VmState.AccessTracker, address))
             goto OutOfGas;
 
         // EIP-8038 charges an extra warm access for the second DB read EXTCODECOPY performs.
@@ -289,13 +280,19 @@ public static partial class EvmInstructions
             if (!TGasPolicy.UpdateMemoryCost(ref gas, in a, result, ref vm.VmState.Memory))
                 goto OutOfGas;
 
+            // EIP-8279: the account enters the block access list on the transaction's first touch, metered after every charge.
+            if (Eip8279.IsActive && !vm.TryMeterBalAddress(address)) goto OutOfGas;
+
             vm.WorldState.AddAccountRead(address);
 
             CodeInfo codeInfo = vm.CodeInfoRepository
                 .GetCachedCodeInfo(address, followDelegation: false, spec, out _);
 
-            // Get the external code from the repository.
-            ReadOnlySpan<byte> externalCode = codeInfo.CodeSpan;
+            // Get the external code from the repository. A precompile's code info carries no code, but the account at
+            // its address may hold some.
+            ReadOnlySpan<byte> externalCode = codeInfo.IsPrecompile
+                ? GetCodeAtPrecompileAddress(vm.WorldState, address)
+                : codeInfo.CodeSpan;
 
             vm.VmState.Memory.CopyFromZeroExtendedAfterGas(in a, externalCode, in b, (int)result);
 
@@ -308,6 +305,9 @@ public static partial class EvmInstructions
         }
         else
         {
+            // EIP-8279: as above; a zero-length copy expands no memory.
+            if (Eip8279.IsActive && !vm.TryMeterBalAddress(address)) goto OutOfGas;
+
             vm.WorldState.AddAccountRead(address);
             vm.WorldState.RecordBytecodeAccess(address);
         }
@@ -329,6 +329,9 @@ public static partial class EvmInstructions
     /// <typeparam name="TTracingInst">
     /// A struct implementing <see cref="IFlag"/> indicating if instruction tracing is active.
     /// </typeparam>
+    /// <typeparam name="Eip8038">Whether EIP-8038 access costs apply.</typeparam>
+    /// <typeparam name="Eip2929">Whether EIP-2929 warm/cold account access applies.</typeparam>
+    /// <typeparam name="Eip8279">Whether EIP-8279 block access list metering applies.</typeparam>
     /// <param name="vm">The virtual machine instance.</param>
     /// <param name="stack">The EVM stack from which the account address is popped and where the code size is pushed.</param>
     /// <param name="gas">The gas which is updated by the operation's cost.</param>
@@ -338,26 +341,13 @@ public static partial class EvmInstructions
     /// </returns>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static OpcodeResult InstructionExtCodeSize<TGasPolicy, TTracingInst>(
-        ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, nint programCounter)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TTracingInst : struct, IFlag
-        => (vm.Spec.IsEip8038Enabled, vm.Spec.UseHotAndColdStorage) switch
-        {
-            (true, true) => InstructionExtCodeSize<TGasPolicy, TTracingInst, OnFlag, OnFlag>(ref stack, ref gas, vm, programCounter),
-            (true, false) => InstructionExtCodeSize<TGasPolicy, TTracingInst, OnFlag, OffFlag>(ref stack, ref gas, vm, programCounter),
-            (false, true) => InstructionExtCodeSize<TGasPolicy, TTracingInst, OffFlag, OnFlag>(ref stack, ref gas, vm, programCounter),
-            (false, false) => InstructionExtCodeSize<TGasPolicy, TTracingInst, OffFlag, OffFlag>(ref stack, ref gas, vm, programCounter),
-        };
-
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static OpcodeResult InstructionExtCodeSize<TGasPolicy, TTracingInst, Eip8038, Eip2929>(
+    internal static OpcodeResult InstructionExtCodeSize<TGasPolicy, TTracingInst, Eip8038, Eip2929, Eip8279>(
         ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, nint programCounter)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
         where Eip8038 : struct, IFlag
         where Eip2929 : struct, IFlag
+        where Eip8279 : struct, IFlag
     {
         IReleaseSpec spec = vm.Spec;
         // Deduct the gas cost for external code access.
@@ -367,17 +357,24 @@ public static partial class EvmInstructions
         Address? address = stack.PopAddress(vm.AddressCache);
         if (address is null) goto StackUnderflow;
 
-        ulong traceGasCost = TTracingInst.IsActive
+        ulong traceGasCost = TTracingInst.IsActive && vm.IsTracingOperationStart
             ? vm.GetAccountAccessTraceGasCost(address, spec.GasCosts.ExtCodeCost, Eip8038.IsActive ? Eip8038Constants.WarmAccess : 0)
             : 0;
-        bool gasAvailable = TGasPolicy.TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref gas, spec, in vm.VmState.AccessTracker, vm.IsTracingAccess, address);
+
+        // Charge gas for accessing the account's state.
+        bool gasAvailable = TGasPolicy.TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref gas, spec, in vm.VmState.AccessTracker, address);
 
         // EIP-8038 charges an extra warm access for the second DB read EXTCODESIZE performs.
         if (gasAvailable && Eip8038.IsActive)
             gasAvailable = TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess);
+
         if (TTracingInst.IsActive)
             vm.TraceOperationReady(traceGasCost, gasAvailable ? null : "out of gas");
-        if (!gasAvailable) goto OutOfGas;
+        if (!gasAvailable)
+            goto OutOfGas;
+
+        // EIP-8279: the account enters the block access list on the transaction's first touch, metered after its charge.
+        if (Eip8279.IsActive && !vm.TryMeterBalAddress(address)) goto OutOfGas;
 
         vm.WorldState.AddAccountRead(address);
 
@@ -433,14 +430,33 @@ public static partial class EvmInstructions
         }
 
         // No optimization applied: load the account's code from storage.
-        ReadOnlySpan<byte> accountCode = vm.CodeInfoRepository
-            .GetCachedCodeInfo(address, followDelegation: false, spec, out _)
-            .CodeSpan;
-        return new OpcodeResult(programCounter, stack.PushUInt32<TTracingInst, OnFlag>((uint)accountCode.Length));
+        CodeInfo codeInfo = vm.CodeInfoRepository
+            .GetCachedCodeInfo(address, followDelegation: false, spec, out _);
+        // A precompile's code info carries no code, but the account at its address may hold some, which the
+        // contract check above sees.
+        int codeLength = codeInfo.IsPrecompile
+            ? GetCodeAtPrecompileAddress(vm.WorldState, address).Length
+            : codeInfo.CodeSpan.Length;
+        return new OpcodeResult(programCounter, stack.PushUInt32<TTracingInst, OnFlag>((uint)codeLength));
         // Jump forward to be unpredicted by the branch predictor.
     OutOfGas:
         return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
     StackUnderflow:
         return new OpcodeResult(programCounter, EvmExceptionType.StackUnderflow);
+    }
+
+    /// <summary>Reads the code that the account at a precompile's address holds in state.</summary>
+    /// <remarks>
+    /// A call to the address runs the precompile, whose <see cref="CodeInfo"/> carries no code, but EXTCODESIZE and
+    /// EXTCODECOPY report the account's own code, as EXTCODEHASH does. Out of line, as only a precompile's address
+    /// reaches it.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ReadOnlySpan<byte> GetCodeAtPrecompileAddress(IWorldState state, Address address)
+    {
+        ValueHash256 codeHash = state.GetCodeHash(address);
+        return codeHash == ValueKeccak.OfAnEmptyString
+            ? default
+            : CodeInfoRepository.GetCodeInfo(state, address, in codeHash).CodeSpan;
     }
 }

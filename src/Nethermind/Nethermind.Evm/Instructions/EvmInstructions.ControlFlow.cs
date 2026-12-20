@@ -54,7 +54,7 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
         nint jumpOpCodeCount = 0;
-        return InstructionJump<TGasPolicy, OffFlag, OnFlag>(ref stack, ref gas, vm, ref programCounter, ref jumpOpCodeCount);
+        return InstructionJump<TGasPolicy, OffFlag, OnFlag, OffFlag>(ref stack, ref gas, vm, ref programCounter, ref jumpOpCodeCount);
     }
 
     /// <summary>
@@ -67,17 +67,18 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
         nint jumpOpCodeCount = 0;
-        return InstructionJump<TGasPolicy, OnFlag, OnFlag>(ref stack, ref gas, vm, ref programCounter, ref jumpOpCodeCount);
+        return InstructionJump<TGasPolicy, OnFlag, OnFlag, OffFlag>(ref stack, ref gas, vm, ref programCounter, ref jumpOpCodeCount);
     }
 
     /// <summary>
-    /// Executes an untraced, non-cancelable JUMP while carrying the landed JUMPDEST count in the
+    /// Executes an untraced JUMP while carrying the landed JUMPDEST count in the
     /// dispatch frame. The <typeparamref name="TUseVmCounter"/> specialization keeps the hot
     /// host path independent of the VM when the counter is flushed by the caller.
     /// </summary>
+    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <see cref="ChargeFixedGas"/>.</typeparam>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static EvmExceptionType InstructionJumpCore<TGasPolicy, TUseVmCounter>(
+    internal static EvmExceptionType InstructionJumpCore<TGasPolicy, TUseVmCounter, TCarriedGas>(
         ref EvmStack stack,
         ref TGasPolicy gas,
         VirtualMachine<TGasPolicy> vm,
@@ -85,15 +86,16 @@ public static partial class EvmInstructions
         ref nint jumpOpCodeCount)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TUseVmCounter : struct, IFlag
+        where TCarriedGas : struct, IFlag
     {
-        OpcodeResult result = InstructionJump<TGasPolicy, OnFlag, TUseVmCounter>(
+        OpcodeResult result = InstructionJump<TGasPolicy, OnFlag, TUseVmCounter, TCarriedGas>(
             ref stack, ref gas, vm, ref programCounter, ref jumpOpCodeCount);
         return result.Exception;
     }
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static OpcodeResult InstructionJump<TGasPolicy, TSkipJumpDest, TUseVmCounter>(
+    private static OpcodeResult InstructionJump<TGasPolicy, TSkipJumpDest, TUseVmCounter, TCarriedGas>(
         ref EvmStack stack,
         ref TGasPolicy gas,
         VirtualMachine<TGasPolicy> vm,
@@ -102,15 +104,16 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TSkipJumpDest : struct, IFlag
         where TUseVmCounter : struct, IFlag
+        where TCarriedGas : struct, IFlag
     {
         // Deduct the gas cost for performing a jump.
-        if (!TGasPolicy.UpdateGas<JumpGasCost>(ref gas)) return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
+        if (!ChargeFixedGas<TGasPolicy, JumpGasCost, TCarriedGas>(ref gas)) return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
         // Pop the jump destination from the stack.
         if (!stack.EnsureDepth(1)) goto StackUnderflow;
         // Validate the jump destination and update the program counter if valid.
         nint destination = JumpDestination(ref stack.PopBytesByRefUnchecked(), ref stack);
         if (destination < 0) goto InvalidJumpDestination;
-        if (!SkipJumpDest<TGasPolicy, TSkipJumpDest, TUseVmCounter>(
+        if (!SkipJumpDest<TGasPolicy, TSkipJumpDest, TUseVmCounter, TCarriedGas>(
                 vm, ref gas, destination, ref jumpOpCodeCount, out programCounter))
             return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
         PrefetchCodeAtDestination(ref stack, programCounter);
@@ -153,14 +156,53 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         => InstructionJumpIf<TGasPolicy, OnFlag>(ref stack, ref gas, vm, programCounter);
 
+    /// <summary>
+    /// <see cref="InstructionJumpIfAndSkipJumpDest{TGasPolicy}"/> inlined into untraced dispatch, counting the
+    /// landed <c>JUMPDEST</c> in the dispatch counter.
+    /// </summary>
+    /// <remarks>
+    /// Inlined, the handler has no call to save its arguments around, so gas, counter and program counter stay in
+    /// registers and the taken jump does not write the machine's counter through memory.
+    /// </remarks>
+    /// <param name="programCounter">Past <c>JUMPI</c> on entry; the destination, past its <c>JUMPDEST</c>, after a taken jump.</param>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static EvmExceptionType InstructionJumpIfCore<TGasPolicy>(
+        ref EvmStack stack,
+        ref TGasPolicy gas,
+        ref nint programCounter,
+        ref nint jumpOpCodeCount)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        => InstructionJumpIf<TGasPolicy, OnFlag, OffFlag, OnFlag>(ref stack, ref gas, null!, ref programCounter, ref jumpOpCodeCount);
+
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static OpcodeResult InstructionJumpIf<TGasPolicy, TSkipJumpDest>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, nint programCounter)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TSkipJumpDest : struct, IFlag
     {
+        nint jumpOpCodeCount = 0;
+        EvmExceptionType exceptionType = InstructionJumpIf<TGasPolicy, TSkipJumpDest, OnFlag, OffFlag>(
+            ref stack, ref gas, vm, ref programCounter, ref jumpOpCodeCount);
+        return new OpcodeResult(programCounter, exceptionType);
+    }
+
+    /// <param name="programCounter">Past <c>JUMPI</c> on entry; unchanged on failure before the destination is reached.</param>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType InstructionJumpIf<TGasPolicy, TSkipJumpDest, TUseVmCounter, TCarriedGas>(
+        ref EvmStack stack,
+        ref TGasPolicy gas,
+        VirtualMachine<TGasPolicy> vm,
+        ref nint programCounter,
+        ref nint jumpOpCodeCount)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TSkipJumpDest : struct, IFlag
+        where TUseVmCounter : struct, IFlag
+        where TCarriedGas : struct, IFlag
+    {
         // Deduct the high gas cost for a conditional jump.
-        if (!TGasPolicy.UpdateGas<JumpIGasCost>(ref gas)) return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
+        if (!ChargeFixedGas<TGasPolicy, JumpIGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
         // The condition sits directly below the destination, so one depth check covers both.
         if (!stack.EnsureDepth(2)) goto StackUnderflow;
         ref byte condition = ref stack.Pop2BytesByRefUnchecked();
@@ -170,33 +212,23 @@ public static partial class EvmInstructions
         {
             nint destination = JumpDestination(ref Unsafe.Add(ref condition, EvmStack.WordSize), ref stack);
             if (destination < 0) goto InvalidJumpDestination;
-            if (!SkipJumpDest<TGasPolicy, TSkipJumpDest>(vm, ref gas, destination, out programCounter))
-                return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
+            if (!SkipJumpDest<TGasPolicy, TSkipJumpDest, TUseVmCounter, TCarriedGas>(vm, ref gas, destination, ref jumpOpCodeCount, out programCounter))
+                return EvmExceptionType.OutOfGas;
             PrefetchCodeAtDestination(ref stack, programCounter);
         }
 
-        return new OpcodeResult(programCounter, EvmExceptionType.None);
+        return EvmExceptionType.None;
         // Jump forward to be unpredicted by the branch predictor.
     StackUnderflow:
-        return new OpcodeResult(programCounter, EvmExceptionType.StackUnderflow);
+        return EvmExceptionType.StackUnderflow;
     InvalidJumpDestination:
-        return new OpcodeResult(programCounter, EvmExceptionType.InvalidJumpDestination);
+        return EvmExceptionType.InvalidJumpDestination;
     }
 
     /// <summary>Steps past a landed-on <c>JUMPDEST</c> and returns whether its gas charge succeeded.</summary>
     /// <remarks>An EIP-7979 <c>CALLDEST</c> is priced as a <c>JUMPDEST</c>, so this also steps past one.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SkipJumpDest<TGasPolicy, TSkipJumpDest>(VirtualMachine<TGasPolicy> vm, ref TGasPolicy gas, nint destination, out nint programCounter)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TSkipJumpDest : struct, IFlag
-    {
-        nint jumpOpCodeCount = 0;
-        return SkipJumpDest<TGasPolicy, TSkipJumpDest, OnFlag>(
-            vm, ref gas, destination, ref jumpOpCodeCount, out programCounter);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SkipJumpDest<TGasPolicy, TSkipJumpDest, TUseVmCounter>(
+    private static bool SkipJumpDest<TGasPolicy, TSkipJumpDest, TUseVmCounter, TCarriedGas>(
         VirtualMachine<TGasPolicy> vm,
         ref TGasPolicy gas,
         nint destination,
@@ -205,6 +237,7 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TSkipJumpDest : struct, IFlag
         where TUseVmCounter : struct, IFlag
+        where TCarriedGas : struct, IFlag
     {
         programCounter = destination;
         if (TSkipJumpDest.IsActive)
@@ -218,11 +251,25 @@ public static partial class EvmInstructions
                     jumpOpCodeCount++;
             }
             programCounter++;
-            return TGasPolicy.UpdateGas<JumpDestGasCost>(ref gas);
+            return ChargeFixedGas<TGasPolicy, JumpDestGasCost, TCarriedGas>(ref gas);
         }
 
         return true;
     }
+
+    /// <summary>Charges <typeparamref name="TCost"/> to <paramref name="gas"/>.</summary>
+    /// <typeparam name="TCarriedGas">
+    /// Whether <paramref name="gas"/> is the local policy untraced dispatch runs a fused body on, holding only the gas it
+    /// carries. A failed charge then leaves that gas as it found it, and the handler reports it to the frame's policy when
+    /// it exits, so the gas the handler started with need not stay live across the body. Otherwise a failed charge
+    /// records the halt in <paramref name="gas"/> itself.
+    /// </typeparam>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ChargeFixedGas<TGasPolicy, TCost, TCarriedGas>(ref TGasPolicy gas)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TCost : struct, IGasCost
+        where TCarriedGas : struct, IFlag =>
+        TCarriedGas.IsActive ? TGasPolicy.TryConsume(ref gas, TCost.GasCost) : TGasPolicy.UpdateGas<TCost>(ref gas);
 
     /// <summary>
     /// EIP-7979 <c>CALLSUB</c>: pops a destination, which must be a <c>CALLDEST</c>, pushes the position of the
@@ -254,22 +301,44 @@ public static partial class EvmInstructions
         where TSkipCallDest : struct, IFlag
     {
         if (!TGasPolicy.UpdateGas<CallSubGasCost>(ref gas)) return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
-        if (!stack.EnsureDepth(1)) goto StackUnderflow;
-        nint destination = CallDestination(ref stack.PopBytesByRefUnchecked(), ref stack);
-        if (destination < 0) goto InvalidJumpDestination;
-        if (!vm.VmState.TryPushReturnAddress((int)programCounter)) goto ReturnStackOverflow;
-        if (!SkipJumpDest<TGasPolicy, TSkipCallDest>(vm, ref gas, destination, out programCounter))
-            return new OpcodeResult(programCounter, EvmExceptionType.OutOfGas);
-        PrefetchCodeAtDestination(ref stack, programCounter);
+        if (!stack.EnsureDepth(1)) return new OpcodeResult(programCounter, EvmExceptionType.StackUnderflow);
+        nint callOpCodeCount = 0;
+        EvmExceptionType result = CallSubTo<TGasPolicy, TSkipCallDest, OnFlag, OffFlag>(
+            ref stack, ref gas, vm, JumpDestination(ref stack.PopBytesByRefUnchecked(), ref stack), ref programCounter, ref callOpCodeCount);
+        return new OpcodeResult(programCounter, result);
+    }
 
-        return new OpcodeResult(programCounter, EvmExceptionType.None);
-        // Jump forward to be unpredicted by the branch predictor.
-    StackUnderflow:
-        return new OpcodeResult(programCounter, EvmExceptionType.StackUnderflow);
-    InvalidJumpDestination:
-        return new OpcodeResult(programCounter, EvmExceptionType.InvalidJumpDestination);
-    ReturnStackOverflow:
-        return new OpcodeResult(programCounter, EvmExceptionType.ReturnStackOverflow);
+    /// <summary>
+    /// Completes an EIP-7979 <c>CALLSUB</c> whose gas is charged: checks that <paramref name="destination"/> is a
+    /// <c>CALLDEST</c>, pushes the return address and moves to the destination.
+    /// </summary>
+    /// <param name="destination">The destination as <see cref="JumpDestination(ref byte, ref EvmStack)"/> returns it.</param>
+    /// <param name="programCounter">The return address on entry; the destination, or past its <c>CALLDEST</c>, on success.</param>
+    /// <remarks>
+    /// Requires <see cref="EvmStack.UseCallDestinations"/>, whose bitmap marks both markers; the code byte tells
+    /// them apart. A marked position is inside the code, so the byte read is in bounds.
+    /// </remarks>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType CallSubTo<TGasPolicy, TSkipCallDest, TUseVmCounter, TCarriedGas>(
+        ref EvmStack stack,
+        ref TGasPolicy gas,
+        VirtualMachine<TGasPolicy> vm,
+        nint destination,
+        ref nint programCounter,
+        ref nint opCodeCount)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TSkipCallDest : struct, IFlag
+        where TUseVmCounter : struct, IFlag
+        where TCarriedGas : struct, IFlag
+    {
+        if (destination < 0 || Unsafe.Add(ref stack.Code, destination) != (byte)Instruction.CALLDEST)
+            return EvmExceptionType.InvalidJumpDestination;
+        if (!vm.VmState.TryPushReturnAddress((int)programCounter)) return EvmExceptionType.ReturnStackOverflow;
+        if (!SkipJumpDest<TGasPolicy, TSkipCallDest, TUseVmCounter, TCarriedGas>(vm, ref gas, destination, ref opCodeCount, out programCounter))
+            return EvmExceptionType.OutOfGas;
+        PrefetchCodeAtDestination(ref stack, programCounter);
+        return EvmExceptionType.None;
     }
 
     /// <summary>EIP-7979 <c>RETURNSUB</c>: resumes at the position popped off the frame's return stack.</summary>
@@ -303,8 +372,9 @@ public static partial class EvmInstructions
     /// </summary>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static EvmExceptionType InstructionRevert<TGasPolicy>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    public static EvmExceptionType InstructionRevert<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
     {
         // Attempt to pop memory offset and length; if either fails, signal a stack underflow.
         if (!stack.PopMemoryPositionAndUInt256(out UInt256 position, out UInt256 length))
@@ -313,7 +383,7 @@ public static partial class EvmInstructions
         }
 
         // Ensure sufficient gas for any required memory expansion.
-        if (DispatchFlags.ConstTracing && vm.TxTracer.IsTracingInstructions)
+        if (DispatchFlags.ConstTracing && TTracingInst.IsActive)
             vm.TraceMemoryOperationGasCost(in position, in length);
 
         if (!TGasPolicy.UpdateMemoryCost(ref gas, in position, in length, ref vm.VmState.Memory))
@@ -321,7 +391,7 @@ public static partial class EvmInstructions
             goto OutOfGas;
         }
 
-        vm.StageReturnData(vm.VmState.Memory.LoadSpanAfterGas(in position, in length));
+        vm.StageReturnData(vm.VmState.Memory.LoadLaidOutSpanAfterGas(in position, in length), isRevert: true, EvmPooledMemory.IsSwizzled);
 
         return EvmExceptionType.Revert;
         // Jump forward to be unpredicted by the branch predictor.
@@ -332,51 +402,90 @@ public static partial class EvmInstructions
     }
 
     /// <summary>
-    /// Executes the SELFDESTRUCT opcode.
+    /// Executes the SELFDESTRUCT opcode (SENDALL under EIP-4758).
     /// This method handles gas adjustments, account balance transfers,
-    /// and marks the executing account for destruction.
+    /// and marks the executing account for destruction where the fork still allows it.
     /// </summary>
     [SkipLocalsInit]
-    internal static EvmExceptionType InstructionSelfDestruct<TGasPolicy, TEip8037, TEip7708, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    internal static EvmExceptionType InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec, TOpcodeHooks>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
         where TEip8037 : struct, IFlag
         where TEip7708 : struct, IFlag
         where TSpec : struct, ISelfDestructSpec
+        where TOpcodeHooks : struct, IFlag
     {
-        vm.MetricsCounters.IncrementSelfDestructs();
+        // EIP-8141: SELFDESTRUCT reverts in a frame transaction
+        if (vm.TxExecutionContext.FrameTxContext is not null)
+        {
+            if (TTracingInst.IsActive)
+                vm.TraceOperationReady(0);
+            vm.StageReturnData(default, isRevert: true);
+            return EvmExceptionType.Revert;
+        }
 
-        if (DispatchFlags.ConstTracing && vm.TxTracer.IsTracingInstructions)
-            TraceSelfDestructGas<TGasPolicy, TEip8037, TSpec>(stack, in gas, vm);
+        vm.MetricsCounters.IncrementSelfDestructs();
 
         VmState<TGasPolicy> vmState = vm.VmState;
         IReleaseSpec spec = vm.Spec;
         IWorldState state = vm.WorldState;
 
-        // SELFDESTRUCT is forbidden during static calls.
-        if (vmState.IsStatic)
-            goto StaticCallViolation;
-
-        // If Shanghai DDoS protection is active, charge the appropriate gas cost.
-        if (TSpec.UseShanghaiDDosProtection)
+        // From Berlin, Geth charges the 5000 as constant gas, before its gas function checks write protection.
+        if (TSpec.UseShanghaiDDosProtection && TSpec.UseHotAndColdStorage)
         {
             if (!TGasPolicy.TryConsumeSelfDestructGas(ref gas))
                 goto OutOfGas;
         }
 
+        // A machine with opcode hooks may run SELFDESTRUCT its own way once the constant charge above is paid. A static
+        // frame never reaches it: it fails write protection below, after the same charge.
+        if (TOpcodeHooks.IsActive && !vmState.IsStatic && vm.TryExecuteSelfDestruct(ref stack, ref gas, out EvmExceptionType hookResult))
+            return hookResult;
+
         // Pop the inheritor address from the stack; signal underflow if missing.
         Address? inheritor = stack.PopAddress(vm.AddressCache);
         if (inheritor is null)
+        {
+            if (DispatchFlags.ConstTracing && vm.IsTracingActions) vm.TraceActionErrorDetails("stack underflow (0 <=> 1)");
             goto StackUnderflow;
+        }
+
+        // SELFDESTRUCT is forbidden during static calls.
+        if (vmState.IsStatic)
+        {
+            // Geth's gas function raises write protection after the constant charge and reports it as out of gas.
+            if (TTracingInst.IsActive) vm.TraceOperationReady(SelfDestructConstantGas<TSpec>(), "out of gas: write protection");
+            goto StaticCallViolation;
+        }
+
+        // Before Berlin, Geth prices the 5000 in its gas function, after write protection.
+        if (TSpec.UseShanghaiDDosProtection && !TSpec.UseHotAndColdStorage && !TGasPolicy.TryConsumeSelfDestructGas(ref gas))
+        {
+            if (TTracingInst.IsActive) TraceSelfDestructBaseOutOfGas<TGasPolicy, TEip8037, TSpec>(vm, inheritor);
+            goto OutOfGas;
+        }
 
         // Charge gas for SELFDESTRUCT beneficiary access; if insufficient, signal out-of-gas.
-        if (!TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vmState.AccessTracker, vm.IsTracingAccess, inheritor, AccountAccessKind.SelfDestructBeneficiary))
+        ulong traceAccessCost = TTracingInst.IsActive ? TGasPolicy.GetRemainingGas(in gas) : 0;
+        if (!TSpec.TryConsumeAccountAccessGas<TGasPolicy>(ref gas, spec, in vmState.AccessTracker, inheritor, AccountAccessKind.SelfDestructBeneficiary))
+        {
+            // Geth's gas function stops on a cold beneficiary it cannot pay for, and only its EIP-8038 form keeps that charge.
+            if (TTracingInst.IsActive)
+                vm.TraceOperationReady(SelfDestructGas<TSpec>() + (TSpec.IsEip8038Enabled ? spec.GasCosts.ColdAccountAccessCost : 0), "out of gas: out of gas");
+            goto OutOfGas;
+        }
+        if (TTracingInst.IsActive) traceAccessCost -= TGasPolicy.GetRemainingGas(in gas);
+
+        // EIP-8279: the beneficiary enters the block access list on the transaction's first touch.
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(inheritor))
             goto OutOfGas;
 
         Address executingAccount = vmState.Env.ExecutingAccount;
-        bool createInSameTx = vmState.AccessTracker.CreateList.Contains(executingAccount);
-        bool selfdestructOnlyOnSameTx = TSpec.SelfdestructOnlyOnSameTransaction;
-        // Mark the executing account for destruction if allowed.
-        if (!selfdestructOnlyOnSameTx || createInSameTx)
+        // Mark the executing account for destruction if allowed: always before EIP-6780, only when created in this
+        // transaction under it, and never under EIP-4758 (SENDALL), which only moves the balance.
+        bool destroys = !TSpec.IsEip4758Enabled
+            && (!TSpec.SelfdestructOnlyOnSameTransaction || vmState.AccessTracker.CreateList.Contains(executingAccount));
+        if (destroys)
             vmState.AccessTracker.ToBeDestroyed(executingAccount);
 
         // Retrieve the current balance for transfer.
@@ -387,19 +496,52 @@ public static partial class EvmInstructions
 
         // Charge gas if transferring to a dead or non-existent account.
         bool inheritorAccountExists = state.AccountExists(inheritor);
-        bool chargesNewAccount = TSpec.ClearEmptyAccountWhenTouched switch
-        {
-            true => !result.IsZero && state.IsDeadAccount(inheritor),
-            false => !inheritorAccountExists && TSpec.UseShanghaiDDosProtection,
-        };
+        bool chargesNewAccount = ChargesNewAccount<TSpec>(state, inheritor, in result, inheritorAccountExists);
 
         // EIP-8038 adds an ACCOUNT_WRITE execution charge on top of the NEW_ACCOUNT state gas;
         // charge execution first so an execution-gas OOG does not spill state gas.
-        bool outOfGas = chargesNewAccount &&
+        if (chargesNewAccount &&
             !((!TSpec.IsEip8038Enabled || TGasPolicy.UpdateGas(ref gas, Eip8038Constants.AccountWrite))
-              && TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref gas));
+              && TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref gas)))
+        {
+            if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, 0, "out of gas");
+            goto OutOfGas;
+        }
 
-        if (outOfGas) goto OutOfGas;
+        // EIP-8360: price the balance changes of TCREATE accounts on either side of the transfer. A self-targeting
+        // SELFDESTRUCT moves no value; a pre-EIP-8246 burn happens at tx finalization, outside the tables.
+        ulong traceTransientCreateCost = 0;
+        if (TSpec.IsEip8360Enabled && vmState.AccessTracker.TransientCreates is not null && !result.IsZero && !inheritor.Equals(executingAccount))
+        {
+            if (vmState.IsTransientCreateContext
+                && vmState.AccessTracker.IsTransientCreate(state, executingAccount, out UInt256 original))
+            {
+                if (TTracingInst.IsActive) traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in result);
+                if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in result, UInt256.Zero))
+                {
+                    if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, "out of gas");
+                    goto OutOfGas;
+                }
+            }
+
+            if (vmState.AccessTracker.IsTransientCreate(state, inheritor, out original))
+            {
+                UInt256 inheritorBalance = state.GetBalance(inheritor);
+                if (TTracingInst.IsActive) traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in inheritorBalance);
+                if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in inheritorBalance, inheritorBalance + result))
+                {
+                    if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, "out of gas");
+                    goto OutOfGas;
+                }
+            }
+        }
+
+        if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, null);
+
+        // EIP-8279: a sweep to another account puts both post balances in the block access list.
+        if (TSpec.IsEip8279Enabled && !result.IsZero && !inheritor.Equals(executingAccount)
+            && !vm.TryMeterBalData(2 * Eip8279Constants.BalanceBytes))
+            goto OutOfGas;
 
         // Transfer the self-destruct balance without creating an empty beneficiary.
         if (!inheritorAccountExists)
@@ -411,9 +553,10 @@ public static partial class EvmInstructions
             state.AddToBalance(inheritor, result, spec);
         }
 
-        // Self-targeting SELFDESTRUCT moves no ETH and emits no log: a pure no-op for the EIP-6780
-        // case (not in the destroy list), while EIP-8246 still finalizes but preserves the balance.
-        if (inheritor.Equals(executingAccount) && (TSpec.RemoveSelfdestructBurn || (selfdestructOnlyOnSameTx && !createInSameTx)))
+        // Self-targeting SELFDESTRUCT moves no ETH and emits no log: a pure no-op for a surviving account (EIP-6780
+        // outside the creation transaction, or always under EIP-4758), while EIP-8246 still finalizes but preserves
+        // the balance.
+        if (inheritor.Equals(executingAccount) && (TSpec.RemoveSelfdestructBurn || !destroys))
             goto Stop;
 
         vm.AddSelfDestructLog<TEip8037, TEip7708>(executingAccount, inheritor, result);
@@ -432,61 +575,57 @@ public static partial class EvmInstructions
         return EvmExceptionType.StaticCallViolation;
     }
 
+    /// <summary>SELFDESTRUCT's base charge, which EIP-150 adds.</summary>
+    private static ulong SelfDestructGas<TSpec>() where TSpec : struct, ISelfDestructSpec =>
+        TSpec.UseShanghaiDDosProtection ? GasCostOf.SelfDestructEip150 : 0;
+
+    /// <summary>The part of SELFDESTRUCT's cost Geth charges as constant gas: the base charge from Berlin, nothing before.</summary>
+    internal static ulong SelfDestructConstantGas<TSpec>() where TSpec : struct, ISelfDestructSpec =>
+        TSpec.UseHotAndColdStorage ? SelfDestructGas<TSpec>() : 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ChargesNewAccount<TSpec>(IWorldState state, Address inheritor, in UInt256 balance, bool inheritorAccountExists)
+        where TSpec : struct, ISelfDestructSpec => TSpec.ClearEmptyAccountWhenTouched switch
+        {
+            true => !balance.IsZero && state.IsDeadAccount(inheritor),
+            false => !inheritorAccountExists && TSpec.UseShanghaiDDosProtection,
+        };
+
+    /// <summary>The ACCOUNT_WRITE execution gas EIP-8360 charges when a TCREATE account first moves away from its original balance.</summary>
+    /// <remarks>SELFDESTRUCT calls this only for a non-zero transfer, so the balance always changes.</remarks>
+    private static ulong TransientCreateBalanceWriteCost<TSpec>(in UInt256 original, in UInt256 current) where TSpec : struct, ISelfDestructSpec =>
+        TSpec.IsEip8038Enabled && current == original ? Eip8038Constants.AccountWrite : 0;
+
+    /// <summary>Reports SELFDESTRUCT's cost from the step after its last gas charge and before it moves the balance, as Geth charges it before executing.</summary>
+    /// <remarks>
+    /// The cost holds execution gas alone, as Geth's <c>OnOpcode</c> reports it, so state gas (EIP-8037's new account,
+    /// EIP-8360's balance changes) counts only through the out of gas it may cause.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void TraceSelfDestructGas<TGasPolicy, TEip8037, TSpec>(EvmStack stack, in TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    private static void TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(VirtualMachine<TGasPolicy> vm, ulong accessCost, bool chargesNewAccount,
+        ulong transientCreateCost, string? error)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TEip8037 : struct, IFlag
         where TSpec : struct, ISelfDestructSpec
     {
-        Address? beneficiary = stack.PopAddress(vm.AddressCache);
-        if (beneficiary is null) return;
+        ulong newAccountCost = !chargesNewAccount ? 0
+            : (TSpec.IsEip8038Enabled ? Eip8038Constants.AccountWrite : 0) + (TEip8037.IsActive ? 0 : GasCostOf.NewAccount);
+        ulong gasCost = SelfDestructGas<TSpec>() + accessCost + newAccountCost + transientCreateCost;
+        // EIP-8037: as in Geth, a step that runs costs its execution charge; state gas spilled into gas_left shows only in the remaining gas.
+        if (TEip8037.IsActive && error is null) vm.TraceOperationGasCost(gasCost);
+        vm.TraceOperationReady(gasCost, error);
+    }
 
-        TGasPolicy scratch = TGasPolicy.FromULong(ulong.MaxValue);
-        if (TSpec.UseShanghaiDDosProtection)
-            TGasPolicy.TryConsumeSelfDestructGas(ref scratch);
-        ulong baseCost = ulong.MaxValue - TGasPolicy.GetRemainingGas(in scratch);
-        ulong constantCost = vm.Spec.UseHotAndColdStorage ? baseCost : 0;
-        ulong initialGas = TGasPolicy.GetRemainingGas(in gas);
-        ulong cost = constantCost;
-        string? error = null;
-        if (initialGas < constantCost)
-            error = "out of gas";
-        else if (vm.VmState.IsStatic)
-            error = "out of gas: write protection";
-        else
-        {
-            bool cold = vm.Spec.UseHotAndColdStorage && !vm.IsTracingAccess &&
-                vm.VmState.AccessTracker.IsCold(beneficiary) && !vm.Spec.IsPrecompile(beneficiary);
-            ulong accessCost = !cold ? 0 : TSpec.IsEip8038Enabled ? Eip8038Constants.ColdAccountAccess : GasCostOf.ColdAccountAccess;
-            if (initialGas - constantCost < accessCost)
-                error = "out of gas: out of gas";
-            else
-            {
-                IWorldState state = vm.WorldState;
-                bool newAccount = TSpec.ClearEmptyAccountWhenTouched
-                    ? !state.GetBalance(vm.VmState.Env.ExecutingAccount).IsZero && state.IsDeadAccount(beneficiary)
-                    : TSpec.UseShanghaiDDosProtection && !state.AccountExists(beneficiary);
-                TGasPolicy.UpdateGas(ref scratch, accessCost);
-                if (newAccount)
-                {
-                    if (TSpec.IsEip8038Enabled)
-                        TGasPolicy.UpdateGas(ref scratch, Eip8038Constants.AccountWrite);
-                    TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref scratch);
-                }
-                if (vm.Spec.GasCosts.DestroyRefund != 0 && !vm.VmState.AccessTracker.DestroyList.Contains(vm.VmState.Env.ExecutingAccount))
-                    vm.TraceStorageRefund((long)vm.Spec.GasCosts.DestroyRefund);
-                ulong stateSpill = TEip8037.IsActive ? (ulong)TGasPolicy.GetStateGasSpill(in scratch) : 0;
-                cost = ulong.MaxValue - TGasPolicy.GetRemainingGas(in scratch) - stateSpill;
-                ulong requiredSpill = newAccount && TEip8037.IsActive
-                    ? TGasPolicy.CalculateStateGasSpill(in gas, TGasPolicy.GetNewAccountStateCost()) : 0;
-                if (initialGas < cost + requiredSpill)
-                    error = "out of gas";
-            }
-        }
-
-        vm.TraceOperationGasCost(cost);
-        if (error is not null) vm.TraceActionErrorDetails(error);
-        vm.TraceOperationReady(cost, error);
+    /// <summary>Reports a SELFDESTRUCT before Berlin that cannot pay its base charge, at the cost Geth's gas function prices with the new-account charge.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void TraceSelfDestructBaseOutOfGas<TGasPolicy, TEip8037, TSpec>(VirtualMachine<TGasPolicy> vm, Address inheritor)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TEip8037 : struct, IFlag
+        where TSpec : struct, ISelfDestructSpec
+    {
+        IWorldState state = vm.WorldState;
+        bool chargesNewAccount = ChargesNewAccount<TSpec>(state, inheritor, state.GetBalance(vm.VmState.Env.ExecutingAccount), state.AccountExists(inheritor));
+        TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, 0, chargesNewAccount, 0, "out of gas");
     }
 
     /// <summary>
@@ -537,23 +676,6 @@ public static partial class EvmInstructions
         stack.IsJumpDestination(jumpDestination)
             ? jumpDestination
             : -1;
-
-    /// <summary>
-    /// Reads an EIP-7979 <c>CALLSUB</c> destination out of the stack slot that holds it, returning it, or <c>-1</c>
-    /// when it is not a <c>CALLDEST</c>.
-    /// </summary>
-    /// <remarks>
-    /// Requires <see cref="EvmStack.UseCallDestinations"/>, whose bitmap marks both markers; the code byte tells
-    /// them apart. A marked position is inside the code, so the byte read is in bounds.
-    /// </remarks>
-    /// <inheritdoc cref="JumpDestination(ref byte, ref EvmStack)" path="/param"/>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nint CallDestination(ref byte slot, ref EvmStack stack)
-    {
-        nint destination = JumpDestination(ref slot, ref stack);
-        return destination >= 0 && Unsafe.Add(ref stack.Code, destination) == (byte)Instruction.CALLDEST ? destination : -1;
-    }
 
     /// <summary>Prefetches the bytecode cache line at a taken jump's next instruction.</summary>
     /// <remarks>Hints the target explicitly to reduce cache misses after non-sequential control flow.</remarks>

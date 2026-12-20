@@ -32,7 +32,7 @@ public class TxPoolContentListsTests
 {
     [TestCaseSource(nameof(FinalizingTests))]
     public int[][] Test_TxLists_AreConstructed(
-        Dictionary<AddressAsKey, Transaction[]> transactions,
+        Dictionary<AddressAsKey, MempoolTransaction[]> transactions,
         Address[]? localAccounts,
         ulong blockGasLimit,
         ulong maxBytesPerTxList,
@@ -80,8 +80,11 @@ public class TxPoolContentListsTests
             localAccounts,
             maxTransactionsLists);
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
 
         return result.Data!.Select(static list => list.TxList.OfType<EIP1559TransactionForRpc>().Select(static tx => (int)tx.Input![0]).ToArray()).ToArray();
     }
@@ -95,7 +98,7 @@ public class TxPoolContentListsTests
                     txs.ToDictionary(
                         static kv => (AddressAsKey)Build.An.Address.FromNumber(kv.Key).TestObject,
                         static kv => kv.Value.Select(static txId =>
-                            Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(7).WithNonce(1).WithValue(1).WithGasPrice(20).WithData([(byte)txId]).SignedAndResolved().TestObject
+                            (MempoolTransaction)Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(7).WithNonce(1).WithValue(1).WithGasPrice(20).WithData([(byte)txId]).SignedAndResolved().TestObject
                         ).ToArray()),
                     localAccounts.Select(static a => Build.An.Address.FromNumber(a).TestObject).ToArray(),
                     blockGasLimit,
@@ -145,7 +148,7 @@ public class TxPoolContentListsTests
             .TestObject;
 
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>
+        txPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]>
         {
             { tx.SenderAddress!, [tx] }
         });
@@ -196,7 +199,7 @@ public class TxPoolContentListsTests
             .SignedAndResolved(TestItem.PrivateKeyB).TestObject;
 
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.GetPendingTransactionsBySender().ReturnsForAnyArgs(new Dictionary<AddressAsKey, Transaction[]>
+        txPool.GetPendingTransactionsBySender().ReturnsForAnyArgs(new Dictionary<AddressAsKey, MempoolTransaction[]>
         {
             { tx1.SenderAddress!, [tx1] },
             { tx2.SenderAddress!, [tx2] },
@@ -233,8 +236,11 @@ public class TxPoolContentListsTests
         ResultWrapper<PreBuiltTxList[]?> result = rpcModule.taikoAuth_txPoolContent(
             Address.Zero, 1, 30_000_000, (ulong)maxBytesPerTxList, null, 10);
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Has.Length.EqualTo(expectedBatchCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Has.Length.EqualTo(expectedBatchCount));
+        }
         Assert.That(result.Data![0].EstimatedGasUsed, Is.EqualTo((ulong)Transaction.BaseTxGasCost));
     }
 

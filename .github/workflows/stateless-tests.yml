@@ -4,13 +4,14 @@ on:
   merge_group:
     types: [checks_requested]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -19,6 +20,8 @@ permissions:
 jobs:
   blocks:
     name: Read the pinned block set
+    # Draft pull requests run only the light checks; ready_for_review starts this workflow.
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       blocks: ${{ steps.blocks.outputs.json }}
@@ -37,7 +40,7 @@ jobs:
               all(.[];
                 (.input | test("^[0-9]+\\.ssz$")) and
                 (.hash | test("^[0-9a-f]{64}$")) and
-                (.output | test("^[0-9a-f]{64}$")) and
+                (.output | test("^[0-9a-f]{86}$")) and
                 (.digest | test("^[0-9a-f]{64}$")))
             then .
             else error("invalid pinned block set")
@@ -47,26 +50,36 @@ jobs:
 
   unit:
     name: zkVM unit tests
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-dotnet
 
       - name: Run zkVM unit tests
         run: |
           dotnet test --project src/Nethermind/Nethermind.Core.ZkEvm.Test/Nethermind.Core.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
           dotnet test --project src/Nethermind/Nethermind.Trie.ZkEvm.Test/Nethermind.Trie.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
+          dotnet test --project src/Nethermind/Nethermind.State.ZkEvm.Test/Nethermind.State.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
           dotnet test --project src/Nethermind/Nethermind.Evm.ZkEvm.Test/Nethermind.Evm.ZkEvm.Test.csproj -c release -p:EnableZkEvm=true
 
   build:
-    name: Build ${{ matrix.vm }} guest
+    # The Ssz build keeps the name master's required checks expect.
+    name: Build ${{ matrix.vm }}${{ matrix.input == 'Trusted' && ' Trusted' || '' }} guest
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
+        vm: [zisk, sp1, openvm, airbender]
+        # The input the guest takes: Ssz, the spec StatelessInput, or Trusted, the trusted-input format.
+        input: [Ssz, Trusted]
         include:
           - vm: zisk
             project: Nethermind.Stateless.ZiskGuest
@@ -74,36 +87,81 @@ jobs:
             project: Nethermind.Stateless.Sp1Guest
           - vm: openvm
             project: Nethermind.Stateless.OpenVMGuest
+          - vm: airbender
+            project: Nethermind.Stateless.AirbenderGuest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v6
+        uses: ./.github/actions/setup-dotnet
 
-      # One bflat image compiles all three; the layout, entry point and exit
+      - name: Check Docker Hub OIDC availability
+        id: dockerhub
+        env:
+          CONNECTION_ID: ${{ vars.DOCKERHUB_READ_OIDC_CONNECTIONID }}
+        run: |
+          if [[ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" && -n "$CONNECTION_ID" ]]; then echo "available=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Log in to Docker Hub
+        # Skipped wherever OIDC is unavailable (forks, Dependabot, callers without
+        # id-token: write); those runs pull anonymously as before.
+        if: steps.dockerhub.outputs.available == 'true'
+        # A failed login falls back to anonymous pulls instead of failing the job
+        continue-on-error: true
+        uses: docker/login-action@v4
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_READ_OIDC_CONNECTIONID }}
+          # The longest lifetime docker/login-action accepts; the pinned images are pulled once and then cached
+          DOCKERHUB_OIDC_EXPIREIN: 3600
+        with:
+          username: ${{ vars.DOCKERHUB_READ_ORGANIZATION }}
+
+      # One bflat image compiles the ZisK, SP1 and OpenVM guests, and its
+      # riscv32 image the Airbender guest; the layout, entry point and exit
       # protocol differ per target and come from the guest's Makefile.
       - name: Build Nethermind
         working-directory: src/Nethermind/${{ matrix.project }}
-        run: make build
+        run: make build GUEST_INPUT=${{ matrix.input }}
+
+      - name: Check trusted-input fallbacks in the Airbender simulator
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        working-directory: src/Nethermind/Nethermind.Stateless.AirbenderGuest
+        # The build above made the managed assemblies.
+        run: make -o dotnet-build test-trusted-input GUEST_INPUT=Trusted
+
+      - name: Build the Airbender guests that report their trie provider
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        working-directory: src/Nethermind/Nethermind.Stateless.AirbenderGuest
+        run: make -o dotnet-build build-scope-guests
+
+      - name: Build the ZisK guest that decodes as where its tries have no memory
+        if: matrix.vm == 'zisk' && matrix.input == 'Ssz'
+        working-directory: src/Nethermind/${{ matrix.project }}
+        run: make -o dotnet-build build-no-memory-guest
 
       - name: Upload guest binary
         uses: actions/upload-artifact@v7
         with:
-          name: nethermind-${{ matrix.vm }}
-          path: src/Nethermind/${{ matrix.project }}/bin/nethermind
+          name: nethermind-${{ matrix.vm }}${{ matrix.input == 'Trusted' && '-trusted' || '' }}
+          # The Airbender CLI runs the ROM image and the instructions beside the ELF.
+          path: src/Nethermind/${{ matrix.project }}/bin/${{ matrix.input == 'Trusted' && 'nethermind-trusted' || 'nethermind' }}*
           if-no-files-found: error
           retention-days: 1
 
   test:
-    name: ${{ matrix.vm }} ${{ matrix.block.input }}
+    name: ${{ matrix.vm }} ${{ matrix.input }} ${{ matrix.block.input }}
     needs: [blocks, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
-        vm: [zisk, sp1, openvm]
+        vm: [zisk, sp1, openvm, airbender]
+        input: [Ssz, Trusted]
         block: ${{ fromJSON(needs.blocks.outputs.blocks) }}
         include:
           # `output` is the guest's 43-byte result and every VM prints it: ZisK
@@ -115,16 +173,20 @@ jobs:
           # proven value untested, so the OpenVM leg checks both.
           - vm: zisk
             project: Nethermind.Stateless.ZiskGuest
-            minutes: 5
+            # The first block also runs the malformed-witness cases, on two guests.
+            minutes: 15
           - vm: sp1
             project: Nethermind.Stateless.Sp1Guest
-            # SP1 executes ~500-830 M cycles per block. On zk-testing (6 cores)
-            # that is ~75 s; a GitHub runner is slower and the image pull is on
-            # top, so this is deliberately loose.
+            # SP1 is the slowest of the three guests, a GitHub runner is slower
+            # than zk-testing and the image pull is on top, so this is
+            # deliberately loose.
             minutes: 30
           - vm: openvm
             project: Nethermind.Stateless.OpenVMGuest
             minutes: 15
+          - vm: airbender
+            project: Nethermind.Stateless.AirbenderGuest
+            minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -132,46 +194,142 @@ jobs:
       - name: Download guest binary
         uses: actions/download-artifact@v8
         with:
-          name: nethermind-${{ matrix.vm }}
+          name: nethermind-${{ matrix.vm }}${{ matrix.input == 'Trusted' && '-trusted' || '' }}
           path: src/Nethermind/${{ matrix.project }}/bin
 
       - name: Download input
         working-directory: src/Nethermind/${{ matrix.project }}/bin
         run: |
-          curl -fsSL "https://us-southeast-1.linodeobjects.com/zktests/20260930/${{ matrix.block.input }}" \
+          curl -fsSL "https://us-southeast-1.linodeobjects.com/zktests/20261021/${{ matrix.block.input }}" \
             -o "${{ matrix.block.input }}"
           echo "${{ matrix.block.hash }}  ${{ matrix.block.input }}" | sha256sum --status -c - || \
             { echo "::error::Checksum failed"; exit 1; }
+
+      - name: Set up .NET
+        if: matrix.input == 'Trusted' || matrix.vm == 'zisk'
+        uses: actions/setup-dotnet@v6
+
+      # A trusted input carries the block and witness of the pinned stateless input, and its guest reports the
+      # block hash rather than the payload root, so the expected result comes from the conversion.
+      - name: Select the input and the expected result
+        id: expected
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.input }}" = Trusted ]; then
+            bin="src/Nethermind/${{ matrix.project }}/bin"
+            dotnet run --project tools/StatelessInputGen/StatelessInputGen.csproj -c release -- \
+              convert --source "$bin/${{ matrix.block.input }}" --output "$bin" | tee "$RUNNER_TEMP/convert.log"
+            read -r input output digest < <(grep -E '^[^ ]+\.nti [0-9a-f]+ [0-9a-f]{64}$' "$RUNNER_TEMP/convert.log")
+          else
+            input="${{ matrix.block.input }}" output="${{ matrix.block.output }}" digest="${{ matrix.block.digest }}"
+          fi
+          { echo "input=$input"; echo "output=$output"; echo "digest=$digest"; } >> "$GITHUB_OUTPUT"
 
       # The artifact loses the executable bit; ZisK reads the file, the other
       # two hand it to a runner image that does the same, but make's own
       # recipes expect it back.
       - name: Restore the executable bit
-        run: chmod +x "src/Nethermind/${{ matrix.project }}/bin/nethermind"
+        run: chmod +x "src/Nethermind/${{ matrix.project }}/bin/${{ matrix.input == 'Trusted' && 'nethermind-trusted' || 'nethermind' }}"
+
+      - name: Check Docker Hub OIDC availability
+        id: dockerhub
+        env:
+          CONNECTION_ID: ${{ vars.DOCKERHUB_READ_OIDC_CONNECTIONID }}
+        run: |
+          if [[ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" && -n "$CONNECTION_ID" ]]; then echo "available=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Log in to Docker Hub
+        # Skipped wherever OIDC is unavailable (forks, Dependabot, callers without
+        # id-token: write); those runs pull anonymously as before.
+        if: steps.dockerhub.outputs.available == 'true'
+        # A failed login falls back to anonymous pulls instead of failing the job
+        continue-on-error: true
+        uses: docker/login-action@v4
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_READ_OIDC_CONNECTIONID }}
+          # The longest lifetime docker/login-action accepts; the pinned images are pulled once and then cached
+          DOCKERHUB_OIDC_EXPIREIN: 3600
+        with:
+          username: ${{ vars.DOCKERHUB_READ_ORGANIZATION }}
 
       - name: Run Nethermind guest
         working-directory: src/Nethermind/${{ matrix.project }}
         run: |
           set -euo pipefail
-          # The tail of the SSZ result after its 32-byte root: the success flag,
-          # the chain id and the schema id. See Nethermind.Stateless.Executor.
-          suffix=0101000000000000000100
-          make run INPUT="${{ matrix.block.input }}" 2>&1 | tee "$RUNNER_TEMP/run.log"
-          grep -q "${{ matrix.block.output }}$suffix" "$RUNNER_TEMP/run.log" || \
+          # make verify on Airbender also checks the digest it publishes in
+          # x10-x17, which is what gets proven there.
+          make ${{ matrix.vm == 'airbender' && 'verify' || 'run' }} INPUT="${{ steps.expected.outputs.input }}" GUEST_INPUT=${{ matrix.input }} EXPECTED_DIGEST="${{ steps.expected.outputs.digest }}" 2>&1 | tee "$RUNNER_TEMP/run.log"
+          grep -q "${{ steps.expected.outputs.output }}" "$RUNNER_TEMP/run.log" || \
             { echo "::error::Output mismatch"; exit 1; }
           # The line above is a debug print on OpenVM. What gets proven is the
           # digest in the 32-byte public-values window, so assert that too - a
           # mis-sized window write or an accelerator returning zeros would pass
           # the print check untouched.
           if [ "${{ matrix.vm }}" = openvm ]; then
-            grep -q "public_values=${{ matrix.block.digest }}" "$RUNNER_TEMP/run.log" || \
+            grep -q "public_values=${{ steps.expected.outputs.digest }}" "$RUNNER_TEMP/run.log" || \
               { echo "::error::Public values mismatch"; exit 1; }
           fi
 
+      # The ZisK guest decodes the witness by hand onto libziskos's tries, and through the generated SSZ code onto
+      # the managed tries only where those have no memory: both must give every input the same result.
+      - name: Compare the ZisK witness decoders on malformed witnesses
+        if: matrix.vm == 'zisk' && matrix.input == 'Ssz' && matrix.block.input == fromJSON(needs.blocks.outputs.blocks)[0].input
+        working-directory: src/Nethermind/${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/nethermind-no-memory
+          dotnet run --file "$GITHUB_WORKSPACE/scripts/ci/zisk-witness-cases.cs" -- "bin/${{ matrix.block.input }}" > "$RUNNER_TEMP/cases.txt"
+          zeros=$(printf '0%.0s' {1..86}) failed=0
+          result() { make --no-print-directory run GUEST_NAME="$1" INPUT="$2" > "$RUNNER_TEMP/case.log" 2>&1 || true; grep -E '^[0-9a-f]{86}$' "$RUNNER_TEMP/case.log" | tail -1 || true; }
+          while read -r input expected; do
+            native=$(result nethermind "$input") managed=$(result nethermind-no-memory "$input")
+            case $expected in
+              same) want="${{ matrix.block.output }}" ;;
+              zeros) want=$zeros ;;
+              decodes) want=$native ;;
+              *) echo "::error::$input: unknown expectation $expected"; exit 1 ;;
+            esac
+            if [[ -z $native || $native != "$managed" || $native != "$want" || ( $expected == decodes && $native == "$zeros" ) ]]; then
+              echo "::error::$input: native '$native', managed '$managed', expected $expected"; failed=1
+            else
+              echo "$input: $native"
+            fi
+            if [[ $expected == same ]] && ! grep -q "SCOPE: managed" "$RUNNER_TEMP/case.log"; then
+              echo "::error::nethermind-no-memory did not run on the managed tries"; failed=1
+            fi
+          done < "$RUNNER_TEMP/cases.txt"
+          exit $failed
+
+      - name: Verify the block on each trie provider
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        working-directory: src/Nethermind/${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          for case in scope:native fallback:managed; do
+            guest="nethermind-trusted-${case%%:*}" scope="${case#*:}"
+            make verify GUEST_NAME="$guest" INPUT="${{ steps.expected.outputs.input }}" GUEST_INPUT=Trusted EXPECTED_DIGEST="${{ steps.expected.outputs.digest }}" 2>&1 | tee "$RUNNER_TEMP/$guest.log"
+            grep -q "${{ steps.expected.outputs.output }}" "$RUNNER_TEMP/$guest.log" || \
+              { echo "::error::$guest: output mismatch"; exit 1; }
+            grep -q "SCOPE: $scope" "$RUNNER_TEMP/$guest.log" || \
+              { echo "::error::$guest did not run on the $scope trie provider"; exit 1; }
+            echo "$guest ($scope): $(grep -m1 -oE 'Cycles: [0-9]+' "$RUNNER_TEMP/$guest.log")"
+          done
+
+      - name: Verify malformed hints fall back to recovery
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        run: |
+          set -euo pipefail
+          guest="src/Nethermind/${{ matrix.project }}"
+          dotnet run --file scripts/ci/trusted-input-hint-cases.cs -- "$guest/bin/${{ steps.expected.outputs.input }}" > "$RUNNER_TEMP/hint-cases.txt"
+          while read -r input; do
+            make -C "$guest" verify INPUT="$input" GUEST_INPUT=Trusted EXPECTED_DIGEST="${{ steps.expected.outputs.digest }}"
+          done < "$RUNNER_TEMP/hint-cases.txt"
+
   status:
-    name: Status
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Status` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Status (draft)' || 'Status' }}
     needs: [blocks, unit, build, test]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check result

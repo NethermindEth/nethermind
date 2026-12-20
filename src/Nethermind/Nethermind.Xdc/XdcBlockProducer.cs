@@ -46,7 +46,7 @@ internal class XdcBlockProducer(
 
     protected override BlockHeader PrepareBlockHeader(BlockHeader parent, PayloadAttributes payloadAttributes)
     {
-        if (parent is not XdcBlockHeader xdcParent)
+        if (parent is not XdcBlockHeader)
             throw new ArgumentException("Only XDC header are supported.");
 
         QuorumCertificate highestCert = xdcContext.HighestQC;
@@ -60,7 +60,7 @@ internal class XdcBlockProducer(
 
         //TODO maybe some sanity checks here for round and hash
 
-        byte[] extra = [XdcConstants.ConsensusVersion, .. _extraConsensusDataDecoder.Encode(new ExtraFieldsV2(currentRound, highestCert)).Bytes];
+        byte[] extra = [XdcConstants.ConsensusVersion, .. _extraConsensusDataDecoder.Encode(new ExtraFieldsV2(currentRound, highestCert))];
 
         Address blockAuthor = sealer.Address;
         ulong gasLimit = GasLimitCalculator.GetGasLimit(parent);
@@ -71,8 +71,6 @@ internal class XdcBlockProducer(
         xdcBlockHeader.Timestamp = payloadAttributes?.Timestamp ?? parent.Timestamp + spec.MinePeriod;
 
         xdcBlockHeader.Difficulty = 1;
-
-        xdcBlockHeader.TotalDifficulty = xdcParent.TotalDifficulty + 1;
 
         xdcBlockHeader.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
 
@@ -102,8 +100,8 @@ internal class XdcBlockProducer(
     {
         BlockHeader header = PrepareBlockHeader(parent, payloadAttributes);
 
-        IEnumerable<Transaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
-            Array.Empty<Transaction>() :
+        IEnumerable<MempoolTransaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
+            Array.Empty<MempoolTransaction>() :
             TxSource.GetTransactions(parent, header, header.GasLimit, payloadAttributes, filterSource: false);
 
         return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals);

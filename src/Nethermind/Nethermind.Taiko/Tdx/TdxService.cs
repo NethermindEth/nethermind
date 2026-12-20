@@ -76,8 +76,8 @@ public class TdxService : ITdxService
         {
             IssuerType = metadata.IssuerType,
             PublicKey = address.ToString(),
-            Quote = Convert.ToHexString(quote).ToLowerInvariant(),
-            Nonce = Convert.ToHexString(nonce).ToLowerInvariant(),
+            Quote = Convert.ToHexStringLower(quote),
+            Nonce = Convert.ToHexStringLower(nonce),
             Metadata = metadata.Metadata
         };
 
@@ -190,7 +190,7 @@ public class TdxService : ITdxService
             throw new PlatformNotSupportedException("TDX attestation is only supported on Linux");
         }
 
-        _logger.Debug($"Saved TDX key to {keyPath}");
+        _logger.Debug($"Saved TDX key to {keyPath:hide}");
     }
 
     private string GetConfigDir()

@@ -16,7 +16,7 @@ namespace Nethermind.TxPool.Filters;
 /// the same sender, so that no two pending transactions of one sender share a <c>(sender, nonce_key)</c>.
 /// </summary>
 /// <remarks>
-/// EIP-8250 admits several pending frame transactions from one sender only on disjoint non-zero key sets, and
+/// EIP-8250 admits several pending frame transactions from one sender only on disjoint key sets, and
 /// MATCHA is that policy. An overlap, not only an equal set, correlates invalidation: one on-chain change to a
 /// shared key invalidates every pending transaction naming it. A transaction that replaces the same competing
 /// slot is not an overlap and is left to the replacement rules.
@@ -25,14 +25,14 @@ internal sealed class KeyedNonceDisjointnessFilter(
     TxDistinctSortedPool standardPool,
     TxDistinctSortedPool blobPool) : IIncomingTxFilter
 {
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
-        if (!tx.SupportsFrames || !KeyedNonceManager.UsesKeyedNonce(tx))
+        if (!tx.Transaction.SupportsFrames || !KeyedNonceManager.UsesKeyedNonce(tx.Transaction))
         {
             return AcceptTxResult.Accepted;
         }
 
-        OverlapSearch search = new(tx);
+        OverlapSearch search = new(tx.Transaction);
         standardPool.VisitBucket(tx.SenderAddress!, ref search, Visit);
         if (!search.Overlaps)
         {
@@ -48,9 +48,9 @@ internal sealed class KeyedNonceDisjointnessFilter(
         return AcceptTxResult.Accepted;
     }
 
-    private static bool Visit(Transaction pending, ref OverlapSearch state)
+    private static bool Visit(MempoolTransaction pending, ref OverlapSearch state)
     {
-        if (CompetingTransactionEqualityComparer.Instance.Equals(state.Tx, pending))
+        if (CompetingTransactionEqualityComparer.Instance.Equals(state.Tx, pending.Transaction))
         {
             return true;
         }
@@ -68,11 +68,6 @@ internal sealed class KeyedNonceDisjointnessFilter(
     {
         foreach (UInt256 key in incoming)
         {
-            if (key.IsZero)
-            {
-                continue;
-            }
-
             foreach (UInt256 other in pending)
             {
                 if (key == other)

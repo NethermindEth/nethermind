@@ -35,11 +35,7 @@ public sealed class AuRaBlockHeader(
 
     /// <inheritdoc/>
     public ValueHash256 CalculateHash(RlpBehaviors behaviors = RlpBehaviors.None)
-    {
-        KeccakRlpWriter writer = new();
-        _headerDecoder.Encode(ref writer, this, behaviors);
-        return writer.GetValueHash();
-    }
+        => _headerDecoder.ComputeValueHash(this, behaviors);
 
     public override BlockHeader CloneForProcessing()
     {
@@ -78,7 +74,6 @@ public sealed class AuRaBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             Hash = src.Hash,
-            TotalDifficulty = src.TotalDifficulty,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,
             ParentBeaconBlockRoot = src.ParentBeaconBlockRoot,

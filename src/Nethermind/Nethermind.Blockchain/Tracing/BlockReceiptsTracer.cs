@@ -15,8 +15,10 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing;
 
-public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, ITxTracer, IJournal<int>, ITxTracerWrapper, IFrameTxReceiptTracer, IInstructionTracingFilter
+public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, ITxTracer, IJournal<int>, IStackSlabForwardingTxTracer, IFrameTxReceiptTracer, IInstructionTracingFilter, ITxDiscardAwareTracer, ITxOutputTracingFilter
 {
+    bool IStackSlabForwardingTxTracer.IsPureForwarder => GetType() == typeof(BlockReceiptsTracer);
+
     private IBlockTracer _otherTracer = NullBlockTracer.Instance;
 
     // EIP-8141: reported by the transaction processor before MarkAsSuccess/MarkAsFailed and
@@ -43,6 +45,9 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public void ReportFrameEnd(int frameIndex, EvmExceptionType? error) =>
         _currentFrameTxTracer?.ReportFrameEnd(frameIndex, error);
 
+    public void ReportFrameCodelessTarget() =>
+        _currentFrameTxTracer?.ReportFrameCodelessTarget();
+
     public void ReportFramesRolledBack(int fromFrameIndex, int toFrameIndex) =>
         _currentFrameTxTracer?.ReportFramesRolledBack(fromFrameIndex, toFrameIndex);
 
@@ -52,8 +57,18 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public bool IsTracingOnlyReceipts =>
         ReferenceEquals(_otherTracer, NullBlockTracer.Instance) && ReferenceEquals(_currentTxTracer, NullTxTracer.Instance);
 
+    /// <summary>Whether receipts are built; when not, only the block gas accounting is kept.</summary>
+    /// <remarks>For a replay whose receipts nothing reads; logs are then collected only for the wrapped tracers. While off,
+    /// <see cref="LastReceipt"/>, <see cref="TakeSnapshot"/>, <see cref="Restore"/> and <see cref="DiscardLastTx"/> are unsupported.</remarks>
+    internal bool BuildsReceipts { get; set; } = true;
+
+    public bool IsCancelable => _currentTxTracer.IsCancelable;
+    public bool IsCancelled => _currentTxTracer.IsCancelled;
     public bool IsTracingReceipt => true;
-    public bool IsCollectingLogs => true;
+    public bool IsTracingOutput => !IsTracingOnlyReceipts &&
+        (_otherTracer is not ITxOutputTracingFilter { IsTracingOutput: false } ||
+         _currentTxTracer is not ITxOutputTracingFilter { IsTracingOutput: false });
+    public bool IsCollectingLogs => BuildsReceipts || _currentTxTracer.IsCollectingLogs || _otherTracer is ITxTracer { IsCollectingLogs: true };
     public bool IsTracingActions => _currentTxTracer.IsTracingActions;
     public bool IsTracingOpLevelStorage => _currentTxTracer.IsTracingOpLevelStorage;
     public bool IsTracingMemory => _currentTxTracer.IsTracingMemory;
@@ -66,6 +81,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public bool IsTracingCallOutputMemory => _currentTxTracer.IsTracingCallOutputMemory;
     public bool IsTracingCode => _currentTxTracer.IsTracingCode;
     public bool IsTracingStack => _currentTxTracer.IsTracingStack;
+    public bool IsTracingStackPushes => _currentTxTracer.IsTracingStackPushes;
     public bool IsTracingState => _currentTxTracer.IsTracingState;
     public bool IsTracingStorage => _currentTxTracer.IsTracingStorage;
 
@@ -76,8 +92,20 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
 
     public void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
     {
-        TxReceipt receipt = BuildReceipt(recipient, gasSpent, StatusCode.Success, logs, stateRoot);
-        _txReceipts.Add(receipt);
+        byte statusCode;
+        if (BuildsReceipts)
+        {
+            TxReceipt receipt = BuildReceipt(recipient, gasSpent, StatusCode.Success, logs, stateRoot);
+            _txReceipts.Add(receipt);
+            statusCode = receipt.StatusCode;
+        }
+        else
+        {
+            UpdateCumulativeGasTracking(gasSpent);
+            statusCode = CurrentTx!.Type == TxType.FrameTx && _frameTxReceipts is not null
+                ? TxFrameReceipt.AggregateStatus(_frameTxReceipts)
+                : StatusCode.Success;
+        }
 
         // hacky way to support nested receipt tracers
         if (_otherTracer is ITxTracer otherTxTracer)
@@ -88,8 +116,8 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         if (_currentTxTracer.IsTracingReceipt)
         {
             // EIP-8141: an included frame transaction is marked successful whatever its frames did, so the
-            // tracer is told the status derived from the frames, which only the built receipt holds.
-            if (receipt.StatusCode == StatusCode.Failure)
+            // tracer is told the status derived from the frames.
+            if (statusCode == StatusCode.Failure)
             {
                 _currentTxTracer.MarkAsFailed(recipient, gasSpent, output, FrameTxFailedError, stateRoot);
             }
@@ -102,7 +130,14 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
 
     public void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
     {
-        _txReceipts.Add(BuildFailedReceipt(recipient, gasSpent, error, stateRoot));
+        if (BuildsReceipts)
+        {
+            _txReceipts.Add(BuildFailedReceipt(recipient, gasSpent, error, stateRoot));
+        }
+        else
+        {
+            UpdateCumulativeGasTracking(gasSpent);
+        }
 
         // hacky way to support nested receipt tracers
         if (_otherTracer is ITxTracer otherTxTracer)
@@ -116,7 +151,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         }
     }
 
-    protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string error, Hash256? stateRoot)
+    protected TxReceipt BuildFailedReceipt(Address recipient, in GasConsumed gasSpent, string? error, Hash256? stateRoot)
     {
         // EIP-7906: a failed assertion discards the body but keeps the validation prefix, whose logs
         // stay in the surviving frame receipts and so in the transaction's log set and bloom.
@@ -150,7 +185,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         // Track cumulative receipt gas (post-refund)
         _cumulativeReceiptGas += gasConsumed.SpentGas;
 
-        Debug.Assert(_txReceipts.Count + 1 == _cumulativeBlockGasPerTx.Count,
+        Debug.Assert(!BuildsReceipts || _txReceipts.Count + 1 == _cumulativeBlockGasPerTx.Count,
             "Receipt and gas tracking lists must remain synchronized");
 
         return _cumulativeReceiptGas;
@@ -168,11 +203,6 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         ulong cumulativeReceiptGas = UpdateCumulativeGasTracking(gasConsumed);
 
         Transaction transaction = CurrentTx!;
-        // Diagnostic-only: effective gas price after EIP-1559 baseFee adjustment.
-        // Computed eagerly so the diagnostic dump (which doesn't run through the
-        // ReceiptForRpc pipeline) doesn't see effectiveGasPrice as null.
-        UInt256 baseFee = Block.Header.BaseFeePerGas;
-        UInt256 effectiveGasPrice = transaction.CalculateEffectiveGasPrice(eip1559Enabled: baseFee > 0, baseFee);
         TxReceipt txReceipt = CreateReceipt();
         txReceipt.Logs = logEntries;
         txReceipt.TxType = transaction.Type;
@@ -183,9 +213,11 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         txReceipt.Recipient = transaction.IsContractCreation ? null : recipient;
         txReceipt.BlockHash = Block.Hash;
         txReceipt.BlockNumber = Block.Number;
-        txReceipt.Index = _currentIndex;
+        // The receipt's position, not the count of traced transactions: a producer that discards a
+        // transaction after its trace started must not shift the index of the receipts that follow.
+        txReceipt.Index = _txReceipts.Count;
         txReceipt.GasUsed = gasConsumed.SpentGas;  // Post-refund for this tx
-        txReceipt.EffectiveGasPrice = effectiveGasPrice;
+        txReceipt.EffectiveGasPrice = ReceiptEffectiveGasPrice(transaction);
         txReceipt.Sender = transaction.SenderAddress;
         txReceipt.ContractAddress = transaction.CreatesTopLevelContract ? recipient : null;
         txReceipt.TxHash = ReceiptTxHash(transaction);
@@ -224,6 +256,8 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
 
     /// <summary>The transaction hash a built receipt carries; <see langword="null"/> when the build does not populate it.</summary>
     private static partial Hash256? ReceiptTxHash(Transaction transaction);
+
+    private partial UInt256 ReceiptEffectiveGasPrice(Transaction transaction);
 
     public void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
         _currentTxTracer.StartOperation(pc, opcode, gas, env);
@@ -287,7 +321,14 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) =>
         _currentTxTracer.ReportActionEnd(gas, output);
 
+    /// <inheritdoc/>
     public void ReportActionErrorDetails(string error) => _currentTxTracer.ReportActionErrorDetails(error);
+
+    /// <inheritdoc/>
+    public void ReportActionErrorDetails(string error, bool actionOnly) => _currentTxTracer.ReportActionErrorDetails(error, actionOnly);
+
+    /// <inheritdoc/>
+    public void ReportCodeDepositError(string error) => _currentTxTracer.ReportCodeDepositError(error);
 
     public void ReportActionError(EvmExceptionType exceptionType) =>
         _currentTxTracer.ReportActionError(exceptionType);
@@ -295,7 +336,10 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public void ReportActionRemainingGas(ulong gas) =>
         _currentTxTracer.ReportActionRemainingGas(gas);
 
-    public void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to, ReadOnlyMemory<byte> input,
+    public void ReportPrecompileAccountRead(Address address) =>
+        _currentTxTracer.ReportPrecompileAccountRead(address);
+
+    public void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input,
         ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false) =>
         _currentTxTracer.ReportRejectedAction(gas, gasLeft, value, from, to, input, callType, error, isPrecompileCall);
 
@@ -341,7 +385,6 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     }
 
     private ITxTracer _currentTxTracer = NullTxTracer.Instance;
-    protected int _currentIndex { get; private set; }
     private readonly List<TxReceipt> _txReceipts = [];
     private readonly List<(ulong Execution, ulong State)> _cumulativeBlockGasPerTx = [];  // Track pre-refund block gas for restore (execution + EIP-8037 state)
     private ulong _cumulativeReceiptGas;  // Track cumulative post-refund gas for receipts
@@ -381,6 +424,15 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
 
     public int TakeSnapshot() => _txReceipts.Count;
 
+    internal void AppendExecutedReceipt(TxReceipt receipt, ulong execution, ulong state)
+    {
+        _cumulativeReceiptGas += receipt.GasUsed;
+        _txReceipts.Add(new TxReceipt(receipt) { GasUsedTotal = _cumulativeReceiptGas });
+        _cumulativeBlockGasPerTx.Add((execution, state));
+        Block.Header.GasUsed = EthereumGasPolicy.CombineBlockGas(execution, state);
+        Block.Header.GasUsedPerDimension = (execution, state);
+    }
+
     public void Restore(int snapshot)
     {
         int numToRemove = _txReceipts.Count - snapshot;
@@ -402,6 +454,17 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         _cumulativeReceiptGas = _txReceipts.Count > 0 ? _txReceipts[^1].GasUsedTotal : 0;
     }
 
+    /// <summary>
+    /// Drops the last traced transaction: its receipt, its block gas and its receipt index, and whatever the wrapped
+    /// block tracer recorded for it when that tracer is an <see cref="ITxDiscardAwareTracer"/>.
+    /// </summary>
+    /// <remarks>For a block producer that leaves an executed transaction out of the block.</remarks>
+    public void DiscardLastTx()
+    {
+        Restore(_txReceipts.Count - 1);
+        if (_otherTracer is ITxDiscardAwareTracer discardAware) discardAware.DiscardLastTx();
+    }
+
     public void ReportReward(Address author, string rewardType, UInt256 rewardValue) =>
         _otherTracer.ReportReward(author, rewardType, rewardValue);
 
@@ -409,13 +472,16 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     {
         Block = block;
         _bloomsRemoved = block.Header.Bloom?.IsZeroLength == true;
-        _currentIndex = 0;
         CurrentTx = null;
         _currentTxTracer = NullTxTracer.Instance;
         _currentFrameTxTracer = null;
         int txCount = parallel ? 1 : block.Transactions.Length;
         _txReceipts.Clear();
-        _txReceipts.EnsureCapacity(txCount);
+        if (BuildsReceipts)
+        {
+            _txReceipts.EnsureCapacity(txCount);
+        }
+
         _cumulativeBlockGasPerTx.Clear();
         _cumulativeBlockGasPerTx.EnsureCapacity(txCount);
         _cumulativeReceiptGas = 0;
@@ -455,7 +521,6 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         _currentFrameTxTracer = null;
         Block = null!;
         CurrentTx = null;
-        _currentIndex = 0;
         _frameTxPayer = null;
         _frameTxReceipts = null;
         _txReceipts.Clear();
@@ -475,11 +540,7 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
         return _currentTxTracer;
     }
 
-    public void EndTxTrace()
-    {
-        _otherTracer.EndTxTrace();
-        _currentIndex++;
-    }
+    public void EndTxTrace() => _otherTracer.EndTxTrace();
 
     public void EndBlockTrace() => EndBlockTrace(accumulateBlockBloom: true);
 

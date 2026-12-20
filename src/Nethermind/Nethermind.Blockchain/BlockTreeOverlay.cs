@@ -9,11 +9,16 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
+using Nethermind.Int256;
 
 namespace Nethermind.Blockchain;
 
-public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : IBlockTree
+public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : IBlockTree, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent =>
+        GetType() == typeof(BlockTreeOverlay) && IStackIndependentBlockhashLookup.Declares(baseTree) && IStackIndependentBlockhashLookup.Declares(overlayTree);
+
     private readonly IBlockTree _baseTree = baseTree ?? throw new ArgumentNullException(nameof(baseTree));
     private readonly IBlockTree _overlayTree = overlayTree ?? throw new ArgumentNullException(nameof(overlayTree));
 
@@ -46,8 +51,8 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public ulong BestKnownNumber => Math.Max(_overlayTree.BestKnownNumber, _baseTree.BestKnownNumber);
     public ulong BestKnownBeaconNumber => Math.Max(_overlayTree.BestKnownBeaconNumber, _baseTree.BestKnownBeaconNumber);
-    public Hash256 HeadHash => _overlayTree.HeadHash ?? _baseTree.HeadHash;
-    public Hash256 GenesisHash => _baseTree.GenesisHash;
+    public Hash256? HeadHash => _overlayTree.HeadHash ?? _baseTree.HeadHash;
+    public Hash256? GenesisHash => _baseTree.GenesisHash;
     public Hash256? PendingHash => _overlayTree.PendingHash ?? _baseTree.PendingHash;
     public Hash256? FinalizedHash => _overlayTree.FinalizedHash ?? _baseTree.FinalizedHash;
     public Hash256? SafeHash => _overlayTree.SafeHash ?? _baseTree.SafeHash;
@@ -71,18 +76,24 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
     }
     public Block? Head => _overlayTree.Head ?? _baseTree.Head;
 
-    public AddBlockResult Insert(BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
-        _overlayTree.Insert(header, headerOptions);
+    public AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+        _overlayTree.Insert(header, totalDifficulty, headerOptions);
 
-    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers,
+    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
-        _overlayTree.BulkInsertHeader(headers, headerOptions);
+        _overlayTree.BulkInsertHeader(headers, totalDifficulties, headerOptions);
 
     public AddBlockResult Insert(Block block,
         BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
         WriteFlags bodiesWriteFlags = WriteFlags.None) =>
         _overlayTree.Insert(block, insertBlockOptions, insertHeaderOptions, bodiesWriteFlags);
+
+    public AddBlockResult Insert(BlockHeader header, ReadOnlySpan<byte> body,
+        BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
+        BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
+        WriteFlags bodiesWriteFlags = WriteFlags.None) =>
+        _overlayTree.Insert(header, body, insertBlockOptions, insertHeaderOptions, bodiesWriteFlags);
 
     public void UpdateHeadBlock(Hash256 blockHash) =>
         _overlayTree.UpdateHeadBlock(blockHash);
@@ -118,15 +129,17 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash)
     {
-        (BlockInfo Info, ChainLevelInfo Level) overlayInfo = _overlayTree.GetInfo(number, blockHash);
+        (BlockInfo? Info, ChainLevelInfo? Level) overlayInfo = _overlayTree.GetInfo(number, blockHash);
         return overlayInfo.Info is not null || overlayInfo.Level is not null ? overlayInfo : _baseTree.GetInfo(number, blockHash);
     }
+
+    public UInt256? GetTotalDifficulty(BlockHeader header) => _overlayTree.GetTotalDifficulty(header) ?? _baseTree.GetTotalDifficulty(header);
 
     public ChainLevelInfo? FindLevel(ulong number) => _overlayTree.FindLevel(number) ?? _baseTree.FindLevel(number);
 
     public BlockInfo? FindCanonicalBlockInfo(ulong blockNumber) => _overlayTree.FindCanonicalBlockInfo(blockNumber) ?? _baseTree.FindCanonicalBlockInfo(blockNumber);
 
-    public Hash256 FindHash(ulong blockNumber) => _overlayTree.FindHash(blockNumber) ?? _baseTree.FindHash(blockNumber);
+    public Hash256? FindHash(ulong blockNumber) => _overlayTree.FindHash(blockNumber) ?? _baseTree.FindHash(blockNumber);
 
     public IOwnedReadOnlyList<BlockHeader> FindHeaders(Hash256 hash, int numberOfBlocks, int skip, bool reverse)
     {
@@ -136,6 +149,9 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public void DeleteInvalidBlock(Block invalidBlock) =>
         _overlayTree.DeleteInvalidBlock(invalidBlock);
+
+    public void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot) =>
+        _overlayTree.DeleteBranchWithoutBadBlockReport(branchRoot);
 
     public void ReportBadBlock(Block badBlock) =>
         _overlayTree.ReportBadBlock(badBlock);
@@ -288,12 +304,11 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public void RecalculateTreeLevels() => _overlayTree.RecalculateTreeLevels();
 
-    public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
+    public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => _baseTree.SyncPivot;
         set => _baseTree.SyncPivot = value;
     }
-    public bool IsProcessingBlock { get => _baseTree.IsProcessingBlock; set => _baseTree.IsProcessingBlock = value; }
 
     public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
         _overlayTree.FindBlock(blockHash, options, blockNumber) ?? _baseTree.FindBlock(blockHash, options, blockNumber);
@@ -319,7 +334,7 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
     public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) =>
         _baseTree.IsMainChain(blockHash, false) || _overlayTree.IsMainChain(blockHash, throwOnMissingHash);
 
-    public BlockHeader FindBestSuggestedHeader() =>
+    public BlockHeader? FindBestSuggestedHeader() =>
         _overlayTree.FindBestSuggestedHeader() ?? _baseTree.FindBestSuggestedHeader();
 
 

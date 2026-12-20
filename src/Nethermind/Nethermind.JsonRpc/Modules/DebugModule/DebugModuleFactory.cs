@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
+using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Facade;
@@ -15,18 +18,35 @@ using Nethermind.JsonRpc.Modules.Subscribe;
 
 namespace Nethermind.JsonRpc.Modules.DebugModule;
 
+/// <param name="readOnlyQueryModules">The <see cref="ReadOnlyQueryKind.Trace"/> modules among them configure the
+/// environments of every module instance and of the parallel block tracer, loaded after everything else those
+/// environments register.</param>
+[method: Experimental("NMEVM0001")]
 public class DebugModuleFactory(
     ITraceEnvFactory envFactory,
     ILifetimeScope rootLifetimeScope,
     IBlockValidationModule[] validationBlockProcessingModules,
     IPrefixStateSeedSource prefixSeeds,
     ParallelTraceBudgets parallelBudgets,
-    ILogManager logManager
+    ILogManager logManager,
+    IReadOnlyQueryModule[] readOnlyQueryModules
 ) : IRpcModuleFactory<IDebugRpcModule>
 {
-    private readonly SubscriptionManager _traceChainSubscriptions = new(new SubscriptionFactory(), logManager);
+    /// <summary>A factory whose environments load no read-only query modules.</summary>
+    public DebugModuleFactory(
+        ITraceEnvFactory envFactory,
+        ILifetimeScope rootLifetimeScope,
+        IBlockValidationModule[] validationBlockProcessingModules,
+        IPrefixStateSeedSource prefixSeeds,
+        ParallelTraceBudgets parallelBudgets,
+        ILogManager logManager)
+        : this(envFactory, rootLifetimeScope, validationBlockProcessingModules, prefixSeeds, parallelBudgets, logManager, [])
+    {
+    }
+
     private readonly SharedParallelBlockTracer _parallelTracer = new(envFactory, rootLifetimeScope, prefixSeeds, parallelBudgets, logManager,
-        builder => ConfigureTracerContainer(builder, validationBlockProcessingModules));
+        builder => ConfigureTracerContainer(builder, validationBlockProcessingModules),
+        builder => builder.AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace));
 
     private static ContainerBuilder ConfigureTracerContainer(ContainerBuilder builder, IBlockValidationModule[] validationBlockProcessingModules) =>
         builder
@@ -34,9 +54,11 @@ public class DebugModuleFactory(
             // Note: Not overriding `IReceiptStorage` to null.
             .AddModule(validationBlockProcessingModules)
             .AddModule(new TransactionTraceModule(validationBlockProcessingModules))
+            .AddScoped<GethStyleTracer.TraceCallRequestState>()
+            .AddScoped<TraceChainBlockExecutor>()
             .AddScoped<IBlobBaseFeeOverrideProvider, TraceCallBlobBaseFeeOverrideProvider>()
             .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeOverrideCalculatorDecorator>()
-            .AddScoped<TraceChainBlockExecutor>()
+            .AddDecorator<IBlockhashProvider, BlockNumberOverrideBlockhashProvider>()
 
             // So the debug rpc change the adapter sometime.
             .AddScoped<ITransactionProcessorAdapter, ChangeableTransactionProcessorAdapter>()
@@ -59,13 +81,18 @@ public class DebugModuleFactory(
 
         ILifetimeScope tracerLifecycle = rootLifetimeScope.BeginLifetimeScope((builder) =>
         {
-            ConfigureTracerContainer(builder, validationBlockProcessingModules).AddModule(env);
+            // Requests here can carry state overrides, so the block access list workers apply the env's precompile overrides too.
+            ConfigureTracerContainer(builder, validationBlockProcessingModules).AddModule(env).AddBalWorkerPrecompileOverrides();
             if (parallelTracer is not null) builder.AddScoped<IParallelBlockTracer>(parallelTracer);
+            // The debug_* replays and traced calls run here. Last, as in every query environment, so what a module
+            // registers takes precedence.
+            builder.AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace);
         });
 
-        // Pass only tracing entry points into the RPC lifetime, never a processor or world state outside its scope.
+        // Share the override environment's exact repository, including its decorators, for stateless preflight.
         ILifetimeScope debugRpcModuleLifetime = rootLifetimeScope.BeginLifetimeScope((builder) => builder
-            .AddScoped<IGethStyleTracer>(tracerLifecycle.Resolve<IGethStyleTracer>()));
+            .AddScoped<IGethStyleTracer>(tracerLifecycle.Resolve<IGethStyleTracer>())
+            .AddScoped<ICodeInfoRepository>(tracerLifecycle.Resolve<IOverridableCodeInfoRepository>()));
 
         debugRpcModuleLifetime.Disposer.AddInstanceForAsyncDisposal(tracerLifecycle);
         rootLifetimeScope.Disposer.AddInstanceForAsyncDisposal(debugRpcModuleLifetime);
@@ -73,7 +100,7 @@ public class DebugModuleFactory(
         IDebugRpcModule module = debugRpcModuleLifetime.Resolve<IDebugRpcModule>();
         if (module is DebugRpcModule debugModule)
         {
-            debugModule.TraceChainSubscriptions = _traceChainSubscriptions;
+            debugModule.TraceChainSubscriptions = rootLifetimeScope.ResolveOptional<ISubscriptionManager>() as SubscriptionManager;
             debugModule.TraceChainReplay = tracerLifecycle.Resolve<TraceChainBlockExecutor>().Trace;
         }
         return module;

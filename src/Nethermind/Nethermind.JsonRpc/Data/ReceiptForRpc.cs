@@ -8,16 +8,23 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.Serialization.Json;
 
 namespace Nethermind.JsonRpc.Data
 {
+    [GenerateJsonWriter]
     public class ReceiptForRpc
     {
         public ReceiptForRpc()
         {
         }
 
-        public ReceiptForRpc(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart = 0)
+        /// <param name="blockTimestampMs">The <see cref="LogEntryForRpc.BlockTimestampMs"/> of the receipt's logs.</param>
+        public ReceiptForRpc(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart = 0, ulong? blockTimestampMs = null) =>
+            Populate(txHash, receipt, blockTimestamp, gasInfo, logIndexStart, blockTimestampMs);
+
+        /// <summary>Sets the fields the constructor sets, so a writer can refill one instance per receipt.</summary>
+        protected internal void Populate(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart, ulong? blockTimestampMs)
         {
             TransactionHash = txHash;
             TransactionIndex = receipt.Index;
@@ -31,12 +38,14 @@ namespace Nethermind.JsonRpc.Data
             From = receipt.Sender;
             To = receipt.Recipient;
             ContractAddress = receipt.ContractAddress;
-            ReceiptLogsForRpc logs = new(receipt, blockTimestamp, logIndexStart);
-            Logs = logs;
+            if (Logs is ReceiptLogsForRpc logs) logs.Reset(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
+            else Logs = logs = new(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
             LogsBloom = receipt.Bloom;
             Root = receipt.PostTransactionState;
             Status = receipt.PostTransactionState is null ? receipt.StatusCode : null;
             Type = receipt.TxType;
+            Payer = null;
+            FrameReceipts = null;
 
             if (receipt.TxType == TxType.FrameTx)
             {
@@ -90,7 +99,7 @@ namespace Nethermind.JsonRpc.Data
         public Address From { get; set; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
-        public Address To { get; set; }
+        public Address? To { get; set; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public Address? ContractAddress { get; set; }

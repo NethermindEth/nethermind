@@ -44,14 +44,16 @@ internal class TransactionProcessorEip7702Tests
         Initialize(spec);
     }
 
-    private void Initialize(IReleaseSpec spec)
+    private void Initialize(IReleaseSpec spec, Address? rejectedAuthority = null)
     {
         _specProvider = new TestSpecProvider(spec);
         _stateProvider = TestWorldStateFactory.CreateForTest();
         _worldStateCloser = _stateProvider.BeginScope(IWorldState.PreGenesis);
         EthereumCodeInfoRepository codeInfoRepository = new(_stateProvider);
         EthereumVirtualMachine virtualMachine = new(new TestBlockhashProvider(_specProvider), _specProvider, LimboLogs.Instance);
-        _transactionProcessor = new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, _specProvider, _stateProvider, virtualMachine, codeInfoRepository, LimboLogs.Instance);
+        _transactionProcessor = rejectedAuthority is null
+            ? new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, _specProvider, _stateProvider, virtualMachine, codeInfoRepository, LimboLogs.Instance)
+            : new AuthorizationPolicyTransactionProcessor(BlobBaseFeeCalculator.Instance, _specProvider, _stateProvider, virtualMachine, codeInfoRepository, LimboLogs.Instance, rejectedAuthority);
         _ethereumEcdsa = new EthereumEcdsa(_specProvider.ChainId);
     }
 
@@ -67,24 +69,32 @@ internal class TransactionProcessorEip7702Tests
 
     public static IEnumerable<TestCaseData> Eip8037AuthChargeCases()
     {
-        yield return new TestCaseData(AuthorityPreState.Nonexistent, false, 0UL, GasCostOf.NewAccountState + GasCostOf.PerAuthBaseState)
+        yield return new TestCaseData(AuthorityPreState.Nonexistent, new[] { false }, 0UL, GasCostOf.NewAccountState + GasCostOf.PerAuthBaseState)
             .SetName("Nonexistent authority set - charges new account and auth-base state gas");
-        yield return new TestCaseData(AuthorityPreState.Nonexistent, true, 0UL, GasCostOf.NewAccountState)
+        yield return new TestCaseData(AuthorityPreState.Nonexistent, new[] { true }, 0UL, GasCostOf.NewAccountState)
             .SetName("Nonexistent authority clear - charges new account state gas");
-        yield return new TestCaseData(AuthorityPreState.ExistingLeaf, false, 0UL, GasCostOf.PerAuthBaseState)
+        yield return new TestCaseData(AuthorityPreState.ExistingLeaf, new[] { false }, 0UL, GasCostOf.PerAuthBaseState)
             .SetName("Existing authority leaf set - charges auth-base state gas");
-        yield return new TestCaseData(AuthorityPreState.ExistingLeaf, true, 0UL, 0L)
+        yield return new TestCaseData(AuthorityPreState.ExistingLeaf, new[] { true }, 0UL, 0L)
             .SetName("Existing authority leaf clear - charges no state gas");
-        yield return new TestCaseData(AuthorityPreState.ExistingDelegation, false, 1UL, 0L)
+        yield return new TestCaseData(AuthorityPreState.ExistingDelegation, new[] { false }, 1UL, 0L)
             .SetName("Existing delegation overwrite - charges no state gas");
-        yield return new TestCaseData(AuthorityPreState.ExistingDelegation, true, 1UL, 0L)
+        yield return new TestCaseData(AuthorityPreState.ExistingDelegation, new[] { true }, 1UL, 0L)
             .SetName("Existing delegation clear - charges no state gas");
+        yield return new TestCaseData(AuthorityPreState.ExistingLeaf, new[] { true, false }, 0UL, GasCostOf.PerAuthBaseState)
+            .SetName("Existing authority leaf clear then set - charges auth-base state gas");
+        yield return new TestCaseData(AuthorityPreState.ExistingDelegation, new[] { true, false }, 1UL, 0L)
+            .SetName("Existing delegation clear then set - charges no state gas");
+        yield return new TestCaseData(AuthorityPreState.ExistingLeaf, new[] { false, true, false }, 0UL, GasCostOf.PerAuthBaseState)
+            .SetName("Existing authority leaf set, clear, set - charges auth-base state gas once");
+        yield return new TestCaseData(AuthorityPreState.ExistingDelegation, new[] { false, true, false }, 1UL, 0L)
+            .SetName("Existing delegation set, clear, set - charges no state gas");
     }
 
     [TestCaseSource(nameof(Eip8037AuthChargeCases))]
     public void Execute_Eip8037AuthCharges_UpdateReceiptAndBlockGas(
         AuthorityPreState authorityPreState,
-        bool clearDelegation,
+        bool[] clearDelegations,
         ulong authorityNonce,
         long expectedTopFrameStateGas)
     {
@@ -94,7 +104,6 @@ internal class TransactionProcessorEip7702Tests
         PrivateKey sender = TestItem.PrivateKeyB;
         Address previousDelegation = TestItem.AddressC;
         Address newDelegation = TestItem.AddressD;
-        Address authTarget = clearDelegation ? Address.Zero : newDelegation;
 
         _stateProvider.CreateAccount(sender.Address, 1.Ether);
         DeployCode(previousDelegation, Prepare.EvmCode.Op(Instruction.STOP).Done);
@@ -117,7 +126,9 @@ internal class TransactionProcessorEip7702Tests
             .WithType(TxType.SetCode)
             .WithTo(newDelegation)
             .WithGasLimit(Eip7825Constants.DefaultTxGasLimitCap + reservoir)
-            .WithAuthorizationCode(_ethereumEcdsa.Sign(authority, _specProvider.ChainId, authTarget, authorityNonce))
+            .WithAuthorizationCode(clearDelegations
+                .Select((clear, i) => _ethereumEcdsa.Sign(authority, _specProvider.ChainId, clear ? Address.Zero : newDelegation, authorityNonce + (ulong)i))
+                .ToArray())
             .SignedAndResolved(_ethereumEcdsa, sender, true)
             .TestObject;
         Block block = Build.A.Block.WithNumber(ulong.MaxValue)
@@ -135,22 +146,28 @@ internal class TransactionProcessorEip7702Tests
             receiptsTracer);
         receiptsTracer.EndTxTrace();
 
-        Assert.That(result.TransactionExecuted, Is.True);
-        Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.None));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.None));
+        }
         // Intrinsic execution = TX base + value-bearing recipient touch + EIP-7702 per-auth execution.
         // Applying a valid authorization writes the authority leaf once; state charges are direct
         // top-frame charges and are not refunded.
         ulong intrinsicExecutionGas = GasCostOf.TransactionEip2780 + Eip8038Constants.ColdAccountAccess
-            + GasCostOf.TxValueCostEip2780 + Eip8038Constants.PerAuthBaseExecution;
+            + GasCostOf.TxValueCostEip2780 + Eip8038Constants.PerAuthBaseExecution * (ulong)clearDelegations.Length;
         ulong topFrameExecutionGas = Eip8038Constants.AccountWrite;
         ulong topFrameStateGas = (ulong)expectedTopFrameStateGas;
         ulong expectedSpentGas = intrinsicExecutionGas + topFrameExecutionGas + topFrameStateGas;
-        Assert.That(tx.SpentGas, Is.EqualTo(expectedSpentGas));
-        Assert.That(receiptsTracer.LastReceipt.GasUsedTotal, Is.EqualTo(expectedSpentGas));
-        Assert.That(block.Header.GasUsed, Is.EqualTo(Math.Max(intrinsicExecutionGas + topFrameExecutionGas, topFrameStateGas)));
-        Assert.That(_stateProvider.GetNonce(authority.Address), Is.EqualTo(authorityNonce + 1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.SpentGas, Is.EqualTo(expectedSpentGas));
+            Assert.That(receiptsTracer.LastReceipt.GasUsedTotal, Is.EqualTo(expectedSpentGas));
+            Assert.That(block.Header.GasUsed, Is.EqualTo(Math.Max(intrinsicExecutionGas + topFrameExecutionGas, topFrameStateGas)));
+            Assert.That(_stateProvider.GetNonce(authority.Address), Is.EqualTo(authorityNonce + (ulong)clearDelegations.Length));
+        }
 
-        byte[] expectedCode = clearDelegation
+        byte[] expectedCode = clearDelegations[^1]
             ? []
             : [.. Eip7702Constants.DelegationHeader, .. newDelegation.Bytes];
         Assert.That(_stateProvider.GetCode(authority.Address), Is.SequenceEqualTo(expectedCode));
@@ -525,6 +542,68 @@ internal class TransactionProcessorEip7702Tests
             + Prague.Instance.GasCosts.BalanceCost
             + GasCostOf.WarmStateRead
             + GasCostOf.VeryLow));
+    }
+
+    [Test]
+    public void Execute_AuthorizationPolicyRejectionKeepsAuthorityColdAndAllowsLaterTuple([Values] bool rejectFirst)
+    {
+        Address rejectedAuthority = TestItem.AddressA;
+        Address allowedAuthority = TestItem.AddressB;
+        Address codeSource = TestItem.AddressC;
+        PrivateKey sender = TestItem.PrivateKeyD;
+        PrivateKey rejectedSigner = TestItem.PrivateKeyA;
+        PrivateKey allowedSigner = TestItem.PrivateKeyB;
+
+        _worldStateCloser.Dispose();
+        Initialize(Prague.Instance, rejectFirst ? rejectedAuthority : null);
+
+        _stateProvider.CreateAccount(sender.Address, 1.Ether);
+        _stateProvider.CreateAccount(rejectedAuthority, UInt256.One, 1);
+        _stateProvider.CreateAccount(allowedAuthority, UInt256.One, 1);
+        DeployCode(codeSource, Prepare.EvmCode
+            .PushData(rejectedAuthority)
+            .Op(Instruction.BALANCE)
+            .Done);
+
+        AuthorizationTuple[] authorizationList =
+        [
+            _ethereumEcdsa.Sign(rejectedSigner, _specProvider.ChainId, codeSource, 1),
+            _ethereumEcdsa.Sign(allowedSigner, _specProvider.ChainId, codeSource, 1),
+        ];
+        Transaction tx = Build.A.Transaction
+            .WithType(TxType.SetCode)
+            .WithTo(allowedAuthority)
+            .WithGasLimit(100_000)
+            .WithAuthorizationCode(authorizationList)
+            .SignedAndResolved(_ethereumEcdsa, sender, true)
+            .TestObject;
+        Block block = Build.A.Block.WithNumber(long.MaxValue)
+            .WithTimestamp(MainnetSpecProvider.PragueBlockTimestamp)
+            .WithTransactions(tx)
+            .WithGasLimit(10_000_000)
+            .TestObject;
+
+        RefundAndGasTracer tracer = new();
+        _transactionProcessor.Execute(tx, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), tracer);
+
+        ulong preRefundGas = GasCostOf.Transaction
+            + 2 * GasCostOf.NewAccount
+            + GasCostOf.VeryLow
+            + Prague.Instance.GasCosts.BalanceCost
+            + (rejectFirst ? GasCostOf.ColdAccountAccess : GasCostOf.WarmStateRead);
+        ulong authorizationRefund = rejectFirst
+            ? GasCostOf.NewAccount - GasCostOf.PerAuthBaseCost
+            : 2 * (GasCostOf.NewAccount - GasCostOf.PerAuthBaseCost);
+        ulong expectedGas = preRefundGas - Math.Min(preRefundGas / RefundHelper.MaxRefundQuotientEIP3529, authorizationRefund);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.GasSpent, Is.EqualTo(expectedGas));
+            Assert.That(tracer.RefundAtFirstOperation, Is.EqualTo(rejectFirst ? GasCostOf.NewAccount - GasCostOf.PerAuthBaseCost : 2 * (GasCostOf.NewAccount - GasCostOf.PerAuthBaseCost)));
+            Assert.That(_stateProvider.GetNonce(rejectedAuthority), Is.EqualTo(rejectFirst ? 1UL : 2UL));
+            Assert.That(Eip7702Constants.IsDelegatedCode(_stateProvider.GetCode(rejectedAuthority).ToArray()), Is.EqualTo(!rejectFirst));
+            Assert.That(Eip7702Constants.IsDelegatedCode(_stateProvider.GetCode(allowedAuthority).ToArray()), Is.True);
+        }
     }
 
     [Test]
@@ -1084,8 +1163,11 @@ internal class TransactionProcessorEip7702Tests
         _transactionProcessor.Execute(tx, blkCtx, NullTxTracer.Instance);
         actual = _stateProvider.GetCode(authority.Address).ToArray();
 
-        Assert.That(actual, Is.EqualTo(Array.Empty<byte>()));
-        Assert.That(_stateProvider.HasCode(authority.Address), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(Array.Empty<byte>()));
+            Assert.That(_stateProvider.HasCode(authority.Address), Is.False);
+        }
     }
 
     [Test]
@@ -1262,6 +1344,35 @@ internal class TransactionProcessorEip7702Tests
         AssertSetCodeGasUnaffectedBy(blkCtx, sender, auth, createGhostTx, NullTxTracer.Instance);
     }
 
+    [Test]
+    public void BuildUp_EmptyAuthorityTouchedByEarlierTx_IsRemovedBeforeSetCode()
+    {
+        PrivateKey sender = TestItem.PrivateKeyA;
+        PrivateKey authority = TestItem.PrivateKeyB;
+        Address codeSource = TestItem.AddressC;
+
+        _stateProvider.CreateAccount(sender.Address, 1.Ether);
+
+        BlockExecutionContext blkCtx = CreatePragueBlockContext();
+        AuthorizationTuple auth = _ethereumEcdsa.Sign(authority, _specProvider.ChainId, codeSource, 0);
+
+        Snapshot snapshot = _stateProvider.TakeSnapshot();
+        long gasWithAbsentAuthority = BuildUpSetCodeAndGetSpentGas(blkCtx, sender, auth);
+
+        _stateProvider.Restore(snapshot);
+        _stateProvider.CreateAccount(authority.Address, UInt256.Zero);
+        Transaction touchTx = Build.A.Transaction
+            .WithTo(authority.Address)
+            .WithValue(0)
+            .WithGasLimit(21_000)
+            .SignedAndResolved(_ethereumEcdsa, sender)
+            .TestObject;
+        Assert.That(_transactionProcessor.BuildUp(touchTx, blkCtx, NullTxTracer.Instance).TransactionExecuted, Is.True);
+        long gasAfterTouch = BuildUpSetCodeAndGetSpentGas(blkCtx, sender, auth, senderNonce: 1);
+
+        Assert.That(gasAfterTouch, Is.EqualTo(gasWithAbsentAuthority), "EIP-161 removes the touched empty authority, so it earns no refund");
+    }
+
     private BlockExecutionContext CreatePragueBlockContext(Address? beneficiary = null)
     {
         BlockHeader header = Build.A.BlockHeader.WithNumber(long.MaxValue)
@@ -1284,7 +1395,7 @@ internal class TransactionProcessorEip7702Tests
             .SignedAndResolved(_ethereumEcdsa, sender)
             .TestObject;
 
-        _transactionProcessor.BuildUp(setCodeTx, blkCtx, NullTxTracer.Instance);
+        Assert.That(_transactionProcessor.BuildUp(setCodeTx, blkCtx, NullTxTracer.Instance).TransactionExecuted, Is.True);
         return (long)setCodeTx.SpentGas;
     }
 
@@ -1309,6 +1420,37 @@ internal class TransactionProcessorEip7702Tests
     {
         _stateProvider.CreateAccountIfNotExists(codeSource, 0);
         _stateProvider.InsertCode(codeSource, ValueKeccak.Compute(code), code, _specProvider.GetSpec(MainnetSpecProvider.PragueActivation));
+    }
+
+    private sealed class AuthorizationPolicyTransactionProcessor(
+        ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator,
+        ISpecProvider? specProvider,
+        IWorldState? worldState,
+        IVirtualMachine? virtualMachine,
+        ICodeInfoRepository? codeInfoRepository,
+        ILogManager? logManager,
+        Address rejectedAuthority)
+        : EthereumTransactionProcessorBase(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager)
+    {
+        protected override bool IsAuthorizationAllowed(Address authority, IReleaseSpec spec) => authority != rejectedAuthority;
+    }
+
+    private sealed class RefundAndGasTracer : CallOutputTracer
+    {
+        private long _refund;
+
+        public RefundAndGasTracer()
+        {
+            IsTracingInstructions = true;
+            IsTracingRefunds = true;
+        }
+
+        public long? RefundAtFirstOperation { get; private set; }
+
+        public override void ReportRefund(long refund) => _refund += refund;
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
+            => RefundAtFirstOperation ??= _refund;
     }
 
     private sealed class InitialRefundTracer : TxTracer

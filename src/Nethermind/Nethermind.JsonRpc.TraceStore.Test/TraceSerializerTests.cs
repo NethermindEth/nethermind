@@ -99,7 +99,19 @@ public class TraceSerializerTests
     {
         string stored = """[{"blockNumber":0,"vmTrace":{"code":"0x52","ops":[{"cost":3,"ex":{"mem":{"data":"0x01","off":OFFSET},"push":[],"store":null,"used":100},"pc":0,"sub":null}]}}]""".Replace("OFFSET", offset);
 
-        Assert.That(DeserializeStored(stored)[0].VmTrace!.Operations[0].Memory.Offset, Is.EqualTo(32));
+        Assert.That(DeserializeStored(stored)[0].VmTrace!.Operations![0]!.Memory!.Offset, Is.EqualTo(32));
+    }
+
+    // An operation is named by its frame's code at its pc, also when stored without a name; the operations heading
+    // EIP-8141 frames sit in a frame without code and have none.
+    [TestCase("0x6000", ",\"op\":\"PUSH1\"")]
+    [TestCase("0x", "")]
+    public void names_stored_vm_operations_by_their_code(string code, string op)
+    {
+        string stored = $$$"""[{"blockNumber":0,"vmTrace":{"code":"{{{code}}}","ops":[{"cost":3,"ex":{"mem":null,"push":["0x0"],"store":null,"used":97},"pc":0,"sub":null}]}}]""";
+
+        Assert.That(Json.Serialize(DeserializeStored(stored)[0].VmTrace),
+            Is.EqualTo($$$"""{"code":"{{{code}}}","ops":[{"cost":3,"ex":{"mem":null,"push":["0x0"],"store":null,"used":97}{{{op}}},"pc":0,"sub":null}]}"""));
     }
 
     // Stores written before the deletion markers hold a deleted field as a change to null.
@@ -136,7 +148,7 @@ public class TraceSerializerTests
         ParityVmTrace restored = OnThread(MemorySizes.MiB, () => serializer.Deserialize(serialized))![0].VmTrace!;
 
         int depth = 0;
-        for (; restored.Operations.Count != 0; restored = restored.Operations[0].Sub)
+        for (; restored.Operations!.Count != 0; restored = restored.Operations[0]!.Sub!)
         {
             depth++;
         }
@@ -186,7 +198,7 @@ public class TraceSerializerTests
             Balance = new ParityStateChange<UInt256?>(1, 2),
             Code = new ParityStateChange<byte[]>([0x00], [0x01]),
             // Slot 2 was set from zero, which the writer reports as a zero word; slot 3 is unchanged.
-            Storage = new() { [1] = new([0x01], [0x02]), [2] = new(null, [0x05]), [3] = null!, [UInt256.MaxValue] = new([0x03], [0x04]) },
+            Storage = new() { [1] = new([0x01], [0x02]), [2] = new(null, [0x05]), [3] = null, [UInt256.MaxValue] = new([0x03], [0x04]) },
         };
         // Created and deleted: the writer derives the empty code, and marks a created account's storage as added.
         yield return new()

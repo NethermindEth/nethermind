@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -11,6 +12,7 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Test.ChainSpecStyle;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Merge.Plugin.Test;
@@ -31,8 +33,11 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         };
 
         ChainSpecBasedSpecProvider provider = new(chainSpec);
-        Assert.That(provider.MergeBlockNumber?.BlockNumber, Is.EqualTo(terminalBlockNumber + 1));
-        Assert.That(provider.TransitionActivations.Length, Is.EqualTo(0)); // merge block number shouldn't affect transition blocks
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.MergeBlockNumber?.BlockNumber, Is.EqualTo(terminalBlockNumber + 1));
+            Assert.That(provider.TransitionActivations.Length, Is.EqualTo(0)); // merge block number shouldn't affect transition blocks
+        }
     }
 
     [Test]
@@ -43,11 +48,14 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(path);
 
         ChainSpecBasedSpecProvider provider = new(chainSpec);
-        Assert.That(provider.MergeBlockNumber?.BlockNumber, Is.EqualTo(101));
-        Assert.That(chainSpec.TerminalTotalDifficulty, Is.EqualTo((UInt256)10));
-        Assert.That(chainSpec.MergeForkIdBlockNumber, Is.EqualTo(72));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.MergeBlockNumber?.BlockNumber, Is.EqualTo(101));
+            Assert.That(chainSpec.TerminalTotalDifficulty, Is.EqualTo((UInt256)10));
+            Assert.That(chainSpec.MergeForkIdBlockNumber, Is.EqualTo(72));
 
-        Assert.That(provider.TransitionActivations, Has.Member((ForkActivation)72)); // MergeForkIdBlockNumber should affect transition blocks
+            Assert.That(provider.TransitionActivations, Has.Member((ForkActivation)72)); // MergeForkIdBlockNumber should affect transition blocks
+        }
         Assert.That(provider.TransitionActivations, Has.No.Member((ForkActivation)100)); // merge block number shouldn't affect transition blocks
         Assert.That(provider.TransitionActivations, Has.No.Member((ForkActivation)101)); // merge block number shouldn't affect transition blocks
     }
@@ -62,8 +70,11 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         };
 
         ChainSpecBasedSpecProvider provider = new(chainSpec);
-        Assert.That(provider.MergeBlockNumber, Is.EqualTo(null));
-        Assert.That(provider.TransitionActivations.Length, Is.EqualTo(0));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.MergeBlockNumber, Is.EqualTo(null));
+            Assert.That(provider.TransitionActivations.Length, Is.EqualTo(0));
+        }
     }
 
     [Test]
@@ -76,8 +87,10 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         };
 
         ChainSpecBasedSpecProvider provider = new(chainSpec);
-        Block block = Build.A.Block.WithNumber(1).WithTotalDifficulty(UInt256.Zero).TestObject;
-        BlockForRpc blockForRpc = new(block, false, provider);
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns((UInt256?)UInt256.One);
+        BlockForRpc blockForRpc = new BlockForRpcFactory(blockFinder, NullBlockTimestampMsProvider.Instance).Create(block, false, provider);
 
         using (Assert.EnterMultipleScope())
         {

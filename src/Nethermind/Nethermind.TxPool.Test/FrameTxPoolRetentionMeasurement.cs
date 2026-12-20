@@ -86,7 +86,9 @@ public class FrameTxPoolRetentionMeasurement
     public async Task Control_included_frame_transaction_leaves_the_pool()
     {
         Transaction tx = BuildFrameTx(nonce: 0, deadline: null);
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
         Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
         Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1), "the sample never entered the pool");
 
         await AdvanceHead(tx);
@@ -189,7 +191,6 @@ public class FrameTxPoolRetentionMeasurement
             Nonce = nonce,
             SenderAddress = TestItem.AddressA,
             Frames = frames,
-            FrameSignatures = [],
             GasLimit = 1_000_000,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,
@@ -203,7 +204,7 @@ public class FrameTxPoolRetentionMeasurement
         ChainHeadInfoProvider headInfo = new(
             new ChainHeadSpecProvider(_specProvider, _blockTree),
             _blockTree,
-            _stateProvider);
+            _stateProvider, new());
 
         TxPoolConfig config = new() { GasLimit = 30_000_000 };
         return new TxPool(

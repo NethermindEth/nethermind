@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.TxPool;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Validation;
 using Nethermind.Crypto;
@@ -23,7 +24,7 @@ public sealed class TxValidator : ITxValidator
     public TxValidator(ulong chainId)
     {
         // Sender-independent failures must precede intrinsic gas so malformed transactions cannot
-        // trigger EIP-2780 sender recovery; expensive blob proof validation remains after the gas gate.
+        // trigger EIP-2780 sender recovery.
         RegisterValidator(TxType.Legacy, new CompositeTxValidator([
             NonceCapTxValidator.Instance,
             new LegacySignatureTxValidator(chainId),
@@ -66,11 +67,9 @@ public sealed class TxValidator : ITxValidator
             GasFieldsTxValidator.Instance,
             ContractSizeTxValidator.Instance,
             BlobFieldsTxValidator.Instance,
-            MempoolBlobTxProofVersionValidator.Instance,
             NonSetCodeFieldsTxValidator.Instance,
             GasLimitCapTxValidator.Instance,
-            IntrinsicGasTxValidator.Instance,
-            MempoolBlobTxValidator.Instance
+            IntrinsicGasTxValidator.Instance
         ]));
         RegisterValidator(TxType.SetCode, new CompositeTxValidator([
             new ReleaseSpecTxValidator(static spec => spec.IsEip7702Enabled),
@@ -85,20 +84,20 @@ public sealed class TxValidator : ITxValidator
             GasLimitCapTxValidator.Instance,
             IntrinsicGasTxValidator.Instance
         ]));
+        // A build whose fork range lacks EIP-8141 leaves frame transactions unregistered: they fail as an unknown type.
+        if (!CompiledForkRange.SupportsFrameTransactions) return;
+
         // EIP-8141: no envelope signature and no envelope gas limit, so signature and intrinsic-gas validators
-        // do not apply; the EIP-7594 wrapper is shared with type-3, so its validators do and no-op without one.
+        // do not apply.
         RegisterValidator(TxType.FrameTx, new CompositeTxValidator([
             new ReleaseSpecTxValidator(static spec => spec.IsEip8141Enabled),
             NonceCapTxValidator.Instance,
             expectedChainIdTxValidator,
-            GasFieldsTxValidator.Instance,
-            // The frame-tx decoder always populates both blob fields, so the presence-based
-            // NonBlobFieldsTxValidator would reject every frame tx; this one checks them by value.
+            // EIP-8141 fees are [max_fee, max_priority_fee_per_gas]: there is no per-gas cap to order the tip against.
+            // The frame-tx decoder always populates blob_versioned_hashes, so the presence-based
+            // NonBlobFieldsTxValidator would reject every frame tx; this one checks it by value.
             FrameTxFieldsTxValidator.Instance,
-            FrameTxNonceKeysTxValidator.Instance,
-            FrameTxEnvelopeTxValidator.Instance,
-            MempoolBlobTxProofVersionValidator.Instance,
-            MempoolBlobTxValidator.Instance
+            FrameTxNonceKeysTxValidator.Instance
         ]));
     }
 
@@ -124,7 +123,7 @@ public sealed class TxValidator : ITxValidator
         IReleaseSpec releaseSpec,
         ulong blockGasLimit,
         TxValidationOptions options) =>
-        _validators.TryGetByTxType(transaction.Type, out ITxValidator validator)
+        _validators.TryGetByTxType(transaction.Type, out ITxValidator? validator)
             ? validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options)
             : TxErrorMessages.InvalidTxType(releaseSpec.Name);
 }
@@ -190,17 +189,15 @@ public sealed class IntrinsicGasTxValidator : ITxValidator
             : EthereumGasPolicy.CalculateIntrinsicGas(transaction, releaseSpec, blockGasLimit);
         if (releaseSpec.IsEip8037Enabled && intrinsicGas.ExceedsCap(Eip7825Constants.DefaultTxGasLimitCap, out ulong execution, out ulong floor))
         {
-            return IntrinsicGasError((options & TxValidationOptions.SkipErrorDetails) != 0
+            return (options & TxValidationOptions.SkipErrorDetails) != 0
                 ? TxErrorMessages.IntrinsicGasTooLow
-                : TxErrorMessages.TxIntrinsicGasExceedsCap(execution, floor, Eip7825Constants.DefaultTxGasLimitCap));
+                : TxErrorMessages.TxIntrinsicGasExceedsCap(execution, floor, Eip7825Constants.DefaultTxGasLimitCap);
         }
 
         return transaction.GasLimit < intrinsicGas.MinRequiredGasLimit
-            ? IntrinsicGasError(TxErrorMessages.IntrinsicGasTooLow)
+            ? TxErrorMessages.IntrinsicGasTooLow
             : ValidationResult.Success;
     }
-
-    private static ValidationResult IntrinsicGasError(string error) => new(error) { IsIntrinsicGasError = true };
 }
 
 /// <summary>Applies <paramref name="inner"/> to every transaction except frame transactions, which carry no
@@ -227,20 +224,9 @@ public sealed class ReleaseSpecTxValidator(Func<IReleaseSpec, bool>? validate = 
         IsWellFormed(transaction, releaseSpec);
 
     public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
-        !(validate?.Invoke(releaseSpec) ?? IsEnabled(transaction.Type, releaseSpec))
+        !(validate?.Invoke(releaseSpec) ?? releaseSpec.IsTxTypeEnabled(transaction.Type))
             ? TxErrorMessages.InvalidTxType(releaseSpec.Name)
             : ValidationResult.Success;
-
-    private static bool IsEnabled(TxType type, IReleaseSpec releaseSpec) => type switch
-    {
-        TxType.AccessList => releaseSpec.IsEip2930Enabled,
-        TxType.EIP1559 => releaseSpec.IsEip1559Enabled,
-        TxType.Blob => releaseSpec.IsEip4844Enabled,
-        TxType.SetCode => releaseSpec.IsEip7702Enabled,
-        // Without this arm a pooled frame transaction is the one type that survives a head not enabling EIP-8141.
-        TxType.FrameTx => releaseSpec.IsEip8141Enabled,
-        _ => true,
-    };
 }
 
 public sealed class ExpectedChainIdTxValidator(ulong chainId) : ITxValidator
@@ -264,7 +250,7 @@ public sealed class GasFieldsTxValidator : ITxValidator
         transaction.MaxFeePerGas < transaction.MaxPriorityFeePerGas ? TxErrorMessages.InvalidMaxPriorityFeePerGas : ValidationResult.Success;
 }
 
-/// <summary>EIP-8141 static constraints (frame modes, flags, atomic batch shape, signature schemes) plus the
+/// <summary>EIP-8141 static constraints (frame modes, flags, atomic batch shape, proof frames) plus the
 /// EIP-7594 blob constraints for a blob-carrying frame transaction.</summary>
 public sealed class FrameTxFieldsTxValidator : ITxValidator
 {
@@ -278,7 +264,7 @@ public sealed class FrameTxFieldsTxValidator : ITxValidator
             return error!;
         }
 
-        // The POST_TX gate the head validator also carries is already answered by the call above.
+        // The ASSERT gate the head validator also carries is already answered by the call above.
         ValidationResult gasReservationResult = FrameTxHeadFieldsTxValidator.ValidateGasReservation(transaction, releaseSpec);
         if (!gasReservationResult)
         {
@@ -290,11 +276,6 @@ public sealed class FrameTxFieldsTxValidator : ITxValidator
         byte[]?[]? blobVersionedHashes = transaction.BlobVersionedHashes;
         if (blobVersionedHashes is { Length: > 0 })
         {
-            if (transaction.MaxFeePerBlobGas is null)
-            {
-                return TxErrorMessages.BlobTxMissingMaxFeePerBlobGas;
-            }
-
             ValidationResult blobGasLimitResult = BlobFieldsTxValidator.ValidateBlobGasLimits(blobVersionedHashes.Length, releaseSpec);
             return !blobGasLimitResult ? blobGasLimitResult : BlobFieldsTxValidator.ValidateBlobVersionedHashes(blobVersionedHashes);
         }
@@ -304,9 +285,9 @@ public sealed class FrameTxFieldsTxValidator : ITxValidator
 }
 
 /// <summary>The frame-transaction rules of <see cref="FrameTxFieldsTxValidator"/> whose verdict a change of
-/// head specification can flip: the EIP-7906 POST_TX gate and the spec-priced execution-gas reservation.</summary>
+/// head specification can flip: the EIP-7906 ASSERT gate and the spec-priced execution-gas reservation.</summary>
 /// <remarks>
-/// A POST_TX frame admitted after EIP-7906 is invalid on a head below it, and a repricing of the intrinsic or
+/// An ASSERT frame admitted after EIP-7906 is invalid on a head below it, and a repricing of the intrinsic or
 /// floored gas moves the reservation across the EIP-7825 cap while <see cref="GasLimitCapTxValidator"/> skips
 /// frame transactions. This therefore also runs in <see cref="HeadTxValidator"/>.
 /// What that validator checks and this one does not is either fork-independent frame shape, or the EIP-7594 blob
@@ -327,9 +308,9 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
         {
             foreach (TxFrame frame in frames)
             {
-                if (frame.Mode == FrameMode.PostTx)
+                if (frame.Mode == FrameMode.Assert)
                 {
-                    return FrameTxValidation.PostTxNotEnabled;
+                    return FrameTxValidation.AssertFrameNotEnabled;
                 }
             }
         }
@@ -337,7 +318,7 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
         return ValidateGasReservation(transaction, releaseSpec);
     }
 
-    /// <summary>The reservation leg alone, for the caller that has already answered the POST_TX gate.</summary>
+    /// <summary>The reservation leg alone, for the caller that has already answered the ASSERT gate.</summary>
     internal static ValidationResult ValidateGasReservation(Transaction transaction, IReleaseSpec releaseSpec)
     {
         if (transaction.Frames is null)
@@ -345,7 +326,8 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        if (!FrameTxValidation.TryCalculateBlockGasReservations(transaction, releaseSpec, out ulong executionReservation, out _))
+        // Not saturated at 2^64 - 1, so the error reports the real intrinsic plus execution gas.
+        if (!FrameTxValidation.TryCalculateExecutionReservation(transaction, releaseSpec, out UInt128 executionReservation))
         {
             return FrameTxValidation.FrameGasOverflow;
         }
@@ -356,15 +338,14 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
     }
 }
 
-/// <summary>Admits the EIP-8250 keyed-nonce envelope only on forks that define it, and only well-formed.</summary>
+/// <summary>Admits a non-empty EIP-8250 nonce-key set only on forks that define it, and only well-formed.</summary>
 /// <remarks>
-/// Pre-fork the keys carry no replay protection at all — the account nonce is left untouched — so admitting
-/// one would make the transaction replayable. Post-fork EIP-8250 replaces the scalar <c>nonce</c> with
-/// <c>nonce_keys, nonce_seq</c>, so the fork-blind decoder's legacy scalar-nonce shape is refused. Well-formedness
-/// is re-checked because <c>eth_call</c>, <c>eth_estimateGas</c> and block building construct a transaction
-/// without going through the decoder. A pre-fork scalar-nonce frame tx is valid on admission but invalid once
-/// EIP-8250 activates, so this also runs in <see cref="HeadTxValidator"/> to evict it at the transition; it
-/// guards on the frame type because that validator is not type-dispatched.
+/// EIP-8141 reserves <c>nonce_keys</c> and requires it empty: pre-fork the keys carry no replay protection at all,
+/// so admitting one would make the transaction replayable. An empty set, which <see langword="null"/> stands for,
+/// selects the account nonce on both sides of the fork. Well-formedness is re-checked because <c>eth_call</c>,
+/// <c>eth_estimateGas</c> and block building construct a transaction without going through the decoder. A pending
+/// frame tx at <see cref="Eip8250Constants.MaxNonceSeq"/> turns invalid once EIP-8250 activates, so this also runs in
+/// <see cref="HeadTxValidator"/>; it guards on the frame type because that validator is not type-dispatched.
 /// </remarks>
 public sealed class FrameTxNonceKeysTxValidator : ITxValidator
 {
@@ -378,40 +359,16 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        UInt256[]? nonceKeys = transaction.NonceKeys;
-        if (nonceKeys is null)
-        {
-            return releaseSpec.IsEip8250Enabled
-                ? FrameTxValidation.LegacyNonceNotAllowed
-                : ValidationResult.Success;
-        }
-
+        UInt256[] nonceKeys = transaction.NonceKeys ?? [];
         if (!releaseSpec.IsEip8250Enabled)
         {
-            return FrameTxValidation.KeyedNoncesNotEnabled;
+            return nonceKeys.Length == 0 ? ValidationResult.Success : FrameTxValidation.KeyedNoncesNotEnabled;
         }
 
-        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && transaction.Nonce < Eip8250Constants.MaxNonceSeq
+        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && (nonceKeys.Length != 0 || transaction.Nonce < Eip8250Constants.MaxNonceSeq)
             ? ValidationResult.Success
             : FrameTxValidation.MalformedNonceKeySet;
     }
-}
-
-/// <summary>Admits the frame-transaction envelope extensions only on forks that define them.</summary>
-/// <remarks>The RLP decoder tells the envelope shapes apart without fork context, so the fork gate lives here.
-/// The reference cap is not re-checked: <see cref="FrameTxFieldsTxValidator"/> also sits in the frame-transaction
-/// composite and enforces it through <see cref="FrameTxValidation.IsWellFormed"/>, on decoder-built and
-/// caller-built transactions alike. A transaction admitted after EIP-8272 is invalid on a head below it, so this
-/// also runs in <see cref="HeadTxValidator"/> to evict it at the transition.</remarks>
-public sealed class FrameTxEnvelopeTxValidator : ITxValidator
-{
-    public static readonly FrameTxEnvelopeTxValidator Instance = new();
-    private FrameTxEnvelopeTxValidator() { }
-
-    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
-        transaction.RecentRootReferences is null || releaseSpec.IsEip8272Enabled
-            ? ValidationResult.Success
-            : FrameTxValidation.RecentRootReferencesNotEnabled;
 }
 
 public sealed class ContractSizeTxValidator : ITxValidator
@@ -443,7 +400,6 @@ public sealed class NonBlobFieldsTxValidator : ITxValidator
         // Execution-payload version verification
         { MaxFeePerBlobGas: not null } => TxErrorMessages.NotAllowedMaxFeePerBlobGas,
         { BlobVersionedHashes: not null } => TxErrorMessages.NotAllowedBlobVersionedHashes,
-        { NetworkWrapper: ShardBlobNetworkWrapper } => TxErrorMessages.InvalidTransactionForm,
         _ => ValidationResult.Success
     };
 }
@@ -551,77 +507,6 @@ public sealed class MaxBlobCountBlobTxValidator : ITxValidator
         BlobFieldsTxValidator.ValidateBlobGasLimits(transaction.BlobVersionedHashes?.Length ?? 0, spec);
 }
 
-/// <summary>
-/// Validate Blob transactions in mempool version.
-/// </summary>
-public sealed class MempoolBlobTxValidator : ITxValidator
-{
-    public static readonly MempoolBlobTxValidator Instance = new();
-    private MempoolBlobTxValidator() { }
-
-    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec)
-        => IsWellFormed(transaction, releaseSpec, blockGasLimit: 0, TxValidationOptions.None);
-
-    public ValidationResult IsWellFormed(
-        Transaction transaction,
-        IReleaseSpec releaseSpec,
-        ulong blockGasLimit,
-        TxValidationOptions options)
-    {
-        return transaction switch
-        {
-            { NetworkWrapper: null } => ValidationResult.Success,
-            // EIP-8141: a blob-carrying frame tx (type 6) shares the EIP-7594 wrapper with type-3.
-            { NetworkWrapper: ShardBlobNetworkWrapper wrapper } when transaction.SupportsBlobs || transaction.CarriesBlobs => ValidateBlobs(transaction, wrapper, options),
-            _ => TxErrorMessages.InvalidTransactionForm,
-        };
-
-        static ValidationResult ValidateBlobs(Transaction transaction, ShardBlobNetworkWrapper wrapper, TxValidationOptions options)
-        {
-            if (wrapper.Version is not (ProofVersion.V0 or ProofVersion.V1))
-            {
-                return TxErrorMessages.InvalidProofVersion;
-            }
-
-            IBlobProofsVerifier proofsManager = IBlobProofsManager.For(wrapper.Version);
-            bool hasProofMaterial = wrapper.HasFullBlobs() || (wrapper.Cells is { Length: > 0 } && !wrapper.CellMask.IsEmpty);
-            int blobCount = transaction.BlobVersionedHashes?.Length ?? 0;
-
-            return blobCount != wrapper.Commitments.Length || !proofsManager.ValidateLengths(wrapper) ? TxErrorMessages.InvalidBlobDataSize :
-                transaction.BlobVersionedHashes is null || !proofsManager.ValidateHashes(wrapper, transaction.BlobVersionedHashes) ? TxErrorMessages.InvalidBlobHashes :
-                (options & TxValidationOptions.SkipBlobProofs) != 0 ? ValidationResult.Success :
-                !hasProofMaterial ? TxErrorMessages.InvalidTransactionForm :
-                !proofsManager.ValidateProofs(wrapper) ? TxErrorMessages.InvalidBlobProofs :
-                ValidationResult.Success;
-        }
-    }
-}
-
-/// <summary>
-/// Validate tx proof version in mempool version.
-/// </summary>
-public sealed class MempoolBlobTxProofVersionValidator : ITxValidator
-{
-    public static readonly MempoolBlobTxProofVersionValidator Instance = new();
-    private MempoolBlobTxProofVersionValidator() { }
-
-    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit, TxValidationOptions options) =>
-        IsWellFormed(transaction, releaseSpec);
-
-    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec)
-    {
-        if (!transaction.SupportsBlobs && !transaction.CarriesBlobs) return ValidationResult.Success;
-
-        ProofVersion? version = transaction.GetProofVersion();
-        return version is null
-            ? transaction.NetworkWrapper is not null ? TxErrorMessages.InvalidTransactionForm : ValidationResult.Success
-            : ValidateProofVersion(version.Value, releaseSpec);
-
-        static ValidationResult ValidateProofVersion(ProofVersion txProofVersion, IReleaseSpec spec) =>
-            txProofVersion != spec.BlobProofVersion ? TxErrorMessages.InvalidProofVersion : ValidationResult.Success;
-    }
-}
-
 public abstract class BaseSignatureTxValidator : ITxValidator
 {
     protected virtual ValidationResult ValidateChainId(Transaction transaction, IReleaseSpec releaseSpec) =>
@@ -638,8 +523,8 @@ public abstract class BaseSignatureTxValidator : ITxValidator
             return TxErrorMessages.InvalidTxSignature;
         }
 
-        UInt256 sValue = new(signature.SAsSpan, isBigEndian: true);
-        UInt256 rValue = new(signature.RAsSpan, isBigEndian: true);
+        UInt256 sValue = Bytes.ReadUInt256BigEndian(signature.SAsSpan);
+        UInt256 rValue = Bytes.ReadUInt256BigEndian(signature.RAsSpan);
 
         UInt256 sMax = releaseSpec.IsEip2Enabled ? SecP256k1Curve.HalfNPlusOne : SecP256k1Curve.N;
         return sValue.IsZero || sValue >= sMax ? TxErrorMessages.InvalidTxSignature
@@ -651,19 +536,21 @@ public abstract class BaseSignatureTxValidator : ITxValidator
 
 public sealed class LegacySignatureTxValidator(ulong chainId) : BaseSignatureTxValidator
 {
-    protected override ValidationResult ValidateChainId(Transaction transaction, IReleaseSpec releaseSpec)
-    {
-        ulong v = transaction.Signature!.V;
-        return releaseSpec.IsEip155Enabled && (v == chainId * 2 + 35ul || v == chainId * 2 + 36ul)
+    // Signature.ChainId derives the chain id from v without overflow, unlike 2 * chainId + 35.
+    protected override ValidationResult ValidateChainId(Transaction transaction, IReleaseSpec releaseSpec) =>
+        releaseSpec.IsEip155Enabled && transaction.Signature!.ChainId == chainId
             ? ValidationResult.Success
             : base.ValidateChainId(transaction, releaseSpec);
-    }
 }
 
 public sealed class SignatureTxValidator : BaseSignatureTxValidator
 {
     public static readonly SignatureTxValidator Instance = new();
     private SignatureTxValidator() { }
+
+    // A typed transaction signs with a y_parity of 0 or 1, never with a V that carries a chain id.
+    protected override ValidationResult ValidateChainId(Transaction transaction, IReleaseSpec releaseSpec) =>
+        TxErrorMessages.InvalidTxSignature;
 }
 
 public sealed class NoContractCreationTxValidator : ITxValidator
@@ -718,5 +605,5 @@ public sealed class NonceCapTxValidator : ITxValidator
         IsWellFormed(transaction, releaseSpec);
 
     public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
-        transaction.Nonce < ulong.MaxValue ? ValidationResult.Success : TxErrorMessages.NonceTooHigh;
+        transaction.Nonce < ulong.MaxValue || KeyedNonceManager.UsesKeyedNonce(transaction) ? ValidationResult.Success : TxErrorMessages.NonceTooHigh;
 }

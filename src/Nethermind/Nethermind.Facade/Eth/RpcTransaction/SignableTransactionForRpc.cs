@@ -12,7 +12,7 @@ namespace Nethermind.Facade.Eth.RpcTransaction;
 /// <summary>
 /// Abstract root of the user-signable transaction types (legacy, access list, EIP-1559, blob,
 /// set-code). Declaring an RPC input parameter as this type restricts it, via the type system, to
-/// transactions a user can submit: output-only types such as Optimism deposits derive from
+/// transactions a user can submit: output-only plugin transaction types derive from
 /// <see cref="TransactionForRpc"/> directly and are rejected during deserialization.
 /// </summary>
 /// <remarks>
@@ -29,11 +29,19 @@ public abstract class SignableTransactionForRpc : TransactionForRpc
     protected SignableTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
         : base(transaction, extraData) { }
 
+    internal virtual bool HasConflictingCalldata => false;
+
+    internal virtual bool ShouldCheckFeesBeforeConversion() => true;
+
+    internal virtual bool ShouldFillDefaultsOnSend() => true;
+
     public sealed class SignableTransactionJsonConverter : JsonConverter<SignableTransactionForRpc>
     {
+        private readonly GeneratedJsonDispatch _generated = new();
+
         public override SignableTransactionForRpc? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
             // The base converter matches only TransactionForRpc, so its concrete-type deserialization never re-enters this one.
-            TypeInfoJsonSerializer.Deserialize<TransactionForRpc>(ref reader, options) switch
+            TypeInfoJsonSerializer.ReadNested<TransactionForRpc>(ref reader, options) switch
             {
                 null => null,
                 SignableTransactionForRpc signable => signable,
@@ -41,6 +49,6 @@ public abstract class SignableTransactionForRpc : TransactionForRpc
             };
 
         public override void Write(Utf8JsonWriter writer, SignableTransactionForRpc value, JsonSerializerOptions options) =>
-            TypeInfoJsonSerializer.Serialize(writer, value, value.GetType(), options);
+            writer.WriteAsRuntimeType(value, _generated, options);
     }
 }

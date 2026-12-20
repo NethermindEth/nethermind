@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Abi;
+using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.TxPool;
 
@@ -23,8 +22,9 @@ PermissionBasedTxFilter.Cache cache,
         private readonly Cache _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         private readonly ILogger _logger = logManager?.GetClassLogger<PermissionBasedTxFilter>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public AcceptTxResult IsAllowed(Transaction tx, BlockHeader parentHeader, IReleaseSpec spec)
+        public AcceptTxResult IsAllowed(Transaction tx, in TxFilterContext context)
         {
+            BlockHeader parentHeader = context.Parent;
             if (parentHeader.Number + 1 < _contract.Activation)
             {
                 return AcceptTxResult.Accepted;
@@ -39,7 +39,7 @@ PermissionBasedTxFilter.Cache cache,
 
         private (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists) GetPermissions(Transaction tx, BlockHeader parentHeader)
         {
-            (Hash256 Hash, Address SenderAddress) key = (parentHeader.Hash, tx.SenderAddress);
+            (Hash256 Hash, Address SenderAddress, Address? Recipient) key = (parentHeader.Hash, tx.SenderAddress, tx.To);
             return _cache.Permissions.TryGet(key, out (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists) txCachedPermissions)
                 ? txCachedPermissions
                 : GetPermissionsFromContract(tx, parentHeader, key);
@@ -48,7 +48,7 @@ PermissionBasedTxFilter.Cache cache,
         private (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists) GetPermissionsFromContract(
             Transaction tx,
             BlockHeader parentHeader,
-            in (Hash256 Hash, Address SenderAddress) key)
+            in (Hash256 Hash, Address SenderAddress, Address? Recipient) key)
         {
             ITransactionPermissionContract.TxPermissions txPermissions = ITransactionPermissionContract.TxPermissions.None;
             bool shouldCache = true;
@@ -67,7 +67,7 @@ PermissionBasedTxFilter.Cache cache,
                 {
                     (txPermissions, shouldCache, contractExists) = versionedContract.AllowedTxTypes(parentHeader, tx);
                 }
-                catch (AbiException e)
+                catch (ContractException e)
                 {
                     if (_logger.IsError) _logger.Error($"Error calling tx permissions contract on {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)} for tx {tx.ToShortString()}.", e);
                 }
@@ -97,8 +97,8 @@ PermissionBasedTxFilter.Cache cache,
         {
             public const int MaxCacheSize = 4096;
 
-            internal LruCache<(Hash256 ParentHash, Address Sender), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)> Permissions { get; } =
-                new LruCache<(Hash256 ParentHash, Address Sender), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)>(MaxCacheSize, "TxPermissions");
+            internal LruCache<(Hash256 ParentHash, Address Sender, Address? Recipient), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)> Permissions { get; } =
+                new LruCache<(Hash256 ParentHash, Address Sender, Address? Recipient), (ITransactionPermissionContract.TxPermissions Permissions, bool ContractExists)>(MaxCacheSize, "TxPermissions");
         }
     }
 }

@@ -31,12 +31,20 @@ public class PrecompileCachedCodeInfoRepository : ICodeInfoRepository
         IPrecompileProvider precompileProvider,
         ICodeInfoRepository baseCodeInfoRepository,
         PrecompileCaches? precompileCaches)
+        : this(worldState, precompileProvider.GetPrecompiles(), baseCodeInfoRepository, precompileCaches, survivingOnly: false) { }
+
+    internal PrecompileCachedCodeInfoRepository(
+        IWorldState worldState,
+        FrozenDictionary<AddressAsKey, CodeInfo> precompiles,
+        ICodeInfoRepository baseCodeInfoRepository,
+        PrecompileCaches? precompileCaches,
+        bool survivingOnly)
     {
         _worldState = worldState;
         _baseCodeInfoRepository = baseCodeInfoRepository;
         _cachedPrecompile = precompileCaches is null
-            ? precompileProvider.GetPrecompiles()
-            : precompileProvider.GetPrecompiles().ToFrozenDictionary(kvp => kvp.Key, kvp => CreateCachedPrecompile(kvp, precompileCaches));
+            ? precompiles
+            : precompiles.ToFrozenDictionary(kvp => kvp.Key, kvp => CreateCachedPrecompile(kvp, precompileCaches, survivingOnly));
         _cachedPrecompileArray = CodeInfoRepository.BuildPrecompileArray(_cachedPrecompile);
     }
 
@@ -47,8 +55,10 @@ public class PrecompileCachedCodeInfoRepository : ICodeInfoRepository
     {
         if (vmSpec.IsPrecompile(codeSource) && TryGetCachedPrecompile(codeSource, out CodeInfo? cachedCodeInfo))
         {
-            // EIP-7928: mirror base CodeInfoRepository.GetCachedCodeInfo precompile path so the read lands in the BAL.
+            // Mirror the base CodeInfoRepository.GetCachedCodeInfo precompile path, so the read lands in the BAL
+            // (EIP-7928) and the account in a witness being generated.
             _worldState.AddAccountRead(codeSource);
+            _worldState.RecordAccountAccess(codeSource);
             delegationAddress = null;
             return cachedCodeInfo;
         }
@@ -79,11 +89,14 @@ public class PrecompileCachedCodeInfoRepository : ICodeInfoRepository
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
         _baseCodeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 
-    public void InsertCode(ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
-        _baseCodeInfoRepository.InsertCode(code, codeOwner, spec);
+    public void InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
+        _baseCodeInfoRepository.InsertCode(worldState, code, codeOwner, spec);
 
-    public void SetDelegation(Address codeSource, Address authority, IReleaseSpec spec) =>
-        _baseCodeInfoRepository.SetDelegation(codeSource, authority, spec);
+    public void InsertTransientCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
+        _baseCodeInfoRepository.InsertTransientCode(worldState, code, codeOwner, spec);
+
+    public void SetDelegation(IWorldState worldState, Address codeSource, Address authority, IReleaseSpec spec) =>
+        _baseCodeInfoRepository.SetDelegation(worldState, codeSource, authority, spec);
 
     public bool TryGetDelegation(Address address, IReleaseSpec spec,
         [NotNullWhen(true)] out Address? delegatedAddress) =>
@@ -91,19 +104,19 @@ public class PrecompileCachedCodeInfoRepository : ICodeInfoRepository
 
     private static CodeInfo CreateCachedPrecompile(
         in KeyValuePair<AddressAsKey, CodeInfo> originalPrecompile,
-        PrecompileCaches caches)
+        PrecompileCaches caches, bool survivingOnly)
     {
         IPrecompile precompile = originalPrecompile.Value.Precompile!;
 
         return !precompile.SupportsCaching || !caches.TryGetPartition(originalPrecompile.Key.Value, out PrecompileCaches.Partition? partition)
             ? originalPrecompile.Value
-            : new CodeInfo(new CachedPrecompile(originalPrecompile.Key.Value, precompile, partition));
+            : new CodeInfo(new CachedPrecompile(originalPrecompile.Key.Value, precompile, partition, survivingOnly));
     }
 
     private class CachedPrecompile(
         Address address,
         IPrecompile precompile,
-        PrecompileCaches.Partition cache) : IPrecompile
+        PrecompileCaches.Partition cache, bool survivingOnly) : IPrecompile
     {
         public string Name => precompile.Name;
 
@@ -115,6 +128,9 @@ public class PrecompileCachedCodeInfoRepository : ICodeInfoRepository
         {
             ReadOnlyMemory<byte> effectiveInput = precompile.NormalizeInput(inputData);
             PrecompileCaches.Key key = new(address, effectiveInput, releaseSpec);
+            if (survivingOnly)
+                return cache.TryGetSurviving(in key, out Result<byte[]> shared) ? shared : precompile.Run(inputData, releaseSpec);
+
             if (cache.TryGet(key, out Result<byte[]> result))
             {
                 return result;

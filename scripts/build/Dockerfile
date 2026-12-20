@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.401-resolute@sha256:99dcd621d714abc31ba55bec6931c5d5b1ca007e181ac939ad728822cb964405
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101-resolute@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01
 
 ARG COMMIT_HASH
 ARG SOURCE_DATE_EPOCH
@@ -21,4 +21,5 @@ RUN ./build.sh $COMMIT_HASH
 
 VOLUME /output
 
-CMD ["cp", "-r", "output/.", "/output"]
+# Archive mode keeps the file times build.sh pinned for reproducible packages
+CMD ["cp", "-a", "output/.", "/output"]

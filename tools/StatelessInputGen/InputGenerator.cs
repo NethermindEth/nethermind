@@ -14,6 +14,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.JsonRpc.Client;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Ssz;
@@ -25,7 +26,7 @@ namespace Nethermind.StatelessInputGen;
 
 internal static class InputGenerator
 {
-    internal static async Task<int> Generate(string blockParam, Uri host, Uri? beaconUrl, string output, bool forZisk, CancellationToken cancellationToken = default)
+    internal static async Task<int> Generate(string blockParam, Uri host, Uri? beaconUrl, string output, bool forZisk, bool trusted, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(blockParam);
         ArgumentNullException.ThrowIfNull(host);
@@ -48,12 +49,15 @@ internal static class InputGenerator
         if (data is null)
             return 1;
 
+        if (trusted)
+            data = TrustedInput.FromStatelessInput(data);
+
         if (forZisk)
             data = ZiskFrame.Wrap(data);
 
         Directory.CreateDirectory(output);
 
-        string fileName = $"{EnsureBlockParamIsNumber(blockParam, block)}.ssz";
+        string fileName = $"{EnsureBlockParamIsNumber(blockParam, block)}{(trusted ? ".nti" : ".ssz")}";
         string path = Path.Join(output, fileName);
 
         await File.WriteAllBytesAsync(path, data, cancellationToken);
@@ -63,7 +67,7 @@ internal static class InputGenerator
         return 0;
     }
 
-    /// <summary>Encodes a block and its witness as a stateless input, recovering missing execution requests.</summary>
+    /// <summary>Encodes a block and its witness as a stateless input, recovering missing execution requests and the block access list.</summary>
     /// <remarks>Recovery mutates the supplied block: it fills transaction senders, marks the header post-merge,
     /// and attaches execution requests, generated access lists and account changes from replay.</remarks>
     internal static async Task<byte[]?> EncodeInput(
@@ -76,7 +80,7 @@ internal static class InputGenerator
             return null;
         }
 
-        await RecoverExecutionRequests(block, witness, specProvider, cancellationToken);
+        await RecoverByReplay(block, witness, specProvider, cancellationToken);
 
         // Only Amsterdam has a schema of its own; earlier forks share the current-fork schema.
         bool isAmsterdam = fork == ProtocolFork.Amsterdam;
@@ -125,15 +129,19 @@ internal static class InputGenerator
             AnsiConsole.MarkupLine($"[yellow]Beacon requests unusable ({error.EscapeMarkup()}), recovering them by replay[/]");
     }
 
-    private static async Task RecoverExecutionRequests(Block block, Witness witness, ISpecProvider specProvider, CancellationToken cancellationToken)
+    private static async Task RecoverByReplay(Block block, Witness witness, ISpecProvider specProvider, CancellationToken cancellationToken)
     {
-        // EIP-7685 request bodies are absent from block RLP; only their hash survives debug_getRawBlock.
-        if (!NeedsExecutionRequests(block))
+        // EIP-7685 request bodies and the EIP-7928 access list are absent from block RLP;
+        // only their hashes survive debug_getRawBlock.
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        bool needsRequests = NeedsExecutionRequests(block);
+        bool needsBlockAccessList = spec.BlockLevelAccessListsEnabled &&
+            block.EncodedBlockAccessList is null && block.BlockAccessList is null;
+        if (!needsRequests && !needsBlockAccessList)
             return;
 
         cancellationToken.ThrowIfCancellationRequested();
-        IReleaseSpec spec = specProvider.GetSpec(block.Header);
-        if (!spec.RequestsEnabled)
+        if (needsRequests && !spec.RequestsEnabled)
             throw new InvalidDataException($"Cannot recover execution requests for block {block.Number}: {spec.Name} does not enable execution requests. Check the configured fork schedule.");
 
         using ArrayPoolList<BlockHeader> headers = witness.DecodeHeaders();
@@ -188,7 +196,7 @@ internal static class InputGenerator
                 IRlpDecoder<Block> blockDecoder = Rlp.GetDecoderOrThrow<Block>();
                 RlpReader blockContext = new(rlp);
                 Block? decodedBlock = blockDecoder.Decode(ref blockContext, RlpBehaviors.None);
-                blockContext.Check(rlp.Length);
+                blockContext.CheckEnd();
 
                 if (decodedBlock is null)
                 {

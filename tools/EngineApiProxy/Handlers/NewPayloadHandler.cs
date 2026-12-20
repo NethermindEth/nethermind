@@ -103,16 +103,6 @@ public class NewPayloadHandler(
                     blockHash = parentHash;
                 }
 
-                // Extract blobVersionedHashes from incoming request (params[1]) and store them
-                Hash256 parentHashObj = new(Bytes.FromHexString(parentHash));
-                JsonArray incomingBlobHashes = BlobHashComputer.ExtractBlobVersionedHashes(request.Params);
-                if (incomingBlobHashes.Count > 0)
-                {
-                    string[] hashArray = BlobHashComputer.ToStringArray(incomingBlobHashes);
-                    _payloadTracker.AssociateBlobVersionedHashes(parentHashObj, hashArray);
-                    _logger.Info($"Stored {hashArray.Length} blobVersionedHashes from incoming newPayload request for parent hash {parentHash}");
-                }
-
                 // Generate a synthetic FCU request
                 _logger.Debug($"Generating synthetic FCU request using parentHash: {parentHash}");
                 JsonRpcRequest fcuRequest = GenerateSyntheticFcuRequest(request, parentHash);
@@ -133,7 +123,7 @@ public class NewPayloadHandler(
                 // If the validation flow fails due to unsupported methods, log and fall back to normal flow
                 if (ex.Message.Contains("is not supported"))
                 {
-                    _logger.Warn($"Validation flow skipped due to unsupported methods: {ex.Message}");
+                    _logger.Warn($"Validation flow skipped due to unsupported methods: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}");
                     _logger.Info("Falling back to direct forwarding of request to execution client");
                     return await _requestForwarder.ForwardRequestToExecutionClient(request);
                 }
@@ -181,16 +171,6 @@ public class NewPayloadHandler(
                 // Convert parentHash to Hash256 to look up in the payload tracker
                 Hash256 parentHashObj = new(Bytes.FromHexString(parentHash));
 
-                // Extract blobVersionedHashes from incoming request (params[1])
-                JsonArray incomingBlobHashes = BlobHashComputer.ExtractBlobVersionedHashes(request.Params);
-                if (incomingBlobHashes.Count > 0)
-                {
-                    // Store the blob versioned hashes for this block for later retrieval
-                    string[] hashArray = BlobHashComputer.ToStringArray(incomingBlobHashes);
-                    _payloadTracker.AssociateBlobVersionedHashes(parentHashObj, hashArray);
-                    _logger.Info($"Stored {hashArray.Length} blobVersionedHashes from incoming newPayload request for parent hash {parentHash}");
-                }
-
                 // Try to get payloadId associated with this parent hash
                 if (_payloadTracker.TryGetPayloadId(parentHashObj, out string? payloadId) && !string.IsNullOrEmpty(payloadId))
                 {
@@ -209,11 +189,8 @@ public class NewPayloadHandler(
             catch (Exception ex)
             {
                 // If the validation flow fails, log the error but continue with the original request
-                _logger.Error($"Error in {_config.ValidationMode} validation flow: {ex.Message}", ex);
+                _logger.Error($"Error in {_config.ValidationMode} validation flow: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             }
-
-            // Register this newPayload for future reference
-            _payloadTracker.RegisterNewPayload(blockHash, parentHash);
 
             // Forward the original request to get the actual response
             JsonRpcResponse response = await _requestForwarder.ForwardRequestToExecutionClient(request);
@@ -222,6 +199,11 @@ public class NewPayloadHandler(
             if (response.Result is JsonObject result && result["status"] is not null)
             {
                 string status = result["status"]?.ToString() ?? "unknown";
+                if (response.Error is null && status is "VALID" or "ACCEPTED")
+                {
+                    _payloadTracker.RegisterNewPayload(blockHash, parentHash);
+                }
+
                 _logger.Info($"{_config.ValidationMode} validation block {blockHash} status: {status}");
             }
 
@@ -243,14 +225,14 @@ public class NewPayloadHandler(
 
         return new JsonRpcRequest(
             fcuMethod,
-            new JsonArray(
+            [
                 new JsonObject
                 {
                     [HeadBlockHashKey] = parentHash,
                     [FinalizedBlockHashKey] = ZeroHash,
                     [SafeBlockHashKey] = ZeroHash
                 }
-            ),
+            ],
             Guid.NewGuid().ToString()
         );
     }

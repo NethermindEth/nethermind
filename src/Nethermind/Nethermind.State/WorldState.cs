@@ -22,8 +22,14 @@ using Nethermind.Logging;
 [assembly: InternalsVisibleTo("Ethereum.Test.Base")]
 [assembly: InternalsVisibleTo("Ethereum.Blockchain.Test")]
 [assembly: InternalsVisibleTo("Nethermind.State.Test")]
+[assembly: InternalsVisibleTo("Nethermind.State.ZkEvm.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Benchmark")]
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Consensus")]
+[assembly: InternalsVisibleTo("Nethermind.Consensus.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Consensus")]
+[assembly: InternalsVisibleTo("Nethermind.Merge.Plugin")]
+[assembly: InternalsVisibleTo("Nethermind.State.Flat.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Synchronization.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Synchronization")]
 
@@ -31,6 +37,9 @@ namespace Nethermind.State
 {
     public sealed partial class WorldState : IWorldState
     {
+        /// <summary>The initial account-map capacity used for block processing.</summary>
+        public const int DefaultInitialAccountCapacity = 4_096;
+
         internal readonly StateProvider _stateProvider;
         internal readonly PersistentStorageProvider _persistentStorageProvider;
         private readonly TransientStorageProvider _transientStorageProvider;
@@ -42,6 +51,7 @@ namespace Nethermind.State
         private readonly ILogger _logger;
         private readonly EventHandler<IWorldStateScopeProvider.AccountUpdated> _onAccountUpdated;
         private readonly Func<IWorldStateScopeProvider.IBlockChangeSnapshot> _takeBlockChangeSnapshot;
+        private readonly Action<Address> _clearStorageOfRemovedAccount;
 
         public Hash256 StateRoot
         {
@@ -54,17 +64,19 @@ namespace Nethermind.State
 
         public WorldState(
             IWorldStateScopeProvider scopeProvider,
-            ILogManager logManager)
+            ILogManager logManager,
+            int initialAccountCapacity = DefaultInitialAccountCapacity)
         {
             ScopeProvider = scopeProvider;
-            _stateProvider = new StateProvider(logManager, _localMetrics);
-            _persistentStorageProvider = new PersistentStorageProvider(_stateProvider, logManager, _localMetrics);
+            _stateProvider = new StateProvider(logManager, _localMetrics, initialAccountCapacity);
+            _persistentStorageProvider = new PersistentStorageProvider(_stateProvider, logManager, _localMetrics, initialAccountCapacity);
             _transientStorageProvider = new TransientStorageProvider(logManager);
             _logger = logManager.GetClassLogger<WorldState>();
             _onAccountUpdated = (_, updatedAccount) => _stateProvider.SetState(updatedAccount.Address, updatedAccount.Account);
             _takeBlockChangeSnapshot = () => new BlockChangeSnapshot(
                 _stateProvider.CopyAccountChanges(),
                 _persistentStorageProvider.DetachBlockChanges());
+            _clearStorageOfRemovedAccount = _persistentStorageProvider.ClearStorage;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -95,9 +107,8 @@ namespace Nethermind.State
         public bool TryGetAccount(Address address, out AccountStruct account)
         {
             // Note: This call is for compatibility with `IAccountStateProvider` and should not be called directly by VM. Because its slower.
-            account = _stateProvider.GetAccount(address)
-                .WithChangedStorageRoot(_persistentStorageProvider.GetStorageRoot(address))
-                .ToStruct();
+            Account stateAccount = _stateProvider.GetAccount(address);
+            account = new AccountStruct(stateAccount.Nonce, stateAccount.Balance, _persistentStorageProvider.GetStorageRoot(address), stateAccount.CodeHash);
 
             return !account.IsTotallyEmpty;
         }
@@ -112,6 +123,12 @@ namespace Nethermind.State
         {
             DebugGuardInScope();
             _persistentStorageProvider.GetOriginal(in storageCell, out value);
+        }
+
+        public UInt256 GetOriginalBalance(Address address)
+        {
+            DebugGuardInScope();
+            return _stateProvider.GetOriginalBalance(address);
         }
         public void Get(in StorageCell storageCell, out UInt256 value)
         {
@@ -133,6 +150,12 @@ namespace Nethermind.State
         {
             DebugGuardInScope();
             _persistentStorageProvider.GetPureRead(in cell, out value);
+        }
+
+        public bool TryGetStorageBeforeClear(in StorageCell storageCell, out UInt256 value)
+        {
+            DebugGuardInScope();
+            return _persistentStorageProvider.TryGetBeforeClear(in storageCell, out value);
         }
 
         /// <summary>Reads a parent-state account without recording a journal entry.</summary>
@@ -159,6 +182,8 @@ namespace Nethermind.State
             _persistentStorageProvider.Reset(resetBlockChanges);
             _transientStorageProvider.Reset(resetBlockChanges);
         }
+        public bool MayHavePendingStorage(Address address) => !IsTrieBacked || _persistentStorageProvider.HasCachedStorage(address);
+
         /// <summary>Refuses an overlay before changing accounts if locally cached storage would hide its values.</summary>
         public bool TryApplyAccountOverlay(IStateReadOverlay overlay)
         {
@@ -188,6 +213,13 @@ namespace Nethermind.State
         }
 
         public void WarmUp(Address address) => _stateProvider.WarmUp(address);
+
+        public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken) =>
+            _currentScope?.Prefetch(accounts, slots, cancellationToken);
+
+        public bool SupportsPrefetch => _currentScope?.SupportsPrefetch ?? false;
+
+        public bool IsTrieBacked => _currentScope?.StorageRootsAreAuthoritative ?? true;
         public void ClearStorage(Address address)
         {
             DebugGuardInScope();
@@ -222,6 +254,18 @@ namespace Nethermind.State
         {
             DebugGuardInScope();
             return _stateProvider.InsertCode(address, codeHash, code, spec, isGenesis);
+        }
+
+        public void InsertTransientCode(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code, IReleaseSpec spec)
+        {
+            DebugGuardInScope();
+            _stateProvider.InsertTransientCode(address, codeHash, code, spec);
+        }
+
+        public void DiscardTransientCode()
+        {
+            DebugGuardInScope();
+            _stateProvider.ResetTransientCode();
         }
 
         public void AddToBalance(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance)
@@ -369,14 +413,42 @@ namespace Nethermind.State
             return _currentScope.HintBal(bal);
         }
 
+        internal static Task HintBalForParallelApply(IWorldState state, ReadOnlyBlockAccessList bal)
+        {
+            while (state is WorldStateDecorator decorator) state = decorator.InnerState;
+            if (state is not WorldState worldState) return state.HintBal(bal);
+            worldState.GuardInScope();
+            ParallelApplyHint hint = new();
+            Task completed = worldState._currentScope.HintBal(bal, hint);
+            return completed.IsCompleted ? completed : Task.WhenAny(completed, hint.AccountsReady.Task).Unwrap();
+        }
+
+        internal Task HintBalWrites(ReadOnlyBlockAccessList bal)
+        {
+            GuardInScope();
+            return _currentScope.HintBal(bal, WritesOnlyBalReaderSink.Instance);
+        }
+
+        /// <summary>Starts writes-only BAL warming when <paramref name="state"/> wraps a <see cref="WorldState"/>.</summary>
+        /// <remarks>
+        /// Unwraps <see cref="WorldStateDecorator"/> layers to avoid adding public <see cref="IWorldState"/> surface;
+        /// non-<see cref="WorldState"/> implementations and custom wrappers that do not derive from
+        /// <see cref="WorldStateDecorator"/> skip warming and return <see langword="null"/>.
+        /// </remarks>
+        internal static Task? HintBalWrites(IWorldState state, ReadOnlyBlockAccessList bal)
+        {
+            while (state is WorldStateDecorator decorator) state = decorator.InnerState;
+            return state is WorldState worldState ? worldState.HintBalWrites(bal) : null;
+        }
+
         /// <inheritdoc/>
-        public void ApplyBal(ReadOnlyBlockAccessList bal)
+        public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken cancellationToken = default)
         {
             GuardInScope();
             // The block's change record still feeds the cache write-back with what the BAL did not cover (AuRa's
             // contract rewrites and system accounts); only the BAL's own accounts leave it, now that the scope holds them.
             _stateProvider.ForgetBlockChanges(bal, _currentScope);
-            _currentScope.ApplyBal(bal);
+            _currentScope.ApplyBal(bal, cancellationToken);
             Reset(resetBlockChanges: false);
             _persistentStorageProvider.ForgetBlockChanges(bal);
         }
@@ -434,8 +506,9 @@ namespace Nethermind.State
             _transientStorageProvider.Commit(tracer);
             _persistentStorageProvider.Commit(tracer);
             _stateProvider.Commit(releaseSpec, tracer, commitRoots, isGenesis);
+            _persistentStorageProvider.ClearStorageOfRemovedAccounts();
 
-            if (commitRoots)
+            if (commitRoots && (_persistentStorageProvider.HasRootsToUpdate || _stateProvider.ChangedAccountCount > 0))
             {
                 using IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = _currentScope.StartWriteBatch(_stateProvider.ChangedAccountCount);
                 writeBatch.OnAccountUpdated += _onAccountUpdated;
@@ -448,13 +521,14 @@ namespace Nethermind.State
             _localMetrics.Flush();
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Snapshot TakeSnapshot(bool newTransactionStart = false)
         {
             DebugGuardInScope();
             int persistentSnapshot = _persistentStorageProvider.TakeSnapshot(newTransactionStart);
             int transientSnapshot = _transientStorageProvider.TakeSnapshot(newTransactionStart);
             Snapshot.Storage storageSnapshot = new(persistentSnapshot, transientSnapshot);
-            int stateSnapshot = _stateProvider.TakeSnapshot();
+            int stateSnapshot = _stateProvider.TakeSnapshot(newTransactionStart);
             return new Snapshot(storageSnapshot, stateSnapshot, -1);
         }
 
@@ -478,6 +552,12 @@ namespace Nethermind.State
             _stateProvider.SetNonce(address, nonce);
         }
 
+        public void SubtractFromBalanceAndSetNonce(Address address, in UInt256 balanceChange, ulong nonce, IReleaseSpec spec)
+        {
+            DebugGuardInScope();
+            _stateProvider.SubtractFromBalanceAndSetNonce(address, in balanceChange, nonce);
+        }
+
         public void CreateAccountIfNotExists(Address address, in UInt256 balance, in ulong nonce = default)
         {
             DebugGuardInScope();
@@ -494,6 +574,13 @@ namespace Nethermind.State
         {
             DebugGuardInScope();
             _transientStorageProvider.Reset();
+        }
+
+        public void RemoveEmptyAccounts(in Snapshot snapshot)
+        {
+            DebugGuardInScope();
+            // Journaled, unlike the clear in Commit, so a restore to the snapshot brings the storage back.
+            _stateProvider.RemoveEmptyAccounts(snapshot.StateSnapshot, _clearStorageOfRemovedAccount);
         }
 
         /// <inheritdoc cref="IWorldStateScopeProvider.IBlockChangeSnapshot"/>
@@ -527,5 +614,54 @@ namespace Nethermind.State
                 }
             }
         }
+    }
+
+    internal sealed class ParallelApplyHint : IWorldStateScopeProvider.IAsyncBalReaderSink
+    {
+        internal TaskCompletionSource AccountsReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void OnAccountRead(Address address, Account? account) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
+    }
+
+    internal interface IBalHintOptions
+    {
+        bool WritesOnly { get; }
+
+        TaskCompletionSource? AccountsReady => null;
+
+        public static ArrayPoolList<ReadOnlyAccountChanges> CopyAccounts(ReadOnlySpan<ReadOnlyAccountChanges> accounts, bool writesOnly)
+        {
+            if (!writesOnly) return [with(accounts)];
+
+            const int initialWriteCapacity = 32;
+            for (int i = 0; i < accounts.Length; i++)
+            {
+                if (accounts[i].HasStateChanges)
+                {
+                    ArrayPoolList<ReadOnlyAccountChanges> filtered = [with(Math.Min(accounts.Length - i, initialWriteCapacity))];
+                    filtered.Add(accounts[i]);
+                    for (i++; i < accounts.Length; i++)
+                    {
+                        ReadOnlyAccountChanges account = accounts[i];
+                        if (account.HasStateChanges) filtered.Add(account);
+                    }
+
+                    return filtered;
+                }
+            }
+
+            return ArrayPoolList<ReadOnlyAccountChanges>.Empty();
+        }
+    }
+
+    internal sealed class WritesOnlyBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
+    {
+        public static readonly WritesOnlyBalReaderSink Instance = new();
+
+        public bool WritesOnly => true;
+
+        public void OnAccountRead(Address address, Account? account) { }
+
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
     }
 }

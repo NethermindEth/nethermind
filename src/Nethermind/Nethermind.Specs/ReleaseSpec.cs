@@ -88,15 +88,18 @@ public class ReleaseSpec : IReleaseSpec
     public bool IsEip7976Enabled { get; set; }
     public bool IsEip7981Enabled { get; set; }
     public bool IsEip8131Enabled { get; set; }
+    public bool IsEip8279Enabled { get; set; }
     public bool IsEip7883Enabled { get; set; }
     public bool IsEip5656Enabled { get; set; }
     public bool IsEip6780Enabled { get; set; }
     public bool IsEip8038Enabled { get; set; }
     public bool IsEip8282Enabled { get; set; }
+    public bool IsEip8483Enabled { get; set; }
     public bool IsEip8141Enabled { get; set; }
     public bool IsEip8250Enabled { get; set; }
     public bool IsEip8272Enabled { get; set; }
     public bool IsEip7906Enabled { get; set; }
+    public bool IsEip8151Enabled { get; set; }
     public bool IsEip7979Enabled { get; set; }
     public bool IsEip4788Enabled { get; set; }
     public bool IsEip7702Enabled { get; set; }
@@ -114,6 +117,8 @@ public class ReleaseSpec : IReleaseSpec
     public ulong BlobBaseFeeUpdateFraction { get; set; }
     public Address? Eip7251ContractAddress { get => IsEip7251Enabled ? field : null; set; }
     public Address? Eip7002ContractAddress { get => IsEip7002Enabled ? field : null; set; }
+    public Address? Eip8483ValidatorContractAddress { get => IsEip8483Enabled ? field : null; set; }
+    public Address? Eip8483BuilderContractAddress { get => IsEip8483Enabled ? field : null; set; }
     public Address? Eip4788ContractAddress { get => IsEip4788Enabled ? field : null; set; }
     public bool IsEip8024Enabled { get; set; }
     public bool IsEip6110Enabled { get; set; }
@@ -224,6 +229,7 @@ public class ReleaseSpec : IReleaseSpec
     public bool IsEip7928Enabled { get; set; }
     public bool IsEip8037Enabled { get; set; }
     public bool IsEip7778Enabled { get; set; }
+    public bool IsEip8116Enabled { get; set; }
     public bool IsEip7668Enabled { get; set; }
     public bool IsEip7843Enabled { get; set; }
 
@@ -231,10 +237,16 @@ public class ReleaseSpec : IReleaseSpec
     public bool IsEip7954Enabled { get; set; }
     public bool IsEip8246Enabled { get; set; }
     public bool IsEip8253Enabled { get; set; }
+    public IReadOnlyList<Address> Eip8253Accounts { get => IsEip8253Enabled ? field : []; set; } = [];
     public bool IsEip2780Enabled { get; set; }
+    public bool IsEip5920Enabled { get; set; }
+    public bool IsEip8360Enabled { get; set; }
     public bool IsEip3298Enabled { get; set; }
 
     public bool IsEip7805Enabled { get; set; }
+    public bool IsEip8298Enabled { get; set; }
+    public bool IsEip4758Enabled { get; set; }
+    public bool IsEip7851Enabled { get; set; }
 
     private ReleaseSpec? _systemSpec;
 

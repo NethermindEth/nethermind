@@ -61,8 +61,11 @@ public class OneTimeChainProcessorTests : ChainProcessorTestsBase
 
         Block? processed = _processor.Process(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance);
 
-        Assert.That(processed, Is.Null);
-        Assert.That(BlockTree.FindBlock(block.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processed, Is.Null);
+            Assert.That(BlockTree.FindBlock(block.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
+        }
     }
 
     [Test]
@@ -72,13 +75,15 @@ public class OneTimeChainProcessorTests : ChainProcessorTestsBase
             .WithNumber(1)
             .WithParentHash(TestItem.KeccakA)
             .WithStateRoot(Keccak.EmptyTreeHash)
-            .WithTotalDifficulty(2_000_000L)
             .TestObject;
         BranchProcessor.Allow(block);
 
         Block? processed = _processor.Process(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance);
 
-        Assert.That(processed, Is.Null);
-        Assert.That(BranchProcessor.ProcessedBranches, Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processed, Is.Null);
+            Assert.That(BranchProcessor.ProcessedBranches, Is.Empty);
+        }
     }
 }

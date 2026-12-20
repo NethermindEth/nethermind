@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -22,6 +23,7 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
     {
         _worldState = worldState;
         _codeCache = codeCache;
+        PrecompileProvider = precompileProvider;
         _inner = new CachingCodeInfoRepository(worldState, precompileProvider, this);
     }
 
@@ -47,7 +49,8 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
         }
 
         CodeInfo? lastResolved = _lastResolved;
-        if (lastResolved is not null && lastResolved.CodeHash == codeHash && ++_memoHits < MemoHitsPerTickerRefresh)
+        if (lastResolved is not null && lastResolved.CodeHash == codeHash
+            && (MemoHitsPerTickerRefresh == int.MaxValue || ++_memoHits < MemoHitsPerTickerRefresh))
         {
             // A memo hit is a cache hit: keep cache.code.hits and the cached-contracts-used stats counting.
             Metrics.IncrementCodeDbCache();
@@ -70,6 +73,9 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
         return cachedCodeInfo;
     }
 
+    internal IPrecompileProvider PrecompileProvider { get; }
+    internal FrozenDictionary<AddressAsKey, CodeInfo> Precompiles => _inner.Precompiles;
+
     public bool IsCodeOverridable => _inner.IsCodeOverridable;
 
     public CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress) =>
@@ -84,17 +90,21 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
     public bool TryGetDelegation(Address address, IReleaseSpec spec, [NotNullWhen(true)] out Address? delegatedAddress) =>
         _inner.TryGetDelegation(address, spec, out delegatedAddress);
 
-    public void InsertCode(ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec)
+    public void InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec)
     {
-        if (CodeInfoRepository.InsertCode(_worldState, code, codeOwner, spec, out ValueHash256 codeHash) && _codeCache.Get(in codeHash) is null)
+        if (CodeInfoRepository.InsertCode(worldState, code, codeOwner, spec, out ValueHash256 codeHash) && _codeCache.Get(in codeHash) is null)
         {
             _codeCache.Set(in codeHash, new CodeInfo(code));
         }
     }
 
-    public void SetDelegation(Address codeSource, Address authority, IReleaseSpec spec)
+    /// <remarks>Not added to the shared code cache: the code lives for one transaction, and a read caches it anyway.</remarks>
+    public void InsertTransientCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
+        _inner.InsertTransientCode(worldState, code, codeOwner, spec);
+
+    public void SetDelegation(IWorldState worldState, Address codeSource, Address authority, IReleaseSpec spec)
     {
-        bool result = CodeInfoRepository.SetDelegation(_worldState, codeSource, authority, spec, out ValueHash256 codeHash, out byte[] authorizedBuffer);
+        bool result = CodeInfoRepository.SetDelegation(worldState, codeSource, authority, spec, out ValueHash256 codeHash, out byte[] authorizedBuffer);
         if (result && codeSource != Address.Zero && _codeCache.Get(in codeHash) is null)
         {
             _codeCache.Set(in codeHash, new CodeInfo(authorizedBuffer));

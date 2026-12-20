@@ -34,8 +34,9 @@ namespace Nethermind.Core.Extensions
         /// reseeding invalidates stored hashes, including those an <see cref="Address"/> keeps for itself
         /// once hashed without AES. Not synchronised against concurrent hashing.
         /// In release guests, unseeded scalar hashing of 32-byte and other inputs longer than 16 bytes
-        /// (except 20-byte addresses) silently uses a zero seed; address and short-input hashing access
-        /// uninitialised seed arrays. Missing seeding is not guaranteed to fail immediately.
+        /// (except 20-byte addresses) silently uses a zero seed; address, storage-cell and slot-index hashes
+        /// silently come out as 0; short-input hashing accesses an uninitialised seed array. Missing seeding
+        /// is not guaranteed to fail immediately.
         /// </para>
         /// <para>
         /// A no-op on the host, which seeds its hashes per process. The guest installs its seed at run
@@ -80,6 +81,10 @@ namespace Nethermind.Core.Extensions
         private static Vector128<byte> PairRound4 => Vector128.Create(0xD6E8FEB86659FD93UL, 0xA0761D6478BD642FUL).AsByte();
         private static Vector128<byte> PairRound5 => Vector128.Create(0xE7037ED1A0B428DBUL, 0x8EBC6AF09C88C6E3UL).AsByte();
 
+        /// <summary>The index in <paramref name="array"/> at which <paramref name="span"/>, a slice of it, starts.</summary>
+        public static int OffsetIn<T>(this Span<T> span, T[] array) =>
+            (int)(Unsafe.ByteOffset(ref MemoryMarshal.GetArrayDataReference(array), ref MemoryMarshal.GetReference(span)) / Unsafe.SizeOf<T>());
+
         public static string ToHexString(this in Memory<byte> memory, bool withZeroX = false) =>
             memory.Span.ToHexString(withZeroX, false, false);
 
@@ -120,6 +125,12 @@ namespace Nethermind.Core.Extensions
             {
                 return ToHexStringWithEip55Checksum(bytes, withZeroX, skipLeadingZeros);
             }
+
+            if (!withZeroX && !skipLeadingZeros)
+            {
+                return Convert.ToHexStringLower(bytes);
+            }
+
             if (bytes.Length == 0) return "";
 
             int leadingZeros = skipLeadingZeros ? bytes.CountLeadingNibbleZeros() : 0;
@@ -666,7 +677,7 @@ namespace Nethermind.Core.Extensions
 
         [Conditional("DEBUG")]
         private static void AssertSeeded() =>
-            Debug.Assert(AddressSeeds is not null, $"{nameof(SeedHashes)} must run before the guest hashes a key.");
+            Debug.Assert(ShortHashSeeds is not null, $"{nameof(SeedHashes)} must run before the guest hashes a key.");
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int FastHashFallback(ReadOnlySpan<byte> input)

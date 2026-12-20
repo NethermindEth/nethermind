@@ -10,15 +10,13 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Evm;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
 
-[JsonConverter(typeof(GethTraceOptionsConverter))]
 public record GethTraceOptions
 {
-    // Setters rather than init: source-generated metadata assigns every init-only member, defaulting absent ones, which would
-    // let one of these aliases reset the other; setters apply only the members present, in JSON order.
     [Obsolete("Use EnableMemory instead.")]
     public bool DisableMemory { get => !EnableMemory; set => EnableMemory = !value; }
 
@@ -27,6 +25,25 @@ public record GethTraceOptions
     public bool EnableMemory { get; set; }
 
     public bool EnableReturnData { get; init; }
+
+    internal bool IsTraceCall { get; init; }
+
+    internal bool CaptureJavaScriptErrors { get; init; }
+
+    /// <summary>Collects only completed transactions; chain replay retains cleanup ownership after failures.</summary>
+    internal bool CollectCompletedTransactions { get; init; }
+
+    internal bool EnforceExecutionDeadline { get; init; }
+
+    internal bool RefuseInlineTracer { get; init; }
+
+    internal bool DeferTimeoutValidation { get; init; }
+
+    internal TimeProvider? DeadlineClock { get; init; }
+
+    internal GethTraceDeadlineScope? DeadlineScope { get; init; }
+
+    internal CancellationToken ExecutionCancellationToken { get; init; }
 
     public bool DisableStack { get; init; }
 
@@ -38,25 +55,36 @@ public record GethTraceOptions
     /// <remarks>Buffered traces can stop earlier than Geth or streamed traces, especially for repeated storage accesses
     /// and small stack values. Storage updates are counted without tracking distinct slots for the estimate.
     /// JSON Lines file budgets count emitted records including their terminating line feeds and suppress
-    /// the final summary once the budget has been exceeded.</remarks>
+    /// the final summary once the budget has been exceeded.
+    /// The traceBlock, ByNumber, ByHash, traceTransaction and traceCall RPC entry points normalize their step-count limits separately from this byte budget.</remarks>
     [JsonConverter(typeof(LimitConverter))]
     public long Limit { get; init; }
 
-    private TimeSpan? _timeout;
-    internal string? TimeoutText { get; init; }
+    /// <summary>Zero uses the full heap budget. A mux sets the number of runtimes sharing it across the tree.</summary>
+    internal int JavaScriptRuntimeCount { get; init; }
 
+    internal int JavaScriptMaxCollectionLength { get; init; } = Custom.JavaScript.Engine.DefaultMaxCollectionLength;
+
+    internal int JavaScriptMaxJsonParseLength { get; init; } = Custom.JavaScript.Engine.DefaultMaxJsonParseLength;
+
+    internal long OpcodeStepLimit { get; init; }
+
+    internal Custom.JavaScript.TracerRuntime.Batch? JavaScriptBatch { get; init; }
+
+    internal ParsedTraceDuration ParsedTimeout { get; init; }
+
+    [JsonConverter(typeof(CustomTimeDurationConverter))]
     public TimeSpan? Timeout
     {
-        get => TimeoutText is { } text ? GoTraceDuration.Parse(text) : _timeout;
-        init { _timeout = value; TimeoutText = null; }
+        get => ParsedTimeout.Value;
+        init => ParsedTimeout = new(value);
     }
 
-    internal GethTraceCancellation? ExecutionCancellation { get; init; }
+    internal TimeSpan? ResolveTimeout() => ParsedTimeout.Error is null || DeferTimeoutValidation
+        ? ParsedTimeout.Value
+        : throw new TraceDurationFormatException(ParsedTimeout.Error);
 
-    /// <summary>Collects only completed transactions; chain replay retains cleanup ownership after failures.</summary>
-    internal bool CollectCompletedTransactions { get; init; }
-
-    public string Tracer { get; init; }
+    public string? Tracer { get; init; }
 
     public Hash256? TxHash { get; init; }
 
@@ -64,6 +92,7 @@ public record GethTraceOptions
     [JsonConverter(typeof(TransactionIndexConverter))]
     public ulong? TxIndex { get; init; }
 
+    [JsonConverter(typeof(TracerConfigConverter))]
     public JsonElement? TracerConfig { get; init; }
 
     public Dictionary<Address, AccountOverride>? StateOverrides { get; init; }
@@ -119,13 +148,34 @@ public record GethTraceOptions
         }
 
         [DoesNotReturn]
-        private static void ThrowInvalidToken() => throw new JsonException("Transaction index must be a hex quantity string.");
+        private static void ThrowInvalidToken() => throw new TransactionIndexFormatException("Transaction index must be a hex quantity string.");
 
         [DoesNotReturn]
-        private static void ThrowInvalidQuantity() => throw new JsonException("Invalid transaction index hex quantity.");
+        private static void ThrowInvalidQuantity() => throw new TransactionIndexFormatException("Invalid transaction index hex quantity.");
+
+        private sealed class TransactionIndexFormatException(string message) : JsonException(message), IExceptionWithSafePublicMessage;
 
         /// <inheritdoc/>
         public override void Write(Utf8JsonWriter writer, ulong value, JsonSerializerOptions options) => Nethermind.Serialization.Json.HexWriter.WriteUlongHexStringValue(writer, value);
+    }
+
+    /// <summary>Reads a tracer config as raw JSON, keeping an explicit <c>null</c> as a <see cref="JsonValueKind.Null"/> element.</summary>
+    /// <remarks>Geth passes the raw <c>tracerConfig</c> to a JavaScript tracer's <c>setup</c>, so an explicit <c>null</c> differs from an absent config.</remarks>
+    public sealed class TracerConfigConverter : JsonConverter<JsonElement?>
+    {
+        /// <inheritdoc/>
+        public override bool HandleNull => true;
+
+        /// <inheritdoc/>
+        public override JsonElement? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            JsonElement.ParseValue(ref reader);
+
+        /// <inheritdoc/>
+        public override void Write(Utf8JsonWriter writer, JsonElement? value, JsonSerializerOptions options)
+        {
+            if (value is { } config) config.WriteTo(writer);
+            else writer.WriteNullValue();
+        }
     }
 
     /// <summary>
@@ -146,10 +196,4 @@ public record GethTraceOptions
         public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options) =>
             writer.WriteNumberValue(value);
     }
-}
-
-/// <summary>Shares the current transaction cancellation across tracer option clones.</summary>
-internal sealed class GethTraceCancellation
-{
-    internal CancellationToken Token { get; set; }
 }

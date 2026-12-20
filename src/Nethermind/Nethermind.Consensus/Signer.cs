@@ -44,16 +44,17 @@ namespace Nethermind.Consensus
                 signature = null!;
                 return false;
             }
-            byte[] rs = SecP256k1.SignCompact(message.Bytes, _key.KeyBytes, out int v);
+            byte[] rs = SecP256k1.SignCompact(message.Bytes, _key.KeyBytes, out int v)
+                ?? throw new InvalidOperationException("Could not sign message.");
             signature = new Signature(rs, v);
             return true;
         }
 
         public bool TrySign(Transaction tx)
         {
-            ValueHash256 hash = ValueKeccak.Compute(Rlp.Encode(tx, true, true, _chainId).Bytes);
+            ValueHash256 hash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, true, true, _chainId);
             if (!TrySign(in hash, out Signature sig)) return false;
-            sig.V = tx.Type == TxType.Legacy ? sig.V + 8 + 2 * _chainId : (ulong)(sig.RecoveryId + 27);
+            sig.V = tx.Type == TxType.Legacy ? EthereumEcdsaExtensions.CalculateV(_chainId, sig.RecoveryId == 1) : (ulong)(sig.RecoveryId + 27);
             tx.Signature = sig;
             return true;
         }

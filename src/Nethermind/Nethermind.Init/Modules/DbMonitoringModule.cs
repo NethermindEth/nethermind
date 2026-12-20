@@ -6,13 +6,16 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using Autofac;
+using Autofac.Core;
+using Autofac.Core.Registration;
+using Autofac.Core.Resolving.Pipeline;
+using Nethermind.Api.Monitoring;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Logging;
-using Nethermind.Monitoring;
-using Nethermind.Monitoring.Config;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Init.Modules;
 
@@ -44,6 +47,24 @@ public class DbMonitoringModule : Module
             ;
     }
 
+    protected override void AttachToComponentRegistration(IComponentRegistryBuilder componentRegistry, IComponentRegistration registration)
+    {
+        foreach (Service service in registration.Services)
+        {
+            if (service is not KeyedService { ServiceKey: DbNames.State, ServiceType: var serviceType } || serviceType != typeof(IDb)) continue;
+
+            registration.PipelineBuilding += (_, pipeline) => pipeline.Use(PipelinePhase.Activation, MiddlewareInsertionMode.EndOfPhase, (context, next) =>
+            {
+                next(context);
+                if (context.Instance is FullPruningDb db)
+                {
+                    context.Resolve<DbTracker>().AddDb(db.Name, db);
+                }
+            });
+            break;
+        }
+    }
+
     public class DbTracker : IDisposable
     {
         private const int PausedUpdateHoldoffMultiplier = 10;
@@ -52,7 +73,7 @@ public class DbMonitoringModule : Module
         private readonly HashSet<string> _failingDbs = [];
         private readonly Lock _publishLock = new();
         private readonly int _intervalSec;
-        private readonly bool _publishOnCreation;
+        private readonly bool _publishDbMetrics;
         private readonly Lazy<HyperClockCacheWrapper> _sharedBlockCache;
         private long _lastDbMetricsUpdate = long.MinValue;
         private volatile bool _stopped;
@@ -64,9 +85,9 @@ public class DbMonitoringModule : Module
             _intervalSec = metricsConfig.DbMetricIntervalSeconds;
             _logger = logManager.GetClassLogger<DbTracker>();
             _sharedBlockCache = sharedBlockCache;
-            _publishOnCreation = metricsConfig.Enabled && metricsConfig.EnableDbSizeMetrics;
+            _publishDbMetrics = metricsConfig.Enabled && metricsConfig.EnableDbSizeMetrics;
 
-            if (metricsConfig.EnableDbSizeMetrics)
+            if (_publishDbMetrics)
             {
                 monitoringService.AddMetricsUpdateAction(UpdateDbMetrics);
             }
@@ -74,7 +95,7 @@ public class DbMonitoringModule : Module
 
         public void AddDb(string name, IDbMeta dbMeta)
         {
-            if (_createdDbs.TryAdd(name, dbMeta) && _publishOnCreation)
+            if (_publishDbMetrics && _createdDbs.TryAdd(name, dbMeta))
             {
                 PublishDbMetrics(name, dbMeta);
             }

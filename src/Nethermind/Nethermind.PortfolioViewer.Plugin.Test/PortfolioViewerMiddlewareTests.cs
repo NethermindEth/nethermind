@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #nullable enable
+using System.Buffers;
+using System.IO.Pipelines;
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Nethermind.Core;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -79,7 +82,9 @@ public class PortfolioViewerMiddlewareTests
             Substitute.For<ISiblingNodeRegistry>(),
             Substitute.For<IDetectionCache>(),
             Substitute.For<IDetectionScanner>(),
-            Substitute.For<IPinnedCidStore>());
+            Substitute.For<IPinnedCidStore>(),
+            new PortfolioViewerConfig(),
+            LimboLogs.Instance);
         await middleware.InvokeAsync(ctx);
 
         using (Assert.EnterMultipleScope())
@@ -153,17 +158,18 @@ public class PortfolioViewerMiddlewareTests
     }
 
     [Test]
-    public async Task SideEffecting_SameOriginRequest_Allowed()
+    public async Task SideEffecting_SameOriginRequest_Allowed([Values] bool usePipeOnly)
     {
         (DefaultHttpContext ctx, _) = CreateContext(
             Port, method: "POST", path: "/portfolio-detect", origin: $"http://localhost:{Port}", host: $"localhost:{Port}",
-            body: """{"chainId":1,"address":"0xd8da6bf26964af9d7eed9e03e53415d37aa96045"}""");
+            body: """{"chainId":1,"address":"0xd8da6bf26964af9d7eed9e03e53415d37aa96045"}""",
+            usePipeOnly: usePipeOnly);
         IDetectionScanner scanner = Substitute.For<IDetectionScanner>();
 
         await CreateMiddleware(scanner: scanner).InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.Not.EqualTo(StatusCodes.Status403Forbidden));
-        scanner.Received(1).RequestScan(1, Arg.Any<Address>());
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+        scanner.Received(1).RequestScan(1, new Address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045"));
     }
 
     [Test]
@@ -176,14 +182,31 @@ public class PortfolioViewerMiddlewareTests
         Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
     }
 
-    private static PortfolioViewerMiddleware CreateMiddleware(bool isAuthenticated = false, ISiblingNodeRegistry? siblings = null, IDetectionScanner? scanner = null, IPinnedCidStore? pins = null) =>
-        new(_ => Task.CompletedTask, CreateUrlCollection(isAuthenticated), siblings ?? Substitute.For<ISiblingNodeRegistry>(), Substitute.For<IDetectionCache>(), scanner ?? Substitute.For<IDetectionScanner>(), pins ?? Substitute.For<IPinnedCidStore>());
+    [TestCase("GET", "/portfolio-ipfs/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi")]
+    [TestCase("POST", "/portfolio-ipfs-pin/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi")]
+    [TestCase("DELETE", "/portfolio-ipfs-pin")]
+    public async Task Ipfs_DisabledByDefault_Returns404(string method, string path)
+    {
+        (DefaultHttpContext ctx, _) = CreateContext(Port, method, path);
+        IPinnedCidStore pins = Substitute.For<IPinnedCidStore>();
+
+        await CreateMiddleware(pins: pins, ipfsEnabled: new PortfolioViewerConfig().IpfsEnabled).InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status404NotFound));
+            Assert.That(pins.ReceivedCalls(), Is.Empty);
+        }
+    }
+
+    private static PortfolioViewerMiddleware CreateMiddleware(bool isAuthenticated = false, ISiblingNodeRegistry? siblings = null, IDetectionScanner? scanner = null, IPinnedCidStore? pins = null, bool ipfsEnabled = true) =>
+        new(_ => Task.CompletedTask, CreateUrlCollection(isAuthenticated), siblings ?? Substitute.For<ISiblingNodeRegistry>(), Substitute.For<IDetectionCache>(), scanner ?? Substitute.For<IDetectionScanner>(), pins ?? Substitute.For<IPinnedCidStore>(), new PortfolioViewerConfig { IpfsEnabled = ipfsEnabled }, LimboLogs.Instance);
 
     private static IJsonRpcUrlCollection CreateUrlCollection(bool isAuthenticated = false) =>
         new TestJsonRpcUrlCollection(new JsonRpcUrl("http", "127.0.0.1", Port, RpcEndpoint.Http, isAuthenticated, [ModuleType.Eth]));
 
     private static (DefaultHttpContext Context, MemoryStream ResponseBody) CreateContext(
-        int localPort, string method = "GET", string path = "/portfolio", string? origin = null, string? host = null, string? body = null)
+        int localPort, string method = "GET", string path = "/portfolio", string? origin = null, string? host = null, string? body = null, bool usePipeOnly = false)
     {
         DefaultHttpContext ctx = new()
         {
@@ -192,7 +215,19 @@ public class PortfolioViewerMiddlewareTests
         ctx.Connection.LocalPort = localPort;
         if (host is not null) ctx.Request.Host = new HostString(host);
         if (origin is not null) ctx.Request.Headers.Origin = origin;
-        if (body is not null) ctx.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        if (body is not null)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(body);
+            if (usePipeOnly)
+            {
+                ctx.Request.Body = Stream.Null;
+                ctx.Features.Set<IRequestBodyPipeFeature>(new PipeOnlyRequestBodyFeature(PipeReader.Create(new ReadOnlySequence<byte>(bytes))));
+            }
+            else
+            {
+                ctx.Request.Body = new MemoryStream(bytes);
+            }
+        }
         MemoryStream responseBody = new();
         ctx.Features.Set<IHttpResponseBodyFeature>(new StreamResponseBodyFeature(responseBody));
         return (ctx, responseBody);
@@ -208,5 +243,10 @@ public class PortfolioViewerMiddlewareTests
         }
 
         public string[] Urls { get; }
+    }
+
+    private sealed class PipeOnlyRequestBodyFeature(PipeReader reader) : IRequestBodyPipeFeature
+    {
+        public PipeReader Reader => reader;
     }
 }

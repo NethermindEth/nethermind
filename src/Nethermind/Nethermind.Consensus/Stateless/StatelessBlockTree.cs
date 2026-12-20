@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -12,20 +11,32 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
+using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Stateless;
 
 /// <summary>
 /// This class is part of the StatelessExecution tool. It's intended to be used only inside the processing pipeline.
 /// </summary>
-public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
-    : IBlockTree, IBlockhashCache, IHeaderFinder
+public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IStackIndependentBlockhashLookup
 {
-    private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader =
-        headers.ToDictionary(header => (Hash256AsKey)(header.Hash ?? throw new ArgumentNullException(nameof(header.Hash))), header => header);
+    private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader;
+    private readonly Dictionary<ulong, BlockHeader> _numberToHeader;
 
-    private readonly Dictionary<ulong, BlockHeader> _numberToHeader =
-        headers.ToDictionary(header => header.Number, header => header);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(StatelessBlockTree);
+
+    public StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
+    {
+        _hashToHeader = [with(headers.Count)];
+        _numberToHeader = [with(headers.Count)];
+
+        foreach (BlockHeader header in headers)
+        {
+            _hashToHeader.Add(header.Hash ?? throw new ArgumentNullException(nameof(header.Hash)), header);
+            _numberToHeader.Add(header.Number, header);
+        }
+    }
 
     public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
         throw new NotSupportedException();
@@ -96,15 +107,20 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     public ulong BestKnownNumber => throw new NotSupportedException();
     public ulong BestKnownBeaconNumber => throw new NotSupportedException();
 
-    public AddBlockResult Insert(BlockHeader header,
+    public AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
-    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers,
+    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
     public AddBlockResult Insert(Block block, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
+        BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
+        WriteFlags bodiesWriteFlags = WriteFlags.None)
+        => throw new NotSupportedException();
+
+    public AddBlockResult Insert(BlockHeader header, ReadOnlySpan<byte> body, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
         WriteFlags bodiesWriteFlags = WriteFlags.None)
         => throw new NotSupportedException();
@@ -145,6 +161,9 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash)
         => throw new NotSupportedException();
 
+    public UInt256? GetTotalDifficulty(BlockHeader header)
+        => throw new NotSupportedException();
+
     public ChainLevelInfo? FindLevel(ulong number)
         => throw new NotSupportedException();
 
@@ -158,6 +177,9 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
         => throw new NotSupportedException();
 
     public void DeleteInvalidBlock(Block invalidBlock)
+        => throw new NotSupportedException();
+
+    public void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot)
         => throw new NotSupportedException();
 
     public void ReportBadBlock(Block badBlock)
@@ -203,13 +225,7 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     public void RecalculateTreeLevels()
         => throw new NotSupportedException();
 
-    public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
-    public bool IsProcessingBlock
+    public (ulong BlockNumber, Hash256? BlockHash) SyncPivot
     {
         get => throw new NotSupportedException();
         set => throw new NotSupportedException();
@@ -234,21 +250,10 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
                 ? header?.Hash
                 : null;
 
-    public Task<Hash256[]?> Prefetch(BlockHeader blockHeader, CancellationToken cancellationToken)
-    {
-        const ulong length = BlockhashCache.MaxDepth + 1;
-        Hash256[] result = new Hash256[(int)length];
-        result[0] = blockHeader.Hash;
-        for (ulong i = 1; i < length; i++)
-        {
-            if (_numberToHeader.TryGetValue(blockHeader.Number - i, out BlockHeader header))
-            {
-                result[i] = header.Hash;
-            }
-        }
-
-        return Task.FromResult(result);
-    }
+    /// <inheritdoc/>
+    /// <remarks>Returns <see langword="null"/>: <see cref="GetHash"/> answers every lookup from the witness headers.</remarks>
+    public Task<Hash256[]?> Prefetch(BlockHeader blockHeader, CancellationToken cancellationToken) =>
+        Task.FromResult<Hash256[]?>(null);
 
     // No-op: the stateless block tree is its own cache (headers are fixed for the verification scope),
     // there is no auxiliary growing structure to drop. Required by IBlockhashCache.

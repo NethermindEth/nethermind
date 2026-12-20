@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Evm.Tracing;
 
 namespace Nethermind.TxPool;
 
@@ -15,8 +17,8 @@ public interface IFrameTxPrefixSimulator
     /// <remarks>Serialized node-wide and bounded by a per-simulation timeout, a cumulative per-head budget and
     /// <c>MAX_VERIFY_GAS</c>; the result says which of those, if any, ended it.</remarks>
     /// <param name="tx">The frame transaction to simulate. Any other type is rejected rather than executed.</param>
-    /// <param name="signaturesPreValidated">Assert only if this exact transaction has already passed
-    /// <c>validate_signature</c> at chain head; the simulation then trusts its signatures. The two sides read
+    /// <param name="proofsPreVerified">Assert only if this exact transaction's protocol-verifier proof frames have
+    /// already been evaluated directly at chain head; the simulation then charges them without running them. The two sides read
     /// the head separately, so a head change between them can only mis-admit, never mis-reject.</param>
     /// <param name="local">Exempt from the per-head budget that rations simulation between gossiping peers,
     /// and the only caller that waits for a busy simulator rather than shedding, since it runs on the RPC
@@ -26,7 +28,12 @@ public interface IFrameTxPrefixSimulator
     /// to the serialized processing env; a busy simulator sheds immediately rather than waiting for it.</param>
     /// <param name="preempt">Checked at entry and polled with <paramref name="token"/>; once it returns true the
     /// simulation does not start or stops, and the result is a node-bound rejection.</param>
-    FrameTxSimulationResult Simulate(Transaction tx, bool signaturesPreValidated = false, bool local = false, CancellationToken token = default, Func<bool>? preempt = null);
+    FrameTxSimulationResult Simulate(Transaction tx, bool proofsPreVerified = false, bool local = false, CancellationToken token = default, Func<bool>? preempt = null);
+
+    /// <summary>Whether the current head's gossip simulation budget is already spent, read without the lock.</summary>
+    /// <remarks>Advisory: lets admission defer before work the simulation would waste. <see cref="Simulate"/> stays
+    /// the authoritative check.</remarks>
+    bool IsHeadBudgetSpent => false;
 }
 
 /// <summary>How far a validation-prefix simulation got.</summary>
@@ -52,13 +59,15 @@ public enum FrameTxSimulationOutcome
 /// <param name="indeterminate">Whether the outcome reflects a bound or a fault rather than the prefix.</param>
 /// <param name="nodeBound">Whether that bound was one this node imposed on itself.</param>
 /// <param name="yielded">Whether the simulation stood aside for work this node was doing at that moment.</param>
+/// <param name="codeDependencies">Accounts whose code an accepted prefix relied on and could change: EIP-8298 targets and EIP-8151 ecRecover signers.</param>
 public readonly struct FrameTxSimulationResult(
     FrameTxSimulationOutcome outcome,
     Address? payer,
     string? reason,
     bool indeterminate = false,
     bool nodeBound = false,
-    bool yielded = false)
+    bool yielded = false,
+    IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null)
 {
     /// <summary>How far the simulation got.</summary>
     public FrameTxSimulationOutcome Outcome { get; } = outcome;
@@ -90,8 +99,13 @@ public readonly struct FrameTxSimulationResult(
     /// <remarks>A spent per-head budget is not yielded: it holds until the next head by design.</remarks>
     public bool Yielded { get; } = yielded;
 
+    /// <summary>Accounts an accepted prefix relied on whose code could change: EIP-8298 targets reachable through DELEGATECALL
+    /// or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
+    public IReadOnlyList<FrameTxCodeDependency> CodeDependencies { get; } = codeDependencies ?? [];
+
     /// <summary>The prefix ran to <paramref name="payer"/>.</summary>
-    public static FrameTxSimulationResult Accept(Address payer) => new(FrameTxSimulationOutcome.Accepted, payer, null);
+    public static FrameTxSimulationResult Accept(Address payer, IReadOnlyList<FrameTxCodeDependency>? codeDependencies = null) =>
+        new(FrameTxSimulationOutcome.Accepted, payer, null, codeDependencies: codeDependencies);
 
     /// <summary>The prefix itself is invalid, so the transaction can be dropped.</summary>
     public static FrameTxSimulationResult Reject(string reason) => new(FrameTxSimulationOutcome.Rejected, null, reason);

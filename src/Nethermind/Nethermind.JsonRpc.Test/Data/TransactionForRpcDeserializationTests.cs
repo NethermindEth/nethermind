@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
-using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
+using Nethermind.Crypto;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.Forks;
@@ -36,6 +36,47 @@ public class TransactionForRpcDeserializationTests
         "\"data\":\"0x602a60005260206000f3\",\"input\":\"0x\"",
     ];
 
+    [Test]
+    public void Blob_hash_binding_uses_shared_byte_array_decoding(
+        [Values("missing", "null", "empty", "valid", "version", "short", "upper-hex", "cleared", "replaced")] string kind,
+        [Values] bool frame)
+    {
+        string hash = "0x" + (kind == "version" ? "02" : "01") + new string('0', 62);
+        if (kind == "short") hash = "0x01";
+        if (kind == "upper-hex") hash = "0xAB" + hash[4..];
+        string hashes = kind == "null" ? "null" : kind == "empty" ? "[]" : $"[\"{hash}\"]";
+        string duplicate = kind == "cleared" ? ",\"blobVersionedHashes\":null"
+            : kind == "replaced" ? ",\"blobVersionedHashes\":[]" : "";
+        string frameFields = frame ? "\"frames\":[]," : "";
+        string hashFields = kind == "missing" ? "" : $",\"blobVersionedHashes\":{hashes}{duplicate}";
+        TransactionForRpc rpc = _serializer.Deserialize<TransactionForRpc>(
+            $$"""{ {{frameFields}}"maxFeePerBlobGas":"0x1"{{hashFields}}}""")!;
+        Assert.That(rpc, Is.TypeOf(frame ? typeof(FrameTransactionForRpc) : typeof(BlobTransactionForRpc)));
+        byte[][]? decodedHashes = frame ? ((FrameTransactionForRpc)rpc).BlobVersionedHashes : ((BlobTransactionForRpc)rpc).BlobVersionedHashes;
+
+        if (kind is "missing" or "null" or "cleared") Assert.That(decodedHashes, Is.Null);
+        else if (kind is "empty" or "replaced") Assert.That(decodedHashes, Is.Empty);
+        else Assert.That(decodedHashes, Is.EqualTo(new[] { Bytes.FromHexString(hash) }));
+    }
+
+    [TestCase(EthereumEcdsaExtensions.MaxEip155ChainId, 1, false)]
+    [TestCase(EthereumEcdsaExtensions.MaxEip155ChainId + 1, 0, false)]
+    [TestCase(EthereumEcdsaExtensions.MaxEip155ChainId + 1, 1, true)]
+    [TestCase(ulong.MaxValue, 0, true)]
+    public void Protected_legacy_v_fails_where_no_eip155_v_fits_the_chain_id(ulong chainId, int yParity, bool isError)
+    {
+        TransactionForRpc transactionForRpc = _serializer.Deserialize<TransactionForRpc>(
+            $"{{\"type\":\"0x0\",\"chainId\":\"0x{chainId:x}\",\"v\":\"0x{yParity}\",\"r\":\"0x1\",\"s\":\"0x1\"}}")!;
+
+        Result<Transaction> result = transactionForRpc.ToTransaction();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.EqualTo(isError));
+            if (!isError) Assert.That(result.Data!.Signature!.ChainId, Is.EqualTo(chainId));
+        }
+    }
+
     [TestCaseSource(nameof(TxJsonTestCases))]
     public TxType Test_TxTypeIsDetected_ForDifferentFieldSet(string txJson)
     {
@@ -43,9 +84,6 @@ public class TransactionForRpcDeserializationTests
         Result<Transaction> result = transactionForRpc.ToTransaction();
         return result.Data?.Type ?? transactionForRpc.Type ?? TxType.Legacy;
     }
-
-    [Test]
-    public void Test_TxTypeIsDeclined_WhenUnknown() => Assert.Throws<JsonException>(() => _serializer.Deserialize<TransactionForRpc>("""{"type":"0x10"}"""));
 
     public static IEnumerable TxJsonTestCases
     {
@@ -60,7 +98,8 @@ public class TransactionForRpcDeserializationTests
             yield return Make(TxType.EIP1559, """{}""");
             yield return Make(TxType.EIP1559, """{"type":null}""");
             yield return Make(TxType.EIP1559, """{"additionalField":""}""");
-            yield return Make(TxType.EIP1559, """{"MaxFeePerBlobGas":"0x0"}""");
+            // A blob fee cap names a blob transaction, which needs blob hashes, so it no longer converts without them.
+            yield return Make(TxType.Blob, """{"MaxFeePerBlobGas":"0x0"}""");
             yield return Make(TxType.EIP1559,
                 """{"nonce":"0x0","blockHash":null,"blockNumber":null,"transactionIndex":null,"to":null,"value":"0x0","gasPrice":"0x1","gas":"0x0","input":null,"maxPriorityFeePerGas":"0x1"}""");
             yield return Make(TxType.AccessList, """{"gasPrice":"0x1","accessList":[]}""");
@@ -89,7 +128,7 @@ public class TransactionForRpcDeserializationTests
             yield return Make(TxType.EIP1559, """{"maxFeePerGas":"0x0"}""");
             yield return Make(TxType.EIP1559, """{"maxPriorityFeePerGas":"0x0"}""");
             yield return Make(TxType.EIP1559, """{"MaxPriorityFeePerGas":"0x0"}""");
-            yield return Make(TxType.EIP1559, """{"nonce":"0x0","to":null,"value":"0x0","maxPriorityFeePerGas":"0x0", "maxFeePerGas":"0x0","maxFeePerBlobGas":"0x0"}""");
+            yield return Make(TxType.Blob, """{"nonce":"0x0","to":null,"value":"0x0","maxPriorityFeePerGas":"0x0", "maxFeePerGas":"0x0","maxFeePerBlobGas":"0x0"}""");
 
             yield return Make(TxType.Blob, """{"nonce":"0x0","to":null,"value":"0x0","accessList":[],"blobVersionedHashes":[]}""");
             yield return Make(TxType.Blob, """{"maxFeePerBlobGas":"0x0", "blobVersionedHashes":[]}""");
@@ -104,11 +143,14 @@ public class TransactionForRpcDeserializationTests
             yield return Make(TxType.EIP1559, """{"frames":null}""");
             yield return Make(TxType.SetCode, """{"AuthorizationList":[]}""");
 
-            yield return Make(TxType.Legacy, """{"type":"0x0"}""");
-            yield return Make(TxType.AccessList, """{"type":"0x1"}""");
+            // As in geth, an explicit type alone does not pick the class: the fields do, which here are none,
+            // so the request is defaulted like any other; an unknown type is ignored the same way.
+            yield return Make(TxType.EIP1559, """{"type":"0x0"}""");
+            yield return Make(TxType.EIP1559, """{"type":"0x1"}""");
             yield return Make(TxType.EIP1559, """{"type":"0x2"}""");
-            yield return Make(TxType.Blob, """{"type":"0x3"}""");
-            yield return Make(TxType.SetCode, """{"type":"0x4"}""");
+            yield return Make(TxType.EIP1559, """{"type":"0x3"}""");
+            yield return Make(TxType.EIP1559, """{"type":"0x4"}""");
+            yield return Make(TxType.EIP1559, """{"type":"0x7f"}""");
 
             string largeInput = "0x" + new string('a', 64 * 1024);
             yield return Make(TxType.EIP1559, $$"""{"type":"0x2","input":"{{largeInput}}","maxFeePerGas":"0x1"}""");
@@ -133,27 +175,27 @@ public class TransactionForRpcDeserializationTests
             static TestCaseData Make(TxType expected, string json, IReleaseSpec? spec) =>
                 new(json, spec) { TestName = $"Resolves to {expected} from {json} on {spec?.Name ?? "null"}", ExpectedResult = expected };
 
-            // Defaulted type on pre-Berlin (no EIP-2930) → Legacy
+            // Defaulted type before London → Legacy
             yield return Make(TxType.Legacy, """{}""", Istanbul.Instance);
+            yield return Make(TxType.Legacy, """{}""", Berlin.Instance);
             yield return Make(TxType.Legacy, """{"nonce":"0x0","input":null}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{"type":null}""", Istanbul.Instance);
             // A null discriminator is the same as omitting it, so the type stays defaulted.
             yield return Make(TxType.Legacy, """{"accessList":null}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{"maxFeePerGas":null,"maxPriorityFeePerGas":null}""", Istanbul.Instance);
 
-            // Defaulted type on post-Berlin → keeps EIP1559
-            yield return Make(TxType.EIP1559, """{}""", Berlin.Instance);
+            // Defaulted type from London → keeps EIP1559
             yield return Make(TxType.EIP1559, """{}""", London.Instance);
 
-            // Explicit type is preserved regardless of spec
-            yield return Make(TxType.EIP1559, """{"type":"0x2"}""", Istanbul.Instance);
-            yield return Make(TxType.AccessList, """{"type":"0x1"}""", Istanbul.Instance);
+            // An explicit type alone is not a feature, so the call is defaulted by spec like any other
+            yield return Make(TxType.Legacy, """{"type":"0x2"}""", Istanbul.Instance);
+            yield return Make(TxType.Legacy, """{"type":"0x1"}""", Istanbul.Instance);
 
-            // Discriminator-matched type is not defaulted → preserved
-            yield return Make(TxType.AccessList, """{"accessList":[]}""", Istanbul.Instance);
-            yield return Make(TxType.AccessList, """{"gasPrice":"0x1","accessList":[]}""", Istanbul.Instance);
+            // accessList alone: 0x1 before London, 0x2 from London
+            yield return Make(TxType.AccessList, """{"accessList":[]}""", Berlin.Instance);
+            yield return Make(TxType.EIP1559, """{"accessList":[]}""", London.Instance);
             yield return Make(TxType.AccessList, """{"gasPrice":"0x1","accessList":[]}""", London.Instance);
-            yield return Make(TxType.EIP1559, """{"maxFeePerGas":"0x0"}""", Istanbul.Instance);
+            yield return Make(TxType.EIP1559, """{"maxFeePerGas":"0x0"}""", London.Instance);
 
             // gasPrice → Legacy: defaulted, but downgrade is a no-op so result is Legacy on any spec
             yield return Make(TxType.Legacy, """{"gasPrice":"0x1"}""", London.Instance);
@@ -162,6 +204,34 @@ public class TransactionForRpcDeserializationTests
             // No spec (null) → keeps defaulted EIP1559
             yield return Make(TxType.EIP1559, """{}""", null);
         }
+    }
+
+    // A field its fork lacks names a type the fork doesn't enable, even when empty or zero.
+    [TestCase("""{"to":"0x0000000000000000000000000000000000000001","accessList":[]}""", TestName = "Access list before Berlin")]
+    [TestCase("""{"to":"0x0000000000000000000000000000000000000001","gasPrice":"0x1","accessList":[]}""", TestName = "Priced access list before Berlin")]
+    [TestCase("""{"to":"0x0000000000000000000000000000000000000001","maxFeePerGas":"0x0"}""", TestName = "Dynamic fees before Berlin")]
+    public void Test_FieldChosenType_IsRejectedBeforeItsFork(string txJson)
+    {
+        TransactionForRpc transactionForRpc = _serializer.Deserialize<TransactionForRpc>(txJson)!;
+        Result<Transaction> result = transactionForRpc.ToCallTransaction(Istanbul.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.EqualTo(TxErrorMessages.InvalidTxType(Istanbul.Instance.Name)));
+            // Converting to build or sign doesn't check the fork.
+            Assert.That(transactionForRpc.ToTransaction(spec: Istanbul.Instance).IsError, Is.False);
+        }
+    }
+
+    // Trace-interop H14: a fee cap below the tip is wrong in any block, so it wins over the fork, even when left to execution.
+    [Test]
+    public void Test_FeeCapBelowTip_WinsOverTheFork([Values] bool validateFeeCapOrder)
+    {
+        TransactionForRpc transactionForRpc = _serializer.Deserialize<TransactionForRpc>(
+            """{"to":"0x0000000000000000000000000000000000000001","maxFeePerGas":"0x0","maxPriorityFeePerGas":"0x1"}""")!;
+
+        Result<Transaction> result = transactionForRpc.ToCallTransaction(Istanbul.Instance, validateFeeCapOrder: validateFeeCapOrder);
+
+        Assert.That(result.Error, Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(0, 1)));
     }
 
     [TestCase("""{"input":"0x23e52","gasPrice":"0x1"}""", TestName = "Legacy tx odd-length input")]
@@ -179,6 +249,10 @@ public class TransactionForRpcDeserializationTests
     [TestCase("""{"data":"0x602a","input":"0x602a"}""", ExpectedResult = "0x602a")]
     [TestCase("""{"input":"0x602a","data":"0x602a","gasPrice":"0x1"}""", ExpectedResult = "0x602a")]
     [TestCase("""{"data":"0x","input":""}""", ExpectedResult = "0x")]
+    [TestCase("""{"input":"0x6001","input":null,"data":"0x602a"}""", ExpectedResult = "0x602a")]
+    [TestCase("""{"data":"0x602a","data":null}""", ExpectedResult = "0x")]
+    [TestCase("""{"data":"0x602a","INPUT":"0x6001","input":null}""", ExpectedResult = "0x602a")]
+    [TestCase("""{"data":"0x602a","DATA":"0x6001"}""", ExpectedResult = "0x6001")]
     public string Test_InputDataAliasResolution(string txJson) =>
         _serializer.Deserialize<TransactionForRpc>(txJson)!.ToTransaction().Data!.Data.ToArray().ToHexString(true);
 
@@ -193,19 +267,33 @@ public class TransactionForRpcDeserializationTests
     ];
 
     [Test]
-    public void Test_DifferingInputAndData_Throws([ValueSource(nameof(DifferingInputAndData))] string txJson) =>
-        Assert.That(() => _serializer.Deserialize<TransactionForRpc>(txJson),
-            Throws.TypeOf<SafePublicMessageFormatException>().With.Message.EqualTo(RpcTransactionErrors.DataAndInputDiffer));
+    public void Test_DifferingInputAndData_UsesInputForCallsAndRejectsSubmission([ValueSource(nameof(DifferingInputAndData))] string txJson)
+    {
+        using JsonDocument input = JsonDocument.Parse(txJson);
+        string expected = input.RootElement.GetProperty("input").GetString()!;
+        if (expected.Length == 0) expected = "0x";
+        TransactionForRpc rpc = _serializer.Deserialize<TransactionForRpc>(txJson[..^1] + ",\"to\":\"0x0000000000000000000000000000000000000010\"}")!;
+        Result<Transaction> call = rpc.ToCallTransaction(Prague.Instance);
+        Result<Transaction> submission = rpc.ToValidatedTransaction();
+
+        Assert.That(call.IsError, Is.False, call.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Data!.Data.ToArray().ToHexString(true), Is.EqualTo(expected));
+            Assert.That(submission.Error, Is.EqualTo(RpcTransactionErrors.DataAndInputDiffer));
+        }
+    }
 
     [Test]
-    public void Data_assignment_updates_input_outside_deserialization([Values] bool deserialized)
+    public void Data_assignment_updates_input_outside_deserialization([Values] bool deserialized, [Values] bool assignInput)
     {
         LegacyTransactionForRpc rpc = deserialized
-            ? _serializer.Deserialize<LegacyTransactionForRpc>("""{"data":"0x6001"}""")!
+            ? _serializer.Deserialize<LegacyTransactionForRpc>("""{"input":"0x01","data":"0x2a"}""")!
             : new LegacyTransactionForRpc { Input = [0x60, 0x01] };
         byte[] data = [0x60, 0x2a];
 
-        rpc.Data = data;
+        if (assignInput) rpc.Input = data;
+        else rpc.Data = data;
 
         using JsonDocument document = JsonDocument.Parse(_serializer.Serialize(rpc));
         using (Assert.EnterMultipleScope())
@@ -214,6 +302,16 @@ public class TransactionForRpcDeserializationTests
             Assert.That(rpc.ToTransaction().Data!.Data, Is.SequenceEqualTo(data));
             Assert.That(document.RootElement.GetProperty("input").GetString(), Is.EqualTo("0x602a"));
             Assert.That(document.RootElement.TryGetProperty("data", out _), Is.False);
+            Assert.That(rpc.ToValidatedTransaction().Error, Is.Not.EqualTo(RpcTransactionErrors.DataAndInputDiffer));
+        }
+
+        if (assignInput) rpc.Input = null;
+        else rpc.Data = null;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rpc.Input, Is.Null, "clearing calldata must not revive a JSON data alias");
+            Assert.That(rpc.ToValidatedTransaction().Error, Is.EqualTo(RpcTransactionErrors.ContractCreationWithoutData));
         }
     }
 
@@ -249,9 +347,12 @@ public class TransactionForRpcDeserializationTests
 
         Result<Transaction> result = rpc.ToTransaction(validateUserInput: true, spec: Cancun.Instance);
 
-        Assert.That(result.IsError, Is.True);
-        Assert.That(
-            result.Error,
-            Is.EqualTo(BlockErrorMessages.BlobGasUsedAboveBlockLimit(Cancun.Instance.GasCosts.MaxBlobGasPerBlock, 7, 7 * Eip4844Constants.GasPerBlob)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.True);
+            Assert.That(
+                result.Error,
+                Is.EqualTo(BlockErrorMessages.BlobGasUsedAboveBlockLimit(Cancun.Instance.GasCosts.MaxBlobGasPerBlock, 7, 7 * Eip4844Constants.GasPerBlob)));
+        }
     }
 }

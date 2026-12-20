@@ -25,7 +25,6 @@ public sealed class E2StoreReader : IDisposable
     private const int AccumulatorRootSize = 32; // Bytes32 hash
     private const int MinComponentCount = 3; // post-merge: header, body, receipts
     private const int MaxComponentCount = 5; // future: transition with both TD and proof
-    private const int ComponentsWithTotalDifficulty = 4; // pre-merge or transition epoch
     private const int ValueSizeLimit = 50 * MemorySizes.MiB;
 
     private readonly SafeFileHandle _file;
@@ -33,7 +32,10 @@ public sealed class E2StoreReader : IDisposable
 
     private ulong _startBlock;
     private ulong _blockCount;
-    private int _componentCount; // 3 (post-merge) or 4 (pre-merge/transition)
+    private int _componentCount;
+    private int _slimReceiptsComponent = -1;
+    private int _totalDifficultyComponent = -1;
+    private long _accumulatorRootOffset = -1;
     private bool _indexLoaded;
     private long _componentIndexTlvStart; // absolute position of ComponentIndex entry header
 
@@ -68,7 +70,7 @@ public sealed class E2StoreReader : IDisposable
         get
         {
             EnsureIndexLoaded();
-            return _componentCount >= ComponentsWithTotalDifficulty;
+            return _totalDifficultyComponent >= 0;
         }
     }
 
@@ -76,14 +78,20 @@ public sealed class E2StoreReader : IDisposable
 
     public long BodyOffset(ulong blockNumber) => ComponentOffset(blockNumber, 1);
 
-    public long SlimReceiptsOffset(ulong blockNumber) => ComponentOffset(blockNumber, 2);
+    public long SlimReceiptsOffset(ulong blockNumber)
+    {
+        EnsureIndexLoaded();
+        if (_slimReceiptsComponent < 0)
+            throw new EraException("This EraE file does not contain CompressedSlimReceipts entries.");
+        return ComponentOffset(blockNumber, _slimReceiptsComponent);
+    }
 
     public long TotalDifficultyOffset(ulong blockNumber)
     {
         EnsureIndexLoaded();
-        if (_componentCount < ComponentsWithTotalDifficulty)
+        if (_totalDifficultyComponent < 0)
             throw new EraException("This EraE file does not contain TotalDifficulty entries (post-merge epoch).");
-        return ComponentOffset(blockNumber, 3);
+        return ComponentOffset(blockNumber, _totalDifficultyComponent);
     }
 
     public long AccumulatorRootOffset
@@ -91,13 +99,7 @@ public sealed class E2StoreReader : IDisposable
         get
         {
             EnsureIndexLoaded();
-            if (_componentCount < ComponentsWithTotalDifficulty)
-                return -1;
-
-            // AccumulatorRoot is the entry immediately before ComponentIndex.
-            // ComponentIndex entry header is at _componentIndexTlvStart.
-            // Before it: AccumulatorRoot entry = [EntryHeaderSize][AccumulatorRootSize]
-            return _componentIndexTlvStart - EntryHeaderSize - AccumulatorRootSize;
+            return _accumulatorRootOffset;
         }
     }
 
@@ -106,7 +108,7 @@ public sealed class E2StoreReader : IDisposable
         Entry entry = ReadEntry(position, expectedType);
         int length = (int)entry.Length;
         using ArrayPoolListRef<byte> buffer = new(length, length);
-        RandomAccess.Read(_file, buffer.AsSpan(), position + EntryHeaderSize);
+        ReadExactly(position + EntryHeaderSize, buffer.AsSpan());
         value = decoder(buffer.AsMemory());
         return (long)entry.Length + EntryHeaderSize;
     }
@@ -121,14 +123,20 @@ public sealed class E2StoreReader : IDisposable
 
     private Entry ReadEntry(long position, ushort? expectedType)
     {
-        ushort type = ReadUInt16(position);
-        uint length = ReadUInt32(position + 2);
-        ushort reserved = ReadUInt16(position + 6);
+        if (position < 0 || position > _fileLength - EntryHeaderSize)
+            throw new EraFormatException($"Entry header at position {position} extends past the end of the file ({_fileLength} bytes).");
+
+        Span<byte> header = stackalloc byte[EntryHeaderSize];
+        ReadExactly(position, header);
+        ushort type = BinaryPrimitives.ReadUInt16LittleEndian(header);
+        uint length = BinaryPrimitives.ReadUInt32LittleEndian(header[2..]);
+        ushort reserved = BinaryPrimitives.ReadUInt16LittleEndian(header[6..]);
 
         Entry entry = new(type, length);
         if (expectedType.HasValue && entry.Type != expectedType)
             throw new EraException($"Expected entry type 0x{expectedType:X4} but got 0x{entry.Type:X4} at position {position}.");
-        if (entry.Length + (ulong)position > (ulong)_fileLength)
+        // An entry spans [position, position + EntryHeaderSize + Length); the header itself counts towards the file length.
+        if (entry.Length > (ulong)(_fileLength - position - EntryHeaderSize))
             throw new EraFormatException($"Entry length {entry.Length} at position {position} exceeds file length {_fileLength}.");
         if (entry.Length > ValueSizeLimit)
             throw new EraException($"Entry size {entry.Length} exceeds limit {ValueSizeLimit}.");
@@ -164,9 +172,6 @@ public sealed class E2StoreReader : IDisposable
 
         // Read component_count from the 8 bytes before block_count
         _componentCount = (int)ReadInt64(_fileLength - IndexFieldSize * 2);
-        // 3 = post-merge (header, body, receipts)
-        // 4 = pre-merge or transition (+ total-difficulty), or post-merge with proof
-        // 5 = transition with both total-difficulty and proof (future)
         if (_componentCount < MinComponentCount || _componentCount > MaxComponentCount)
             throw new EraFormatException($"Invalid component count {_componentCount} in EraE ComponentIndex.");
 
@@ -187,7 +192,59 @@ public sealed class E2StoreReader : IDisposable
             throw new EraFormatException($"Invalid starting block number {startBlock} in EraE ComponentIndex.");
         _startBlock = (ulong)startBlock;
 
+        // The index lists the header and the body, then whichever of the optional receipts, total difficulty and
+        // proof the file holds, so a component count alone does not tell them apart. Identify each by the entry
+        // type it points at for the first block.
+        for (int componentIdx = 2; componentIdx < _componentCount; componentIdx++)
+        {
+            ushort type = ReadEntry(ReadComponentOffset(0, componentIdx), null).Type;
+            if (type == EntryTypes.CompressedSlimReceipts)
+                _slimReceiptsComponent = componentIdx;
+            else if (type == EntryTypes.TotalDifficulty)
+                _totalDifficultyComponent = componentIdx;
+        }
+
+        // The AccumulatorRoot entry is optional, even in a file with total difficulty.
+        if (_totalDifficultyComponent >= 0)
+            _accumulatorRootOffset = FindAccumulatorRoot();
+
         _indexLoaded = true;
+    }
+
+    /// <summary>The position of the AccumulatorRoot entry, or -1 when the file has none.</summary>
+    private long FindAccumulatorRoot()
+    {
+        // Unindexed entries may sit between the indexed components and the optional AccumulatorRoot, which is the
+        // last entry before ComponentIndex. Start at the end of the last indexed entry and walk entry by entry.
+        long lastBlockIdx = (long)_blockCount - 1;
+        long position = 0;
+        for (int componentIdx = 0; componentIdx < _componentCount; componentIdx++)
+            position = Math.Max(position, ReadComponentOffset(lastBlockIdx, componentIdx));
+        position += EntryHeaderSize + (long)ReadEntry(position, null).Length;
+
+        long accumulatorRoot = -1;
+        Span<byte> header = stackalloc byte[EntryHeaderSize];
+        while (position < _componentIndexTlvStart)
+        {
+            // Read only the header: an unindexed entry is skipped, so its size limit does not apply.
+            if (position > _componentIndexTlvStart - EntryHeaderSize)
+                throw new EraFormatException($"Entry header at position {position} overlaps the ComponentIndex at {_componentIndexTlvStart}.");
+            ReadExactly(position, header);
+            ushort type = BinaryPrimitives.ReadUInt16LittleEndian(header);
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(header[2..]);
+            if (BinaryPrimitives.ReadUInt16LittleEndian(header[6..]) != 0)
+                throw new EraFormatException($"Reserved header bytes are non-zero at position {position}.");
+
+            long next = position + EntryHeaderSize + length;
+            accumulatorRoot = type == EntryTypes.AccumulatorRoot && length == AccumulatorRootSize && next == _componentIndexTlvStart
+                ? position
+                : -1;
+            position = next;
+        }
+
+        if (position != _componentIndexTlvStart)
+            throw new EraFormatException($"Entries before the ComponentIndex end at {position}, not at {_componentIndexTlvStart}.");
+        return accumulatorRoot;
     }
 
     private long ComponentOffset(ulong blockNumber, int componentIdx)
@@ -198,7 +255,11 @@ public sealed class E2StoreReader : IDisposable
             throw new ArgumentOutOfRangeException(nameof(blockNumber), $"Block {blockNumber} is outside range [{_startBlock}, {_startBlock + _blockCount - 1}].");
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(componentIdx, _componentCount);
 
-        long blockIdx = (long)(blockNumber - _startBlock);
+        return ReadComponentOffset((long)(blockNumber - _startBlock), componentIdx);
+    }
+
+    private long ReadComponentOffset(long blockIdx, int componentIdx)
+    {
         // Offset table starts at: indexEntryStart + EntryHeaderSize + IndexFieldSize (starting_number)
         long offsetFieldPos = _componentIndexTlvStart + EntryHeaderSize + IndexFieldSize
             + blockIdx * _componentCount * IndexFieldSize
@@ -212,7 +273,7 @@ public sealed class E2StoreReader : IDisposable
     private async Task<T> ReadEntryValueAsSnappy<T>(long offset, ulong length, Func<Memory<byte>, T> decoder, CancellationToken cancellation = default)
     {
         using ArrayPoolList<byte> inputBuffer = new((int)length, (int)length);
-        RandomAccess.Read(_file, inputBuffer.AsSpan(), offset);
+        ReadExactly(offset, inputBuffer.AsSpan());
         Stream inputStream = inputBuffer.AsMemory().AsStream();
 
         await using SnappyStream decompressor = new(inputStream, CompressionMode.Decompress, true);
@@ -225,31 +286,33 @@ public sealed class E2StoreReader : IDisposable
         return decoder(segment);
     }
 
-    private ushort ReadUInt16(long position)
-    {
-        Span<byte> buff = stackalloc byte[2];
-        RandomAccess.Read(_file, buff, position);
-        return BinaryPrimitives.ReadUInt16LittleEndian(buff);
-    }
-
-    private uint ReadUInt32(long position)
-    {
-        Span<byte> buff = stackalloc byte[4];
-        RandomAccess.Read(_file, buff, position);
-        return BinaryPrimitives.ReadUInt32LittleEndian(buff);
-    }
-
     private long ReadInt64(long position)
     {
         Span<byte> buff = stackalloc byte[8];
-        RandomAccess.Read(_file, buff, position);
+        ReadExactly(position, buff);
         return BinaryPrimitives.ReadInt64LittleEndian(buff);
     }
 
     private ulong ReadUInt64(long position)
     {
         Span<byte> buff = stackalloc byte[8];
-        RandomAccess.Read(_file, buff, position);
+        ReadExactly(position, buff);
         return BinaryPrimitives.ReadUInt64LittleEndian(buff);
+    }
+
+    // RandomAccess.Read may return fewer bytes than requested, so a truncated file has to be rejected
+    // here rather than decoded from a partially filled (and possibly pooled, non-zeroed) buffer.
+    private void ReadExactly(long offset, Span<byte> destination)
+    {
+        int totalRead = 0;
+        while (totalRead < destination.Length)
+        {
+            int read = RandomAccess.Read(_file, destination[totalRead..], offset + totalRead);
+            if (read <= 0) break;
+            totalRead += read;
+        }
+
+        if (totalRead != destination.Length)
+            throw new EraFormatException($"Unexpected end of file: expected {destination.Length} bytes at offset {offset}, but got {totalRead}.");
     }
 }

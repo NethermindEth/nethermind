@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -30,10 +31,11 @@ namespace Nethermind.Core
         private const int PrefixedHexCharsCount = 2 + HexCharsCount; // 0x5a4eab120fb44eb6684e5e32785702ff45ea344d
 
         public static Address Zero { get; } = new(default(ValueAddress));
-        public static Address MaxValue { get; } = new("0xffffffffffffffffffffffffffffffffffffffff");
+        // Byte literals rather than hex parsing: keeps the class preinitializable by ILC (no class-constructor check per use).
+        public static Address MaxValue { get; } = new((ReadOnlySpan<byte>)[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
 
         public const string SystemUserHex = "0xfffffffffffffffffffffffffffffffffffffffe";
-        public static Address SystemUser { get; } = new(SystemUserHex);
+        public static Address SystemUser { get; } = new((ReadOnlySpan<byte>)[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]);
 
         private readonly ValueAddress _bytes;
 
@@ -99,7 +101,11 @@ namespace Nethermind.Core
                         return true;
                     }
                 }
-                catch (IndexOutOfRangeException) { }
+                catch (IndexOutOfRangeException)
+                {
+                    address = default;
+                    return false;
+                }
             }
 
             address = default;
@@ -256,7 +262,28 @@ namespace Nethermind.Core
 
         public AddressStructRef ToStructRef() => new(Bytes);
 
-        public int CompareTo(Address? other) => other is null ? 1 : Bytes.SequenceCompareTo(other.Bytes);
+        /// <remarks>
+        /// The order of the bytes is that of the address as one big-endian number, so three word compares give it:
+        /// two random addresses differ in the first, where a compare of spans sets up a loop over bytes.
+        /// </remarks>
+        public int CompareTo(Address? other)
+        {
+            if (other is null) return 1;
+
+            ref byte left = ref Unsafe.AsRef(in FirstByte);
+            ref byte right = ref Unsafe.AsRef(in other.FirstByte);
+            ulong a = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref left));
+            ulong b = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref right));
+            if (a != b) return a < b ? -1 : 1;
+
+            a = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref left, sizeof(ulong))));
+            b = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref right, sizeof(ulong))));
+            if (a != b) return a < b ? -1 : 1;
+
+            uint c = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref left, 2 * sizeof(ulong))));
+            uint d = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref right, 2 * sizeof(ulong))));
+            return c == d ? 0 : c < d ? -1 : 1;
+        }
 
         private class AddressTypeConverter : TypeConverter
         {
@@ -335,6 +362,16 @@ namespace Nethermind.Core
             uint tail = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref b, 16));
             return (int)System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(tail);
         }
+    }
+
+    /// <summary>Orders addresses by their bytes, as <see cref="Address.CompareTo"/> does.</summary>
+    /// <remarks>
+    /// A struct comparer lets generic sorts specialize and inline the comparison, which the shared code behind
+    /// <see cref="Comparer{T}.Default"/> for a reference type cannot.
+    /// </remarks>
+    public readonly struct AddressComparer : IComparer<Address>
+    {
+        public int Compare(Address? x, Address? y) => x is null ? (y is null ? 0 : -1) : x.CompareTo(y);
     }
 
     public readonly struct AddressByEip55ChecksumOrdinalComparer : IComparer<Address>

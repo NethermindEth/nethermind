@@ -124,9 +124,7 @@ internal static class XdcTestHelper
 
     public static Signature[] CreateVoteSignatures(BlockRoundInfo roundInfo, ulong gapNumber, PrivateKey[] keys)
     {
-        KeccakRlpWriter writer = new();
-        decoder.Encode(ref writer, new Vote(roundInfo, gapNumber), RlpBehaviors.ForSealing);
-        ValueHash256 hash = writer.GetValueHash();
+        ValueHash256 hash = decoder.ComputeValueHash(new Vote(roundInfo, gapNumber), RlpBehaviors.ForSealing);
         Signature[] signatures = new Signature[keys.Length];
         Parallel.For(0, keys.Length, i => signatures[i] = ecdsa.Sign(keys[i], hash));
         return signatures;
@@ -136,8 +134,8 @@ internal static class XdcTestHelper
     {
         TimeoutDecoder decoder = new();
         Timeout timeout = new(round, signature: null, gap);
-        Rlp rlp = decoder.Encode(timeout, Nethermind.Serialization.Rlp.RlpBehaviors.ForSealing);
-        ValueHash256 hash = Keccak.Compute(rlp.Bytes).ValueHash256;
+        byte[] rlp = decoder.Encode(timeout, Nethermind.Serialization.Rlp.RlpBehaviors.ForSealing);
+        ValueHash256 hash = Keccak.Compute(rlp).ValueHash256;
         Signature signature = new EthereumEcdsa(0).Sign(key, hash);
         return new Timeout(round, signature, gap) { Signer = key.Address };
     }
@@ -154,12 +152,17 @@ internal static class XdcTestHelper
     public static Vote BuildSignedVote(BlockRoundInfo info, ulong gap, PrivateKey key)
     {
         Vote vote = new(info, gap);
-        KeccakRlpWriter writer = new();
-        decoder.Encode(ref writer, vote, RlpBehaviors.ForSealing);
-        vote.Signature = ecdsa.Sign(key, writer.GetValueHash());
+        vote.Signature = ecdsa.Sign(key, decoder.ComputeValueHash(vote, RlpBehaviors.ForSealing));
         vote.Signer = key.Address;
         return vote;
     }
+
+    /// <summary>
+    /// Produces the same (r, s) with the recovery byte raised by 2, which <see cref="Signature.RecoveryId"/>
+    /// folds back to the original recovery id while XDPoSChain does not recover the signer from it.
+    /// </summary>
+    public static Signature CreateFoldedRecoveryIdSignature(Signature original) =>
+        new(original.Bytes, original.RecoveryId + 2);
 
     /// <summary>
     /// Produces a byte-distinct but cryptographically valid alternative signature for the same

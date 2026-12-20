@@ -5,6 +5,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Core;
 using Nethermind.JsonRpc.Modules.Subscribe;
 
@@ -17,11 +18,13 @@ public partial class DebugRpcModule
 
     ResultWrapper<string> IDebugSubscriptionRpcModule.debug_subscribe(string subscription, BlockParameter start, BlockParameter end, TraceChainOptions? options)
     {
-        IJsonRpcDuplexClient? client = JsonRpcContext.Current.Value?.DuplexClient;
+        IJsonRpcDuplexClient? client = JsonRpcContext.Current?.DuplexClient;
         if (client is null || TraceChainSubscriptions is null || TraceChainReplay is null)
             return ResultWrapper<string>.Fail("notifications not supported", ErrorCodes.InvalidInput);
         if (subscription != "traceChain")
             return ResultWrapper<string>.Fail($"no \"{subscription}\" subscription in debug namespace", ErrorCodes.MethodNotFound);
+        if (RejectInlineTracer(options?.ToTraceOptions()))
+            return ResultWrapper<string>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
         if (start.Type == BlockParameterType.BlockHash || end.Type == BlockParameterType.BlockHash)
             return ResultWrapper<string>.Fail("Invalid subscription parameters", ErrorCodes.InvalidParams);
 
@@ -51,7 +54,7 @@ public partial class DebugRpcModule
 
     ResultWrapper<bool> IDebugSubscriptionRpcModule.debug_unsubscribe(string subscriptionId)
     {
-        IJsonRpcDuplexClient? client = JsonRpcContext.Current.Value?.DuplexClient;
+        IJsonRpcDuplexClient? client = JsonRpcContext.Current?.DuplexClient;
         return ResultWrapper<bool>.Success(client is not null && TraceChainSubscriptions?.RemoveSubscription(client, subscriptionId) == true);
     }
 

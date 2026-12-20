@@ -103,8 +103,6 @@ public class FileLocalDataSourceTests
 
     private static string GenerateStringJson(params string[] items) => $"[{string.Join(", ", items.Select(static i => $"\"{i}\""))}]";
 
-    private class TestFileSystemStream(Stream stream, string path) : FileSystemStream(stream, path, isAsync: false);
-
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void loads_default_when_failed_loading_file()
     {
@@ -117,46 +115,32 @@ public class FileLocalDataSourceTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    [Ignore("Causing repeated pains on GitHub actions.")]
     public async Task retries_loading_file()
     {
-        using TempPath tempFile = TempPath.GetTempFile();
-        await File.WriteAllTextAsync(tempFile.Path, GenerateStringJson("A", "B", "C"));
-        int interval = 30;
-        using FileLocalDataSource<string[]> fileLocalDataSource = new(tempFile.Path, new EthereumJsonSerializer(), new RealFileSystem(), LimboLogs.Instance, interval);
-        using (FileStream file = File.Open(tempFile.Path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        MockFileState state = new(new MockFile(Exists: true, GenerateStringJson("A", "B", "C")));
+        SemaphoreSlim readFailed = new(0);
+        int locked = 0;
+        int failedReads = 0;
+        IFileSystem fileSystem = CreateFileSystem(state, onRead: () =>
         {
-            using (StreamWriter writer = new(file, leaveOpen: true))
-            {
-                await writer.WriteAsync(GenerateStringJson("A", "B", "C", "D"));
-            }
-
-            await Task.Delay(10 * interval);
-
-            Assert.That(fileLocalDataSource.Data, Is.EqualTo(new[] { "A", "B", "C" }));
-        }
-
-        await Task.Delay(10 * interval);
-
-        Assert.That(fileLocalDataSource.Data, Is.EqualTo(new[] { "A", "B", "C", "D" }));
-    }
-
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task reloads_file_when_distinct_utc_write_times_have_the_same_local_time()
-    {
-        // A DST fold maps two UTC instants onto one local time, so only a local-time collision
-        // distinguishes reading the write time in UTC from reading it in local time.
-        DateTime utcT0 = new(2026, 10, 25, 0, 30, 0, DateTimeKind.Utc);
-        DateTime localFoldTime = new(2026, 10, 25, 1, 30, 0, DateTimeKind.Local);
-        MockFileState state = new(new MockFile(Exists: true, GenerateStringJson("A"), utcT0, localFoldTime));
+            if (Volatile.Read(ref locked) == 0) return;
+            Interlocked.Increment(ref failedReads);
+            readFailed.Release();
+            throw new IOException("The file is locked by another process.");
+        });
+        using FileLocalDataSource<string[]> fileLocalDataSource = new("file", new EthereumJsonSerializer(), fileSystem, LimboLogs.Instance, 10);
         SemaphoreSlim handle = new(0);
-        using FileLocalDataSource<string[]> fileLocalDataSource = new("file", new EthereumJsonSerializer(), CreateFileSystem(state), LimboLogs.Instance, 10);
         fileLocalDataSource.Changed += (sender, args) => handle.Release();
-        Assert.That(fileLocalDataSource.Data, Is.EqualTo(new[] { "A" }));
 
-        state.File = state.File with { Json = GenerateStringJson("B"), UtcWriteTime = utcT0.AddHours(1) };
+        Volatile.Write(ref locked, 1);
+        state.File = state.File with { Json = GenerateStringJson("A", "B", "C", "D") };
+#pragma warning disable NUnit2045 // Completion is required before checking the resulting state.
+        Assert.That(await WaitForCondition(readFailed, () => Volatile.Read(ref failedReads) >= 2), Is.True, "the locked file was not retried");
+#pragma warning restore NUnit2045
+        Assert.That(fileLocalDataSource.Data, Is.EqualTo(new[] { "A", "B", "C" }), "a failed read must keep the previous data");
 
-        await WaitForData(fileLocalDataSource, ["B"], handle);
+        Volatile.Write(ref locked, 0);
+        await WaitForData(fileLocalDataSource, ["A", "B", "C", "D"], handle);
     }
 
     [TestCase(false, TestName = "reloads_recreated_file_with_unchanged_write_time")]
@@ -166,14 +150,16 @@ public class FileLocalDataSourceTests
     {
         DateTime utcT0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
         string initialJson = initialValueIsDefault ? "null" : GenerateStringJson("A");
-        MockFileState state = new(new MockFile(Exists: true, initialJson, utcT0, utcT0));
+        MockFileState state = new(new MockFile(Exists: true, initialJson, utcT0));
         SemaphoreSlim handle = new(0);
         using FileLocalDataSource<string[]> fileLocalDataSource = new("file", new EthereumJsonSerializer(), CreateFileSystem(state), LimboLogs.Instance, 10);
         fileLocalDataSource.Changed += (sender, args) => handle.Release();
         Assert.That(fileLocalDataSource.Data, Is.EqualTo(initialValueIsDefault ? null : new[] { "A" }));
 
         state.File = state.File with { Exists = false };
+#pragma warning disable NUnit2045 // Completion is required before checking the resulting state.
         Assert.That(await handle.WaitAsync(ReloadWaitTime), Is.True, "the deletion was not observed");
+#pragma warning restore NUnit2045
         Assert.That(fileLocalDataSource.Data, Is.Null, "the deleted file must reset the data");
 
         state.File = state.File with { Json = GenerateStringJson("B"), Exists = true };
@@ -181,38 +167,60 @@ public class FileLocalDataSourceTests
         await WaitForData(fileLocalDataSource, ["B"], handle);
     }
 
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task reloads_atomically_replaced_file_with_older_write_time()
+    [TestCase(-1, TestName = "reloads_atomically_replaced_file_with_older_write_time")]
+    // Two writes within the file system's timestamp granularity share a write time.
+    [TestCase(0, TestName = "reloads_file_rewritten_with_unchanged_write_time")]
+    [MaxTime(Timeout.MaxTestTime)]
+    public async Task reloads_replaced_file_regardless_of_write_time(int writeTimeShiftHours)
     {
         DateTime utcT0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
-        MockFileState state = new(new MockFile(Exists: true, GenerateStringJson("A"), utcT0, utcT0));
+        MockFileState state = new(new MockFile(Exists: true, GenerateStringJson("A"), utcT0));
         SemaphoreSlim handle = new(0);
         using FileLocalDataSource<string[]> fileLocalDataSource = new("file", new EthereumJsonSerializer(), CreateFileSystem(state), LimboLogs.Instance, 10);
         fileLocalDataSource.Changed += (sender, args) => handle.Release();
         Assert.That(fileLocalDataSource.Data, Is.EqualTo(new[] { "A" }));
 
-        state.File = state.File with
-        {
-            Json = GenerateStringJson("B"),
-            UtcWriteTime = utcT0.AddHours(-1),
-            LocalWriteTime = utcT0.AddHours(-1),
-        };
+        state.File = state.File with { Json = GenerateStringJson("B"), UtcWriteTime = utcT0.AddHours(writeTimeShiftHours) };
 
         await WaitForData(fileLocalDataSource, ["B"], handle);
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task does_not_report_a_change_when_only_the_write_time_changes()
+    {
+        // A touch, or a rewrite with identical content, moves only the write time.
+        DateTime utcT0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        MockFileState state = new(new MockFile(Exists: true, GenerateStringJson("A"), utcT0));
+        SemaphoreSlim readDone = new(0);
+        int reads = 0;
+        IFileSystem fileSystem = CreateFileSystem(state, onRead: () =>
+        {
+            Interlocked.Increment(ref reads);
+            readDone.Release();
+        });
+        using FileLocalDataSource<string[]> fileLocalDataSource = new("file", new EthereumJsonSerializer(), fileSystem, LimboLogs.Instance, 10);
+        int changedRaised = 0;
+        fileLocalDataSource.Changed += (sender, args) => Interlocked.Increment(ref changedRaised);
+
+        state.File = state.File with { Json = GenerateStringJson("A"), UtcWriteTime = utcT0.AddSeconds(1) };
+        int readsBefore = Volatile.Read(ref reads);
+#pragma warning disable NUnit2045 // Completion is required before checking the resulting state.
+        Assert.That(await WaitForCondition(readDone, () => Volatile.Read(ref reads) >= readsBefore + 3), Is.True, "the file was not polled");
+#pragma warning restore NUnit2045
+        Assert.That(Volatile.Read(ref changedRaised), Is.Zero, "unchanged content must not report a change");
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task skips_a_reload_while_another_one_is_in_progress()
     {
-        // Overlapping reloads would publish each other's content and write time. A reload in
+        // Overlapping reloads would publish each other's data and content. A reload in
         // progress must make the ticks behind it skip the file entirely, not queue up on it.
         const int interval = 10;
-        DateTime utcT0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
-        MockFileState state = new(new MockFile(Exists: false, GenerateStringJson("A"), utcT0, utcT0));
+        MockFileState state = new(new MockFile(Exists: false, GenerateStringJson("A")));
         TaskCompletionSource finishRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         SemaphoreSlim readStarted = new(0);
         int reads = 0;
-        IFileSystem fileSystem = CreateFileSystem(state, onOpenRead: () =>
+        IFileSystem fileSystem = CreateFileSystem(state, onRead: () =>
         {
             Interlocked.Increment(ref reads);
             readStarted.Release();
@@ -244,8 +252,7 @@ public class FileLocalDataSourceTests
     [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task continues_watching_when_a_changed_subscriber_throws()
     {
-        DateTime utcT0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
-        MockFileState state = new(new MockFile(Exists: false, GenerateStringJson("A"), utcT0, utcT0));
+        MockFileState state = new(new MockFile(Exists: false, GenerateStringJson("A")));
         SemaphoreSlim firstChanged = new(0);
         SemaphoreSlim handle = new(0);
         using FileLocalDataSource<string[]> fileLocalDataSource = new("file", new EthereumJsonSerializer(), CreateFileSystem(state), LimboLogs.Instance, 10);
@@ -263,7 +270,7 @@ public class FileLocalDataSourceTests
 
         state.File = state.File with { Exists = true };
         Assert.That(await firstChanged.WaitAsync(ReloadWaitTime), Is.True, "the first change was not published");
-        state.File = state.File with { Json = GenerateStringJson("B"), UtcWriteTime = utcT0.AddSeconds(1) };
+        state.File = state.File with { Json = GenerateStringJson("B") };
 
         await WaitForData(fileLocalDataSource, ["B"], handle);
     }
@@ -301,18 +308,22 @@ public class FileLocalDataSourceTests
         };
         int initialExistsChecks = Volatile.Read(ref existsChecks);
 
+#pragma warning disable NUnit2045 // Completion is required before checking the resulting state.
         Assert.That(await WaitForCondition(existsChecked, () => Volatile.Read(ref existsChecks) >= initialExistsChecks + 2), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(fileLocalDataSource.Data, Is.SameAs(initialData), "an absent file must not replace the data");
 
         // Corroborating only: the guard is released before Changed is raised, so a stale event
         // could still be in flight. The identity assert above is what catches the regression.
         // The count cannot drift, because an absent file never reports a change here.
         state.File = state.File with { Exists = true };
+#pragma warning disable NUnit2045 // Completion is required before checking the resulting state.
         Assert.That(await WaitForCondition(handle, () => Volatile.Read(ref changedRaised) > 0), Is.True);
+#pragma warning restore NUnit2045
         Assert.That(Volatile.Read(ref changedRaised), Is.EqualTo(1), "only the load may report a change");
     }
 
-    private sealed record MockFile(bool Exists, string Json, DateTime UtcWriteTime = default, DateTime LocalWriteTime = default);
+    private sealed record MockFile(bool Exists, string Json, DateTime UtcWriteTime = default);
 
     private sealed class MockFileState(MockFile file)
     {
@@ -322,7 +333,7 @@ public class FileLocalDataSourceTests
         public MockFile File { get => _file; set => _file = value; }
     }
 
-    private static IFileSystem CreateFileSystem(MockFileState state, Action? onExists = null, Action? onOpenRead = null)
+    private static IFileSystem CreateFileSystem(MockFileState state, Action? onExists = null, Action? onRead = null)
     {
         IFileSystem fileSystem = Substitute.For<IFileSystem>();
         fileSystem.File.Exists(Arg.Any<string>()).Returns(_ =>
@@ -330,12 +341,11 @@ public class FileLocalDataSourceTests
             onExists?.Invoke();
             return state.File.Exists;
         });
-        fileSystem.File.GetLastWriteTime(Arg.Any<string>()).Returns(_ => state.File.LocalWriteTime);
         fileSystem.File.GetLastWriteTimeUtc(Arg.Any<string>()).Returns(_ => state.File.UtcWriteTime);
-        fileSystem.File.OpenRead(Arg.Any<string>()).Returns(_ =>
+        fileSystem.File.ReadAllBytes(Arg.Any<string>()).Returns(_ =>
         {
-            onOpenRead?.Invoke();
-            return new TestFileSystemStream(new MemoryStream(Encoding.UTF8.GetBytes(state.File.Json)), "file");
+            onRead?.Invoke();
+            return Encoding.UTF8.GetBytes(state.File.Json);
         });
         return fileSystem;
     }
@@ -359,7 +369,10 @@ public class FileLocalDataSourceTests
         int afterFirst = Volatile.Read(ref changedRaised);
         File.Delete(tempFile.Path);
         await WaitForCondition(handle, () => fileLocalDataSource.Data is null && Volatile.Read(ref changedRaised) > afterFirst);
-        Assert.That(fileLocalDataSource.Data, Is.Null);
-        Assert.That(Volatile.Read(ref changedRaised), Is.GreaterThan(afterFirst));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fileLocalDataSource.Data, Is.Null);
+            Assert.That(Volatile.Read(ref changedRaised), Is.GreaterThan(afterFirst));
+        }
     }
 }

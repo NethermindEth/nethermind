@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using Autofac;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -11,7 +12,10 @@ using Nethermind.Config;
 using Nethermind.Core.Authentication;
 using Nethermind.Logging;
 using Nethermind.Core.Specs;
+using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Merge.Plugin.SszRest.Handlers;
 
 namespace Nethermind.Merge.Plugin.SszRest;
@@ -25,10 +29,19 @@ namespace Nethermind.Merge.Plugin.SszRest;
 /// Registered in Autofac by <c>BaseMergePluginModule</c>; called by
 /// <c>JsonRpcRunner</c> during web-host startup via <see cref="IJsonRpcServiceConfigurer"/>.
 /// </remarks>
-public sealed class SszMiddlewareConfigurer(IComponentContext ctx) : IJsonRpcServiceConfigurer
+public sealed class SszMiddlewareConfigurer(IComponentContext ctx) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
 
-    public void Configure(IServiceCollection services)
+    public void Configure(IServiceCollection services) => ConfigureCore(services);
+
+    public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
+    {
+        if (!urlCollection.Values.Any(static url => url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
+
+        ConfigureCore(services);
+    }
+
+    private void ConfigureCore(IServiceCollection services)
     {
         // IJsonRpcUrlCollection is registered by JsonRpcRunner.Start; we bridge only what isn't.
         services.AddTransient<IStartupFilter, SszMiddlewareStartupFilter>();
@@ -39,6 +52,7 @@ public sealed class SszMiddlewareConfigurer(IComponentContext ctx) : IJsonRpcSer
         services.Bridge<ISpecProvider>(ctx);
         services.Bridge<IProcessExitSource>(ctx);
         services.Bridge<Nethermind.Blockchain.Find.IBlockFinder>(ctx);
+        services.Bridge<BlockWitnessGenerator>(ctx);
 
         services.AddSingleton<ISszEndpointHandler, NewPayloadSszHandler<NewPayloadDescriptorV1, NewPayloadV1RequestWire>>();
         services.AddSingleton<ISszEndpointHandler, NewPayloadSszHandler<NewPayloadDescriptorV2, NewPayloadV2RequestWire>>();
@@ -83,6 +97,7 @@ public sealed class SszMiddlewareConfigurer(IComponentContext ctx) : IJsonRpcSer
 
         services.AddSingleton<ISszEndpointHandler, NewPayloadWithWitnessSszHandler<NewPayloadWithWitnessDescriptorV5, NewPayloadV5RequestWire>>();
         services.AddSingleton<ISszEndpointHandler, NewPayloadWithWitnessSszHandler<NewPayloadWithWitnessDescriptorV6, NewPayloadV6RequestWire>>();
+        services.AddSingleton<ISszEndpointHandler, GetPayloadWithWitnessSszHandler>();
     }
 }
 

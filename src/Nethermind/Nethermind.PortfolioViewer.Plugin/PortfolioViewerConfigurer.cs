@@ -16,6 +16,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Facade.Find;
 using Nethermind.History;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 
@@ -29,14 +30,38 @@ namespace Nethermind.PortfolioViewer.Plugin;
 public sealed class PortfolioViewerConfigurer(
     IPortfolioViewerConfig config, IInitConfig initConfig, IBackgroundTaskScheduler scheduler,
     ILogFinder logFinder, IBlockFinder blockFinder, ISpecProvider specProvider, ILogManager logManager,
-    IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer
+    IJsonRpcConfig jsonRpcConfig, IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
-    public void Configure(IServiceCollection services)
+    private readonly ILogger _logger = logManager.GetClassLogger<PortfolioViewerConfigurer>();
+    private readonly IJsonRpcUrlCollection _allUrls = new JsonRpcUrlCollection(NullLogManager.Instance, jsonRpcConfig, initConfig.WebSocketsEnabled);
+    private int _missingHttpWarningLogged;
+
+    private bool HasUnauthenticatedHttpUrl => _allUrls.Values.Any(static url =>
+        !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http));
+
+    public void Configure(IServiceCollection services) => ConfigureCore(services);
+
+    public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
+    {
+        if (!urlCollection.Values.Any(static url => !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http)))
+        {
+            if (!HasUnauthenticatedHttpUrl && _logger.IsWarn && Interlocked.Exchange(ref _missingHttpWarningLogged, 1) == 0)
+                _logger.Warn("Portfolio Viewer is enabled but no unauthenticated HTTP JSON-RPC endpoint is configured; it will not be served.");
+
+            return;
+        }
+
+        ConfigureCore(services);
+    }
+
+    private void ConfigureCore(IServiceCollection services)
     {
         DetectionCache cache = new(initConfig.BaseDbPath, logManager);
         services.AddSingleton(config);
         services.AddSingleton(logManager);
-        services.AddSingleton<ISiblingNodeRegistry, SiblingNodeRegistry>();
+        // The host's URL collection holds only its own listeners; exclude every port of this node from sibling probes.
+        services.AddSingleton<ISiblingNodeRegistry>(_ => new SiblingNodeRegistry(
+            config, _allUrls, logManager));
         services.AddSingleton<IDetectionCache>(cache);
         services.AddSingleton<IPinnedCidStore>(new PinnedCidStore(initConfig.BaseDbPath, logManager));
         services.AddSingleton<IDetectionScanner>(new DetectionScanner(scheduler, logFinder, blockFinder, cache, logManager, specProvider.ChainId, historyPruner));
@@ -56,8 +81,9 @@ internal sealed class PortfolioViewerStartupFilter : IStartupFilter
 
 /// <summary>Serves the embedded portfolio viewer page and its detection/IPFS/sibling-proxy endpoints under
 /// <c>/portfolio*</c>, so the multi-chain view works through a single JSON-RPC port.</summary>
-public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlCollection jsonRpcUrlCollection, ISiblingNodeRegistry siblings, IDetectionCache detection, IDetectionScanner scanner, IPinnedCidStore pins)
+public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlCollection jsonRpcUrlCollection, ISiblingNodeRegistry siblings, IDetectionCache detection, IDetectionScanner scanner, IPinnedCidStore pins, IPortfolioViewerConfig config, ILogManager logManager)
 {
+    private readonly ILogger _logger = logManager.GetClassLogger<PortfolioViewerMiddleware>();
     private static readonly PathString NodesPath = new("/portfolio-nodes");
     private static readonly PathString ProxyPathPrefix = new("/portfolio-rpc");
     private static readonly PathString DetectProxyPathPrefix = new("/portfolio-detect-rpc");
@@ -75,11 +101,12 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
     // Media types the gateway response may keep; anything else is served as an opaque download so a hostile
     // HTML/SVG/XML CID can't be treated as an active document under this origin. SVG is allowed but neutralised
     // by the CSP sandbox + nosniff set on every response (it renders in <img> but can't script).
-    private static readonly HashSet<string> SafeIpfsMediaTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> SafeIpfsMediaTypes =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/apng", "image/bmp", "image/svg+xml",
         "video/mp4", "video/webm", "video/ogg", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "application/json",
-    };
+    ];
 
     private static readonly JsonSerializerOptions JsonOpts =
         new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, TypeInfoResolver = PortfolioViewerJsonContext.Default };
@@ -115,6 +142,12 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
 
         // Not served on authenticated (Engine API) ports.
         if (!jsonRpcUrlCollection.TryGetValue(context.Connection.LocalPort, out JsonRpcUrl? url) || url.IsAuthenticated)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        }
+
+        if ((isIpfs || isPin || isUnpinAll) && !config.IpfsEnabled)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return Task.CompletedTask;
@@ -199,7 +232,7 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
     private async Task ServeNodesAsync(HttpContext context)
     {
         IReadOnlyList<SiblingNode> nodes = await siblings.GetSiblingsAsync(context.RequestAborted);
-        List<NodeInfo> payload = new(nodes.Count);
+        List<NodeInfo> payload = [with(nodes.Count)];
         foreach (SiblingNode node in nodes) payload.Add(new NodeInfo(node.Port, node.ChainId));
         context.Response.ContentType = "application/json";
         await TypeInfoJsonSerializer.SerializeAsync(context.Response.Body, payload, JsonOpts, context.RequestAborted);
@@ -282,7 +315,11 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
             if (resp.IsSuccessStatusCode) pins.Add(cid);
         }
         // best-effort: no local Kubo RPC (5001), or the content couldn't be retrieved
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
+        catch (OperationCanceledException) { }
+        catch (HttpRequestException e)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Could not pin {cid} on the local IPFS node: {e.Message}");
+        }
     }
 
     // Unpins only the CIDs this plugin pinned (never the user's other pins) and reclaims the space. Issued when
@@ -309,11 +346,19 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
                 if (resp.IsSuccessStatusCode) { pins.Remove(cid); unpinnedAny = true; }
             }
             // best-effort per pin: no local Kubo RPC (5001), or already unpinned
-            catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
+            catch (OperationCanceledException) { }
+            catch (HttpRequestException e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Could not unpin {cid} on the local IPFS node: {e.Message}");
+            }
         }
         if (!unpinnedAny) return;
         try { using HttpResponseMessage _ = await IpfsClient.PostAsync($"{IpfsApi}/api/v0/repo/gc", content: null); }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
+        catch (OperationCanceledException) { }
+        catch (HttpRequestException e)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Could not garbage-collect the local IPFS node: {e.Message}");
+        }
     }
 
     private async Task ProxyAsync(HttpContext context)
@@ -353,7 +398,7 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
 
     private async Task ServeDetectPostAsync(HttpContext context)
     {
-        DetectPost? post = await TypeInfoJsonSerializer.DeserializeAsync<DetectPost>(context.Request.Body, JsonOpts, context.RequestAborted);
+        DetectPost? post = await TypeInfoJsonSerializer.DeserializeAsync<DetectPost>(context.Request.BodyReader, JsonOpts, context.RequestAborted);
         if (post is null || !Address.TryParse(post.Address, out Address? account) || account is null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;

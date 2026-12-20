@@ -6,10 +6,10 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Stats;
@@ -151,9 +151,12 @@ namespace Nethermind.Synchronization.Test
 
             SyncPeersReport report = new(syncPeerPool, Substitute.For<INodeStatsManager>(), NoErrorLimboLogs.Instance);
             string reportStr = report.MakeReportForPeers(peers, "== Header ==");
-            Assert.That(reportStr, Is.EqualTo(expectedResult));
-            Assert.That(report.MakeSummaryReportForPeers(peers, "== Header =="),
-                Does.Match(@"Active: .*1 Block Access Lists \| Sleeping: .*1 Block Access Lists$"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reportStr, Is.EqualTo(expectedResult));
+                Assert.That(report.MakeSummaryReportForPeers(peers, "== Header =="),
+                    Does.Match(@"Active: .*1 Block Access Lists \| Sleeping: .*1 Block Access Lists$"));
+            }
         }
 
         private class StubSyncPeer : SyncPeerProtocolHandlerBase
@@ -177,13 +180,11 @@ namespace Nethermind.Synchronization.Test
             public override string ProtocolCode { get; } = default!;
             public override int MessageIdSpaceSize { get; } = default;
             protected override TimeSpan InitTimeout { get; } = default;
-            public override event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized = static delegate { };
-            public override event EventHandler<ProtocolEventArgs> SubprotocolRequested = static delegate { };
             public override void Init() =>
                 throw new NotImplementedException();
             protected override bool HandleMessageCore(ZeroPacket message) =>
                 throw new NotImplementedException();
-            public override void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
+            public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
                 throw new NotImplementedException();
             protected override void OnDisposed() =>
                 throw new NotImplementedException();

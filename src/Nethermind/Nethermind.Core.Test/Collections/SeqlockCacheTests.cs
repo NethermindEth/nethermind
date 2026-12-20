@@ -64,6 +64,30 @@ public class SeqlockCacheTests
         }
     }
 
+    [Test]
+    public void Prefetch_leaves_what_the_cache_holds()
+    {
+        CheckPrefetch(CreateValue(1));
+        CheckPrefetch(UInt256.MaxValue);
+    }
+
+    private static void CheckPrefetch<T>(T value)
+    {
+        SeqlockCache<StorageCell, T> cache = new();
+        StorageCell held = CreateKey(1), absent = CreateKey(2);
+        cache.Set(in held, value);
+
+        cache.Prefetch(in held);
+        cache.Prefetch(in absent);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.TryGetValue(in held, out T? found), Is.True);
+            Assert.That(found, Is.EqualTo(value));
+            Assert.That(cache.TryGetValue(in absent, out _), Is.False);
+        }
+    }
+
     private static StorageCell CreateKey(int seed)
     {
         byte[] addressBytes = new byte[20];
@@ -123,8 +147,11 @@ public class SeqlockCacheTests
         {
             if (exclusive) Assert.That(cache.TrySetExclusive(in key, in expected), Is.True);
             else cache.Set(in key, in expected);
-            Assert.That(cache.TryGetValue(in key, out UInt256 actual), Is.True);
-            Assert.That(actual, Is.EqualTo(expected));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.TryGetValue(in key, out UInt256 actual), Is.True);
+                Assert.That(actual, Is.EqualTo(expected));
+            }
             long header = EntryHeader(Entries(cache), 0);
             if (exclusive) Assert.That(cache.TrySetExclusive(in key, in expected), Is.True);
             else cache.Set(in key, in expected);
@@ -179,7 +206,9 @@ public class SeqlockCacheTests
         cache.Clear();
         cache.Set(in key, UInt256.MaxValue);
         cache.Clear();
+#pragma warning disable NUnit2045 // The successful prerequisite is required before accessing its result.
         Assert.That(cache.TryGetValue(in key, out _), Is.False);
+#pragma warning restore NUnit2045
         Assert.That(cache.TrySetExclusive(in key, UInt256.MaxValue), Is.False);
     }
 
@@ -763,9 +792,12 @@ public class SeqlockCacheTests
     {
         // All keys share the same hash → same 2 slots (way 0 + way 1).
         // The hash-signature check always passes, so correctness relies on seqlock + Equals.
-        SeqlockCache<SameHashKey, object> cache = new();
+        SeqlockCache<SameHashKey, object> cache = new(1);
 
         const int keyCount = 16;
+        const int writerCount = 4;
+        // Keeps every cache below one 16-bit sequence cycle, past which a stalled reader can hit the documented ABA.
+        const int roundsPerCache = (1 << 16) / (writerCount * keyCount) - 1;
         SameHashKey[] keys = new SameHashKey[keyCount];
         object[] values = new object[keyCount];
         for (int i = 0; i < keyCount; i++)
@@ -774,26 +806,36 @@ public class SeqlockCacheTests
             values[i] = new object(); // unique reference identity
         }
 
-        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(2));
+        using CancellationTokenSource cts = new();
         string? failure = null;
         int failureCount = 0;
 
-        // 4 writers continuously cycling through all key-value pairs
-        Task[] writers = new Task[4];
-        for (int w = 0; w < writers.Length; w++)
+        // 4 writers continuously cycling through all key-value pairs, moving to a fresh cache before its sequences can wrap
+        Task writing = Task.Run(() =>
         {
-            writers[w] = Task.Run(() =>
+            Task[] writers = new Task[writerCount];
+            while (!cts.IsCancellationRequested && failure is null)
             {
-                while (!cts.IsCancellationRequested && failure is null)
+                SeqlockCache<SameHashKey, object> current = cache;
+                for (int w = 0; w < writers.Length; w++)
                 {
-                    for (int i = 0; i < keyCount; i++)
+                    writers[w] = Task.Run(() =>
                     {
-                        SameHashKey k = keys[i];
-                        cache.Set(in k, values[i]);
-                    }
+                        for (int round = 0; round < roundsPerCache && failure is null; round++)
+                        {
+                            for (int i = 0; i < keyCount; i++)
+                            {
+                                SameHashKey k = keys[i];
+                                current.Set(in k, values[i]);
+                            }
+                        }
+                    });
                 }
-            });
-        }
+
+                Task.WaitAll(writers);
+                Volatile.Write(ref cache, new SeqlockCache<SameHashKey, object>(1));
+            }
+        });
 
         // 4 readers: if TryGetValue(key_i) hits, the value MUST be values[i]
         Task[] readers = new Task[4];
@@ -804,10 +846,11 @@ public class SeqlockCacheTests
             {
                 while (!cts.IsCancellationRequested && failure is null)
                 {
+                    SeqlockCache<SameHashKey, object> current = Volatile.Read(ref cache);
                     for (int i = 0; i < keyCount; i++)
                     {
                         SameHashKey k = keys[i];
-                        if (cache.TryGetValue(in k, out object? val) && val is not null
+                        if (current.TryGetValue(in k, out object? val) && val is not null
                             && !ReferenceEquals(val, values[i]))
                         {
                             Interlocked.Increment(ref failureCount);
@@ -821,7 +864,10 @@ public class SeqlockCacheTests
             });
         }
 
-        Task.WaitAll(writers);
+        // Cancel from the test thread: a timer callback needs a pool thread, which the spinning tasks can starve.
+        Thread.Sleep(TimeSpan.FromSeconds(2));
+        cts.Cancel();
+        writing.Wait();
         Task.WaitAll(readers);
 
         Assert.That(failure, Is.Null, $"wrong key-value pairing detected {failureCount} time(s)");

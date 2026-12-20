@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
@@ -45,22 +43,16 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     private readonly Address? _sender;
     private readonly TxFrame[]? _frames;
     private readonly Transaction? _frameTx;
+    private readonly Transaction? _creationTx;
     private readonly IReleaseSpec? _frameTxSpec;
     private readonly NativeCallTracerConfig _config;
     private readonly BlockLogIndex? _blockLogIndex;
-    private readonly ArrayPoolList<NativeCallTracerCallFrame> _callStack = new(1024);
-    private readonly ArrayPoolList<ulong> _logIndexAtEntry = new(1024);
-    private readonly CompositeDisposable _disposables = [];
-
-    private Dictionary<LogEntry, NativeCallTracerLogEntry>? _logs;
-    internal ulong LogIndexOffset
-    {
-        get => _logIndexStart;
-        set => _logIndex = _logIndexStart = value;
-    }
+    private readonly ArrayPoolList<NativeCallTracerCallFrame> _callStack;
+    private readonly ArrayPoolList<ulong>? _logIndexAtEntry;
+    private NativeCallTracerBuffer _buffer;
 
     private EvmExceptionType? _error;
-    private ulong _remainingGas;
+    private NativeCallTracerCallFrame? _pendingSelfDestruct;
     private ulong _logIndexStart;
     private ulong _logIndex;
     private bool _framesCollapsed = false;
@@ -86,9 +78,11 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         _sender = tx.SenderAddress;
         _frames = _isFrameTx ? tx.Frames : null;
         _frameTx = _isFrameTx ? tx : null;
+        _creationTx = tx.IsContractCreation ? tx : null;
         _frameTxSpec = _isFrameTx ? spec : null;
 
-        _config = TypeInfoJsonSerializer.Deserialize<NativeCallTracerConfig>(options.TracerConfig, EthereumJsonSerializer.JsonOptions) ?? new NativeCallTracerConfig();
+        _config = NativeCallTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
+        _callStack = [with(1024)];
 
         if (_config.WithLog)
         {
@@ -96,10 +90,9 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             _blockLogIndex = options.LogIndex;
             _logIndexStart = (ulong)(_blockLogIndex?.Next ?? 0);
             _logIndex = _logIndexStart;
+            _logIndexAtEntry = [with(16)];
         }
     }
-
-    protected override GethLikeTxTrace CreateTrace() => new(_disposables);
 
     public override bool IsTracingInstructions => false;
 
@@ -116,10 +109,11 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         {
             NativeCallTracerCallFrame firstCallFrame = _callStack[0];
             _callStack.RemoveAt(0);
-            _disposables.Add(firstCallFrame);
+            NativeCallTracerResult callTrace = new(firstCallFrame, ref _buffer);
+            result.Disposable = callTrace;
 
             result.TxHash = _txHash;
-            result.CustomTracerResult = new GethLikeCustomTrace { Value = firstCallFrame };
+            result.CustomTracerResult = callTrace;
         }
 
         result.TxHash = _txHash;
@@ -133,17 +127,16 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
         // BuildResult already removed the frame it handed to the trace, so everything still here is ours.
         _callStack.DisposeRecursive();
-        _logIndexAtEntry.Dispose();
+        _pendingSelfDestruct?.Dispose();
+        _logIndexAtEntry?.Dispose();
+        _buffer.Release();
     }
 
     public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
     {
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
 
-        if (_config.WithLog)
-        {
-            _logIndexAtEntry.Add(_logIndex);
-        }
+        _logIndexAtEntry?.Add(_logIndex);
 
         if (_config.OnlyTopCall && Depth > 0)
             return;
@@ -157,13 +150,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             // A frame transaction's top-level invocations each carry their own limit; the whole
             // transaction's belongs to the synthetic root CollapseFrameRoots builds.
             Gas = Depth == 0 && !_isFrameTx ? _gasLimit : gas,
-            Value = callOpcode == Instruction.STATICCALL ? null : value,
-            Input = input.Span.ToPooledList()
+            Value = callOpcode == Instruction.STATICCALL ? null : value
         };
+        // A top-level input is the transaction's own data; a nested one is a view into the caller's pooled memory.
+        if (Depth == 0) callFrame.Input = input;
+        else callFrame.Input = _buffer.Copy(input.Span);
         _callStack.Add(callFrame);
     }
 
-    /// <inheritdoc/>
     public override void ReportLog(LogEntry log)
     {
         base.ReportLog(log);
@@ -184,14 +178,11 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             log.Data,
             log.Topics,
             index,
-            (ulong)callFrame.Calls.Count);
+            (ulong)callFrame.CallsSpan.Length);
 
-        callFrame.Logs ??= new ArrayPoolList<NativeCallTracerLogEntry>(8);
+        callFrame.Logs ??= [with(8)];
         callFrame.Logs.Add(callLog);
-        (_logs ??= new(ReferenceEqualityComparer.Instance)).Add(log, callLog);
     }
-
-    public override void ReportActionRemainingGas(ulong gas) => _remainingGas = gas;
 
     public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
     {
@@ -212,23 +203,26 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             _callStack[^1].Error = error;
     }
 
-    public override void ReportActionError(EvmExceptionType evmExceptionType)
-    {
-        _error = evmExceptionType;
-        OnExit(_remainingGas, null, _error);
-        base.ReportActionError(evmExceptionType);
-    }
+    /// <inheritdoc/>
+    /// <remarks>An exceptional halt consumes all of the frame's gas, so its <c>gasUsed</c> equals its <c>gas</c>.</remarks>
+    public override void ReportActionError(EvmExceptionType evmExceptionType) => OnError(0, evmExceptionType);
 
     /// <summary>
     /// Like Geth, records a call or creation that failed its precheck or collided as a frame that failed with that
     /// error; a failed creation drops its <c>to</c>.
     /// </summary>
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to,
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to,
         ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
-        ReportAction(gas, value, from, to!, input, callType, isPrecompileCall);
-        ReportActionRemainingGas(gasLeft);
-        ReportActionError(error);
+        ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
+        OnError(gasLeft, error);
+    }
+
+    private void OnError(ulong gasLeft, EvmExceptionType error)
+    {
+        _error = error;
+        OnExit(gasLeft, null, _error);
+        base.ReportActionError(error);
     }
 
     public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output)
@@ -238,19 +232,24 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         base.ReportActionRevert(gas, output);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The SELFDESTRUCT frame is added when the halted frame ends: the opcode can still run out of gas after this call,
+    /// and Geth then reports no frame. Geth also reports the frame after the EIP-7708 transfer log, which so takes the
+    /// frame's <c>position</c>.
+    /// </remarks>
     public override void ReportSelfDestruct(Address address, UInt256 balance, Address refundAddress)
     {
         base.ReportSelfDestruct(address, balance, refundAddress);
         if (!_config.OnlyTopCall && _callStack.Count > 0)
         {
-            NativeCallTracerCallFrame callFrame = new()
+            _pendingSelfDestruct = new()
             {
                 Type = Instruction.SELFDESTRUCT,
                 From = address,
                 To = refundAddress,
                 Value = balance
             };
-            _callStack[^1].Calls.Add(callFrame);
         }
     }
 
@@ -263,21 +262,12 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         if (_callStack.Count == 0) return;
         NativeCallTracerCallFrame firstCallFrame = _callStack[0];
         firstCallFrame.GasUsed = gasSpent.SpentGas;
-        firstCallFrame.Output = new ArrayPoolList<byte>(output);
+        firstCallFrame.Output = output;
         ApplyTwoDimensionalGas(firstCallFrame, in gasSpent);
 
         if (_config.WithLog)
         {
             ClearFailedLogs(firstCallFrame, parentFailed: false);
-            if (_logs is not null)
-            {
-                for (int i = 0; i < logs.Length; i++)
-                {
-                    if (_logs.TryGetValue(logs[i], out NativeCallTracerLogEntry? log))
-                        log.Index = LogIndexOffset + (ulong)i;
-                }
-                _logs.Clear();
-            }
         }
     }
 
@@ -287,16 +277,30 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         _blockLogIndex?.Next = (int)_logIndexStart + KeptFrameLogCount();
 
         CollapseFrameRoots();
+        if (_callStack.Count == 0 && _creationTx is not null && error == nameof(EvmExceptionType.TransactionCollision))
+        {
+            // A creation colliding with an existing account fails before its frame starts; Geth still reports the frame.
+            _error = EvmExceptionType.TransactionCollision;
+            _callStack.Add(new NativeCallTracerCallFrame
+            {
+                Type = Instruction.CREATE,
+                From = _sender,
+                Gas = _gasLimit,
+                Value = _creationTx.Value,
+                Input = _creationTx.Data
+            });
+        }
+
         if (_callStack.Count == 0) return;
         NativeCallTracerCallFrame firstCallFrame = _callStack[0];
         firstCallFrame.GasUsed = gasSpent.SpentGas;
         ApplyTwoDimensionalGas(firstCallFrame, in gasSpent);
         if (output is not null)
-            firstCallFrame.Output = new ArrayPoolList<byte>(output);
+            firstCallFrame.Output = output;
 
         if (_isFrameTx)
         {
-            // A frame transaction fails at the transaction level — a POST_TX frame failing before dispatch
+            // A frame transaction fails at the transaction level — an ASSERT frame failing before dispatch
             // reports no EVM error at all — so the reason the processor gives is the root's.
             firstCallFrame.Error = error ?? EvmExceptionType.Revert.GetEvmExceptionDescription();
         }
@@ -304,9 +308,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         {
             EvmExceptionType errorType = _error.Value;
             MarkFrameFailed(firstCallFrame, errorType);
-            if (errorType == EvmExceptionType.Revert && error is not TransactionSubstate.Revert)
+            if (errorType == EvmExceptionType.Revert)
             {
-                firstCallFrame.RevertReason = ValidateRevertReason(error);
+                // The error text already holds the decoded reason, except "revert", which reads the same for
+                // undecodable data and for a decoded Error("revert"); only then, or with no text, decode the output.
+                if (error is null or TransactionSubstate.Revert)
+                    ProcessRevertReason(firstCallFrame, output);
+                else
+                    firstCallFrame.RevertReason = error;
             }
         }
 
@@ -316,28 +325,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             {
                 // The synthetic root's error is transaction-level, so it must not propagate: the committed
                 // frames keep their logs as the receipt does, having been cleared against it already.
-                foreach (NativeCallTracerCallFrame frameCallFrame in firstCallFrame.Calls.AsSpan())
+                foreach (NativeCallTracerCallFrame frameCallFrame in firstCallFrame.CallsSpan)
                 {
                     ClearFailedLogs(frameCallFrame, parentFailed: false);
-                }
-                if (_logs is not null && _frameReceipts is not null)
-                {
-                    ulong index = LogIndexOffset;
-                    foreach (TxFrameReceipt receipt in _frameReceipts)
-                    {
-                        foreach (LogEntry entry in receipt.Logs)
-                        {
-                            if (_logs.TryGetValue(entry, out NativeCallTracerLogEntry? log)) log.Index = index;
-                            index++;
-                        }
-                    }
-                    _logs.Clear();
                 }
             }
             else
             {
                 ClearFailedLogs(firstCallFrame, parentFailed: true);
-                _logs?.Clear();
             }
         }
     }
@@ -437,12 +432,12 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
                 // Uniform across dispatched and undispatched frames, where the VM's own figures would be the
                 // execution dimension net of the pre-dispatch charges.
-                frameCallFrame.Gas = _frames[i].GasLimit;
-                frameCallFrame.GasUsed = frameReceipt.GasUsed;
+                frameCallFrame.Gas = _frames[i].ExecutionGasLimit;
+                frameCallFrame.GasUsed = frameReceipt.ExecutionGasUsed;
 
                 if (_config.WithLog && frameReceipt.Logs.Length == 0)
                 {
-                    // The receipt is what the frame committed: an unrolled atomic batch and a POST_TX
+                    // The receipt is what the frame committed: an unrolled atomic batch and an ASSERT
                     // rollback both keep the frame's success status while dropping its logs.
                     ClearFailedLogs(frameCallFrame, parentFailed: true);
                 }
@@ -465,14 +460,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     private NativeCallTracerCallFrame BuildUndispatchedFrame(int frameIndex, TxFrameReceipt frameReceipt)
     {
         TxFrame frame = _frames![frameIndex];
-        bool isStatic = frame.Mode is FrameMode.Verify or FrameMode.PostTx;
+        bool isStatic = frame.IsStatic;
         return new NativeCallTracerCallFrame
         {
             Type = isStatic ? Instruction.STATICCALL : Instruction.CALL,
             From = frame.Mode == FrameMode.Sender ? _sender : Eip8141Constants.EntryPointAddress,
             To = frame.Target ?? _sender,
             Value = isStatic ? null : frame.Value,
-            Input = frame.Data.Span.ToPooledList(),
+            Input = frame.Data,
             Error = UndispatchedFrameError(frameIndex, frameReceipt)
         };
     }
@@ -506,7 +501,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
     private void OnExit(ulong gas, ReadOnlyMemory<byte>? output, EvmExceptionType? error = null)
     {
-        if (_config.WithLog)
+        if (_pendingSelfDestruct is not null)
+        {
+            if (error is null) _callStack[^1].Calls.Add(_pendingSelfDestruct);
+            else _pendingSelfDestruct.Dispose();
+            _pendingSelfDestruct = null;
+        }
+
+        if (_logIndexAtEntry is not null)
         {
             // Logs of a halted frame never reach the receipt, so they do not consume an index.
             ulong logIndexAtEntry = _logIndexAtEntry[^1];
@@ -550,54 +552,56 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
     /// <summary>Records an EVM halt on a call frame, for the root frame and the nested ones alike.</summary>
     /// <remarks>
-    /// A CREATE or CREATE2 frame that halted deployed no contract, so its <c>to</c> is dropped —
+    /// A CREATE, CREATE2 or TCREATE frame that halted deployed no contract, so its <c>to</c> is dropped —
     /// the execution-apis <c>CallFrame</c> schema requires it to be omitted there.
+    /// A stack overflow uses Geth's text, which is always the same: no opcode grows the stack by more than one item,
+    /// so it overflows only on a full stack of 1024 items against a limit of 1023.
     /// </remarks>
     private static void MarkFrameFailed(NativeCallTracerCallFrame callFrame, EvmExceptionType error)
     {
-        callFrame.Error ??= error.GetEvmExceptionDescription();
-        if (callFrame.Type is Instruction.CREATE or Instruction.CREATE2)
+        callFrame.Error ??= error == EvmExceptionType.StackOverflow
+            ? "stack limit reached 1024 (1023)"
+            : error.GetEvmExceptionDescription();
+        if (callFrame.Type is Instruction.CREATE or Instruction.CREATE2 or Instruction.TCREATE)
         {
             callFrame.To = null;
         }
     }
 
-    private static void ProcessOutput(NativeCallTracerCallFrame callFrame, ReadOnlyMemory<byte>? output, EvmExceptionType? error)
+    private void ProcessOutput(NativeCallTracerCallFrame callFrame, ReadOnlyMemory<byte>? output, EvmExceptionType? error)
     {
         if (error is not null)
         {
             MarkFrameFailed(callFrame, error.Value);
 
-            if (error == EvmExceptionType.Revert && output?.Length != 0)
+            if (error == EvmExceptionType.Revert && output is { IsEmpty: false } revertOutput)
             {
-                ArrayPoolList<byte> outputList = output?.Span.ToPooledList();
-                callFrame.Output = outputList;
+                callFrame.Output = _buffer.Copy(revertOutput.Span);
 
-                if (outputList?.Count >= 4)
+                if (revertOutput.Length >= 4)
                 {
-                    ProcessRevertReason(callFrame, output.Value);
+                    ProcessRevertReason(callFrame, revertOutput.Span);
                 }
             }
         }
         else
         {
-            callFrame.Output = output?.Span.ToPooledList();
+            callFrame.Output = _buffer.Copy(output.GetValueOrDefault().Span);
         }
     }
 
-    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlyMemory<byte> output)
+    /// <summary>Sets the reason decoded from <c>Error(string)</c> or <c>Panic(uint256)</c> revert data, and none
+    /// for any other data.</summary>
+    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlySpan<byte> output)
     {
-        ReadOnlySpan<byte> span = output.Span;
-        string errorMessage;
         try
         {
-            errorMessage = TransactionSubstate.GetErrorMessage(span);
+            callFrame.RevertReason = TransactionSubstate.GetErrorMessage(output);
         }
         catch
         {
-            errorMessage = TransactionSubstate.EncodeErrorMessage(span);
+            callFrame.RevertReason = null;
         }
-        callFrame.RevertReason = ValidateRevertReason(errorMessage);
     }
 
     private static void ClearFailedLogs(NativeCallTracerCallFrame callFrame, bool parentFailed)
@@ -609,12 +613,9 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             callFrame.Logs = null;
         }
 
-        foreach (NativeCallTracerCallFrame childCallFrame in callFrame.Calls.AsSpan())
+        foreach (NativeCallTracerCallFrame childCallFrame in callFrame.CallsSpan)
         {
             ClearFailedLogs(childCallFrame, failed);
         }
     }
-
-    private static string? ValidateRevertReason(string? errorMessage) =>
-        errorMessage?.StartsWith("0x") == false ? errorMessage : null;
 }

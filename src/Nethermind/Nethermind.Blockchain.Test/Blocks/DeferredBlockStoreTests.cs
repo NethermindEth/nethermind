@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Serialization.Rlp;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test.Blocks;
@@ -48,9 +49,12 @@ public class DeferredBlockStoreTests
         // Served from the pending snapshot (a distinct instance from the live block), so assert hash + shape.
         Block? served = _store.Get(block.Number, block.Hash!);
         Assert.That(served, Is.Not.Null);
-        Assert.That(served!.Hash, Is.EqualTo(block.Hash));
-        Assert.That(served.Transactions.Length, Is.EqualTo(1));
-        Assert.That(_store.GetRlp(block.Number, block.Hash!), Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served!.Hash, Is.EqualTo(block.Hash));
+            Assert.That(served.Transactions.Length, Is.EqualTo(1));
+            Assert.That(_store.GetRlp(block.Number, block.Hash!), Is.Not.Null);
+        }
 
         ReceiptRecoveryBlock? recovery = _store.GetReceiptRecoveryBlock(block.Number, block.Hash!);
         Assert.That(recovery, Is.Not.Null);
@@ -105,8 +109,11 @@ public class DeferredBlockStoreTests
 
         _writer.Pump();
 
-        Assert.That(Reopen().Get(block.Number, block.Hash!), Is.EqualTo(block).UsingBlockComparer());
-        Assert.That(Reopen().GetRlp(block.Number, block.Hash!), Is.EqualTo(pendingRlp));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Reopen().Get(block.Number, block.Hash!), Is.EqualTo(block).UsingBlockComparer());
+            Assert.That(Reopen().GetRlp(block.Number, block.Hash!), Is.EqualTo(pendingRlp));
+        }
     }
 
     [Test]
@@ -120,8 +127,11 @@ public class DeferredBlockStoreTests
 
         _writer.Pump();
 
-        Assert.That(_store.Get(block.Number, block.Hash!), Is.Null, "a queued insert must not resurrect a deleted block");
-        Assert.That(_store.HasBlock(block.Number, block.Hash!), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_store.Get(block.Number, block.Hash!), Is.Null, "a queued insert must not resurrect a deleted block");
+            Assert.That(_store.HasBlock(block.Number, block.Hash!), Is.False);
+        }
     }
 
     [Test]
@@ -137,9 +147,12 @@ public class DeferredBlockStoreTests
 
         _barrier.FlushDeferred();
 
-        Assert.That(Reopen().Get(a.Number, a.Hash!), Is.EqualTo(a).UsingBlockComparer());
-        Assert.That(Reopen().Get(b.Number, b.Hash!), Is.EqualTo(b).UsingBlockComparer());
-        Assert.That(_db.FlushCount, Is.GreaterThan(0), "blocks WAL was fsynced before state persist");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Reopen().Get(a.Number, a.Hash!), Is.EqualTo(a).UsingBlockComparer());
+            Assert.That(Reopen().Get(b.Number, b.Hash!), Is.EqualTo(b).UsingBlockComparer());
+            Assert.That(_db.FlushCount, Is.GreaterThan(0), "blocks WAL was fsynced before state persist");
+        }
     }
 
     [Test]
@@ -152,11 +165,11 @@ public class DeferredBlockStoreTests
         ];
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(txs).TestObject;
 
-        byte[] fromScratch = new BlockDecoder().Encode(block).Bytes;
+        byte[] fromScratch = new BlockDecoder().Encode(block);
 
         // Mirror the newPayload path: the block arrives with pre-encoded transactions the snapshot must carry
         // through the deferred write without changing the persisted bytes.
-        byte[][] encodedTransactions = Array.ConvertAll(txs, static tx => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping).Bytes);
+        byte[][] encodedTransactions = Array.ConvertAll(txs, static tx => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping));
         block.EncodedTransactions = encodedTransactions;
 
         _store.InsertDeferred(block);
@@ -180,5 +193,16 @@ public class DeferredBlockStoreTests
         store.InsertDeferred(block);
 
         Assert.That(Reopen().Get(block.Number, block.Hash!), Is.EqualTo(block).UsingBlockComparer());
+    }
+
+    [Test]
+    public async Task Deferred_block_store_registers_a_body_flush()
+    {
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
+        _ = new BlockStore(new TestMemDb(), null, writer, persistenceBarrier: barrier);
+
+        barrier.Received(1).RegisterBlockBodyFlush(Arg.Any<Action>());
+        barrier.DidNotReceive().RegisterFlush(Arg.Any<Action>());
     }
 }

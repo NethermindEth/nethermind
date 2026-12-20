@@ -2,23 +2,26 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -30,6 +33,7 @@ using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.Synchronization;
@@ -42,7 +46,7 @@ namespace Nethermind.Merge.Plugin.Handlers;
 /// <a href="https://github.com/ethereum/execution-apis/blob/main/src/engine/shanghai.md#engine_newpayloadv2">
 /// Shanghai</a> specification.
 /// </summary>
-public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadStatusV1>, IInclusionListComplianceEvaluator, IDisposable
+public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadStatusV1>, IInclusionListComplianceEvaluator
 {
     private readonly IPayloadPreparationService _payloadPreparationService;
     private readonly IBlockValidator _blockValidator;
@@ -55,6 +59,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private readonly IMergeSyncController _mergeSyncController;
     private readonly IInvalidChainTracker _invalidChainTracker;
     private readonly IStateReader _stateReader;
+    private readonly IBlockAccessListStore? _blockAccessListStore;
     private readonly ISpecProvider _specProvider;
     private readonly ITxValidator _txValidator;
     private readonly RecoverSignatures _senderRecovery;
@@ -62,8 +67,16 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private readonly LruCache<Hash256AsKey, CachedPayloadResult>? _latestBlocks;
     private readonly ProcessingOptions _defaultProcessingOptions;
     private readonly TimeSpan _timeout;
+    private readonly TimeProvider _timeProvider;
 
-    private readonly ConcurrentDictionary<Hash256, ValidationCompletion> _blockValidationTasks = new();
+    /// <summary>The copies this handler handed to the processing queue that have not left it yet.</summary>
+    /// <remarks>
+    /// The engine API runs one newPayload at a time, so a request finds here what the requests before it left
+    /// behind. The lock is uncontended then; it keeps the list whole on a node that serves newPayload through two
+    /// engine modules, each with its own request lock.
+    /// </remarks>
+    private readonly List<QueuedCopy> _queuedCopies = [];
+    private readonly Lock _queuedCopiesLock = new();
 
     private ulong _lastBlockNumber;
     private ulong _lastBlockGasLimit;
@@ -86,7 +99,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         RecoverSignatures senderRecovery,
         ISpecProvider specProvider,
         ITxValidator txValidator,
-        ILogManager logManager)
+        ILogManager logManager,
+        TimeProvider? timeProvider = null,
+        IBlockAccessListStore? blockAccessListStore = null)
     {
         _payloadPreparationService = payloadPreparationService;
         _blockValidator = blockValidator ?? throw new ArgumentNullException(nameof(blockValidator));
@@ -99,17 +114,17 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _invalidChainTracker = invalidChainTracker;
         _mergeSyncController = mergeSyncController;
         _stateReader = stateReader;
+        _blockAccessListStore = blockAccessListStore;
         _specProvider = specProvider;
         _txValidator = txValidator;
         _senderRecovery = senderRecovery;
         _logger = logManager.GetClassLogger<NewPayloadHandler>();
         _defaultProcessingOptions = receiptConfig.StoreReceipts ? ProcessingOptions.EthereumMerge | ProcessingOptions.StoreReceipts : ProcessingOptions.EthereumMerge;
         _timeout = TimeSpan.FromMilliseconds(mergeConfig.NewPayloadBlockProcessingTimeout);
+        _timeProvider = timeProvider ?? TimeProvider.System;
         if (mergeConfig.NewPayloadCacheSize > 0)
             _latestBlocks = new(mergeConfig.NewPayloadCacheSize, 0, "LatestBlocks");
         _simulateBlockProduction = mergeConfig.SimulateBlockProduction;
-        _processingQueue.BlockExecuted += GetProcessingQueueOnBlockExecuted;
-        _processingQueue.BlockRemoved += GetProcessingQueueOnBlockRemoved;
     }
 
     private string GetGasChange(ulong blockGasLimit) => blockGasLimit.CompareTo(_lastBlockGasLimit) switch
@@ -119,6 +134,48 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _ => "  "
     };
 
+    private void LogReceived(string requestStr, Block block)
+    {
+        _logger.Info($"Received {requestStr}      | limit {block.Header.GasLimit,13:N0} {GetGasChange(block.Number == _lastBlockNumber + 1 ? block.Header.GasLimit : _lastBlockGasLimit)} | {block.ParsedExtraData()}");
+        _lastBlockNumber = block.Number;
+        _lastBlockGasLimit = block.Header.GasLimit;
+    }
+
+    internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
+        (_payloadPreparationService as PayloadPreparationService)?.GetCommittedTransactions(hash);
+
+    /// <summary>A payload's <c>Received</c> line held back until its block is handed to the processing queue, or until the request first has to wait.</summary>
+    /// <remarks>Written at most once: by <see cref="Write"/> at the first of those, or on dispose by a request that ends before either.</remarks>
+    private sealed class ReceivedLine(NewPayloadHandler handler, string requestStr, Block block) : IDisposable
+    {
+        private bool _written;
+
+        public void Write()
+        {
+            if (_written) return;
+            _written = true;
+            handler.LogReceived(requestStr, block);
+        }
+
+        public void Dispose() => Write();
+    }
+
+    /// <summary>
+    /// Hands <paramref name="wait"/> back to be awaited, writing <paramref name="receivedLine"/> first when the wait has
+    /// not completed yet: a wait on our side before the hand-off must not make the payload look late in the log.
+    /// </summary>
+    private static ValueTask<T> WriteReceivedIfWaiting<T>(ReceivedLine? receivedLine, ValueTask<T> wait)
+    {
+        if (!wait.IsCompleted) receivedLine?.Write();
+        return wait;
+    }
+
+    private static Task<T> WriteReceivedIfWaiting<T>(ReceivedLine? receivedLine, Task<T> wait)
+    {
+        if (!wait.IsCompleted) receivedLine?.Write();
+        return wait;
+    }
+
     /// <summary>
     /// Processes the execution payload and returns the <see cref="PayloadStatusV1"/>
     /// and the hash of the last valid block.
@@ -127,18 +184,24 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// <returns></returns>
     public async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request)
     {
-        // Every wait this request takes comes out of one budget, taken here.
-        long deadline = Stopwatch.GetTimestamp() + (long)(_timeout.TotalSeconds * Stopwatch.Frequency);
+        using ExecutionPayloadPreparation preparation = new(request, GetCommittedTransactions(request.BlockHash));
+        return await HandleAsync(request, preparation);
+    }
 
-        using ExecutionPayloadPreparation preparation = new(request);
+    internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation)
+    {
+        using CancellationTokenSource senderRecoveryCancellation = preparation.TakeSenderRecovery();
+        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
         Result<Block> decodingResult;
-        using (preparation.Workers.Enter())
+        using (preparation.Enter())
         {
-            decodingResult = preparation.TryGetBlock(_poSSwitcher.FinalTotalDifficulty);
-            if (!decodingResult.IsError) StartSenderRecovery(request);
+            // Started before TryGetBlock so recovery overlaps the background transactions-root job it waits for.
+            if (!preparation.StartedTransactionWork) StartSenderRecovery(request, senderRecoveryCancellation.Token);
+            decodingResult = preparation.TryGetBlock();
         }
         if (decodingResult.IsError)
         {
+            senderRecoveryCancellation.Cancel();
             if (_logger.IsTrace) _logger.Trace($"New Block Request Invalid: {decodingResult.Error} ; {request}.");
             return NewPayloadV1Result.Invalid(null, $"Block {request} could not be parsed as a block: {decodingResult.Error}");
         }
@@ -146,12 +209,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         ParallelUnbalancedWork.WorkerGroup workers = preparation.Workers;
 
         string requestStr = $"New Block:  {request}";
-        if (_logger.IsInfo)
-        {
-            _logger.Info($"Received {requestStr}      | limit {block.Header.GasLimit,13:N0} {GetGasChange(block.Number == _lastBlockNumber + 1 ? block.Header.GasLimit : _lastBlockGasLimit)} | {block.ParsedExtraData()}");
-            _lastBlockNumber = block.Number;
-            _lastBlockGasLimit = block.Header.GasLimit;
-        }
+        // Written once the block is handed to the processing queue, off the path to the hash check, or as soon as the
+        // request has to wait before that; disposing writes it on every path that returns or throws before either.
+        using ReceivedLine? receivedLine = _logger.IsInfo ? new ReceivedLine(this, requestStr, block) : null;
 
         // This gate is the precondition for the later ValidateSuggestedBlock(validateHashes: false) calls: the roots
         // below come from TryGetBlock, which derives them from the payload's own body, so a matching header hash
@@ -159,6 +219,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // IBlockValidator.ValidateSuggestedBlock for payload types that take those roots off the wire instead.
         if (!HeaderValidator.ValidateHash(block!.Header, out Hash256 actualHash))
         {
+            senderRecoveryCancellation.Cancel();
             if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, "invalid block hash"));
             Nethermind.Blockchain.Metrics.BadBlocks++;
             if (block.IsByNethermindNode()) Nethermind.Blockchain.Metrics.BadBlocksByNethermindNodes++;
@@ -170,6 +231,24 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _invalidChainTracker.SetChildParent(block.Hash!, block.ParentHash!);
         if (_invalidChainTracker.IsOnKnownInvalidChain(block.Hash!, out Hash256? lastValidHash))
         {
+            // A queued ancestor can still fail execution and move latestValidHash backwards.
+            // Let an ancestor already answered VALID finish committing within this request's budget.
+            Hash256 ancestor = lastValidHash ?? block.ParentHash!;
+            if (!_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
+            {
+                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(ancestor, RemainingBudget(deadline), _timeProvider));
+                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
+                    return NewPayloadV1Result.Syncing;
+            }
+
+            if (lastValidHash is null && block.Number > 0 &&
+                _blockTree.GetInfo(block.Number - 1, ancestor).Info is { WasProcessed: true })
+            {
+                _invalidChainTracker.OnInvalidBlock(block.Hash!, ancestor, parentExecuted: true);
+            }
+
+            // Queue removal publishes invalidation before completing, so refresh the earlier snapshot.
+            _invalidChainTracker.IsOnKnownInvalidChain(block.Hash!, out lastValidHash);
             if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"block is a part of an invalid chain") + $". The last valid is {lastValidHash}");
             return NewPayloadV1Result.Invalid(lastValidHash, $"Block {request} is known to be a part of an invalid chain.");
         }
@@ -186,18 +265,28 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return NewPayloadV1Result.Syncing;
         }
 
-        block.Header.TotalDifficulty = _poSSwitcher.FinalTotalDifficulty;
-
         BlockHeader? parentHeader = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (parentHeader is null)
         {
+            if (block.Header.IsGenesis && block.Hash != _blockTree.Genesis?.Hash)
+            {
+                if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, "orphaned block is invalid: block number 0 is reserved for genesis"));
+                RecordBadBlock(block, parentExecuted: false);
+                return NewPayloadV1Result.Invalid(null, "Invalid block without parent: block number 0 is reserved for genesis.");
+            }
+
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
-            if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateOrphanedBlock(block!, out error);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: false);
                 return NewPayloadV1Result.Invalid(null, $"Invalid block without parent: {error}.");
             }
+
+            if (block.EncodedBlockAccessList is not null) block.BlockAccessList = null;
 
             // possible that headers sync finished before this was called, so blocks in cache weren't inserted
             if (!_beaconSyncStrategy.IsBeaconSyncFinished(parentHeader))
@@ -211,6 +300,24 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             _blockCacheService.TryAddBlock(block);
             return NewPayloadV1Result.Syncing;
         }
+
+        if (block.BlockAccessList is null && block.EncodedBlockAccessList is { } encodedBlockAccessList && block.Header.BlockAccessListHash is not null)
+        {
+            if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, PayloadTransactionCountGuard.GetParentBoundedGasLimit(block.Header.GasLimit, parentHeader, _specProvider.GetSpec(block.Header), block.Number), out ReadOnlyBlockAccessList? blockAccessList, out string? blockAccessListError, out bool isOverItemLimit))
+            {
+                if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
+                Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
+                // Paris reports a PoW latest valid ancestor as zero.
+                Hash256? latestValidHash = !isOverItemLimit || !_blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? null
+                    : _poSSwitcher.IsPostMerge(parentHeader) ? parentHeaderHash
+                    : Keccak.Zero;
+                return NewPayloadV1Result.Invalid(latestValidHash, blockAccessListError);
+            }
+
+            block.BlockAccessList = blockAccessList;
+        }
+
+        preparation.StatePrefetch?.Attach(block, parentHeader);
 
         if (_simulateBlockProduction)
         {
@@ -231,7 +338,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 // A re-executed block is already marked processed, so it can become head before its restored state
                 // commits; wait for that commit before reading the state again.
                 if (IsVerdictServiceable(block)
-                    || (await _processingQueue.WaitForExecutedCopyAsync(block.Hash!, RemainingBudget(deadline)) && IsVerdictServiceable(block)))
+                    || (await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(block.Hash!, RemainingBudget(deadline), _timeProvider)) && IsVerdictServiceable(block)))
                 {
                     if (_logger.IsInfo) _logger.Info($"Valid... A new payload ignored. Block {block.ToString(Block.Format.Short)} found in main chain.");
                     return NewPayloadV1Result.Valid(block.Hash);
@@ -251,7 +358,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
                 // The re-execution restoring this state may still be committing, so wait for it before judging.
                 if (_stateReader.HasStateForBlock(block.Header)
-                    || (await _processingQueue.WaitForExecutedCopyAsync(block.Hash!, RemainingBudget(deadline)) && _stateReader.HasStateForBlock(block.Header)))
+                    || (await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(block.Hash!, RemainingBudget(deadline), _timeProvider)) && _stateReader.HasStateForBlock(block.Header)))
                 {
                     if (EvaluateInclusionListFromState(block) is { } fromState)
                     {
@@ -269,9 +376,15 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // The parent may have been answered VALID a moment ago and still be committing: its processed flag and its
         // state land when it leaves the processing queue. Judged before that, this block would be taken for one whose
         // parent we do not have, inserted for beacon sync and answered SYNCING. Nothing in flight returns at once.
-        if (!await WaitForParentCommitAsync(parentHeader, deadline)) return NewPayloadV1Result.Syncing;
+        Hash256 parentHash = parentHeader.GetOrCalculateHash();
+        BlockInfo? parentBlockInfo = _blockTree.GetInfo(parentHeader.Number, parentHash).Info;
+        if (parentBlockInfo is { WasProcessed: false })
+        {
+            if (!await WriteReceivedIfWaiting(receivedLine, WaitForParentCommitAsync(parentHeader, parentHash, deadline))) return NewPayloadV1Result.Syncing;
+            parentBlockInfo = _blockTree.GetInfo(parentHeader.Number, parentHash).Info;
+        }
 
-        if (!ShouldProcessBlock(block, parentHeader, out ProcessingOptions processingOptions)) // we shouldn't process block
+        if (!ShouldProcessBlock(block, parentHeader, parentBlockInfo, out ProcessingOptions processingOptions)) // we shouldn't process block
         {
             // Inserting a canonical block as a beacon block would arm the beacon pivot behind the head, and
             // validating it first could record a failure that marks every descendant, the head included, INVALID.
@@ -281,11 +394,14 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 return NewPayloadV1Result.Syncing;
             }
 
-            if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
+            bool valid;
+            string? error;
+            using (workers.Enter()) valid = _blockValidator.ValidateSuggestedBlock(block, parentHeader, out error, validateHashes: false);
+            if (!valid)
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
-                RecordBadBlock(block);
-                return NewPayloadV1Result.Invalid(error);
+                RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });
+                return NewPayloadV1Result.Invalid(null, error);
             }
 
             BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.BeaconBlockInsert;
@@ -303,7 +419,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             }
 
             _beaconPivot.EnsurePivot(block.Header, true);
-            _blockTree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, insertHeaderOptions);
+            if (_blockTree.Insert(block, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks) == AddBlockResult.Added)
+            {
+                _blockTree.Insert(block.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+            }
 
             if (_logger.IsInfo) _logger.Info($"Syncing... Inserting block {block}.");
             return NewPayloadV1Result.Syncing;
@@ -324,9 +443,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return NewPayloadV1Result.Invalid(Keccak.Zero, errorMessage);
         }
 
-        if ((block.TotalDifficulty ?? 0) != 0 && _poSSwitcher.BlockBeforeTerminalTotalDifficulty(parentHeader))
+        UInt256? parentTotalDifficulty = _blockTree.GetTotalDifficulty(parentHeader);
+        if ((_poSSwitcher.FinalTotalDifficulty ?? 0) != 0 && _poSSwitcher.BlockBeforeTerminalTotalDifficulty(parentTotalDifficulty))
         {
-            string errorMessage = $"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, Parent TD: {parentHeader.TotalDifficulty}. Request: {requestStr}.";
+            string errorMessage = $"Invalid terminal block. Nethermind TTD {_poSSwitcher.TerminalTotalDifficulty}, Parent TD: {parentTotalDifficulty}. Request: {requestStr}.";
             if (_logger.IsWarn) _logger.Warn(errorMessage);
 
             // {status: INVALID, latestValidHash: 0x0000000000000000000000000000000000000000000000000000000000000000, validationError: errorMessage | null} if terminal block conditions are not satisfied
@@ -339,7 +459,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // Not boosted any more: the block runs on the processing loop's thread, which raises its own priority, and this
         // thread only waits for the verdict - and a boost held across that await would resume on another thread and
         // never be restored.
-        (ValidationResult result, string? message) = await ValidateBlockAndProcess(block, parentHeader, processingOptions, deadline, workers);
+        (ValidationResult result, string? message) = await ValidateBlockAndProcess(block, parentHeader, processingOptions, deadline, workers, receivedLine);
 
         switch (result)
         {
@@ -422,10 +542,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     /// <summary>Answers an already-committed block's inclusion-list compliance without re-executing it.</summary>
     /// <remarks>
-    /// EIP-7805 appendability is judged against the state the block committed, which for a canonical block
-    /// is readable at its own state root, so the only work left is recovering the list's senders.
-    /// Null when EIP-8037 leaves the answer undecidable from state alone: only execution records the gas
-    /// dimensions appendability is judged on, so the caller must fall through to it rather than guess.
+    /// EIP-7805 appendability uses the transaction boundary. The validated BAL reverses finalization's
+    /// account changes; a field with no earlier BAL value is read from the parent state.
+    /// Null when required BAL or parent state is unavailable, or EIP-8037 leaves the gas dimensions undecidable.
+    /// The caller must fall through to execution rather than guess.
     /// After cache loss or restart, even resending the current head can therefore answer SYNCING.
     /// </remarks>
     private ResultWrapper<PayloadStatusV1>? EvaluateInclusionListFromState(Block block)
@@ -435,7 +555,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // max(execution, state) carries them back, so without what execution recorded this would answer on a
         // coarser gas rule than the processing path and could report real censorship as absent.
         block.Header.GasUsedPerDimension = RecordedGasDimensions(hash);
-        bool? satisfied = IsInclusionListSatisfied(block, block.InclusionListTransactions!);
+        bool? satisfied = IsInclusionListSatisfied(block);
         if (satisfied is null) return null;
 
         ValidationResult result = satisfied.Value ? ValidationResult.Valid : ValidationResult.InclusionListUnsatisfied;
@@ -451,94 +571,51 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     public bool? TryEvaluate(Hash256 blockHash, byte[][] inclusionListTransactions)
     {
         Block? block = _blockTree.FindBlock(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-        if (block is null || !_stateReader.HasStateForBlock(block.Header)) return null;
+        if (block is null || !WasExecuted(block) || !_stateReader.HasStateForBlock(block.Header)) return null;
         // Gas bounds must not mutate the tree's shared header while another request reads it.
         block = block.WithReplacedBodyCloned(block.Body);
         block.Header.GasUsedPerDimension = RecordedGasDimensions(blockHash);
 
         // Undecodable entries are dropped rather than failing the answer: a censoring proposer must not be
         // able to escape the check by having one bad entry gossiped into the aggregate.
-        return IsInclusionListSatisfied(block, TxsDecoder.DecodeTxs(inclusionListTransactions, skipErrors: true).Transactions);
+        TransactionDecodingResult decoded = TxsDecoder.DecodeTxsBorrowingBuffers(inclusionListTransactions, skipErrors: true);
+        block.InclusionListTransactions = decoded.Transactions;
+        block.EncodedInclusionListTransactions = decoded.Encodings;
+        return IsInclusionListSatisfied(block);
     }
 
-    private bool? IsInclusionListSatisfied(Block block, Transaction[] inclusionList)
+    private bool? IsInclusionListSatisfied(Block block)
     {
         IReleaseSpec spec = _specProvider.GetSpec(block.Header);
-        _senderRecovery.RecoverData(inclusionList, spec, skipErrors: true);
+        _senderRecovery.RecoverInclusionList(block, spec);
 
-        SpecificBlockReadOnlyStateProvider state = new(_stateReader, block.Header);
-        return spec.IsEip8037Enabled && block.Header.GasUsedPerDimension is null
-            ? EvaluateWithUnknownGasDimensions(block, inclusionList, state, spec)
-            : InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator);
-    }
+        InclusionListCommittedState state = new(new SpecificBlockReadOnlyStateProvider(_stateReader, block.Header),
+            (uint)block.Transactions.Length + 1, ReadList, ReadParent);
+        bool? satisfied = InclusionListValidator.EvaluateFromState(block, state, spec, _txValidator);
+        return state.Available ? satisfied : null;
 
-    /// <summary>Answers only when every possible gas-dimension assignment gives the same verdict.</summary>
-    /// <remarks>Account reads are shared across the gas bounds.</remarks>
-    private bool? EvaluateWithUnknownGasDimensions(Block block, Transaction[] inclusionList, IReadOnlyStateProvider state, IReleaseSpec spec)
-    {
-        state = new CachedAccountStateProvider(state);
-        // EIP-8037 stores max(execution, state). Appendability decreases as either used dimension increases.
-        try
+        ReadOnlyBlockAccessList? ReadList()
         {
-            block.Header.GasUsedPerDimension = (block.GasUsed, block.GasUsed);
-            if (!InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator)) return false;
-
-            block.Header.GasUsedPerDimension = (block.GasUsed, 0);
-            if (!InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator)) return null;
-
-            block.Header.GasUsedPerDimension = (0, block.GasUsed);
-            return InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator) ? true : null;
-        }
-        finally
-        {
-            // Bounds must never escape as recorded execution totals, including through the payload cache.
-            block.Header.GasUsedPerDimension = null;
-        }
-    }
-
-    /// <summary>Shares account reads across one request's inclusion-list checks.</summary>
-    private sealed class CachedAccountStateProvider(IReadOnlyStateProvider state) : IReadOnlyStateProvider
-    {
-        private Dictionary<AddressAsKey, (bool Exists, AccountStruct Account)>? _accounts;
-
-        /// <inheritdoc/>
-        public Hash256 StateRoot => state.StateRoot;
-
-        /// <inheritdoc/>
-        public bool TryGetAccount(Address address, out AccountStruct account)
-        {
-            _accounts ??= [];
-            if (!_accounts.TryGetValue(address, out (bool Exists, AccountStruct Account) cached))
+            if (block.Header.BlockAccessListHash is not { } commitment) return null;
+            if (block.BlockAccessList is { WireHash: { } own } carried && own == commitment) return carried;
+            try
             {
-                bool exists = state.TryGetAccount(address, out account);
-                cached = (exists, account);
-                _accounts.Add(address, cached);
+                ReadOnlyBlockAccessList? stored = _blockAccessListStore?.Get(block.Number, block.GetOrCalculateHash());
+                return stored?.WireHash == commitment ? stored : null;
             }
-            account = cached.Account;
-            return cached.Exists;
+            catch (RlpReaderException exception)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Cannot recheck inclusion list for {block.Hash}: its BAL does not decode. {exception.Message}");
+                return null;
+            }
         }
 
-        /// <inheritdoc/>
-        public ReadOnlyMemory<byte> GetCode(Address address)
+        IReadOnlyStateProvider? ReadParent()
         {
-            TryGetAccount(address, out AccountStruct account);
-            return !account.HasCode ? Array.Empty<byte>() : state.GetCode(account.CodeHash);
+            BlockHeader? parent = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            return parent is not null && _stateReader.HasStateForBlock(parent)
+                ? new SpecificBlockReadOnlyStateProvider(_stateReader, parent) : null;
         }
-
-        /// <inheritdoc/>
-        public ReadOnlyMemory<byte> GetCode(in ValueHash256 codeHash) => state.GetCode(in codeHash);
-
-        /// <inheritdoc/>
-        public bool IsContract(Address address) => state.IsContract(address);
-
-        /// <inheritdoc/>
-        public bool AccountExists(Address address) => state.AccountExists(address);
-
-        /// <inheritdoc/>
-        public bool IsDeadAccount(Address address) => state.IsDeadAccount(address);
-
-        /// <inheritdoc/>
-        public void Get(in StorageCell storageCell, out UInt256 value) => state.Get(in storageCell, out value);
     }
 
     /// <summary>The EIP-8037 gas dimensions execution recorded for the block <paramref name="hash"/> names.</summary>
@@ -580,7 +657,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// Pre-process rejection sites (failed orphan validation, failed suggested-block
     /// validation) previously skipped these two.
     /// </remarks>
-    private void RecordBadBlock(Block block)
+    private void RecordBadBlock(Block block, bool parentExecuted)
     {
         if (block.Hash is null) return;
 
@@ -590,7 +667,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Nethermind.Blockchain.Metrics.BadBlocksByNethermindNodes++;
         }
 
-        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash);
+        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash, parentExecuted);
         _blockTree.ReportBadBlock(block);
     }
 
@@ -599,6 +676,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// </summary>
     /// <param name="block">Block</param>
     /// <param name="parent">Parent header</param>
+    /// <param name="parentBlockInfo">The parent's info, read again after any wait for the parent's commit.</param>
     /// <param name="processingOptions">Options that should be used for processing</param>
     /// <returns>Options which should be used for block processing. Null if we shouldn't process the block.</returns>
     /// <remarks>
@@ -613,11 +691,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     ///
     /// Scenario 2 proved to be quite common on testnets which produced multiple transition blocks.
     /// </remarks>
-    private bool ShouldProcessBlock(Block block, BlockHeader parent, out ProcessingOptions processingOptions)
+    private bool ShouldProcessBlock(Block block, BlockHeader parent, BlockInfo? parentBlockInfo, out ProcessingOptions processingOptions)
     {
         processingOptions = _defaultProcessingOptions;
 
-        BlockInfo? parentBlockInfo = _blockTree.GetInfo(parent.Number, parent.GetOrCalculateHash()).Info;
         bool parentProcessed = parentBlockInfo is { WasProcessed: true } && _stateReader.HasStateForBlock(parent);
 
         // During the transition we can have a case of NP built over a transition block that wasn't processed.
@@ -634,7 +711,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (!parentProcessed && processTerminalBlock) // so if parent wasn't processed
         {
-            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, block TD: {block.TotalDifficulty}, parent: {parent}, parent TD: {parent.TotalDifficulty}");
+            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, parent: {parent}, parent TD: {_blockTree.GetTotalDifficulty(parent)}");
 
             // if parent wasn't processed and we want to force processing terminal block then we need to allow to process whole branch, not just one block
             // in all other cases when parent is processed ProcessingOptions.IgnoreParentNotOnMainChain allows us to process just this block ignoring that its not on Head
@@ -649,7 +726,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// few-blocks-to-process window in <see cref="ShouldProcessBlock"/>.</summary>
     private const ulong NearHeadRecoveryDistance = 8;
 
-    private void StartSenderRecovery(ExecutionPayload request)
+    internal void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
     {
         // Far-from-tip payloads (beacon/forward sync) take Syncing/insert paths that never use
         // the senders; they recover in the processing queue as before.
@@ -664,7 +741,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         IReleaseSpec spec = _specProvider.GetSpec(new ForkActivation(request.BlockNumber, request.Timestamp));
         try
         {
-            _senderRecovery.StartRecovery(request.BlockHash, transactions.Data, spec);
+            _senderRecovery.StartRecovery(request.BlockHash, transactions.Data, spec, request.Transactions, cancellationToken);
         }
         catch (Exception e)
         {
@@ -678,12 +755,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// Waits, within the request's budget, for a parent that is still in the processing queue; <c>false</c> when it
     /// did not leave in time, which is answered SYNCING as an unprocessed parent always was.
     /// </summary>
-    private async Task<bool> WaitForParentCommitAsync(BlockHeader parent, long deadline)
+    private async Task<bool> WaitForParentCommitAsync(BlockHeader parent, Hash256 parentHash, long deadline)
     {
-        Hash256 parentHash = parent.GetOrCalculateHash();
-        if (_blockTree.GetInfo(parent.Number, parentHash).Info is not { WasProcessed: false }) return true;
-
-        bool inTime = await _processingQueue.WaitForExecutedCopyAsync(parentHash, RemainingBudget(deadline));
+        bool inTime = await _processingQueue.WaitForExecutedCopyAsync(parentHash, RemainingBudget(deadline), _timeProvider);
         if (!inTime && _logger.IsDebug) _logger.Debug($"Parent {parent.ToString(BlockHeader.Format.Short)} did not leave the processing queue within the request's budget. Assume Syncing.");
         return inTime;
     }
@@ -695,15 +769,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// </remarks>
     private TimeSpan RemainingBudget(long deadline)
     {
-        TimeSpan left = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline);
+        TimeSpan left = _timeProvider.GetElapsedTime(_timeProvider.GetTimestamp(), deadline);
         return left > TimeSpan.Zero ? left : TimeSpan.Zero;
     }
 
-    private async Task<(ValidationResult, string?)> ValidateBlockAndProcess(Block block, BlockHeader parent, ProcessingOptions processingOptions, long deadline, ParallelUnbalancedWork.WorkerGroup workers)
+    private async Task<(ValidationResult, string?)> ValidateBlockAndProcess(Block block, BlockHeader parent, ProcessingOptions processingOptions, long deadline, ParallelUnbalancedWork.WorkerGroup workers, ReceivedLine? receivedLine)
     {
         ValueHash256 ilDigest = ComputeInclusionListDigest(block);
-
-        ValidationCompletion? completion = null;
 
         ValidationResult TryCacheResult(ValidationResult result, string? errorMessage)
         {
@@ -711,15 +783,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             if (result is ValidationResult.Invalid or ValidationResult.Valid or ValidationResult.InclusionListUnsatisfied)
             {
                 _latestBlocks?.Set(block.GetOrCalculateHash(), new CachedPayloadResult(result, errorMessage, ilDigest, block.Header.GasUsedPerDimension));
-                // The verdict is given before the commit, so the block can be gone without committing by the time
-                // this runs. Whichever of the two marks the completion first, the other takes the entry back out.
-                if (completion?.MarkAnswerCached() == false) _latestBlocks?.Delete(block.GetOrCalculateHash());
             }
             return result;
         }
 
         (ValidationResult? result, string? validationMessage) = (null, null);
         ValidationResult terminalResult = ValidationResult.Syncing;
+        BlockVerdict? answer = null;
 
         // If duplicate, reuse results. Invalidity is permanent; any other verdict only while it stays serviceable.
         if (_latestBlocks is not null
@@ -734,53 +804,44 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return (cachedResult.Result, cachedResult.Message);
         }
 
-        // Validate
-        if (!ValidateWithBlockValidator(block, parent, out validationMessage))
+        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out validationMessage))
         {
             return (TryCacheResult(ValidationResult.Invalid, validationMessage), validationMessage);
         }
 
-        ValidationCompletion blockProcessed = _blockValidationTasks.GetOrAdd(block.Hash!, static _ => new());
-        completion = blockProcessed;
-
         try
         {
             using CancellationTokenSource cts = new();
-            Task timeoutTask = Task.Delay(RemainingBudget(deadline), cts.Token);
+            Task timeoutTask = Task.Delay(RemainingBudget(deadline), _timeProvider, cts.Token);
 
             Task<AddBlockResult> suggest = _blockTree.SuggestBlockAsync(block, BlockTreeSuggestOptions.ForceDontSetAsMain).AsTask();
             AddBlockResult addResult;
             try
             {
-                addResult = await suggest.TimeoutOn(timeoutTask);
+                addResult = await WriteReceivedIfWaiting(receivedLine, suggest.TimeoutOn(timeoutTask));
             }
             catch (TimeoutException)
             {
                 // The suggest goes on without this request, and a block it adds would otherwise sit in the tree
                 // unqueued until the CL re-sends the payload.
-                _ = EnqueueOnceAddedAsync(suggest, block, processingOptions, blockProcessed, workers);
+                TrackQueuedCopy(block.Hash!, inclusionListDigest: null, verdict: null, EnqueueOnceAddedAsync(suggest, block, processingOptions, workers));
                 throw;
             }
 
-            // A payload sent again while its first copy is between verdict and removal is known, and marked processed
-            // only part way through that window. Queued again before the copy is gone it would be skipped as not
-            // better than head and answered INVALID, or answered by the copy's removal without its own inclusion
-            // list ever judged, so let the first copy finish first. Only a copy that has its verdict is worth waiting
-            // for; one that is merely queued is left to answer this request through the shared completion, as before,
-            // and a copy already gone costs nothing here.
+            // A payload sent again after its request timed out takes the verdict of that request's copy when it carries
+            // the same list and the copy has not had its verdict yet. Otherwise: a payload sent again while its first
+            // copy is between verdict and removal is known, and marked processed only part way through that window.
+            // Queued again before the copy is gone it would be skipped as not better than head and answered INVALID,
+            // so let the first copy finish first. A copy already gone costs nothing here.
+            Task<BlockVerdict>? verdict = null;
             if (addResult == AddBlockResult.AlreadyKnown)
             {
-                Task removed = _processingQueue.WaitUntilRemovedAsync(block.Hash!, executedOnly: true).AsTask();
-                if (await Task.WhenAny(removed, timeoutTask) == timeoutTask) throw new TimeoutException();
-                // The first copy's own verdict and removal land on whatever completion is registered for the hash,
-                // so if they consumed this one it must not stand in for the answer to this request. A fault is that
-                // copy's failure, and stands: the CL's next retry re-processes.
-                if (blockProcessed.Task.IsFaulted) await blockProcessed.Task;
-                if (blockProcessed.Task.IsCompleted)
+                verdict = FindPendingVerdict(block.Hash!, ilDigest);
+                if (verdict is null)
                 {
-                    blockProcessed = new();
-                    completion = blockProcessed;
-                    _blockValidationTasks[block.Hash!] = blockProcessed;
+                    Task removed = WaitForEarlierCopiesAsync(block.Hash!);
+                    // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
+                    if (!removed.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
                 }
             }
 
@@ -815,13 +876,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 // probably the block is already in the processing queue as a result
                 // of a previous newPayload or the block being discovered during syncing
                 // but add it to the processing queue just in case.
-                // Off this thread: the processing queue's channel allows synchronous continuations
-                // (BlockchainProcessor._blockQueue), so with the queue empty the processor runs the block inside
-                // Enqueue, on the caller's thread, and hands it back only once the block is committed - after the
-                // verdict this request only needs to see. The processing loop raises its own thread's priority, so
-                // nothing is lost by not inheriting this one's. A failure to enqueue fails the request (EnqueueAsync).
-                _ = Task.Run(() => EnqueueAsync(block, processingOptions, blockProcessed, workers));
-                (result, validationMessage) = await blockProcessed.Task.TimeoutOn(timeoutTask, cts);
+                verdict ??= Enqueue(block, ilDigest, processingOptions, workers);
+                // The block is on its way to the queue, so the line costs the verdict nothing from here.
+                receivedLine?.Write();
+                answer = await verdict.TimeoutOn(timeoutTask, cts);
+                (result, validationMessage) = ToValidationResult(answer);
             }
             else
             {
@@ -836,46 +895,79 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         }
         finally
         {
-            // Cached before the completion is dropped, so a block that fails to commit meanwhile still has
-            // something to hand the entry back through. Afterwards the removal deletes the entry directly.
-            // Dropping it also keeps blocks that exit before the queue publishes BlockRemoved - a timeout, a
-            // throw - from pinning their completion in _blockValidationTasks forever.
             terminalResult = TryCacheResult(result ?? ValidationResult.Syncing, validationMessage);
-            _blockValidationTasks.TryRemove(block.Hash!, out _);
+            // The verdict is given before the commit, so the block can still fail to commit. Not awaited: the request
+            // has its answer, and the entry goes whenever the copy leaves without committing.
+            if (_latestBlocks is not null && answer?.Result is ProcessingResult.Success or ProcessingResult.InclusionListUnsatisfied)
+                _ = ForgetUnlessCommittedAsync(block.Hash!, answer.Removed);
         }
 
         return (terminalResult, validationMessage);
     }
 
-    /// <summary>
-    /// The verdict, delivered as soon as the block is executed and validated: the commit and the chain update it
-    /// still has ahead of it do not change the answer, and the CL's next call waits for them where it has to
-    /// (<see cref="IBlockProcessingQueue.WaitUntilExecutedCopyRemovedAsync"/>). Any other outcome still comes through
-    /// <see cref="GetProcessingQueueOnBlockRemoved"/>, and a verdict already given makes that a no-op.
-    /// </summary>
-    private void GetProcessingQueueOnBlockExecuted(object? o, BlockVerdictEventArgs e)
+    /// <summary>Takes the cached answer back out when the copy that gave it leaves without committing.</summary>
+    /// <remarks>
+    /// Any removal but one of a block that reached the chain: which failure it is does not matter once execution has
+    /// answered. The commit, the prewarm join and the BlockProcessed subscribers all arrive as an exception, and any of
+    /// them leaves a VALID that was already given standing for a block that is not there. A block another copy has
+    /// committed keeps its answer.
+    /// </remarks>
+    private async Task ForgetUnlessCommittedAsync(Hash256 blockHash, Task<ProcessingResult> removed)
     {
-        // Left in place rather than taken: the request has its answer but not its cache entry yet, and a commit
-        // that fails next needs the completion to stop that entry from standing.
-        if (!_blockValidationTasks.TryGetValue(e.BlockHash, out ValidationCompletion? blockProcessed)) return;
-
-        ValidationResult result = e.ProcessingResult == ProcessingResult.InclusionListUnsatisfied
-            ? ValidationResult.InclusionListUnsatisfied
-            : ValidationResult.Valid;
-        blockProcessed.MarkVerdictGiven();
-        if (blockProcessed.TrySetResult((result, null))) e.Answered = true;
+        if (await removed is ProcessingResult.Success or ProcessingResult.InclusionListUnsatisfied) return;
+        if (!HasCommitted(blockHash)) _latestBlocks?.Delete(blockHash);
     }
 
     /// <summary>Whether the tree has the block as processed, so a removal that failed was some other copy's.</summary>
     /// <remarks>
-    /// Read only when there is an entry to delete, which is a handful of recently answered blocks, so the header
-    /// lookup is not on the path of every skipped block.
+    /// Read only when a copy that answered fails to commit, so the header lookup is not on the path of every block.
     /// </remarks>
     private bool HasCommitted(Hash256 blockHash) =>
         _blockTree.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is { Number: ulong number }
         && _blockTree.WasProcessed(number, blockHash);
 
-    private async Task EnqueueOnceAddedAsync(Task<AddBlockResult> suggest, Block block, ProcessingOptions processingOptions, ValidationCompletion blockProcessed, ParallelUnbalancedWork.WorkerGroup workers)
+    /// <summary>The verdict of a copy this handler queued with <paramref name="ilDigest"/> that has not had its verdict yet.</summary>
+    private Task<BlockVerdict>? FindPendingVerdict(Hash256 blockHash, in ValueHash256 ilDigest)
+    {
+        lock (_queuedCopiesLock)
+        {
+            foreach (QueuedCopy copy in _queuedCopies)
+            {
+                if (copy.BlockHash == blockHash && copy.InclusionListDigest == ilDigest && copy.Verdict is { IsCompleted: false } verdict) return verdict;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Waits out every copy of the block: those in the queue, and those this handler handed over that the queue has
+    /// not taken yet, such as one still waiting on a suggest that outlived its request.
+    /// </summary>
+    private Task WaitForEarlierCopiesAsync(Hash256 blockHash)
+    {
+        List<Task> copies = [_processingQueue.WaitUntilRemovedAsync(blockHash).AsTask()];
+        lock (_queuedCopiesLock)
+        {
+            foreach (QueuedCopy copy in _queuedCopies)
+            {
+                if (copy.BlockHash == blockHash && !copy.Left.IsCompleted) copies.Add(copy.Left);
+            }
+        }
+
+        return Task.WhenAll(copies);
+    }
+
+    private void TrackQueuedCopy(Hash256 blockHash, ValueHash256? inclusionListDigest, Task<BlockVerdict>? verdict, Task left)
+    {
+        lock (_queuedCopiesLock)
+        {
+            _queuedCopies.RemoveAll(static copy => copy.Left.IsCompleted);
+            _queuedCopies.Add(new QueuedCopy(blockHash, inclusionListDigest, verdict, left));
+        }
+    }
+
+    private async Task EnqueueOnceAddedAsync(Task<AddBlockResult> suggest, Block block, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers)
     {
         try
         {
@@ -887,84 +979,76 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return;
         }
 
-        // Off the thread that completed the suggest, for the reason the request's own enqueue gives.
-        await Task.Run(() => EnqueueAsync(block, processingOptions, blockProcessed, workers));
+        await CopyLeftAsync(EnqueueForVerdict(block, processingOptions, workers));
     }
 
-    private async Task EnqueueAsync(Block block, ProcessingOptions processingOptions, ValidationCompletion blockProcessed, ParallelUnbalancedWork.WorkerGroup workers)
+    private Task<BlockVerdict> Enqueue(Block block, ValueHash256? inclusionListDigest, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers)
     {
+        Task<BlockVerdict> verdict = EnqueueForVerdict(block, processingOptions, workers);
+        TrackQueuedCopy(block.Hash!, inclusionListDigest, verdict, CopyLeftAsync(verdict));
+        return verdict;
+    }
+
+    /// <remarks>
+    /// Off the request thread: admission can read the block back from storage when the recovery backlog keeps only
+    /// its hash, and the request's budget has to cover that.
+    /// </remarks>
+    private Task<BlockVerdict> EnqueueForVerdict(Block block, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers) =>
+        Task.Run(() =>
+        {
+            using (workers.Enter()) return _processingQueue.EnqueueAndWaitForVerdictAsync(block, processingOptions);
+        });
+
+    /// <summary>Completes once the copy <paramref name="verdict"/> is for has left the queue, or never got into it.</summary>
+    private static async Task CopyLeftAsync(Task<BlockVerdict> verdict)
+    {
+        BlockVerdict answer;
         try
         {
-            ValueTask enqueue;
-            using (workers.Enter()) enqueue = _processingQueue.Enqueue(block, processingOptions);
-            await enqueue;
+            answer = await verdict;
         }
-        catch (Exception e)
+        catch (Exception)
         {
-            // A failure once the block is counted in reaches the request as BlockRemoved(QueueException), which has
-            // completed it already. One before that raises no removal, and the request would otherwise wait out its
-            // budget holding the engine API's lock; it fails now instead, as it did when Enqueue ran on its thread. Its
-            // own completion, not the hash's: by now a re-sent payload may have registered a fresh one.
-            if (_logger.IsDebug) _logger.Debug($"Enqueueing {block.ToString(Block.Format.FullHashAndNumber)} failed: {e}");
-            blockProcessed.TrySetException(e);
-        }
-    }
-
-    private void GetProcessingQueueOnBlockRemoved(object? o, BlockRemovedEventArgs e)
-    {
-        // Anything but a block that reached the chain. Which failure it is does not matter once execution has
-        // answered: the commit, the prewarm join and the BlockProcessed subscribers all arrive here as an exception,
-        // including the one kind that would otherwise have been reported as the block being invalid. Any of them
-        // leaves a VALID that was already given standing for a block that is not there.
-        bool failed = e.ProcessingResult is not (ProcessingResult.Success or ProcessingResult.InclusionListUnsatisfied);
-        bool found = _blockValidationTasks.TryRemove(e.BlockHash, out ValidationCompletion? blockProcessed);
-
-        // The completion that received the verdict arbitrates with its own request over the cache entry, below.
-        // Every other shape has to be judged against the cache directly: the request may be done and gone, or a
-        // re-submission may have swapped in a completion of its own, which never saw the first copy's verdict and
-        // so would let its answer stand. The exception is a second copy skipped as no better than a head the first
-        // copy became - that block did commit, and its answer is worth keeping.
-        if (failed && (!found || !blockProcessed!.VerdictGiven)
-            && _latestBlocks is not null && _latestBlocks.TryGet(e.BlockHash, out _) && !HasCommitted(e.BlockHash))
-        {
-            _latestBlocks.Delete(e.BlockHash);
-        }
-
-        if (!found || blockProcessed is null) return;
-
-        // Still in flight, so this request is between its verdict and its cache write. Whichever of the two marks
-        // the completion first, the other takes the entry out.
-        if (failed && blockProcessed.VerdictGiven && blockProcessed.MarkBlockUncommitted()) _latestBlocks?.Delete(e.BlockHash);
-
-        if (e.ProcessingResult == ProcessingResult.Exception)
-        {
-            BlockchainException? exception = new(e.Exception?.Message ?? "Block processing threw exception.", e.Exception);
-            blockProcessed.TrySetException(exception);
+            // Never queued; the request it was handed to reports the failure.
             return;
         }
 
-        ValidationResult? validationResult = e.ProcessingResult switch
-        {
-            ProcessingResult.Success => ValidationResult.Valid,
-            ProcessingResult.ProcessingError => ValidationResult.Invalid,
-            ProcessingResult.InclusionListUnsatisfied => ValidationResult.InclusionListUnsatisfied,
-            _ => null
-        };
+        await answer.Removed;
+    }
 
-        string? validationMessage = e.ProcessingResult switch
-        {
-            ProcessingResult.QueueException => "Block cannot be added to processing queue.",
-            ProcessingResult.MissingBlock => "Block wasn't found in tree.",
-            ProcessingResult.ProcessingError => e.Message ?? "Block processing failed.",
-            _ => null
-        };
+    /// <remarks>
+    /// <see cref="ProcessingResult.Success"/> and <see cref="ProcessingResult.InclusionListUnsatisfied"/> arrive as soon
+    /// as the block is executed and validated: the commit and the chain update it still has ahead of it do not change
+    /// the answer, and the CL's next call waits for them where it has to
+    /// (<see cref="IBlockProcessingQueue.WaitUntilExecutedCopyRemovedAsync"/>).
+    /// </remarks>
+    private static (ValidationResult? Result, string? Message) ToValidationResult(BlockVerdict verdict) => verdict.Result switch
+    {
+        ProcessingResult.Success => (ValidationResult.Valid, null),
+        ProcessingResult.InclusionListUnsatisfied => (ValidationResult.InclusionListUnsatisfied, null),
+        ProcessingResult.ProcessingError => (ValidationResult.Invalid, verdict.Message ?? "Block processing failed."),
+        ProcessingResult.QueueException => (null, "Block cannot be added to processing queue."),
+        ProcessingResult.MissingBlock => (null, "Block wasn't found in tree."),
+        ProcessingResult.Exception => throw new BlockchainException(verdict.Exception?.Message ?? "Block processing threw exception.", verdict.Exception),
+        _ => (null, null)
+    };
 
-        blockProcessed.TrySetResult((validationResult, validationMessage));
+    private bool ValidateWhileRecoveringInclusionList(Block block, BlockHeader parent, ParallelUnbalancedWork.WorkerGroup workers, out string? message)
+    {
+        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
+        if (block.InclusionListTransactions is not { Length: > 0 } il || workers.Concurrency == 1
+            || block.MatchingInclusionListPrefix(il) == il.Length)
+            return ValidateWithBlockValidator(block, parent, out message);
+
+        using ParallelUnbalancedWork.BackgroundWork recovery = ParallelUnbalancedWork.BackgroundFor(0, 1,
+            ParallelUnbalancedWork.DefaultOptions, _ => _senderRecovery.RecoverInclusionList(block, _specProvider.GetSpec(block.Header)));
+        if (!ValidateWithBlockValidator(block, parent, out message)) return false;
+        recovery.WaitForCompletion();
+        return true;
     }
 
     private bool ValidateWithBlockValidator(Block block, BlockHeader parent, out string? error)
     {
-        block.Header.TotalDifficulty ??= parent.TotalDifficulty + block.Difficulty;
         block.Header.IsPostMerge = true; // I think we don't need to set it again here.
         bool isValid = _blockValidator.ValidateSuggestedBlock(block, parent, out error, validateHashes: false);
         if (!isValid && _logger.IsWarn) _logger.Warn($"Block validator rejected the block {block.ToString(Block.Format.FullHashAndNumber)}.");
@@ -1015,7 +1099,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             while (stack.TryPop(out Block? child))
             {
-                _blockTree.Insert(child, BlockTreeInsertBlockOptions.SaveHeader, insertHeaderOptions);
+                if (_blockTree.Insert(child) == AddBlockResult.Added)
+                {
+                    _blockTree.Insert(child.Header, _poSSwitcher.FinalTotalDifficulty, insertHeaderOptions);
+                }
                 _blockCacheService.TryRemoveBlock(child.Hash!);
             }
 
@@ -1023,12 +1110,6 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         }
 
         return true;
-    }
-
-    public void Dispose()
-    {
-        _processingQueue.BlockExecuted -= GetProcessingQueueOnBlockExecuted;
-        _processingQueue.BlockRemoved -= GetProcessingQueueOnBlockRemoved;
     }
 
     internal enum ValidationResult
@@ -1039,35 +1120,14 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         InclusionListUnsatisfied
     }
 
-    /// <summary>One request's completion, and the arbiter of whether its answer may stay cached.</summary>
-    /// <remarks>
-    /// The verdict reaches the request before the block is committed, so a commit that then fails races the
-    /// request's own cache write. Both mark here, and whichever arrives second finds the other's mark and deletes
-    /// the entry, so an uncommitted block never leaves a terminal answer for the next request to be answered from.
-    /// </remarks>
-    private sealed class ValidationCompletion()
-        : TaskCompletionSource<(ValidationResult? validationResult, string? validationMessage)>(TaskCreationOptions.RunContinuationsAsynchronously)
-    {
-        private const int Cached = 1;
-        private const int Uncommitted = 2;
-        private int _state;
-        private volatile bool _verdictGiven;
-
-        /// <summary>Whether execution already answered this request, so anything else the removal says is a failure
-        /// that came after it.</summary>
-        public bool VerdictGiven => _verdictGiven;
-
-        /// <summary>Records that execution has answered this request.</summary>
-        public void MarkVerdictGiven() => _verdictGiven = true;
-
-        /// <summary>Marks the answer as cached.</summary>
-        /// <returns><c>false</c> when the block has already failed to commit, so the entry must be deleted.</returns>
-        public bool MarkAnswerCached() => Interlocked.Exchange(ref _state, Cached) != Uncommitted;
-
-        /// <summary>Marks the block as gone without committing.</summary>
-        /// <returns><c>true</c> when the answer is already cached, so the entry must be deleted.</returns>
-        public bool MarkBlockUncommitted() => Interlocked.Exchange(ref _state, Uncommitted) == Cached;
-    }
+    /// <summary>A copy this handler handed to the processing queue and the inclusion list it carries, so a resend knows whether that copy's verdict is its own.</summary>
+    /// <param name="InclusionListDigest">
+    /// Null for a copy handed over while its suggest was still pending: sync may add the block first and queue a copy
+    /// without the list, so no resend may take the verdict that follows for its own.
+    /// </param>
+    /// <param name="Verdict">The copy's verdict; null for a copy handed over while its suggest was still pending.</param>
+    /// <param name="Left">Completes once the copy is out of the queue, or never got into it.</param>
+    private readonly record struct QueuedCopy(Hash256 BlockHash, ValueHash256? InclusionListDigest, Task<BlockVerdict>? Verdict, Task Left);
 
     // The IL digest disambiguates a resubmission of the same block with a different, per-call IL.
     /// <param name="GasUsedPerDimension">What execution recorded for this block, so a re-validation under a

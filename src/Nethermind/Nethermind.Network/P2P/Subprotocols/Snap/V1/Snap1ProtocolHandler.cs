@@ -46,6 +46,14 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
         private readonly MessageDictionary<GetStorageRangeMessage, StorageRangeMessage> _getStorageRangeRequests;
         private readonly MessageDictionary<GetByteCodesMessage, ByteCodesMessage> _getByteCodesRequests;
         private readonly MessageDictionary<GetTrieNodesMessage, TrieNodesMessage> _getTrieNodesRequests;
+        private static readonly Func<AccountRangeMessage, int, AccountRangeMessage> SelectAccountRange =
+            static (message, _) => message;
+        private static readonly Func<StorageRangeMessage, int, StorageRangeMessage> SelectStorageRanges =
+            static (message, _) => message;
+        private static readonly Func<ByteCodesMessage, int, ByteCodesMessage> SelectByteCodes =
+            static (message, _) => message;
+        private static readonly Func<TrieNodesMessage, int, TrieNodesMessage> SelectTrieNodes =
+            static (message, _) => message;
         private static readonly byte[] _emptyBytes = [0];
 
         public Snap1ProtocolHandler(ISession session,
@@ -68,11 +76,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
 
         public override void Init() => NotifyProtocolInitialized(new ProtocolInitializedEventArgs(this));
 
-        public override void Dispose() => ClearProtocolEvents();
+        public override void Dispose() { }
 
         protected override bool HandleMessageCore(ZeroPacket message)
         {
-            int size = message.Content.ReadableBytes;
+            int size = message.Content.Length;
 
             switch (message.PacketType)
             {
@@ -81,40 +89,28 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                         HandleInBackground<GetAccountRangeMessage, AccountRangeMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.AccountRange:
-                    _getAccountRangeRequests.ThrowIfNotRequested(message.Content);
-                    AccountRangeMessage accountRangeMessage = Deserialize<AccountRangeMessage>(message.Content);
-                    ReportIn(accountRangeMessage, size);
-                    Handle(accountRangeMessage, size);
+                    HandleCorrelatedResponse(_getAccountRangeRequests, message, size, SelectAccountRange);
                     return true;
                 case Snap1MessageCode.GetStorageRanges:
                     if (ShouldServeSnap())
                         HandleInBackground<GetStorageRangeMessage, StorageRangeMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.StorageRanges:
-                    _getStorageRangeRequests.ThrowIfNotRequested(message.Content);
-                    StorageRangeMessage storageRangesMessage = Deserialize<StorageRangeMessage>(message.Content);
-                    ReportIn(storageRangesMessage, size);
-                    Handle(storageRangesMessage, size);
+                    HandleCorrelatedResponse(_getStorageRangeRequests, message, size, SelectStorageRanges);
                     return true;
                 case Snap1MessageCode.GetByteCodes:
                     if (ShouldServeSnap())
                         HandleInBackground<GetByteCodesMessage, ByteCodesMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.ByteCodes:
-                    _getByteCodesRequests.ThrowIfNotRequested(message.Content);
-                    ByteCodesMessage byteCodesMessage = Deserialize<ByteCodesMessage>(message.Content);
-                    ReportIn(byteCodesMessage, size);
-                    Handle(byteCodesMessage, size);
+                    HandleCorrelatedResponse(_getByteCodesRequests, message, size, SelectByteCodes);
                     return true;
                 case Snap1MessageCode.GetTrieNodes:
                     if (ShouldServeSnap())
-                        HandleInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
+                        HandleLeasingRequestInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.TrieNodes:
-                    _getTrieNodesRequests.ThrowIfNotRequested(message.Content);
-                    TrieNodesMessage trieNodesMessage = Deserialize<TrieNodesMessage>(message.Content);
-                    ReportIn(trieNodesMessage, size);
-                    Handle(trieNodesMessage, size);
+                    HandleCorrelatedResponse(_getTrieNodesRequests, message, size, SelectTrieNodes);
                     return true;
                 default:
                     return false;
@@ -127,20 +123,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             {
                 Session.InitiateDisconnect(DisconnectReason.SnapServerNotImplemented, DisconnectMessage);
                 if (Logger.IsDebug)
-                    Logger.Debug($"Peer disconnected because of requesting Snap data. Peer: {Session.Node.ClientId}");
+                    Logger.Debug($"Peer disconnected because of requesting Snap data. Peer: {Session.Node.ClientId:hide}");
                 return false;
             }
 
             return true;
         }
-
-        private void Handle(AccountRangeMessage msg, long size) => _getAccountRangeRequests.Handle(msg.RequestId, msg, size);
-
-        private void Handle(StorageRangeMessage msg, long size) => _getStorageRangeRequests.Handle(msg.RequestId, msg, size);
-
-        private void Handle(ByteCodesMessage msg, long size) => _getByteCodesRequests.Handle(msg.RequestId, msg, size);
-
-        private void Handle(TrieNodesMessage msg, long size) => _getTrieNodesRequests.Handle(msg.RequestId, msg, size);
 
         private ValueTask<AccountRangeMessage> Handle(GetAccountRangeMessage getAccountRangeMessage, CancellationToken cancellationToken)
         {
@@ -226,7 +214,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             StorageRangeMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
                 SendRequest(new GetStorageRangeMessage()
                 {
-                    StorageRange = range,
+                    StorageRange = range.Copy(),
                     ResponseBytes = bytesLimit
                 }, _getStorageRangeRequests, token));
 
@@ -249,13 +237,17 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
         {
             RlpPathGroupList groups = GetPathGroups(request);
 
-            return await GetTrieNodes(request.RootHash, groups, token);
+            return await GetTrieNodes(request.RootHash, groups, TransferSpeedType.SnapRanges, token);
         }
 
+        /// <remarks>
+        /// Reports <see cref="TransferSpeedType.NodeData"/>, the speed state sync ranks its peers by. From eth/67 on this is
+        /// how state sync fetches nodes, so a peer whose requests time out has to drop in that ranking or it keeps being chosen.
+        /// </remarks>
         public async Task<IByteArrayList> GetTrieNodes(GetTrieNodesRequest request, CancellationToken token)
-            => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, token);
+            => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, TransferSpeedType.NodeData, token);
 
-        private async Task<IByteArrayList> GetTrieNodes(Hash256 rootHash, IOwnedReadOnlyList<PathGroup> groups, CancellationToken token)
+        private async Task<IByteArrayList> GetTrieNodes(Hash256 rootHash, IOwnedReadOnlyList<PathGroup> groups, TransferSpeedType speedType, CancellationToken token)
         {
             TrieNodesMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
                 SendRequest(new GetTrieNodesMessage
@@ -263,7 +255,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                     RootHash = rootHash,
                     Paths = groups,
                     Bytes = bytesLimit
-                }, _getTrieNodesRequests, token));
+                }, _getTrieNodesRequests, speedType, token));
 
             return response.Nodes;
         }
@@ -287,14 +279,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             return new RlpPathGroupList(builder.ToRlpItemList());
         }
 
-        protected async Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, CancellationToken token)
+        protected Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, CancellationToken token)
+            where TIn : SnapMessageBase
+            where TOut : SnapMessageBase
+            => SendRequest(msg, messageDictionary, TransferSpeedType.SnapRanges, token);
+
+        protected async Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, TransferSpeedType speedType, CancellationToken token)
             where TIn : SnapMessageBase
             where TOut : SnapMessageBase
         {
             Request<TIn, TOut> request = new(msg);
             messageDictionary.Send(request);
 
-            return await HandleResponse(request, TransferSpeedType.SnapRanges, static req => req.ToString(), token);
+            return await HandleResponse(request, speedType, static req => req.ToString(), token);
         }
     }
 }

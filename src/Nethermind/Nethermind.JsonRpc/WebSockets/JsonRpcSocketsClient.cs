@@ -4,11 +4,12 @@
 using System;
 using System.Buffers;
 using System.IO;
-using System.IO.Pipelines;
+using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Primitives;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Utils;
 using Nethermind.JsonRpc.Modules;
@@ -26,7 +27,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
     private readonly long? _maxBatchResponseBodySize;
     private readonly JsonRpcContext _jsonRpcContext;
 
-    private readonly SocketSendLock _sendLock = new();
+    private readonly SocketSendLock _sendLock;
     private readonly CancellationTokenSource _sendFailure = new();
     private readonly Channel<ProcessRequest> _processChannel;
 
@@ -53,19 +54,33 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         IJsonSerializer jsonSerializer,
         JsonRpcUrl? url = null,
         long? maxBatchResponseBodySize = null,
-        int concurrency = 1)
-        : base(clientName, stream, jsonSerializer)
+        int concurrency = 1,
+        long? maxRequestBodySize = null,
+        IPAddress? remoteAddress = null,
+        StringValues forwardedFor = default,
+        long maxUnsentResponseSize = 0,
+        int sendTimeout = 0,
+        ClientAddressResolver? clientResolver = null)
+        : base(clientName, stream, jsonSerializer, RequestSizeLimit(maxRequestBodySize))
     {
         _jsonRpcProcessor = jsonRpcProcessor;
         _jsonRpcLocalStats = jsonRpcLocalStats;
         _maxBatchResponseBodySize = maxBatchResponseBodySize;
-        _jsonRpcContext = new JsonRpcContext(endpointType, this, url);
+        _jsonRpcContext = new JsonRpcContext(endpointType, this, url) { RemoteAddress = remoteAddress, ForwardedFor = forwardedFor, ClientResolver = clientResolver };
+        _sendLock = _jsonRpcContext.IsAuthenticated ? new SocketSendLock() : new SocketSendLock(maxUnsentResponseSize, sendTimeout);
         _processChannel = Channel.CreateBounded<ProcessRequest>(new BoundedChannelOptions(concurrency)
         {
             SingleWriter = true
         });
         _workerTaskCount = concurrency;
     }
+
+    private static int RequestSizeLimit(long? maxRequestBodySize) =>
+        (int)Math.Min(maxRequestBodySize ?? MAX_REQUEST_BODY_SIZE_FOR_ENGINE_API, MAX_REQUEST_BODY_SIZE_FOR_ENGINE_API);
+
+    public bool IsClosed => Volatile.Read(ref _disposed) == 1;
+
+    public bool IsAuthenticated => _jsonRpcContext.IsAuthenticated;
 
     /// <remarks>Idempotent: a subscription can disconnect a lagging client while its owner still holds it.</remarks>
     public override void Dispose()
@@ -78,7 +93,6 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         {
             _sendFailure.Dispose();
         }
-        _jsonRpcContext.Dispose();
         Closed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -90,7 +104,17 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         data.AsSpan().CopyTo(memoryOwner.Memory.Span);
         Memory<byte> memory = memoryOwner.Memory[..data.Count];
 
-        await _processChannel.Writer.WriteAsync(new ProcessRequest(memory, memoryOwner), cancellationToken);
+        ProcessRequest request = new(memory, memoryOwner);
+        try
+        {
+            await _processChannel.Writer.WriteAsync(request, cancellationToken);
+        }
+        catch
+        {
+            // Not handed off to a worker (e.g. cancelled while the channel is full), so return the rental here.
+            await request.DisposeAsync();
+            throw;
+        }
     }
 
     public override async Task ReceiveLoopAsync(CancellationToken cancellationToken)
@@ -111,11 +135,11 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
                 sendFailedBeforeClose = _sendLock.IsFaulted;
                 _processChannel.Writer.Complete();
             }
-        }));
+        }, CancellationToken.None));
 
         for (int i = 0; i < _workerTaskCount; i++)
         {
-            allTasks.Add(Task.Run(() => WorkerLoop(cts.Token)));
+            allTasks.Add(Task.Run(() => WorkerLoop(cts.Token), CancellationToken.None));
         }
 
         try
@@ -128,6 +152,11 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
             // Surface the failed send itself: the cancellation it caused, or a later sender's rejection wrapping it,
             // would hide a client reset from disconnect filters.
             ExceptionDispatchInfo.Throw(failure);
+        }
+        finally
+        {
+            // Only after the workers finish: a client that closes its send side still waits for the pending responses.
+            await _stream.DisposeAsync();
         }
 
         // The failed send's cancellation can close the transport before a worker observes it, ending every task cleanly.
@@ -148,7 +177,6 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
 
     private async Task HandleRequest(Memory<byte> data, CancellationToken cancellationToken = default)
     {
-        PipeReader request = PipeReader.Create(new ReadOnlySequence<byte>(data));
         using SocketJsonRpcResponseSink<TStream> sink = new(
             _stream,
             _jsonRpcLocalStats,
@@ -157,7 +185,7 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
             _jsonRpcContext);
 
         await _jsonRpcProcessor.ProcessAsync(
-            request,
+            data,
             _jsonRpcContext,
             sink,
             new JsonRpcProcessingOptions(JsonRpcInputMode.MultipleDocuments),

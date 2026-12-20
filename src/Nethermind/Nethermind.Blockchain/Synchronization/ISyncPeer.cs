@@ -46,7 +46,7 @@ namespace Nethermind.Blockchain.Synchronization
         /// any other block is disconnected, so callers never need to re-check the hash of the result.
         /// </returns>
         Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token);
-        void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
         void NotifyOfNewRange(BlockHeader earliest, BlockHeader latest) { }
         Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token);
 
@@ -56,12 +56,16 @@ namespace Nethermind.Blockchain.Synchronization
         /// </summary>
         /// <param name="blockHashes">The blocks to get the receipts of.</param>
         /// <param name="expectedReceiptCounts">
-        /// Per block in <paramref name="blockHashes"/>, its transaction count, or a negative value when unknown;
-        /// blocks past its end have no known count. It must stay unchanged until the returned task completes.
+        /// Per block in <paramref name="blockHashes"/>, an upper bound on its receipt count, or a negative value when unknown;
+        /// blocks past its end have no known bound. This does not establish completeness and must stay unchanged until the task completes.
         /// </param>
         /// <param name="token">Cancels the request.</param>
         Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token) =>
             GetReceipts(blockHashes, token);
+
+        /// <summary>Whether the peer serves <see cref="GetNodeData"/>.</summary>
+        bool CanGetNodeData { get; }
+
         Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token);
         Task<IOwnedReadOnlyList<byte[]?>> GetBlockAccessLists(IReadOnlyList<Hash256> blockHashes, CancellationToken token) =>
             Task.FromResult(IOwnedReadOnlyList<byte[]?>.Empty);
