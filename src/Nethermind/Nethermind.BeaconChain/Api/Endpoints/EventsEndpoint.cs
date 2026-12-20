@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Primitives;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
@@ -49,27 +50,11 @@ internal sealed class EventsEndpoint(BeaconChainSpec spec, BeaconChainStore stor
 
     private async Task StreamCore(HttpContext c)
     {
-        string[] topics = c.Request.Query["topics"].ToString()
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (topics.Length == 0)
+        if (!TryParseTopics(c.Request.Query["topics"], out bool wantsHead, out bool wantsFinalized, out string? error))
         {
-            await ApiErrors.Write(c, StatusCodes.Status400BadRequest, "The 'topics' query parameter is required.", c.RequestAborted);
+            await ApiErrors.Write(c, StatusCodes.Status400BadRequest, error!, c.RequestAborted);
             return;
         }
-
-        foreach (string topic in topics)
-        {
-            if (Array.IndexOf(SupportedTopics, topic) < 0)
-            {
-                await ApiErrors.Write(c, StatusCodes.Status400BadRequest,
-                    $"Unsupported topic '{topic}'; this node only supports: {string.Join(", ", SupportedTopics)} (it is non-attesting, so validator-duty topics are not produced).",
-                    c.RequestAborted);
-                return;
-            }
-        }
-
-        bool wantsHead = Array.IndexOf(topics, "head") >= 0;
-        bool wantsFinalized = Array.IndexOf(topics, "finalized_checkpoint") >= 0;
 
         c.Response.ContentType = "text/event-stream";
         c.Response.Headers.CacheControl = "no-cache";
@@ -107,6 +92,50 @@ internal sealed class EventsEndpoint(BeaconChainSpec spec, BeaconChainStore stor
         {
             // Client disconnected or the process is shutting down; nothing left to write.
         }
+    }
+
+    private static bool TryParseTopics(StringValues rawTopics, out bool wantsHead, out bool wantsFinalized, out string? error)
+    {
+        wantsHead = false;
+        wantsFinalized = false;
+        error = null;
+
+        bool hasTopic = false;
+        foreach (string? raw in rawTopics)
+        {
+            ReadOnlySpan<char> span = raw.AsSpan();
+            foreach (Range range in span.Split(','))
+            {
+                ReadOnlySpan<char> topic = span[range].Trim();
+                if (topic.IsEmpty)
+                {
+                    continue;
+                }
+
+                hasTopic = true;
+                if (topic.Equals("head", StringComparison.Ordinal))
+                {
+                    wantsHead = true;
+                }
+                else if (topic.Equals("finalized_checkpoint", StringComparison.Ordinal))
+                {
+                    wantsFinalized = true;
+                }
+                else
+                {
+                    error = $"Unsupported topic '{topic}'; this node only supports: {string.Join(", ", SupportedTopics)} (it is non-attesting, so validator-duty topics are not produced).";
+                    return false;
+                }
+            }
+        }
+
+        if (!hasTopic)
+        {
+            error = "The 'topics' query parameter is required.";
+            return false;
+        }
+
+        return true;
     }
 
     internal static HeadEventDto? CreateHeadEvent(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, Hash256 root, ulong? previousSlot)

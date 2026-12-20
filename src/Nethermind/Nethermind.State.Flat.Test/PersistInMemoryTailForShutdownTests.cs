@@ -37,6 +37,7 @@ using Nethermind.Specs.Forks;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
+using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -177,20 +178,7 @@ public class PersistInMemoryTailForShutdownTests
         await using (IContainer node = OpenDiskNode(directory.Path, fault))
         {
             Assert.That(node.ResolveKeyed<IDb>(DbNames.PersistedSnapshotCatalog), Is.InstanceOf<DbOnTheRocks>());
-            MainProcessingContext processing = node.Resolve<MainProcessingContext>();
-            IWorldState state = processing.WorldState;
-            using (state.BeginScope(IWorldState.PreGenesis))
-            {
-                state.CreateAccount(TestItem.AddressA, 1_000_000);
-                state.Commit(Berlin.Instance);
-                state.RecalculateStateRoot();
-                blocks[0] = Build.A.Block.Genesis.WithStateRoot(state.StateRoot).TestObject;
-                state.CommitTree(0);
-            }
-            IBlockTree tree = node.Resolve<IBlockTree>();
-            tree.SuggestBlock(blocks[0]);
-            Assert.That(tree.TryUpdateMainChain(blocks[0].Header, true, preloadedBlocks: [blocks[0]]), Is.True);
-            node.Resolve<IWorldStateManager>().FlushCache(CancellationToken.None);
+            blocks[0] = CommitGenesis(node);
 
             for (int i = 1; i < blocks.Length; i++)
                 blocks[i] = ExecuteTransfer(node, blocks[i - 1], TestItem.AddressB, 10);
@@ -246,6 +234,66 @@ public class PersistInMemoryTailForShutdownTests
         await using IContainer reopened = OpenDiskNode(directory.Path);
         Assert.That(KeptStateResumer.Resume(reopened.Resolve<IBlockTree>(), reopened.Resolve<IStateReader>(), LimboLogs.Instance), Is.EqualTo(3));
         AssertRecoveredFork(reopened, blocks[1], reorgParent, reorgHead);
+    }
+
+    // FlatDb.OnRepair=Resync wipes the flat DB at the start after a RocksDB repair, and a state sync refills it. The tail the
+    // last shutdown kept sits on the wiped state: the head's state has to read as missing, which the startup and the tx pool
+    // handle, rather than as present but out of reach. "wiped earlier": a start wiped the DB and stopped before the sync.
+    [Test]
+    public async Task A_resync_wipe_discards_the_state_kept_from_the_last_run([Values("repair", "wiped earlier")] string wipe)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        Block[] blocks = new Block[4];
+        await using (IContainer node = OpenDiskNode(directory.Path))
+        {
+            blocks[0] = CommitGenesis(node);
+            for (int i = 1; i < blocks.Length; i++)
+                blocks[i] = ExecuteTransfer(node, blocks[i - 1], TestItem.AddressB, 10);
+        }
+
+        if (wipe == "repair")
+        {
+            // What a corruption met at runtime leaves for the next start, which repairs the DB and then wipes it.
+            await File.WriteAllTextAsync(Path.Combine(directory.Path, DbNames.Flat, "corrupt.marker"), "");
+        }
+        else
+        {
+            await using IContainer wiping = OpenDiskNode(directory.Path);
+            IColumnsDb<FlatDbColumns> flat = wiping.Resolve<IColumnsDb<FlatDbColumns>>();
+            BasePersistence.ClearAllColumns(flat);
+            flat.Flush();
+        }
+
+        await using IContainer restarted = OpenDiskNode(directory.Path);
+        IBlockTree tree = restarted.Resolve<IBlockTree>();
+        IStateReader reader = restarted.Resolve<IStateReader>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.Resolve<IPersistenceManager>().GetCurrentPersistedStateId(), Is.EqualTo(StateId.PreGenesis), "wiped");
+            Assert.That(reader.HasStateForBlock(blocks[3].Header), Is.False, "the state of the head the last run kept");
+            Assert.That(() => reader.GetBalance(blocks[3].Header, TestItem.AddressB), Throws.InstanceOf<MissingTrieNodeException>());
+            Assert.That(KeptStateResumer.Resume(tree, reader, LimboLogs.Instance), Is.Zero);
+            Assert.That(new SnapshotCatalog(restarted.ResolveKeyed<IDb>(DbNames.PersistedSnapshotCatalog)).Load(), Is.Empty, "catalog rows");
+        }
+    }
+
+    private static Block CommitGenesis(IContainer node)
+    {
+        IWorldState state = node.Resolve<MainProcessingContext>().WorldState;
+        Block genesis;
+        using (state.BeginScope(IWorldState.PreGenesis))
+        {
+            state.CreateAccount(TestItem.AddressA, 1_000_000);
+            state.Commit(Berlin.Instance);
+            state.RecalculateStateRoot();
+            genesis = Build.A.Block.Genesis.WithStateRoot(state.StateRoot).TestObject;
+            state.CommitTree(0);
+        }
+        IBlockTree tree = node.Resolve<IBlockTree>();
+        tree.SuggestBlock(genesis);
+        Assert.That(tree.TryUpdateMainChain(genesis.Header, true, preloadedBlocks: [genesis]), Is.True);
+        node.Resolve<IWorldStateManager>().FlushCache(CancellationToken.None);
+        return genesis;
     }
 
     // ---- The next start: it loads the tail this shutdown converted and compacts it before the first read ----
@@ -772,6 +820,7 @@ public class PersistInMemoryTailForShutdownTests
         }
 
         public bool Remove(in StateId to, SnapshotTier tier) => inner.Remove(to, tier);
+        public int Clear() => inner.Clear();
         public IEnumerable<CatalogEntry> Load() => inner.Load();
     }
 
@@ -868,6 +917,7 @@ public class PersistInMemoryTailForShutdownTests
         }
 
         public bool Remove(in StateId to, SnapshotTier tier) => inner.Remove(to, tier);
+        public int Clear() => inner.Clear();
         public IEnumerable<CatalogEntry> Load() => inner.Load();
     }
 

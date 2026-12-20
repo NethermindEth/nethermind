@@ -32,7 +32,7 @@ namespace Nethermind.JsonRpc.Modules
                 : receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, specProvider);
         }
 
-        internal static ResultWrapper<IEnumerable<ReceiptForRpc>?> GetBlockReceipts(this IReceiptFinder receiptFinder, Block block, IBlockFinder blockFinder, ISpecProvider specProvider)
+        internal static ResultWrapper<IEnumerable<ReceiptForRpc>?> GetBlockReceipts(this IReceiptFinder receiptFinder, Block block, IBlockFinder blockFinder, ISpecProvider specProvider, ulong? blockTimestampMs = null)
         {
             Transaction[] transactions = block.Transactions;
             TxReceipt[] receipts = receiptFinder.Get(block);
@@ -45,7 +45,7 @@ namespace Nethermind.JsonRpc.Modules
             UInt256? feePerBlobGas = null;
             // EIP-8116: logIndex counts within the receipt.
             ReceiptsForRpc<ReceiptForRpc> result = new(receipts, transactions, spec.IsEip8116Enabled, (target, receipt, transaction, logIndexStart) =>
-                target.Populate(transaction.Hash, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart));
+                target.Populate(transaction.Hash, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart, blockTimestampMs));
 
             return ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success(result);
         }

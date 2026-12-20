@@ -249,9 +249,10 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
         Metrics.PublishCarryForwardSlotCount(0);
     }
 
-    private sealed class CachingReader(CarryForwardCachingPersistence parent, IPersistence.IPersistenceReader inner, long generation)
+    internal sealed class CachingReader(CarryForwardCachingPersistence parent, IPersistence.IPersistenceReader inner, long generation)
         : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
     {
+        internal IPersistence.IPersistenceReader InnerReader => inner;
         // A reader is shared by every thread reading its state, so enabled counters must support concurrent updates.
         // DetailedMetricsEnabled is captured once per reader after normal startup registration to avoid its hot-path
         // cost. Existing readers retain that captured value if the flag later changes.

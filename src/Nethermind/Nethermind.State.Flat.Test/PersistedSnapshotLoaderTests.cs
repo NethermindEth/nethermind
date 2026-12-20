@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Core;
 using Nethermind.Core.Test.IO;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
 using Nethermind.Trie;
@@ -52,7 +56,7 @@ public class PersistedSnapshotLoaderTests
         }
         ISnapshotCatalog catalog = Substitute.For<ISnapshotCatalog>();
         using BlobArenaManager blobs = new(Path.Combine(_testDir, "blobs"), 64 * 1024);
-        using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog,
+        using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog, new MemColumnsDb<FlatDbColumns>(),
             new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 }, LimboLogs.Instance);
 
         if (failArena) Assert.That(() => loader.ConvertAndRegister(snapshot), Throws.TypeOf<IOException>());
@@ -78,12 +82,85 @@ public class PersistedSnapshotLoaderTests
             arena,
             blobs,
             catalog,
+            new MemColumnsDb<FlatDbColumns>(),
             new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 },
             LimboLogs.Instance);
 
         loader.Load();
 
         arena.DidNotReceive().Open(Arg.Any<SnapshotLocation>());
+    }
+
+    // The stale row's tier byte does not decode, so reading the catalog throws; a wiped flat DB must drop it undecoded.
+    [Test]
+    public void Load_DiscardsTheTierOfAFlatDbWipedForASync([Values] bool wiped)
+    {
+        MemDb catalogDb = new();
+        SnapshotCatalog catalog = new(catalogDb);
+        catalog.Add(new CatalogEntry(default, default, new SnapshotLocation(0, 0, 4096), SnapshotTier.PersistedBase));
+        byte[] key = catalogDb.GetAllKeys().Single();
+        byte[] staleKey = [.. key];
+        staleKey[0] ^= 0xFF;
+        byte[] staleRow = [.. catalogDb.Get(key)!];
+        staleRow[^1] = (byte)SnapshotTier.InMemoryBase;
+        catalogDb.Set(staleKey, staleRow);
+
+        int initializedWith = -1;
+        IArenaManager arena = Substitute.For<IArenaManager>();
+        arena.Initialize(Arg.Do<IReadOnlyList<CatalogEntry>>(e => initializedWith = e.Count)).Returns(new HashSet<int>());
+        MemColumnsDb<FlatDbColumns> flatDb = new();
+        if (wiped) BasePersistence.MarkWipeStarted(flatDb);
+
+        using BlobArenaManager blobs = new(Path.Combine(_testDir, "blobs"), 64 * 1024);
+        using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog, flatDb,
+            new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 }, LimboLogs.Instance);
+
+        if (!wiped)
+        {
+            Assert.That(() => loader.Load(), Throws.InvalidOperationException.With.Message.Contains("non-persisted tier byte"));
+            return;
+        }
+
+        loader.Load();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initializedWith, Is.Zero);
+            Assert.That(catalogDb.GetAllKeys(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Clear_EmptiesACatalogLargerThanOneBatch()
+    {
+        const int rows = 25_001;
+        BatchCountingMemDb catalogDb = new();
+        for (int i = 0; i < rows; i++)
+        {
+            byte[] key = new byte[41];
+            BinaryPrimitives.WriteInt32BigEndian(key, i);
+            catalogDb.Set(key, [1]);
+        }
+
+        int removed = new SnapshotCatalog(catalogDb).Clear();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed, Is.EqualTo(rows));
+            Assert.That(catalogDb.GetAllKeys(), Is.Empty);
+            Assert.That(catalogDb.Batches, Is.EqualTo(3), "a batch per 10,000 keys");
+        }
+    }
+
+    private sealed class BatchCountingMemDb : MemDb
+    {
+        public int Batches { get; private set; }
+
+        public override IWriteBatch StartWriteBatch()
+        {
+            Batches++;
+            return base.StartWriteBatch();
+        }
     }
 
     /// <summary>

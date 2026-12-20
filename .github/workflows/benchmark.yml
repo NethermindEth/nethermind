@@ -28,6 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The runner service enables invariant globalization, under which the culture-bound [GeneratedRegex] in Nethermind.Core fails to compile.
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
 
@@ -35,7 +37,7 @@ jobs:
   benchmark:
     name: Benchmarks
     if: github.repository_owner == 'NethermindEth'
-    runs-on: benchmark
+    runs-on: [gcp-broker, "id=bdn-benchmark-${{ github.run_id }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=4h, zones=listed]
     timeout-minutes: 180
     defaults:
       run:
@@ -78,8 +80,6 @@ jobs:
             echo "head=${head}"
           } >> "${GITHUB_OUTPUT}"
 
-      # A checkout rather than a worktree: the self-hosted runner keeps its workspace between runs, and
-      # checkout cleans what a previous run left in the directory.
       - name: Check out base
         uses: actions/checkout@v6
         with:

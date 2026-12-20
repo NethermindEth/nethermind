@@ -14,8 +14,9 @@ namespace Nethermind.Evm.CodeAnalysis;
 
 /// <summary>Allocates code memory that <see cref="CodeInfo"/> executes from without copying it.</summary>
 /// <remarks>
-/// Storage that materialises bytecode reads it into this memory; <see cref="CodeInfo"/> copies any other memory once,
-/// on first execution. The memory must not be written after it is handed out.
+/// Storage can read bytecode directly into this memory. A creation frame prepares its non-empty initcode
+/// before execution. Ordinary unpadded bytecode is padded on first execution by the standard VM.
+/// Treat the memory as immutable once it is handed out.
 /// </remarks>
 public static class ExecutableCodeMemory
 {

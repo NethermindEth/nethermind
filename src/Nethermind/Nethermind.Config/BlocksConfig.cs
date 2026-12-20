@@ -76,6 +76,8 @@ namespace Nethermind.Config
 
         public bool PreWarmHandoff { get; set; } = true;
 
+        public bool BalFootprintReuse { get; set; } = true;
+
         public bool PreWarmInFlightReadAhead { get; set; } = true;
 
         public int PreWarmInFlightReadAheadColdReads { get; set; } = 32;
@@ -115,6 +117,8 @@ namespace Nethermind.Config
         }
 
         public bool BuildBlocksOnMainState { get; set; }
+
+        public bool BuildPayloadsIncrementally { get; set; } = true;
 
         public byte[] GetExtraDataBytes() => _extraDataBytes;
 

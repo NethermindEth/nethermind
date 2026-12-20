@@ -26,7 +26,6 @@ using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.RocksDbBindings;
 using Testably.Abstractions;
-using BeaconPeerManager = Nethermind.BeaconChain.P2P.PeerManager;
 
 namespace Nethermind.LightClient;
 
@@ -98,8 +97,9 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         };
         _ipResolver = new IPResolver(new NetworkConfig(), logManager);
         _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store, validateStoreSchema: false),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), logManager,
-            peerPool: new Lazy<IBeaconSyncPeerPool>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
+            new MemoryExecutionPayloadEnvelopePool(config), logManager,
+            peerPool: new Lazy<IBeaconPeerManager>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
         _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock);
         _gossip.ValidatedUpdate = (source, slot) =>
@@ -590,7 +590,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
                     _sessions.Remove(oldest!);
                     evicted = oldest;
                 }
-                _sessions[id] = new(peer, time.GetTimestamp(), direction == PeerDirection.Outbound);
+                _sessions[id] = new(peer, id, time.GetTimestamp(), direction == PeerDirection.Outbound);
             }
             if (_logger.IsDebug) _logger.Debug($"Tracking light-client supplier {id}: address {peer.Id}, direction {direction}, replaced session {replaced}, capacity eviction {evicted}");
         }
@@ -638,7 +638,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
                     if (IsFresh(attestedSlot)) Remember(supplier.Peer);
                     recordedSlot = supplier.GossipSlot;
                     trackedAddress = supplier.Peer.Id;
-                    if (_logger.IsDebug && _remembered.TryGetValue(source.ToString(), out Remembered? remembered)) rememberedAddress = remembered.Address;
+                    if (_logger.IsDebug && _remembered.TryGetValue(supplier.Id, out Remembered? remembered)) rememberedAddress = remembered.Address;
                 }
             }
             if (_logger.IsDebug) _logger.Debug($"Light-client gossip supplier credit {source}: attested slot {attestedSlot}, tracked {tracked}, tracked address {trackedAddress}, recorded gossip slot {recordedSlot}, remembered address {rememberedAddress}");
@@ -682,7 +682,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
                 }
                 if (!supported) return false;
             }
-            if (!_sessions.TryGetValue(Identity(peer.Id), out Supplier? supplier)) return true;
+            if (!_sessions.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(IdentitySpan(peer.Id), out Supplier? supplier)) return true;
             return ReferenceEquals(supplier.Peer, peer) &&
                 (supplier.FailedProtocols is null || !supplier.FailedProtocols.TryGetValue(typeof(T), out long failedAt) ||
                     time.GetElapsedTime(failedAt) >= RetryInterval);
@@ -755,7 +755,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
                 int optimisticSuppliers = 0, finalitySuppliers = 0, updateSuppliers = 0;
                 foreach (Supplier supplier in _sessions.Values)
                 {
-                    if (!admitted.Contains(Identity(supplier.Peer.Id))) continue;
+                    if (!admitted.Contains(supplier.Id)) continue;
                     if (IsFresh(supplier)) fresh++;
                     if (IsFresh(supplier.OptimisticSlot) && supplier.FailedProtocols?.ContainsKey(typeof(LightClientOptimisticUpdate)) != true) optimisticSuppliers++;
                     if (IsFresh(supplier.FinalitySlot) && supplier.FailedProtocols?.ContainsKey(typeof(LightClientFinalityUpdate)) != true) finalitySuppliers++;
@@ -770,7 +770,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
                     bool replacementUnavailable = false;
                     foreach (Supplier supplier in _sessions.Values)
                     {
-                        if (!admitted.Contains(Identity(supplier.Peer.Id)) || time.GetElapsedTime(supplier.Admitted, now) < AdmissionGrace) continue;
+                        if (!admitted.Contains(supplier.Id) || time.GetElapsedTime(supplier.Admitted, now) < AdmissionGrace) continue;
                         if (IsFresh(supplier.GossipSlot)) continue;
                         bool unavailable = needsOptimistic && supplier.FailedProtocols?.ContainsKey(typeof(LightClientOptimisticUpdate)) == true ||
                             needsFinality && supplier.FailedProtocols?.ContainsKey(typeof(LightClientFinalityUpdate)) == true ||
@@ -815,7 +815,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
 
         private bool TryCurrent(IBeaconSyncPeer peer, out Supplier supplier)
         {
-            if (_sessions.TryGetValue(Identity(peer.Id), out Supplier? found) && ReferenceEquals(found.Peer, peer))
+            if (_sessions.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(IdentitySpan(peer.Id), out Supplier? found) && ReferenceEquals(found.Peer, peer))
             {
                 supplier = found;
                 return true;
@@ -840,7 +840,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         private void Remember(IBeaconSyncPeer peer)
         {
             if (_stopping || !TryCurrent(peer, out Supplier? supplier) || !supplier.CanRedial || peer.Id.Length > MaxAddressBytes) return;
-            string id = Identity(peer.Id);
+            string id = supplier.Id;
             long now = time.GetTimestamp();
             long utc = time.GetUtcNow().ToUnixTimeSeconds();
             _hintGeneration++;
@@ -985,9 +985,16 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             return index < 0 ? address : address[(index + 5)..];
         }
 
-        private sealed class Supplier(IBeaconSyncPeer peer, long admitted, bool canRedial)
+        private static ReadOnlySpan<char> IdentitySpan(string address)
+        {
+            int index = address.LastIndexOf("/p2p/", StringComparison.Ordinal);
+            return index < 0 ? address.AsSpan() : address.AsSpan(index + 5);
+        }
+
+        private sealed class Supplier(IBeaconSyncPeer peer, string id, long admitted, bool canRedial)
         {
             internal readonly IBeaconSyncPeer Peer = peer;
+            internal readonly string Id = id;
             internal readonly long Admitted = admitted;
             internal readonly bool CanRedial = canRedial;
             internal long? CandidateAt;

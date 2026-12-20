@@ -46,7 +46,7 @@ namespace Nethermind.Blockchain.Synchronization
         /// any other block is disconnected, so callers never need to re-check the hash of the result.
         /// </returns>
         Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token);
-        void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
         void NotifyOfNewRange(BlockHeader earliest, BlockHeader latest) { }
         Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token);
 

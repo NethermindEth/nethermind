@@ -56,21 +56,11 @@ namespace Nethermind.Init.Steps
         public async Task InitializeAll(CancellationToken cancellationToken)
         {
             (List<Task> allRequiredSteps, Task? targetTask) = CreateAndExecuteSteps(cancellationToken);
-            if (allRequiredSteps.Count != 0)
+            await foreach (Task current in Task.WhenEach(allRequiredSteps))
             {
-                do
-                {
-                    Task current = await Task.WhenAny(allRequiredSteps);
-                    ReviewFailedAndThrow(current);
-                    if (current.IsCanceled && _logger.IsDebug) _logger.Debug("A required step was cancelled!");
-                    allRequiredSteps.Remove(current);
-                } while (allRequiredSteps.Any(s => !s.IsCompleted));
+                ReviewFailedAndThrow(current);
+                if (current.IsCanceled && _logger.IsDebug) _logger.Debug("A required step was cancelled!");
             }
-
-            // Review every task, not just the ones the loop happened to pick up: when the last tasks complete
-            // together the loop stops with one of them unreviewed, and a failing ancestor cancels its dependents
-            // before its own task faults, so the real error is there.
-            foreach (Task step in allRequiredSteps) ReviewFailedAndThrow(step);
 
             if (!HasTarget)
             {

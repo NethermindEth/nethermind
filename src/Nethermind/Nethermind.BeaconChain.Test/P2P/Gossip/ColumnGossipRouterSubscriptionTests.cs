@@ -24,8 +24,8 @@ public class ColumnGossipRouterSubscriptionTests
     private const ulong Bpo2Epoch = 419_072;
 
     private static readonly BeaconChainSpec Spec = BeaconChainSpec.Mainnet;
-    private static readonly byte[] Bpo1Digest = ForkDigest.Compute(Spec, Bpo1Epoch);
-    private static readonly byte[] Bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
+    private static readonly ForkDigest Bpo1Digest = ForkDigest.Compute(Spec, Bpo1Epoch);
+    private static readonly ForkDigest Bpo2Digest = ForkDigest.Compute(Spec, Bpo2Epoch);
 
     [Test]
     public void Each_digest_subscribes_the_started_subnets_once_and_unsubscribes_only_its_own()
@@ -49,6 +49,34 @@ public class ColumnGossipRouterSubscriptionTests
             "every digest subscribes exactly the started subnets, each once");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo1Digest, s)].IsSubscribed), Is.All.False, "the unsubscribed digest drops all its subnets");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo2Digest, s)].IsSubscribed), Is.All.True, "the other digest keeps its subnets");
+    }
+
+    [Test]
+    public void Publish_digest_cache_invalidates_across_bpo_epoch_boundary()
+    {
+        ulong bpo1Slot = Bpo1Epoch * Spec.SlotsPerEpoch;
+        using IContainer container = BuildContainer();
+        ColumnGossipRouter router = container.Resolve<ColumnGossipRouter>();
+        Dictionary<string, RecordingTopic> topics = [];
+        List<string> crossSeeded = [];
+        router.Start(id => topics[id] = new RecordingTopic(), Bpo1Digest, [0], (id, _) => crossSeeded.Add(id));
+        router.SubscribeDigest(Bpo2Digest);
+
+        DataColumnSidecar bpo1Col0 = DataColumnSidecarTestFixture.BuildValidSidecar(0, bpo1Slot);
+        DataColumnSidecar bpo1Col1 = DataColumnSidecarTestFixture.BuildValidSidecar(1, bpo1Slot);
+        DataColumnSidecar bpo1NextSlotCol0 = DataColumnSidecarTestFixture.BuildValidSidecar(0, bpo1Slot + 1);
+        DataColumnSidecar bpo2Col0 = DataColumnSidecarTestFixture.BuildValidSidecar(0, Bpo2Slot);
+        DataColumnSidecar bpo2Col1 = DataColumnSidecarTestFixture.BuildValidSidecar(1, Bpo2Slot);
+
+        router.PublishLocalColumns(SszRoots.HashTreeRoot(bpo1Col0.SignedBlockHeader!.Message!), [bpo1Col0, bpo1Col1]);
+        router.PublishLocalColumns(SszRoots.HashTreeRoot(bpo1NextSlotCol0.SignedBlockHeader!.Message!), [bpo1NextSlotCol0]);
+        router.PublishLocalColumns(SszRoots.HashTreeRoot(bpo2Col0.SignedBlockHeader!.Message!), [bpo2Col0, bpo2Col1]);
+
+        using System.IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(topics[SubnetTopic(Bpo1Digest, 0)].Published, Has.Count.EqualTo(2), "same-epoch publishes reuse the BPO1 digest");
+        Assert.That(topics[SubnetTopic(Bpo2Digest, 0)].Published, Has.Count.EqualTo(1), "a BPO2 slot invalidates the cached BPO1 digest");
+        Assert.That(crossSeeded, Is.EqualTo(new[] { SubnetTopic(Bpo1Digest, 1), SubnetTopic(Bpo2Digest, 1) }),
+            "unsubscribed fanout topics also switch from the BPO1 digest to the BPO2 digest");
     }
 
     [Test]
@@ -89,7 +117,7 @@ public class ColumnGossipRouterSubscriptionTests
         Assert.That(crossSeeded, Is.EquivalentTo(retired ? [] : Enumerable.Range(required + 1, required - 1).Select(column => SubnetTopic(Bpo2Digest, (ulong)column))));
     }
 
-    private static string SubnetTopic(byte[] digest, ulong subnet) => GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(subnet));
+    private static string SubnetTopic(ForkDigest digest, ulong subnet) => GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(subnet));
 
     private static IContainer BuildContainer() =>
         BeaconChainTestContainer.Builder()

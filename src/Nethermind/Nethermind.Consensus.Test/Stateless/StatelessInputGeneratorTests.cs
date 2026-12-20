@@ -30,7 +30,6 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
-using Nethermind.Init;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Ssz;
@@ -40,6 +39,7 @@ using Nethermind.State;
 using Nethermind.Stateless.Execution;
 using Nethermind.Stateless.Execution.IO;
 using Nethermind.StatelessInputGen;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NUnit.Framework;
@@ -327,6 +327,14 @@ public class StatelessInputGeneratorTests
         block.ExecutionRequests = [requests];
         block.Header.RequestsHash = ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(block.ExecutionRequests);
 
+        // The stateless input format has no EIP-8483 request groups yet, so it rejects them by name.
+        if (type is ExecutionRequestType.PqValidatorRegistrationRequest or ExecutionRequestType.PqBuilderRegistrationRequest)
+        {
+            Assert.That(() => NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)),
+                Throws.TypeOf<NotSupportedException>().With.Message.Contains("EIP-8483"));
+            return;
+        }
+
         byte[] encoded = NewPayloadRequest<SszExecutionPayload>.Encode(NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)));
         NewPayloadRequest<SszExecutionPayload>.Decode(encoded, out NewPayloadRequest<SszExecutionPayload> decoded);
 
@@ -419,7 +427,7 @@ public class StatelessInputGeneratorTests
                 .WithTimestamp(currentChainActivation ? MainnetSpecProvider.OsakaBlockTimestamp : 1_000_000UL).WithStateRoot(state.StateRoot).TestObject;
         }
 
-        using TrieStore.StableLockScope stableState = container.Resolve<MainPruningTrieStoreFactory>().PruningTrieStore.PrepareStableState(CancellationToken.None);
+        using StableLockScope stableState = container.Resolve<MainPruningTrieStoreFactory>().PruningTrieStore.PrepareStableState(CancellationToken.None);
         IDbProvider dbProvider = container.Resolve<IDbProvider>();
         TrieNodeRlpCollector stateNodes = new();
         new PatriciaTree(new RawScopedTrieStore(container.Resolve<INodeStorage>()), NullLogManager.Instance).Accept(stateNodes, parent.StateRoot!);

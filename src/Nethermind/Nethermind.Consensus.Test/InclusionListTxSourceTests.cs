@@ -43,7 +43,7 @@ public class InclusionListTxSourceTests
             Build.A.BlockHeader.WithNumber(0).TestObject,
             Build.A.BlockHeader.WithNumber(1).TestObject,
             30_000_000UL,
-            payloadAttributes);
+            payloadAttributes).Select(static tx => tx.Transaction);
 
     [Test]
     public void Empty_when_no_payload_attributes()
@@ -210,7 +210,6 @@ public class InclusionListTxSourceTests
         Nonce = nonce,
         SenderAddress = TestItem.AddressC,
         Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default)],
-        FrameSignatures = [],
         GasPrice = 1.GWei,
         MaxFee = (UInt256)100_000 * 30.GWei,
         DecodedMaxFeePerGas = 30.GWei,

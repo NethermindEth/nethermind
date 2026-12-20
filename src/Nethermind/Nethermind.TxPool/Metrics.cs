@@ -37,6 +37,10 @@ namespace Nethermind.TxPool
         public static long PendingTransactionsFrameTxExpired { get; set; }
 
         [CounterMetric]
+        [Description("Number of pending blob transactions received that were ignored because they carry no blob sidecar.")]
+        public static long PendingTransactionsBlobTxMissingSidecar { get; set; }
+
+        [CounterMetric]
         [Description("Number of pending EIP-8141 blob-carrying frame transactions received that were ignored because they carry no blob sidecar.")]
         public static long PendingTransactionsFrameTxMissingSidecar { get; set; }
 
@@ -49,8 +53,8 @@ namespace Nethermind.TxPool
         public static long PendingTransactionsFrameTxVerifyStateGasTooHigh { get; set; }
 
         [CounterMetric]
-        [Description("Number of pending EIP-8141 frame transactions received that were ignored because one of their protocol-validated signatures does not verify.")]
-        public static long PendingTransactionsFrameTxSignatureInvalid { get; set; }
+        [Description("Number of pending EIP-8141 frame transactions received that were ignored because the claim of one of their proof frames with a protocol verifier does not hold.")]
+        public static long PendingTransactionsFrameTxProofInvalid { get; set; }
 
         [CounterMetric]
         [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix never approves a payer.")]
@@ -117,7 +121,7 @@ namespace Nethermind.TxPool
         public static long PendingTransactionsFrameTxPaymasterLimitReached;
 
         [CounterMetric]
-        [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix relies on an account whose code can change (EIP-8298), or that EIP-8151 ecRecover returned, already relied on by the maximum number of pending transactions, or by the pay frames of the maximum number of paymasters.")]
+        [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix relies on an account whose code can change (EIP-8298), that EIP-8151 ecRecover returned, or that a paymaster delegates to under EIP-7702, already relied on by the maximum number of pending transactions.")]
         public static long PendingTransactionsFrameTxCodeDependencyLimitReached;
 
         [CounterMetric]
@@ -165,8 +169,12 @@ namespace Nethermind.TxPool
         public static long FrameTxSimulationsPreempted;
 
         [CounterMetric]
-        [Description("Number of EIP-8141 frame transaction signature verifications at admission stopped because block processing or building preempted them.")]
-        public static long FrameTxSignatureVerificationsPreempted;
+        [Description("Number of EIP-8141 frame transaction proof verifications at admission stopped because block processing or building preempted them.")]
+        public static long FrameTxProofVerificationsPreempted;
+
+        [CounterMetric]
+        [Description("Number of EIP-8141 frame transactions deferred at admission because this node could not run one of their proof verifiers.")]
+        public static long FrameTxProofVerificationsUnavailable;
 
         [CounterMetric]
         [Description("Number of pending EIP-8141 frame transactions received that were deferred because this node had spent its own validation-prefix simulation bounds, not because the prefix was judged.")]

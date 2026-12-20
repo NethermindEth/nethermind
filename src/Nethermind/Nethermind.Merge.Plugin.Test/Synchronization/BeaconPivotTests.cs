@@ -46,6 +46,7 @@ public class BeaconPivotTests
             Assert.That(pivot.PivotHash, Is.EqualTo(_blockTree.SyncPivot.BlockHash));
             Assert.That(pivot.PivotNumber, Is.EqualTo(_blockTree.SyncPivot.BlockNumber));
             Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(0));
+            Assert.That(pivot.PivotParentHash, Is.Null);
         }
     }
 
@@ -65,7 +66,22 @@ public class BeaconPivotTests
         {
             Assert.That(pivot.PivotHash, Is.EqualTo(pivotHeader.GetOrCalculateHash()));
             Assert.That(pivot.PivotNumber, Is.EqualTo(pivotHeader.Number));
+            Assert.That(pivot.PivotParentHash, Is.EqualTo(pivotHeader.ParentHash));
             Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(expectedPivotDestinationNumber));
+        }
+    }
+
+    [Test]
+    public void Beacon_pivot_ignores_a_header_numbered_as_genesis()
+    {
+        IBlockTree blockTree = Build.A.BlockTree().OfChainLength(3).TestObject;
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        BlockHeader header = Build.A.BlockHeader.WithNumber(0).WithParentHash(TestItem.KeccakA).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.DoesNotThrow(() => pivot.EnsurePivot(header));
+            Assert.That(pivot.BeaconPivotExists(), Is.False);
         }
     }
 
@@ -86,6 +102,27 @@ public class BeaconPivotTests
             Assert.That(pivot.PivotHash, Is.EqualTo(selected.Hash));
             Assert.That(pivot.PivotNumber, Is.EqualTo(selected.Number));
             Assert.That(_blockTree.LowestInsertedBeaconHeader, Is.SameAs(selected));
+        }
+    }
+
+    [Test]
+    public void Forkchoice_for_the_same_pivot_restarts_beacon_sync_only_when_forced([Values] bool forced)
+    {
+        using MemDb db = new();
+        BeaconPivot pivot = new(_syncConfig, db, _blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        BeaconSync sync = new(pivot, _blockTree, _syncConfig, Substitute.For<IBlockCacheService>(), AlwaysPoS.Instance, LimboLogs.Instance);
+        BlockHeader head = Build.A.BlockHeader.WithNumber(1300).WithHash(TestItem.KeccakA).TestObject;
+        BlockHeader synced = Build.A.BlockHeader.WithNumber(1173).WithHash(TestItem.KeccakB).TestObject;
+        pivot.EnsurePivot(head);
+        _blockTree.LowestInsertedBeaconHeader = synced;
+        pivot.ShouldForceStartNewSync = forced;
+
+        sync.InitBeaconHeaderSync(head);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_blockTree.LowestInsertedBeaconHeader, Is.SameAs(forced ? head : synced));
+            Assert.That(pivot.ShouldForceStartNewSync, Is.False);
         }
     }
 }

@@ -10,6 +10,8 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
+using Nethermind.Evm;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -19,21 +21,23 @@ namespace Nethermind.Xdc;
 
 internal class XdcBlockTree(
     IXdcConsensusContext xdcConsensus,
-    IBlockStore? blockStore,
-    IHeaderStore? headerDb,
-    [KeyFilter("blockInfos")] IDb? blockInfoDb,
-    [KeyFilter("metadata")] IDb? metadataDb,
-    IBadBlockStore? badBlockStore,
-    IBlockAccessListStore? balStore,
-    IChainLevelInfoRepository? chainLevelInfoRepository,
-    ISpecProvider? specProvider,
-    ISyncConfig? syncConfig,
-    IStateBoundary? stateBoundary,
-    ILogManager? logManager,
+    IBlockStore blockStore,
+    IHeaderStore headerDb,
+    [KeyFilter("blockInfos")] IDb blockInfoDb,
+    [KeyFilter("metadata")] IDb metadataDb,
+    IBadBlockStore badBlockStore,
+    IBlockAccessListStore balStore,
+    IChainLevelInfoRepository chainLevelInfoRepository,
+    ISpecProvider specProvider,
+    ISyncConfig syncConfig,
+    IStateBoundary stateBoundary,
+    ILogManager logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber)
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
+
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(XdcBlockTree) && LookupDependenciesAreStackIndependent;
 
     protected override AddBlockResult Suggest(Block? block, BlockHeader header, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess)
     {
@@ -74,7 +78,7 @@ internal class XdcBlockTree(
             return true;
 
         return header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            IsSameTdButPreferred(newBlock, headBlock);
+            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), headBlock, FindTotalDifficulty(headBlock));
     }
 
     protected override bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
@@ -83,7 +87,7 @@ internal class XdcBlockTree(
             return true;
 
         return header is XdcBlockHeader newBlock && BestSuggestedBody?.Header is XdcBlockHeader bestBlock &&
-            IsSameTdButPreferred(newBlock, bestBlock);
+            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), bestBlock, FindTotalDifficulty(bestBlock));
     }
 
     public override bool IsBetterThanHead(BlockHeader? header)
@@ -92,15 +96,16 @@ internal class XdcBlockTree(
         // (every proposal at a height ties on TD) and would let an arbitrary hash ordering override
         // the round-based tie-break below. Decide equal-TD ties between two XDC headers here first.
         if (header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            newBlock.TotalDifficulty == headBlock.TotalDifficulty)
-            return IsSameTdButPreferred(newBlock, headBlock);
+            FindTotalDifficulty(newBlock) is var newTotalDifficulty && FindTotalDifficulty(headBlock) is var headTotalDifficulty &&
+            newTotalDifficulty == headTotalDifficulty)
+            return IsSameTdButPreferred(newBlock, newTotalDifficulty, headBlock, headTotalDifficulty);
 
         return base.IsBetterThanHead(header);
     }
 
-    internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, XdcBlockHeader oldHeader)
+    internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, UInt256? newTotalDifficulty, XdcBlockHeader oldHeader, UInt256? oldTotalDifficulty)
     {
-        if (newHeader.TotalDifficulty != oldHeader.TotalDifficulty)
+        if (newTotalDifficulty != oldTotalDifficulty)
             return false;
 
         ulong? newRound = newHeader.ExtraConsensusData?.BlockRound;

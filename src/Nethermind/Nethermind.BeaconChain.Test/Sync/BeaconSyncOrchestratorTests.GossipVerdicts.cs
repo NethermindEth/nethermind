@@ -14,7 +14,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using NSubstitute;
 using Snappier;
@@ -397,7 +396,7 @@ public partial class BeaconSyncOrchestratorTests
         byte[] payload = Snappy.CompressToArray(slashing
             ? AttesterSlashing.Encode(GloasBlockImporterTests.SignedSlashing(chain, first))
             : SignedAggregateAndProofGloas.Encode(GloasBlockImporterTests.SignedAggregate(first)));
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, store);
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
@@ -438,9 +437,10 @@ public partial class BeaconSyncOrchestratorTests
         public void OnFinalized(CheckpointRef finalized) => inner.OnFinalized(finalized);
         public BlockImportResult Import(ForkedSignedBeaconBlock block, Hash256 root, bool verifySignatures) => inner.Import(block, root, verifySignatures);
         public ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.ImportEnvelope(envelope);
-        public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => inner.VerifyEnvelopeSignature(envelope);
+        public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.VerifyGossipEnvelope(envelope);
         public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
         public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
+        public bool? OnGossipAttestation(Attestation attestation) => RecordVote(() => inner.OnGossipAttestation(attestation));
         public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => RecordVote(() => inner.OnGossipAttesterSlashing(slashing));
         public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => RecordVote(() => inner.OnGossipAttesterSlashing(slashing));
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => RecordVote(() => inner.OnGossipPayloadAttestation(message));

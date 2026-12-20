@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Nethermind.Facade.Eth;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin.Data;
-using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 
 namespace Nethermind.Merge.Plugin.Handlers;
@@ -34,7 +33,7 @@ public class GetBlobsHandlerV2(ITxPool txPool, IEthSyncingInfo? ethSyncingInfo) 
 
         Metrics.GetBlobsRequestsTotal += request.BlobVersionedHashes.Length;
 
-        if (IsBehindHead())
+        if (GetBlobsSyncGate.IsBehindHead(ethSyncingInfo))
         {
             return ReturnEmptyArray();
         }
@@ -72,14 +71,6 @@ public class GetBlobsHandlerV2(ITxPool txPool, IEthSyncingInfo? ethSyncingInfo) 
             throw;
         }
     }
-
-    /// <summary>Whether the node has not reached the chain head yet, so the spec requires a <c>null</c> response.</summary>
-    /// <remarks>
-    /// <see cref="IEthSyncingInfo.IsSyncing"/> alone also holds while old bodies and receipts download after state sync,
-    /// when the node already follows the head and its pool takes gossip (<see cref="SyncMode.WaitingForBlock"/>, see <see cref="SyncedTxGossipPolicy"/>).
-    /// </remarks>
-    private bool IsBehindHead() =>
-        ethSyncingInfo is not null && (ethSyncingInfo.SyncMode & SyncMode.WaitingForBlock) == 0 && ethSyncingInfo.IsSyncing();
 
     private Task<ResultWrapper<IReadOnlyList<BlobAndProofV2?>?>> ReturnEmptyArray()
     {

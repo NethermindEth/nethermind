@@ -101,7 +101,7 @@ namespace Nethermind.Consensus.AuRa
                 // Block processing components
                 .AddSingleton<IBlockValidationModule, AuraValidationModule>()
                 .AddSingleton<IMainProcessingModule, AuraMainProcessingModule>()
-                .AddScoped<IAuRaValidator, NullAuRaValidator>() // Note: for main block processor this is not the case
+                .AddScoped<IAuRaValidator, ReplayAuRaValidator>() // Note: for main block processor this is not the case
                 .AddScoped<IBlockProcessor, AuRaBlockProcessor>()
                 .AddSingleton<IAuRaBlockFinalizationManager, IBlockTree, IChainLevelInfoRepository, IValidatorStore, ILogManager, AuRaChainSpecEngineParameters>(
                     (blockTree, chainLevelInfoRepository, validatorStore, logManager, param) =>
@@ -116,6 +116,7 @@ namespace Nethermind.Consensus.AuRa
                     => new AuRaStepCalculator(param.StepDuration, timestamper, logManager))
                 .AddSingleton<AuRaSealValidator>()
                 .Bind<ISealValidator, AuRaSealValidator>()
+                .Bind<IBlockAdmissionDelay, AuRaSealValidator>()
                 .AddSingleton<ISealer, AuRaSealer>()
                 .AddSingleton<AuRaGasLimitOverrideFactory>()
                 .AddScoped<IGenesisPostProcessor, AuraGenesisPostProcessor>()
@@ -175,7 +176,7 @@ namespace Nethermind.Consensus.AuRa
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>());
         }
 
-        private static IComparer<Transaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)
+        private static IComparer<MempoolTransaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)
         {
             if (txPriorityContract is not null || localDataSource is not null)
             {
@@ -204,12 +205,12 @@ namespace Nethermind.Consensus.AuRa
                 disposeStack.Push(whitelistContractDataStore);
                 disposeStack.Push(prioritiesContractDataStore);
                 IComparer<Transaction> txByPriorityComparer = new CompareTxByPriorityOnHead(whitelistContractDataStore, prioritiesContractDataStore, blockTree);
-                IComparer<Transaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer);
+                IComparer<MempoolTransaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer.ForMempool());
 
                 return sameSenderNonceComparer
                     .ThenBy(CompareTxByTimestamp.Instance)
                     .ThenBy(CompareTxByPoolIndex.Instance)
-                    .ThenBy(CompareTxByGasLimit.Instance);
+                    .ThenBy(CompareTxByGasLimit.Instance.ForMempool());
             }
 
             return ctx.Resolve<ITransactionComparerProvider>().GetDefaultComparer();

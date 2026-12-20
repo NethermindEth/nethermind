@@ -8,6 +8,7 @@ using System.Text.Json;
 using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
@@ -27,28 +28,51 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
     private const ulong StateSlot = StateEpoch * 32;
 
     [Test]
-    public async Task Committee_cache_shares_concurrent_requests_and_isolates_states_and_epochs([Values] bool gloas)
+    public async Task Committee_cache_shares_concurrent_api_requests_and_isolates_transition_roots_and_epochs([Values] bool gloas)
     {
+        CommitteeCacheLru shared = new();
         StateCommitteeCache cache = new();
         BeaconStateFulu state = RichState(Spec, StateSlot);
+        CommitteeCache transition = new EpochCache(shared).GetCommitteeCache(state, StateEpoch);
         ApiState apiState = gloas
-            ? ApiState.Of(new BeaconStateGloas { Slot = state.Slot, Validators = state.Validators, RandaoMixes = state.RandaoMixes })
+            ? ApiState.Of(new BeaconStateGloas { Slot = state.Slot, Validators = state.Validators, RandaoMixes = state.RandaoMixes, BlockRoots = state.BlockRoots })
             : ApiState.Of(BeaconFork.Fulu, state);
         CommitteeCache[] results = await Task.WhenAll(Enumerable.Range(0, 32)
             .Select(_ => Task.Run(() => cache.Get(apiState, StateEpoch))));
         ApiState sameState = gloas ? ApiState.Of(apiState.Gloas!) : ApiState.Of(BeaconFork.Fulu, state);
         BeaconStateFulu replacement = RichState(Spec, StateSlot);
         replacement.Validators = [replacement.Validators![0]];
+        Array.Fill(replacement.BlockRoots!, TestRoot(0xEE));
         CommitteeCache replaced = cache.Get(ApiState.Of(BeaconFork.Fulu, replacement), StateEpoch);
 
         using IDisposable scope = Assert.EnterMultipleScope();
         foreach (CommitteeCache result in results) Assert.That(result, Is.SameAs(results[0]));
         Assert.That(cache.Get(sameState, StateEpoch), Is.SameAs(results[0]));
+        Assert.That(results[0], Is.Not.SameAs(transition));
+        Assert.That(results[0].ShuffledIndices.ToArray(), Is.EqualTo(CommitteeCache.Build(state, StateEpoch).ShuffledIndices.ToArray()));
         Assert.That(replaced.ActiveValidatorCount, Is.EqualTo(1));
         Assert.That(results[0].ActiveValidatorCount, Is.EqualTo(3));
         foreach (ulong epoch in new[] { StateEpoch - 1, StateEpoch, StateEpoch + 1 })
             Assert.That(cache.Get(apiState, epoch).Epoch, Is.EqualTo(epoch));
         Assert.Throws<ArgumentOutOfRangeException>(() => cache.Get(apiState, StateEpoch + 2));
+    }
+
+    [Test]
+    public void Historical_committee_queries_do_not_evict_transition_assignments()
+    {
+        CommitteeCacheLru shared = new();
+        StateCommitteeCache cache = new();
+        BeaconStateFulu head = RichState(Spec, StateSlot);
+        CommitteeCache transition = new EpochCache(shared).GetCommitteeCache(head, StateEpoch);
+
+        for (int i = 0; i <= CommitteeCacheLru.DefaultCapacity; i++)
+        {
+            BeaconStateFulu historical = RichState(Spec, StateSlot - (ulong)(i + 1) * Presets.SlotsPerEpoch);
+            Array.Fill(historical.BlockRoots!, TestRoot((byte)(0xA0 + i)));
+            cache.Get(ApiState.Of(BeaconFork.Fulu, historical), StateEpoch - (ulong)(i + 1));
+        }
+
+        Assert.That(shared.GetOrBuild(head, StateEpoch), Is.SameAs(transition));
     }
 
     [Test]
@@ -328,6 +352,7 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
         BeaconStateFulu state = MinimalState(Spec, StateSlot,
             new Fork { PreviousVersion = [5, 0, 0, 0], CurrentVersion = [6, 0, 0, 0], Epoch = StateEpoch },
             validators, balances, randaoMixes);
+        state.BlockRoots = Enumerable.Repeat(root, (int)Presets.SlotsPerHistoricalRoot).ToArray();
 
         byte[] ssz = BeaconStateFulu.Encode(state);
         _host.Store.PutState(root, ssz);

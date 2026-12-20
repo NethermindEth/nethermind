@@ -64,6 +64,24 @@ public class HeaderValidatorTests
         _blockTree.SuggestBlock(_block);
     }
 
+    [Test]
+    public void Rejects_nonzero_base_fee_before_London([Values] bool orphaned)
+    {
+        BlockHeader header = _block.Header;
+        header.BaseFeePerGas = UInt256.One;
+        header.Hash = header.CalculateHash();
+
+        bool valid = orphaned
+            ? _validator.ValidateOrphaned(header, out string? error)
+            : _validator.Validate(header, _parentBlock.Header, false, out error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, UInt256.One)));
+        }
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void Valid_when_valid()
     {
@@ -224,6 +242,30 @@ public class HeaderValidatorTests
         {
             Assert.That(result, Is.EqualTo(expectedResult));
             Assert.That(error, Is.EqualTo(expectedError));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Genesis_without_parent_validates_excess_blob_gas([Values(0ul, 131072ul)] ulong excessBlobGas)
+    {
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSingleReleaseSpecProvider(Cancun.Instance),
+            new OneLoggerLogManager(new(_testLogger)));
+        BlockHeader genesis = Build.A.BlockHeader
+            .WithNumber(0)
+            .WithTimestamp(1)
+            .WithWithdrawalsRoot(Keccak.EmptyTreeHash)
+            .WithBlobGasUsed(0)
+            .WithExcessBlobGas(excessBlobGas)
+            .WithParentBeaconBlockRoot(Keccak.Zero)
+            .TestObject;
+        genesis.Hash = genesis.CalculateHash();
+
+        bool result = _validator.Validate(genesis, null!, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(excessBlobGas == 0));
+            Assert.That(error, Is.EqualTo(excessBlobGas == 0 ? null : BlockErrorMessages.IncorrectExcessBlobGas(0, excessBlobGas)));
         }
     }
 
@@ -434,50 +476,6 @@ public class HeaderValidatorTests
         }
     }
 
-
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public void When_total_difficulty_null_we_should_skip_total_difficulty_validation()
-    {
-        _block.Header.Difficulty = 1;
-        _block.Header.TotalDifficulty = null;
-        _block.Header.Hash = _block.CalculateHash();
-
-        HeaderValidator validator = new(_blockTree, Always.Valid, _specProvider, new OneLoggerLogManager(new(_testLogger)));
-        bool result = validator.Validate(_block.Header, _parentBlock.Header);
-        Assert.That(result, Is.True);
-    }
-
-    [MaxTime(Timeout.MaxTestTime)]
-    [TestCase(0, 0, true)]
-    [TestCase(0, null, false)]
-    [TestCase(0, 1, false)]
-    [TestCase(1, 0, false)]
-    [TestCase(1, null, false)]
-    [TestCase(1, 1, false)]
-    public void When_total_difficulty_zero_we_should_skip_total_difficulty_validation_depending_on_ttd_and_genesis_td(
-            long genesisTd, long? ttd, bool expectedResult)
-    {
-        _block.Header.Difficulty = 1;
-        _block.Header.TotalDifficulty = 0;
-        _block.Header.Hash = _block.CalculateHash();
-
-        {
-            _blockTree = Build.A.BlockTree()
-                .WithSpecProvider(FrontierSpecProvider.Instance)
-                .WithoutSettingHead
-                .TestObject;
-
-            Block genesis = Build.A.Block.WithDifficulty((UInt256)genesisTd).TestObject;
-            _blockTree.SuggestBlock(genesis);
-        }
-
-        _specProvider.UpdateMergeTransitionInfo(null, (UInt256?)ttd);
-
-        HeaderValidator validator = new(_blockTree, Always.Valid, _specProvider, new OneLoggerLogManager(new(_testLogger)));
-        bool result = validator.Validate(_block.Header, _parentBlock.Header);
-        Assert.That(result, Is.EqualTo(expectedResult));
-    }
-
     [Test]
     public void Validate_HashIsWrong_ErrorMessageIsSet()
     {
@@ -668,5 +666,42 @@ public class HeaderValidatorTests
         // Assert: Valid block should pass
         Assert.That(result, Is.True,
             "Block with correct baseFee should be accepted with NoProof seal engine");
+    }
+
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    public void BaseFee_at_max_value_is_valid_only_when_the_calculated_fee_fits(int parentBelowMaxValue, bool expectedResult)
+    {
+        OverridableReleaseSpec spec = new(London.Instance)
+        {
+            Eip1559TransitionBlock = 0,
+            BaseFeeMaxChangeDenominator = UInt256.MaxValue
+        };
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSpecProvider(spec), new OneLoggerLogManager(new(_testLogger)));
+
+        _parentBlock = Build.A.Block
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue - (UInt256)parentBelowMaxValue)
+            .WithGasUsed(150_000_001)
+            .WithGasLimit(300_000_000)
+            .WithNumber(5)
+            .TestObject;
+        _block = Build.A.Block
+            .WithParent(_parentBlock)
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue)
+            .WithGasUsed(0)
+            .WithGasLimit(300_000_000)
+            .WithNumber(_parentBlock.Number + 1)
+            .TestObject;
+        _block.Header.Hash = _block.CalculateHash();
+
+        bool result = _validator.Validate(_block.Header, _parentBlock.Header, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedResult));
+            Assert.That(error, Is.EqualTo(expectedResult ? null : BlockErrorMessages.BaseFeePerGasOverflow));
+        }
     }
 }

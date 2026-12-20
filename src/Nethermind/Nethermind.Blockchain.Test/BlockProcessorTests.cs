@@ -1665,15 +1665,40 @@ public partial class BlockProcessorTests
     {
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
-        InlineChangesetCapture capture = new(index, new CapturePolicy(farFromTip), LimboLogs.Instance);
+        CapturePolicy policy = new(farFromTip);
+        InlineChangesetCapture capture = new(index, policy, LimboLogs.Instance);
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
-            .AddDecorator<IBlockProcessor>((_, inner) => new InlineCaptureBlockProcessor(inner, capture)));
+            .AddDecorator<IBlockProcessor>((_, inner) => new InlineCaptureBlockProcessor(inner, capture, policy)));
 
         Block block = await AddThreeTransferBlock(chain);
 
         Assert.That(index.HasRowsOf((ulong)block.Number, block.Hash!), Is.EqualTo(farFromTip),
             "a block executed by the node itself has its rows written for free while syncing, and is left to the durable builder at the tip");
+    }
+
+    /// <summary>
+    /// A block the policy declines is processed with the caller's own tracer, so a receipts-only tracer stays one and
+    /// the pre-warm handoff still applies.
+    /// </summary>
+    [Test]
+    public void InlineCapture_attaches_its_tracer_only_to_a_block_the_policy_captures([Values] bool captured, [Values] bool otherTracer)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        CapturePolicy policy = new(captured);
+        InlineChangesetCapture capture = new(index, policy, LimboLogs.Instance);
+        IBlockProcessor inner = Substitute.For<IBlockProcessor>();
+        IBlockTracer? passed = null;
+        inner.WhenForAnyArgs(static x => x.ProcessOne(null!, default, null!, null!, default)).Do(call => passed = call.ArgAt<IBlockTracer>(2));
+        IBlockTracer tracer = otherTracer ? Substitute.For<IBlockTracer>() : NullBlockTracer.Instance;
+
+        new InlineCaptureBlockProcessor(inner, capture, policy).ProcessOne(Build.A.Block.TestObject, ProcessingOptions.None, tracer, Prague.Instance);
+
+        if (captured && otherTracer)
+            Assert.That(passed, Is.InstanceOf<CompositeBlockTracer>());
+        else
+            Assert.That(passed, Is.SameAs(captured ? capture : tracer));
     }
 
     private sealed class CapturePolicy(bool capture) : IInlineCapturePolicy
@@ -3055,12 +3080,12 @@ public partial class BlockProcessorTests
         IReleaseSpec spec = Osaka.Instance;
         ISpecProvider specProvider = new TestSingleReleaseSpecProvider(spec);
 
-        Transaction transactionWithNetworkForm = Build.A.Transaction
+        MempoolTransaction transactionWithNetworkForm = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(1, true, spec)
             .SignedAndResolved()
-            .TestObject;
+            .MempoolTestObject;
 
-        BlockProcessor.BlockProductionTransactionPicker txPicker = new(specProvider, transactionWithNetworkForm.GetLength(true) / 1.KiB - 1);
+        BlockProcessor.BlockProductionTransactionPicker txPicker = new(specProvider, transactionWithNetworkForm.GetLength() / 1.KiB - 1);
         BlockToProduce newBlock = new(Build.A.BlockHeader.WithExcessBlobGas(0).TestObject);
         WorldStateStab stateProvider = new();
 
@@ -3069,9 +3094,9 @@ public partial class BlockProcessorTests
         Transaction? addedTransaction = null;
         txPicker.AddingTransaction += (s, e) => addedTransaction = e.Transaction;
 
-        txPicker.CanAddTransaction(newBlock, transactionWithNetworkForm, new HashSet<Transaction>(), WorldStateStab.GetUntrackedReader(), newBlock.GasUsed, 0);
+        txPicker.CanAddTransaction(newBlock, transactionWithNetworkForm.Transaction, new HashSet<Transaction>(), WorldStateStab.GetUntrackedReader(), newBlock.GasUsed, 0);
 
-        Assert.That(addedTransaction, Is.EqualTo(transactionWithNetworkForm));
+        Assert.That(addedTransaction, Is.EqualTo(transactionWithNetworkForm.Transaction));
     }
 
     /// <summary>
@@ -3606,6 +3631,29 @@ public partial class BlockProcessorTests
             handler,
             new CancellationToken(true)));
         Assert.That(handler.Events, Is.Empty);
+    }
+
+    [Test]
+    public void IncrementalValidation_observes_cancellation_before_retrying_a_frame()
+    {
+        GasConsumed[] gas = CanonicalReceiptGasConsumed();
+        Block block = BuildParallelValidationBlock(gas.Length);
+        block.Header.GasLimit = 500_000;
+        block.Transactions[1].Type = TxType.FrameTx;
+        GasValidationResultSlot[] slots = BuildGasResults(gas);
+        slots[1].Reset();
+        BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException missingAccount = new(block.Header, "missing account") { UndeclaredAccess = true };
+        slots[1].TrySetResult(new GasValidationResult(0, 0, missingAccount));
+
+        using CancellationTokenSource cancellation = new();
+        BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler handler = Substitute.For<BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler>();
+        handler.HasSubscribers.Returns(true);
+        handler.When(h => h.OnTransactionProcessed(Arg.Any<TxProcessedEventArgs>())).Do(_ => cancellation.Cancel());
+        using BlockAccessListManager balManager = CreateAmsterdamBalManager();
+        PrepareSetup(balManager, block, Amsterdam.Instance);
+
+        Assert.Throws<OperationCanceledException>(() => balManager.IncrementalValidation(
+            block, slots, BuildParallelReceiptTracers(block, gas), handler, cancellation.Token));
     }
 
     [Test]
@@ -4211,11 +4259,38 @@ public partial class BlockProcessorTests
 
     /// <summary>Runs the canonical prefix, a 21k-gas tx scheduled last to hold the in-order validator, then a
     /// heavy tail, and returns the block rejection.</summary>
-    private static InvalidBlockException ExecuteHeavyTail(int lead, ulong gasUsed, ulong blockGasLimit, ITransactionProcessorAdapter transactionProcessor)
+    [Test]
+    public void Parallel_validation_reports_the_earlier_frame_error_when_the_later_worker_fails_first()
+    {
+        const ulong gasUsed = 1_000_000;
+        int lead = BlockProcessor.ParallelBlockValidationTransactionsExecutor.GetCanonicalExecutionLead(int.MaxValue);
+        using ManualResetEventSlim laterFailurePublished = new();
+        GatedTailTransactionProcessorAdapter processor = new(int.MaxValue, gasUsed, laterFailurePublished, outcome: tx =>
+        {
+            int index = (int)tx.Nonce;
+            if (index < lead) return TransactionResult.Ok;
+            if (index == lead + 1) return TransactionResult.ErrorType.MalformedTransaction.WithDetail("later frame failure");
+            Assert.That(laterFailurePublished.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            return index == lead ? TransactionResult.ErrorType.MalformedTransaction.WithDetail("never set a payer") : TransactionResult.Ok;
+        });
+
+        InvalidBlockException ex = ExecuteHeavyTail(lead, gasUsed, ulong.MaxValue, processor, frames: true, validate: (block, slots) =>
+        {
+            Assert.That(slots[lead + 1].GetResult().Exception?.Message, Does.Contain("later frame failure"));
+            laterFailurePublished.Set();
+            ReplayGasLimitChecks(block, slots);
+        });
+
+        Assert.That(ex.Message, Does.Contain($"at index {lead} failed").And.Contain("never set a payer"));
+    }
+
+    private static InvalidBlockException ExecuteHeavyTail(int lead, ulong gasUsed, ulong blockGasLimit, ITransactionProcessorAdapter transactionProcessor,
+        bool frames = false, Action<Block, GasValidationResultSlot[]>? validate = null)
     {
         const int heavyCount = 4096;
         Transaction[] transactions = CreateParallelValidationTransactions(lead + 1 + heavyCount, gasUsed);
         transactions[lead].GasLimit = 21_000;
+        if (frames) transactions[lead].Type = transactions[lead + 1].Type = TxType.FrameTx;
 
         IWorldState stateProvider = TestWorldStateFactory.CreateForTest();
         using IDisposable scope = stateProvider.BeginScope(IWorldState.PreGenesis);
@@ -4231,7 +4306,7 @@ public partial class BlockProcessorTests
             Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>(),
             stateProvider,
             new TestSingleReleaseSpecProvider(Amsterdam.Instance),
-            new ParallelTestBlockAccessListManager(transactionProcessor) { IncrementalValidationAction = ReplayGasLimitChecks },
+            new ParallelTestBlockAccessListManager(transactionProcessor) { IncrementalValidationAction = validate ?? ReplayGasLimitChecks },
             LimboLogs.Instance);
 
         return Assert.Catch<InvalidBlockException>(() => executor.ProcessTransactions(

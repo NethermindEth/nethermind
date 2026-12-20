@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Consensus.Tracing;
 using Nethermind.State;
 using Nethermind.Synchronization.Reporting;
 
@@ -18,6 +19,9 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 
 public interface IDebugBridge
 {
+    /// <inheritdoc cref="IGethStyleTracer.OpenCallBatch"/>
+    IGethTraceCallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => null;
+
     GethLikeTxTrace? GetTransactionTrace(Hash256 transactionHash, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null);
 
     /// <summary>Traces a transaction whose canonical block the caller has already found, without looking it up again.</summary>
@@ -76,7 +80,8 @@ public interface IDebugBridge
     public IEnumerable<Block> GetBadBlocks();
     TxReceipt[] GetReceiptsForBlock(Block block);
     /// <summary>Returns the mined transaction with the given hash or, failing that, the pending one from the transaction pool.</summary>
-    Transaction? GetTransactionFromHash(Hash256 hash);
+    /// <returns>The transaction, or <see langword="default"/> when neither has it.</returns>
+    MempoolTransaction? GetTransactionFromHash(Hash256 hash);
     Hash256? GetTransactionBlockHash(Hash256 transactionHash);
     IEnumerable<IEnumerable<GethLikeTxTrace>> GetBundleTraces(TransactionBundle[] bundles, BlockParameter blockParameter, ulong? gasCap, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null);
 }

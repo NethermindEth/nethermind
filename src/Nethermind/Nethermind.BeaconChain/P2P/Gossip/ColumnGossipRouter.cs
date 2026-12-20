@@ -234,10 +234,11 @@ public sealed class ColumnGossipRouter(
     private readonly int _maxGloasSidecarSize = (int)Math.Min(DataColumnSidecarGloasSize.ComputeMax(spec), (ulong)Eth2MessageId.MaxGossipSize);
     private readonly long[] _dropCounts = new long[Enum.GetValues<ColumnGossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
-    private readonly Dictionary<string, List<(ulong Subnet, ITopic Topic)>> _subscriptions = [];
+    private readonly Dictionary<ForkDigest, List<(ulong Subnet, ITopic Topic)>> _subscriptions = [];
 
     // A copy of _subscriptions read without _subscriptionLock: publishing may run under the pubsub router's monitor, which subscribing takes under that lock.
-    private volatile Dictionary<string, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
+    private volatile Dictionary<ForkDigest, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
+    private volatile CachedPublishDigest? _cachedPublishDigest;
 
     private readonly LruKeyCache<Hash256> _reconstructedBlockRoots = new(SeenCacheSize, "beacon column reconstruction completed blocks");
 
@@ -288,7 +289,7 @@ public sealed class ColumnGossipRouter(
     internal long HeaderSignatureVerificationCount => Interlocked.Read(ref _headerSignatureVerifications);
 
     /// <summary>Subscribes <paramref name="subnets"/> for <paramref name="forkDigest"/>; every later digest subscribes the same subnets.</summary>
-    public void Start(Func<string, ITopic> getTopic, byte[] forkDigest, IReadOnlyList<ulong> subnets, Action<string, byte[]>? publishUnsubscribed = null)
+    public void Start(Func<string, ITopic> getTopic, ForkDigest forkDigest, IReadOnlyList<ulong> subnets, Action<string, byte[]>? publishUnsubscribed = null)
     {
         lock (_subscriptionLock)
         {
@@ -302,7 +303,7 @@ public sealed class ColumnGossipRouter(
     /// <summary>Subscribes the subnets passed to <see cref="Start"/> for <paramref name="forkDigest"/>; does nothing when they are already subscribed.</summary>
     /// <remarks>Several digests are subscribed at once around a fork digest change (see <see cref="GossipTopics.DigestsAround"/>).</remarks>
     /// <exception cref="InvalidOperationException"><see cref="Start"/> has not run.</exception>
-    public void SubscribeDigest(byte[] forkDigest)
+    public void SubscribeDigest(ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
         {
@@ -311,8 +312,7 @@ public sealed class ColumnGossipRouter(
                 throw new InvalidOperationException($"{nameof(ColumnGossipRouter)} is not started");
             }
 
-            string key = Convert.ToHexStringLower(forkDigest);
-            if (_subscriptions.ContainsKey(key))
+            if (_subscriptions.ContainsKey(forkDigest))
             {
                 return;
             }
@@ -326,19 +326,18 @@ public sealed class ColumnGossipRouter(
                 subscriptions.Add((subnetId, topic));
             }
 
-            _subscriptions[key] = subscriptions;
+            _subscriptions[forkDigest] = subscriptions;
             _publishTopics = [with(_subscriptions)];
-            if (_logger.IsInfo) _logger.Info($"Subscribed {_subnets.Count} data column sidecar subnets for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Subscribed {_subnets.Count} data column sidecar subnets for fork digest 0x{forkDigest}");
         }
     }
 
     /// <summary>Unsubscribes the subnets of <paramref name="forkDigest"/>; does nothing when none are subscribed.</summary>
-    public void UnsubscribeDigest(byte[] forkDigest)
+    public void UnsubscribeDigest(ForkDigest forkDigest)
     {
         lock (_subscriptionLock)
         {
-            string key = Convert.ToHexStringLower(forkDigest);
-            if (!_subscriptions.Remove(key, out List<(ulong Subnet, ITopic Topic)>? subscriptions))
+            if (!_subscriptions.Remove(forkDigest, out List<(ulong Subnet, ITopic Topic)>? subscriptions))
             {
                 return;
             }
@@ -350,7 +349,7 @@ public sealed class ColumnGossipRouter(
                 topic.Unsubscribe();
             }
 
-            if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{forkDigest}");
         }
     }
 
@@ -698,7 +697,7 @@ public sealed class ColumnGossipRouter(
             return false;
 
         return block is not ForkedSignedBeaconBlock.OfGloas { Block.Message.Body.SignedExecutionPayloadBid.Message: { } bid }
-            || parent.PayloadValid || SignedBeaconBlockCodec.IsGloasSlot(parent.Slot, spec)
+            || parent.PayloadValid || spec.IsGloasSlot(parent.Slot)
                 && parent.ExecutionBlockHash is { } hash && bid.ParentBlockHash != hash;
     }
 
@@ -1172,7 +1171,7 @@ public sealed class ColumnGossipRouter(
         }
 
         // No Gloas block precedes the fork, so such a sidecar can match none; this also makes every stored pre-Gloas block a slot mismatch below.
-        if (!blockCached && spec.GetEpoch(sidecar.Slot) < spec.GloasForkEpoch)
+        if (!blockCached && !spec.IsGloasSlot(sidecar.Slot))
         {
             return Drop(ColumnGossipDropReason.UnknownBlock, MessageValidity.Ignored);
         }
@@ -1584,8 +1583,8 @@ public sealed class ColumnGossipRouter(
         }
 
         // Every entry is a column of one block, so of one slot and one digest.
-        byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(entries[0].Slot));
-        if (!_publishTopics.TryGetValue(Convert.ToHexStringLower(digest), out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
+        ForkDigest digest = GetPublishDigest(spec.GetEpoch(entries[0].Slot));
+        if (!_publishTopics.TryGetValue(digest, out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
         foreach (ReconstructedSidecarToPublish entry in entries)
         {
             // A reconstructed sidecar carries the signed header of a held column, which sync may have pooled under another signature.
@@ -1615,6 +1614,21 @@ public sealed class ColumnGossipRouter(
             }
         }
     }
+
+    private ForkDigest GetPublishDigest(ulong epoch)
+    {
+        CachedPublishDigest? cached = _cachedPublishDigest;
+        if (cached is not null && cached.Epoch == epoch)
+        {
+            return cached.Digest;
+        }
+
+        ForkDigest digest = ForkDigest.Compute(spec, epoch);
+        _cachedPublishDigest = new CachedPublishDigest(epoch, digest);
+        return digest;
+    }
+
+    private sealed record CachedPublishDigest(ulong Epoch, ForkDigest Digest);
 
     private ColumnGossipDropReason? ValidateNotFromFuture(ulong slot)
     {

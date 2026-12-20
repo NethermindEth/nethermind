@@ -48,17 +48,17 @@ public class TransactionTests
         {
             PooledBuffers = new(blobs)
         };
-        Transaction first = new() { NetworkWrapper = wrapper };
-        Transaction second = new() { NetworkWrapper = wrapper with { Version = ProofVersion.V1 } };
+        ShardBlobNetworkWrapper first = wrapper;
+        ShardBlobNetworkWrapper second = wrapper with { Version = ProofVersion.V1 };
         if (concurrent)
         {
-            Parallel.Invoke(() => PooledBlobBuffers.Return(first), () => PooledBlobBuffers.Return(second));
+            Parallel.Invoke(() => first?.ReturnPooledBuffers(), () => second?.ReturnPooledBuffers());
         }
         else
         {
-            PooledBlobBuffers.Return(first);
-            PooledBlobBuffers.Return(first);
-            PooledBlobBuffers.Return(second);
+            first?.ReturnPooledBuffers();
+            first?.ReturnPooledBuffers();
+            second?.ReturnPooledBuffers();
         }
 
         byte[] firstRental = PooledBlobBuffers.Copy(data);
@@ -70,43 +70,6 @@ public class TransactionTests
         }
         new PooledBlobBuffers([firstRental, secondRental]).Return();
         new PooledBlobBuffers(held).Return();
-    }
-
-    public enum CopyKind { CopyTo, CopyToWithHash, ShallowCopy }
-
-    [Test]
-    public void Returning_a_copied_transaction_keeps_shared_blob_data([Values] CopyKind kind)
-    {
-        byte[] data = new byte[PooledBlobBuffers.BlobSize];
-        Array.Fill(data, (byte)0x11);
-        byte[][] blobs = [PooledBlobBuffers.Copy(data)];
-        Transaction source = new()
-        {
-            NetworkWrapper = new ShardBlobNetworkWrapper(blobs, [], [], ProofVersion.V0)
-            {
-                PooledBuffers = new(blobs)
-            }
-        };
-        Transaction copy;
-        if (kind == CopyKind.ShallowCopy)
-        {
-            copy = source.ShallowCopy();
-        }
-        else
-        {
-            copy = new();
-            source.CopyTo(copy, copyHash: kind == CopyKind.CopyToWithHash);
-        }
-        new Transaction.PoolPolicy().Return(source);
-
-        Array.Fill(data, (byte)0x22);
-        byte[] next = PooledBlobBuffers.Copy(data);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(next, Is.Not.SameAs(blobs[0]));
-            Assert.That(((ShardBlobNetworkWrapper)copy.NetworkWrapper!).Blobs[0], Is.All.EqualTo(0x11));
-        }
-        new PooledBlobBuffers([next]).Return();
     }
 
     [Test]
@@ -199,7 +162,6 @@ public class TransactionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(transaction.Frames, Is.Null, nameof(Transaction.Frames));
-            Assert.That(transaction.FrameSignatures, Is.Null, nameof(Transaction.FrameSignatures));
         }
     }
 
@@ -209,7 +171,6 @@ public class TransactionTests
     [TestCase(TxType.Blob, false, TestName = "Blob")]
     [TestCase(TxType.SetCode, false, TestName = "SetCode")]
     [TestCase(TxType.FrameTx, true, TestName = "FrameTx")]
-    [TestCase(TxType.DepositTx, false, TestName = "DepositTx")]
     public void SupportsFrames_PerTxType_MatchesExpectation(TxType txType, bool expected)
     {
         Transaction transaction = new() { Type = txType };
@@ -257,22 +218,48 @@ public class TransactionTests
     }
 
     [Test]
-    public void CopyTo_WithFrameFields_CopiesFrames()
+    public void Copies_keep_independent_frame_fields_after_pool_return([Values] bool shallow)
     {
         Transaction source = new()
         {
             Type = TxType.FrameTx,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, default)],
-            FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[65])],
         };
-        Transaction destination = new();
-
-        source.CopyTo(destination);
+        source.NonceKeys = [1];
+        source.FrameCalldataStats = (2, 3);
+        Transaction destination = shallow ? source.ShallowCopy() : new();
+        if (!shallow) source.CopyTo(destination);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(destination.Frames, Is.SameAs(source.Frames), nameof(Transaction.Frames));
-            Assert.That(destination.FrameSignatures, Is.SameAs(source.FrameSignatures), nameof(Transaction.FrameSignatures));
+            destination.Frames = null;
+            Assert.That(source.Frames, Is.Not.Null);
+            Assert.That(new Transaction.PoolPolicy().Return(source), Is.True);
+            Assert.That(source.NonceKeys, Is.Null);
+            Assert.That(source.FrameCalldataStats, Is.EqualTo((0, 0)));
+            Assert.That(destination.NonceKeys, Is.Not.Null);
+            Assert.That(destination.FrameCalldataStats, Is.EqualTo((2, 3)));
+        }
+    }
+
+    [Test]
+    public void CopyTo_and_pool_return_preserve_then_clear_generic_extension_data()
+    {
+        object extensionData = new();
+        Transaction source = new() { ExtensionData = extensionData, IsSystemTransaction = true };
+        Transaction copy = new();
+
+        source.CopyTo(copy);
+        bool returned = new Transaction.PoolPolicy().Return(source);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(returned, Is.True);
+            Assert.That(copy.ExtensionData, Is.SameAs(extensionData));
+            Assert.That(copy.IsSystemTransaction, Is.True);
+            Assert.That(source.ExtensionData, Is.Null);
+            Assert.That(source.IsSystemTransaction, Is.False);
         }
     }
 
@@ -296,6 +283,35 @@ public class TransactionTests
             Assert.That(source.Hash, Is.EqualTo(copy.Hash));
             Assert.That(source.Nonce, Is.EqualTo(5UL));
         }
+    }
+
+    public enum BorrowedPreHash { SameArray, OtherArray, Slice, Owned, AlreadyHashed }
+
+    [Test]
+    public void TrySetBorrowedHash_publishes_only_for_the_exact_borrowed_array([Values] BorrowedPreHash preHash)
+    {
+        byte[] encoded = [0xc1, 0x80];
+        byte[] padded = [.. encoded, 0x00];
+        Transaction tx = new();
+        switch (preHash)
+        {
+            case BorrowedPreHash.Slice: tx.SetPreHashMemoryNoLock(padded.AsMemory(0, encoded.Length)); break;
+            case BorrowedPreHash.Owned: tx.SetPreHash(encoded); break;
+            default: tx.SetPreHashMemoryNoLock(encoded); break;
+        }
+        if (preHash is BorrowedPreHash.AlreadyHashed) _ = tx.Hash;
+        byte[] source = preHash switch
+        {
+            BorrowedPreHash.OtherArray => [.. encoded],
+            BorrowedPreHash.Slice => padded,
+            _ => encoded,
+        };
+        // Not the real hash, so the test sees whether the batched value was taken.
+        ValueHash256 batched = Keccak.OfAnEmptyString.ValueHash256;
+
+        tx.TrySetBorrowedHash(source, in batched);
+
+        Assert.That(tx.Hash, Is.EqualTo(preHash is BorrowedPreHash.SameArray ? new Hash256(batched) : Keccak.Compute(encoded)));
     }
 
     [Test]

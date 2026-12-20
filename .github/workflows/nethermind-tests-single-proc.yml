@@ -6,6 +6,7 @@ concurrency:
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_dispatch:
@@ -19,6 +20,8 @@ permissions:
 
 jobs:
   build:
+    # Draft pull requests run only the light checks; ready_for_review starts this workflow.
+    if: github.event.pull_request.draft != true
     uses: ./.github/workflows/build-test-artifacts.yml
     with:
       matrix: >-
@@ -44,6 +47,7 @@ jobs:
           - Nethermind.Merge.Plugin.Test
           - Nethermind.State.Test
           - Nethermind.Trie.Test
+          - Nethermind.Trie.PruningTrieStore.Test
         filter: ['']
         include:
           # The rate limiter's wall-clock throughput cases starve on one processor.
@@ -92,9 +96,10 @@ jobs:
           retention-days: 3
 
   tests-summary:
-    name: Tests summary
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Tests summary` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Tests summary (draft)' || 'Tests summary' }}
     needs: [tests]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check result

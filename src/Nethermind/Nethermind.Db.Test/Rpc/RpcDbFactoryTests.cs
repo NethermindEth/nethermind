@@ -4,13 +4,13 @@
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Test.Modules;
-using Nethermind.Db.FullPruning;
 using Nethermind.Db.Rpc;
 using Nethermind.JsonRpc.Client;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Db.Test.Rpc
 {

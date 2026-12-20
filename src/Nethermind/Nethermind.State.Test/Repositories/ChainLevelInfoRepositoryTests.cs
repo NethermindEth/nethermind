@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -28,6 +29,30 @@ namespace Nethermind.Store.Test.Repositories;
 
 public class ChainLevelInfoRepositoryTests
 {
+    [Test]
+    public void Canonical_pair_must_come_from_one_committed_branch()
+    {
+        using IContainer container = CreateContainer(new MemDb());
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        repository.PersistLevel(10, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 10)));
+        repository.PersistLevel(11, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 11)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakA, 11, TestItem.KeccakB), Is.True);
+            using (BatchWrite batch = repository.StartBatch())
+            {
+                repository.PersistLevel(10, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakC, 10)), batch);
+                Assert.That(repository.AreBothCanonical(10, TestItem.KeccakC, 11, TestItem.KeccakB), Is.False);
+                repository.PersistLevel(11, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakD, 11)), batch);
+            }
+
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakC, 11, TestItem.KeccakD), Is.True);
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakA, 11, TestItem.KeccakD), Is.False);
+            Assert.That(repository.AreBothCanonical(10, TestItem.KeccakC, 11, TestItem.KeccakB), Is.False);
+        }
+    }
+
     [Test]
     public void TestMultiGet()
     {
@@ -332,6 +357,75 @@ public class ChainLevelInfoRepositoryTests
     }
 
     [Test]
+    public void LoadLevel_does_not_cache_a_replaced_level_after_eviction([Values] bool batched)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo replacement = new(true, new BlockInfo(TestItem.KeccakB, 2));
+        byte[] stale = PersistUncached(repository, db, new ChainLevelInfo(false, new BlockInfo(TestItem.KeccakA, 1)));
+        db.ReadFunc = _ =>
+        {
+            db.ReadFunc = null;
+            using BatchWrite batch = batched ? repository.StartBatch() : null;
+            repository.PersistLevel(1, replacement, batch);
+            ((IClearableCache)repository).ClearCache();
+            return stale;
+        };
+
+        repository.LoadLevel(1);
+
+        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+    }
+
+    [Test]
+    public void LoadLevel_does_not_cache_the_old_level_during_an_open_batch([Values] bool otherThread)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo original = new(true, new BlockInfo(TestItem.KeccakA, 1));
+        ChainLevelInfo replacement = new(true, new BlockInfo(TestItem.KeccakB, 2));
+        repository.PersistLevel(1, original);
+        ChainLevelInfo observed = null;
+        using (BatchWrite batch = repository.StartBatch())
+        {
+            repository.PersistLevel(1, replacement, batch);
+            ((IClearableCache)repository).ClearCache();
+            if (otherThread)
+            {
+                Exception failure = null;
+                Thread reader = new(() =>
+                {
+                    try { observed = repository.LoadLevel(1); }
+                    catch (Exception ex) { failure = ex; }
+                })
+                {
+                    IsBackground = true
+                };
+                reader.Start();
+                bool joined = reader.Join(TimeSpan.FromSeconds(5));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(joined, Is.True);
+                    Assert.That(failure, Is.Null);
+                }
+            }
+            else
+            {
+                observed = repository.LoadLevel(1);
+            }
+
+            long reads = db.ReadsCount;
+            AssertChainLevelInfo(repository.LoadLevel(1), original);
+            Assert.That(db.ReadsCount - reads, Is.EqualTo(1));
+        }
+
+        Assert.That(observed, Is.Not.Null);
+        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+    }
+
+    [Test]
     public void LoadLevel_does_not_cache_a_level_deleted_while_the_load_read_the_db()
     {
         TestMemDb db = new();
@@ -350,22 +444,115 @@ public class ChainLevelInfoRepositoryTests
         Assert.That(repository.LoadLevel(1), Is.Null);
     }
 
+    [TestCase(false, true, Commit.Direct, false)]
+    [TestCase(false, true, Commit.Flush, false)]
+    [TestCase(false, true, Commit.Dispose, false)]
+    [TestCase(false, true, Commit.Dispose, true)]
+    [TestCase(true, true, Commit.Flush, false)]
+    [TestCase(true, true, Commit.Dispose, false)]
+    [TestCase(false, false, Commit.Direct, false)]
+    [TestCase(false, false, Commit.Flush, false)]
+    [TestCase(false, false, Commit.Dispose, false)]
+    [TestCase(false, false, Commit.Dispose, true)]
+    public void LoadLevel_does_not_keep_a_level_read_before_its_replacement_was_written(bool delete, bool stored, Commit commit, bool nestedBatch)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        if (stored) PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+        ChainLevelInfo replacement = delete ? null : new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 2));
+        ChainLevelInfo loadedBeforeWrite = null;
+        db.WriteFunc = (_, _) =>
+        {
+            db.WriteFunc = null;
+            // The replacement can leave the cache before its write lands.
+            ((IClearableCache)repository).ClearCache();
+            loadedBeforeWrite = repository.LoadLevel(1);
+            return true;
+        };
+
+        if (commit == Commit.Direct)
+        {
+            repository.PersistLevel(1, replacement);
+        }
+        else
+        {
+            using BatchWrite batch = repository.StartBatch();
+            if (delete) repository.Delete(1, batch);
+            else repository.PersistLevel(1, replacement, batch);
+            // A nested batch commits nothing of the outer batch's.
+            if (nestedBatch) repository.StartBatch().Dispose();
+            if (commit == Commit.Flush)
+            {
+                batch.Flush();
+                AssertReplaced();
+            }
+        }
+
+        AssertReplaced();
+
+        void AssertReplaced()
+        {
+            Assert.That(loadedBeforeWrite, stored ? Is.Not.Null : Is.Null, "the level must be loaded before its replacement is written");
+            if (delete) Assert.That(repository.LoadLevel(1), Is.Null);
+            else AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+        }
+    }
+
+    public enum Commit { Direct, Flush, Dispose }
+
     [Test]
     public void Delete_clears_a_level_loaded_before_the_db_delete()
     {
         RemoveHookDb db = new();
         using IContainer container = CreateContainer(db);
         IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
-        PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+        byte[] encoded = PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+        using ManualResetEventSlim reading = new();
+        using ManualResetEventSlim deleting = new();
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        Exception failure = null;
+        ChainLevelInfo observed = null;
+        db.ReadFunc = _ =>
+        {
+            db.ReadFunc = null;
+            reading.Set();
+            if (!deleting.Wait(timeout)) throw new TimeoutException("Delete did not start.");
+            return encoded;
+        };
+        Thread reader = new(() =>
+        {
+            try { observed = repository.LoadLevel(1); }
+            catch (Exception ex) { failure = ex; }
+        })
+        {
+            IsBackground = true
+        };
         db.BeforeRemove = () =>
         {
             db.BeforeRemove = null;
-            Assert.That(repository.LoadLevel(1), Is.Not.Null);
+            deleting.Set();
+            Assert.That(reader.Join(timeout), Is.True);
         };
 
-        repository.Delete(1);
+        reader.Start();
+        try
+        {
+            Assert.That(reading.Wait(timeout), Is.True);
+            repository.Delete(1);
+        }
+        finally
+        {
+            deleting.Set();
+            Assert.That(reader.Join(timeout), Is.True);
+        }
 
-        Assert.That(repository.LoadLevel(1), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure, Is.Null);
+            Assert.That(observed, Is.Not.Null);
+            Assert.That(repository.LoadLevel(1), Is.Null);
+        }
     }
 
     [Test]
@@ -379,6 +566,32 @@ public class ChainLevelInfoRepositoryTests
         repository.Delete(1);
 
         Assert.That(repository.LoadLevel(1), Is.Null);
+    }
+
+    [Test]
+    public void LoadLevel_reads_a_missing_level_once_and_serves_it_once_persisted([Values] bool inBatch)
+    {
+        MemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo level = new(true, new BlockInfo(TestItem.KeccakA, 1));
+        Assert.That(repository.LoadLevel(1), Is.Null);
+
+        long readsBefore = db.ReadsCount;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.LoadLevel(1), Is.Null);
+            Assert.That(repository.LoadLevelWithoutCaching(1), Is.Null);
+            Assert.That(repository.TryGetMainChainBlockWithoutCaching(1, out _, out _), Is.False);
+            Assert.That(db.ReadsCount, Is.EqualTo(readsBefore));
+        }
+
+        using (BatchWrite batch = repository.StartBatch())
+        {
+            repository.PersistLevel(1, level, inBatch ? batch : null);
+        }
+
+        Assert.That(repository.LoadLevel(1), Is.SameAs(level));
     }
 
     [Test]

@@ -57,9 +57,9 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                 _feeHistoryCache.TryRemove(e.PreviousBlock.Hash, out _);
             }
 
-            if (ShouldCache(e.Block))
+            if (ShouldCache(e.Block.Number))
             {
-                SaveHistorySearchInfo(e.Block, withRewards: false);
+                SaveHistorySearchInfo(e.Block);
                 TryRunCleanup();
             }
         });
@@ -82,7 +82,7 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
             double BlobGasUsedRatio,
             Hash256? ParentHash,
             Hash256 BlockHash,
-            int BlockTransactionsLength,
+            bool HasTransactions,
             // Filled by the first request for reward percentiles: loading receipts is wasted on head
             // processing and on requests without percentiles.
             StrongBox<BlockRewards?> Rewards);
@@ -98,9 +98,8 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
 
         private BlockFeeHistorySearchInfo? GetHistorySearchInfo(BlockParameter blockParameter, bool hashUnchecked, bool withRewards, ref UncachedRequestSlot uncachedRequestSlot, out bool headerFound)
         {
-            Hash256? hash = hashUnchecked
-                ? blockParameter.BlockHash
-                : _blockTree.FindHeader(blockParameter)?.Hash;
+            BlockHeader? header = hashUnchecked ? null : _blockTree.FindHeader(blockParameter);
+            Hash256? hash = hashUnchecked ? blockParameter.BlockHash : header?.Hash;
             headerFound = hash is not null;
             if (hash is not null && _feeHistoryCache.TryGetValue(hash, out BlockFeeHistorySearchInfo i))
             {
@@ -111,13 +110,16 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
             // its rewards are filled like those of any cached block.
             if (_blockTree.Head is { } head && head.Hash == hash)
             {
-                return SaveHistorySearchInfo(head, withRewards: false);
+                return SaveHistorySearchInfo(head);
             }
 
             // An unknown hash, or one that is not canonical when that is required, is reported without taking a slot, as an
             // unknown block number is.
-            if (blockParameter.Type is BlockParameterType.BlockHash
-                && (hash is null || hashUnchecked && _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is null))
+            if (hashUnchecked && hash is not null)
+            {
+                header = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            }
+            if (blockParameter.Type is BlockParameterType.BlockHash && (hash is null || header is null))
             {
                 headerFound = false;
                 return null;
@@ -134,73 +136,97 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                 return null;
             }
 
-            Block block = _blockTree.FindBlock(blockParameter);
+            if (!withRewards && blockParameter.Type != BlockParameterType.Pending && header?.Hash is { } headerHash && _blockTree.HasBlock(header.Number, headerHash))
+            {
+                return SaveHistorySearchInfo(header, header.HasTransactions, cache: CanCache(header, hashUnchecked));
+            }
+
+            Block? block = _blockTree.FindBlock(blockParameter);
             return block is null
                 ? null
                 : _feeHistoryCache.TryGetValue(block.Hash!, out BlockFeeHistorySearchInfo info)
                     ? info
-                    : SaveHistorySearchInfo(block, withRewards, CanCache(block, hashUnchecked));
+                    : SaveHistorySearchInfo(block, withRewards, CanCache(block.Header, hashUnchecked));
         }
 
-        private BlockFeeHistorySearchInfo? GetHistorySearchInfo(Hash256 blockHash, ulong blockNumber, bool hashUnchecked, bool withRewards, ref UncachedRequestSlot uncachedRequestSlot)
+        private BlockFeeHistorySearchInfo? GetAncestor(Hash256 blockHash, ulong blockNumber, int remaining, bool hashUnchecked, bool withRewards,
+            ref UncachedRequestSlot uncachedRequestSlot, ref BlockHeader?[]? headers)
         {
-            if (!_feeHistoryCache.TryGetValue(blockHash, out BlockFeeHistorySearchInfo info))
+            if (_feeHistoryCache.TryGetValue(blockHash, out BlockFeeHistorySearchInfo info)) return info;
+
+            uncachedRequestSlot.EnsureAcquired();
+            if (!withRewards)
             {
-                uncachedRequestSlot.EnsureAcquired();
-                Block? block = _blockTree.FindBlock(blockHash, AncestorLookupOptions, blockNumber);
-                return block is null ? null : SaveHistorySearchInfo(block, withRewards, CanCache(block, hashUnchecked));
+                // A miss inside the fee-cache window can be followed by a long run of hits.
+                if (headers is null && !hashUnchecked && remaining > 1 && !ShouldCache(blockNumber))
+                {
+                    headers = new BlockHeader?[remaining];
+                    using ArrayPoolSpan<bool> found = new(remaining);
+                    _blockTree.FindCanonicalHeadersIfBloomMatches(blockNumber - (ulong)(remaining - 1), static _ => true, headers, found.AsMemory());
+                }
+
+                BlockHeader? header = headers is { Length: > 0 } ? headers[remaining - 1] : null;
+                if (headers is { Length: > 0 } && header?.Hash != blockHash)
+                {
+                    // A reorg can change the canonical range after the newest block was resolved.
+                    headers = [];
+                    header = null;
+                }
+
+                header ??= _blockTree.FindHeader(blockHash, AncestorLookupOptions, blockNumber);
+                if (header is not null && _blockTree.HasBlock(blockNumber, blockHash))
+                {
+                    return SaveHistorySearchInfo(header, header.HasTransactions, cache: CanCache(header, hashUnchecked));
+                }
             }
 
-            return info;
+            Block? block = _blockTree.FindBlock(blockHash, AncestorLookupOptions, blockNumber);
+            return block is null ? null : SaveHistorySearchInfo(block, withRewards, CanCache(block.Header, hashUnchecked));
         }
 
         /// <remarks>
         /// A block reached through an unchecked hash, directly or as an ancestor, can be stored but not processed yet, so its
         /// rewards would fall back to the tx gas limits and stay cached once it is canonical; it is cached only while canonical.
         /// </remarks>
-        private bool CanCache(Block block, bool hashUnchecked) => !hashUnchecked || _blockTree.IsMainChain(block.Header);
+        private bool CanCache(BlockHeader header, bool hashUnchecked) => !hashUnchecked || _blockTree.IsMainChain(header);
 
-        // only saves block younger than the Oldest Block From the Head Allowed In Cache.
-        // As time passes and the head progresses only older least used blocks are auto removed from the cache
-        private BlockFeeHistorySearchInfo? SaveHistorySearchInfo(Block block, bool withRewards, bool cache = true)
+        private BlockFeeHistorySearchInfo SaveHistorySearchInfo(Block block, bool withRewards = false, bool cache = true) =>
+            SaveHistorySearchInfo(block.Header, block.Transactions.Length != 0, withRewards ? block : null, cache);
+
+        private BlockFeeHistorySearchInfo SaveHistorySearchInfo(BlockHeader header, bool hasTransactions, Block? rewardsBlock = null, bool cache = true)
         {
-            BlockFeeHistorySearchInfo BlockFeeHistorySearchInfoFromBlock(Block b)
-            {
-                IReleaseSpec spec = _specProvider.GetSpec(b.Header);
-                BlobGasCalculator.TryCalculateFeePerBlobGas(b.Header, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas);
-                ulong maxBlobGasPerBlock = spec.GasCosts.MaxBlobGasPerBlock;
-                double blobGasUsedRatio = maxBlobGasPerBlock == 0 ? 0 : (b.BlobGasUsed ?? 0) / (double)maxBlobGasPerBlock;
+            IReleaseSpec spec = _specProvider.GetSpec(header);
+            BlobGasCalculator.TryCalculateFeePerBlobGas(header, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas);
+            ulong maxBlobGasPerBlock = spec.GasCosts.MaxBlobGasPerBlock;
+            double blobGasUsedRatio = maxBlobGasPerBlock == 0 ? 0 : (header.BlobGasUsed ?? 0) / (double)maxBlobGasPerBlock;
 
-                // Uses parent-block spec for BlobBaseFeeUpdateFraction, matching Geth's feehistory.go.
-                // At hard-fork boundaries this is one block off, but it is intentional for compatibility.
-                UInt256 nextFeePerBlobGas =
-                    b.Header.ExcessBlobGas.HasValue &&
-                    BlobGasCalculator.TryCalculateFeePerBlobGas(BlobGasCalculator.CalculateExcessBlobGas(b.Header, spec) ?? 0, spec.BlobBaseFeeUpdateFraction, out UInt256 fee)
-                    ? fee
-                    : UInt256.Zero;
+            // Uses parent-block spec for BlobBaseFeeUpdateFraction, matching Geth's feehistory.go.
+            // At hard-fork boundaries this is one block off, but it is intentional for compatibility.
+            UInt256 nextFeePerBlobGas =
+                header.ExcessBlobGas.HasValue &&
+                BlobGasCalculator.TryCalculateFeePerBlobGas(BlobGasCalculator.CalculateExcessBlobGas(header, spec) ?? 0, spec.BlobBaseFeeUpdateFraction, out UInt256 fee)
+                ? fee
+                : UInt256.Zero;
 
-                return new(
-                    b.Number,
-                    b.BaseFeePerGas,
-                    BaseFeeCalculator.Calculate(b.Header, _specProvider.GetSpecFor1559(b.Number + 1)),
-                    feePerBlobGas == UInt256.MaxValue ? UInt256.Zero : feePerBlobGas,
-                    nextFeePerBlobGas,
-                    b.GasUsed / (double)b.GasLimit,
-                    blobGasUsedRatio,
-                    b.ParentHash,
-                    b.Hash!,
-                    b.Transactions.Length,
-                    new StrongBox<BlockRewards?>(withRewards ? GetRewardsInBlock(b, spec) : null));
-            }
-
-            BlockFeeHistorySearchInfo historyInfo = BlockFeeHistorySearchInfoFromBlock(block);
+            BlockFeeHistorySearchInfo historyInfo = new(
+                header.Number,
+                header.BaseFeePerGas,
+                BaseFeeCalculator.Calculate(header, _specProvider.GetSpecFor1559(header.Number + 1)),
+                feePerBlobGas == UInt256.MaxValue ? UInt256.Zero : feePerBlobGas,
+                nextFeePerBlobGas,
+                header.GasUsed / (double)header.GasLimit,
+                blobGasUsedRatio,
+                header.ParentHash,
+                header.Hash!,
+                hasTransactions,
+                new StrongBox<BlockRewards?>(rewardsBlock is null ? null : GetRewardsInBlock(rewardsBlock, spec)));
 
             // Keeps an entry already cached for the hash, so its filled rewards are not dropped.
-            return cache && ShouldCache(block) ? _feeHistoryCache.GetOrAdd(block.Hash!, historyInfo) : historyInfo;
+            return cache && ShouldCache(header.Number) ? _feeHistoryCache.GetOrAdd(header.Hash!, historyInfo) : historyInfo;
         }
 
-        private bool ShouldCache(Block block) =>
-            _blockTree.Head is null || block.Number >= _blockTree.Head.Number.SaturatingSub(_oldestBlockDistanceFromHeadAllowedInCache);
+        private bool ShouldCache(ulong number) =>
+            _blockTree.Head is not { } head || number >= head.Number.SaturatingSub(_oldestBlockDistanceFromHeadAllowedInCache);
 
         public ResultWrapper<FeeHistoryResults> GetFeeHistory(
             ulong blockCount,
@@ -265,6 +291,7 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                 ? new ArrayPoolList<ArrayPoolList<UInt256>>(effectiveBlockCount, effectiveBlockCount)
                 : null;
 
+            BlockHeader?[]? headers = null;
             ulong oldestBlockNumber = info.BlockNumber;
             baseFeePerGas[effectiveBlockCount] = info.BaseFeePerGasEst;
             baseFeePerBlobGas[effectiveBlockCount] = info.BaseFeePerBlobGasEst;
@@ -292,7 +319,7 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                     gasUsedRatio[effectiveBlockCount] = info.GasUsedRatio;
                     blobGasUsedRatio[effectiveBlockCount] = info.BlobGasUsedRatio;
                     // The oldest requested block needs no parent.
-                    historyInfo = effectiveBlockCount == 0 || info.ParentHash is null ? null : GetHistorySearchInfo(info.ParentHash, info.BlockNumber - 1, hashUnchecked, withRewards, ref uncachedRequestSlot);
+                    historyInfo = effectiveBlockCount == 0 || info.ParentHash is null ? null : GetAncestor(info.ParentHash, info.BlockNumber - 1, effectiveBlockCount, hashUnchecked, withRewards, ref uncachedRequestSlot, ref headers);
                 }
             }
             catch
@@ -326,7 +353,7 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
         /// One of the limited slots for a request that needs a block missing from the fee cache.
         /// </summary>
         /// <remarks>
-        /// Building the fee data of a block not in the cache reads its body, and its receipts when rewards are asked for,
+        /// Building uncached fee data reads headers and checks for bodies, or reads bodies and receipts for rewards,
         /// which costs far more than serving cached data, so the number of such requests running at once is capped.
         /// The slot is taken right before the first such read and held until the request ends, so requests served
         /// entirely from the cache take no slot. That includes the reward data of a cached block: one successful fill is
@@ -419,7 +446,7 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
 
         private ArrayPoolList<UInt256>? CalculateRewardsPercentiles(
             BlockFeeHistorySearchInfo blockInfo,
-            double[] rewardPercentiles) => blockInfo.BlockTransactionsLength == 0
+            double[] rewardPercentiles) => !blockInfo.HasTransactions
                 ? new ArrayPoolList<UInt256>(rewardPercentiles.Length, rewardPercentiles.Length)
                 : GetRewards(blockInfo) is { } rewards
                     ? CalculatePercentileValues(rewardPercentiles, rewards)

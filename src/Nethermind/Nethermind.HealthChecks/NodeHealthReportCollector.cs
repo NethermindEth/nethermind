@@ -52,7 +52,7 @@ internal sealed class NodeHealthReportCollector(
         }
 
         UIHealthReport report = UIHealthReport.CreateFrom(await healthCheckService.CheckHealthAsync(cancellationToken));
-        HealthCheckExecution execution = await db.Executions
+        HealthCheckExecution? execution = await db.Executions
             .Include(item => item.Entries)
             .Include(item => item.History)
             .SingleOrDefaultAsync(item => item.Name == target.Name, cancellationToken);
@@ -85,7 +85,7 @@ internal sealed class NodeHealthReportCollector(
         {
             foreach (HealthCheckExecutionEntry entry in execution.Entries)
             {
-                if (report.Entries.TryGetValue(entry.Name, out UIHealthReportEntry updated) &&
+                if (report.Entries.TryGetValue(entry.Name, out UIHealthReportEntry? updated) &&
                     execution.Status != report.Status && entry.Status != updated.Status)
                 {
                     execution.History.Add(new HealthCheckExecutionHistory
@@ -102,7 +102,7 @@ internal sealed class NodeHealthReportCollector(
             execution.Status = report.Status;
             foreach (HealthCheckExecutionEntry updated in report.ToExecutionEntries())
             {
-                HealthCheckExecutionEntry entry = execution.Entries.Find(item => item.Name == updated.Name);
+                HealthCheckExecutionEntry? entry = execution.Entries.Find(item => item.Name == updated.Name);
                 if (entry is null)
                 {
                     execution.Entries.Add(updated);

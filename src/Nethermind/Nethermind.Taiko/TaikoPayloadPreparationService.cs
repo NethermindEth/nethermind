@@ -139,7 +139,6 @@ public class TaikoPayloadPreparationService(
             ParentBeaconBlockRoot = payloadAttributes.ParentBeaconBlockRoot,
             BaseFeePerGas = payloadAttributes.BaseFeePerGas,
             Difficulty = UInt256.Zero,
-            TotalDifficulty = UInt256.Zero,
         };
 
         ITaikoReleaseSpec taikoSpec = (ITaikoReleaseSpec)specProvider.GetSpec(header);
@@ -213,7 +212,7 @@ public class TaikoPayloadPreparationService(
         BlockHeader header = BuildHeader(parentHeader, payloadAttributes);
         Transaction[] transactions = BuildTransactions(payloadAttributes);
 
-        return new BlockToProduce(header, transactions, [], payloadAttributes.Withdrawals);
+        return new BlockToProduce(header, Array.ConvertAll(transactions, static tx => (MempoolTransaction)tx), [], payloadAttributes.Withdrawals);
     }
 
     public ValueTask<IBlockProductionContext?> GetPayload(string payloadId, bool skipCancel = false)
@@ -224,7 +223,7 @@ public class TaikoPayloadPreparationService(
         return ValueTask.FromResult<IBlockProductionContext?>(null);
     }
 
-    public void CancelBlockProduction(string payloadId) => _ = GetPayload(payloadId);
+    public void CancelBlockProduction(string payloadId) => _payloadStorage.TryRemove(payloadId, out _);
 
 
     public event EventHandler<BlockEventArgs>? BlockImproved { add { } remove { } }

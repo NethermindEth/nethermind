@@ -43,11 +43,12 @@ public class DataColumnReconstructionTests
     private static byte[] Flatten(DataColumnSidecar[] matrix, System.Func<DataColumnSidecar, SszBlobCell[]> selector) =>
         [.. matrix.SelectMany(s => selector(s).SelectMany(c => c.AsSpan().ToArray()))];
 
-    [TestCase(false, TestName = "Reconstruction_from_exactly_the_threshold_succeeds_and_round_trips_to_the_original_data")]
-    [TestCase(true, TestName = "Reconstruction_works_from_an_arbitrary_non_prefix_subset_of_columns")]
-    public void Reconstruction_round_trips_to_the_original_data(bool nonPrefix)
+    [TestCase(false, 2, TestName = "Reconstruction_from_exactly_the_threshold_succeeds_and_round_trips_to_the_original_data")]
+    [TestCase(true, 2, TestName = "Reconstruction_works_from_an_arbitrary_non_prefix_subset_of_columns")]
+    [TestCase(true, 6, TestName = "Reconstruction_parallelizes_multi_blob_rows_and_round_trips_bit_for_bit")]
+    public void Reconstruction_round_trips_to_the_original_data(bool nonPrefix, int blobCount)
     {
-        (DataColumnSidecar[] fullMatrix, _) = BuildFullMatrix();
+        (DataColumnSidecar[] fullMatrix, _) = BuildFullMatrix(blobCount);
         DataColumnSidecar[] held = nonPrefix
             ? [.. fullMatrix.Where((_, i) => i % 2 == 0)] // every even column: exactly 64
             : [.. fullMatrix.Take(Eip7594DasConstants.RequiredColumnsForReconstruction)];
@@ -64,6 +65,30 @@ public class DataColumnReconstructionTests
         {
             Assert.That(recoveredMatrix[c].Index, Is.EqualTo((ulong)c));
             Assert.That(recoveredMatrix[c].KzgCommitments, Is.SameAs(fullMatrix[0].KzgCommitments));
+        }
+    }
+
+    [Test]
+    public void TryRecoverBlobs_parallel_non_prefix_recovery_round_trips_multi_blob_rows()
+    {
+        const int blobCount = 4;
+        (DataColumnSidecar[] fullMatrix, _) = BuildFullMatrix(blobCount);
+        SszBlobCell[]?[] cellsByColumn = new SszBlobCell[]?[Eip7594DasConstants.NumberOfColumns];
+        for (int c = 0; c < Eip7594DasConstants.NumberOfColumns; c += 2)
+        {
+            cellsByColumn[c] = fullMatrix[c].Column;
+        }
+
+        int[] rows = [.. Enumerable.Range(0, blobCount)];
+        bool ok = DataColumnReconstruction.TryRecoverBlobs(cellsByColumn, rows, out byte[][] recoveredBlobs);
+
+        using System.IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(ok, Is.True);
+        Assert.That(recoveredBlobs, Has.Length.EqualTo(blobCount));
+        for (int b = 0; b < blobCount; b++)
+        {
+            byte[] expected = DataColumnKzgFixture.MakeBlob((byte)(0x20 * (b + 1)));
+            Assert.That(recoveredBlobs[b], Is.EqualTo(expected));
         }
     }
 

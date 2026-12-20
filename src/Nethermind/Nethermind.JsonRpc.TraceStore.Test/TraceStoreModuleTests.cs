@@ -46,9 +46,10 @@ public class TraceStoreModuleTests
     }
 
     [Test]
-    public void Decorates_trace_module_to_serve_from_db()
+    public void Decorates_trace_module_to_serve_from_db([Values] bool addressIndexEnabled)
     {
-        using IContainer container = BuildContainer(new TraceStoreConfig { Enabled = true }, builder => builder
+        TraceStoreConfig config = new() { Enabled = true, BlocksToKeep = 0, AddressIndexEnabled = addressIndexEnabled };
+        using IContainer container = BuildContainer(config, builder => builder
             .AddScoped<ITraceRpcModule>(_ => Substitute.For<ITraceRpcModule>())
             .AddSingleton<IBlockFinder>(Substitute.For<IBlockFinder>())
             // The production graph registers the regenerable key unconditionally (BlockTreeModule), so the test
@@ -59,7 +60,11 @@ public class TraceStoreModuleTests
         // TraceModuleFactory resolves ITraceRpcModule inside a nested lifetime scope; the plugin's
         // root-level decorator must reach into that scope and wrap the module with the DB-backed one.
         using ILifetimeScope scope = container.BeginLifetimeScope();
-        Assert.That(scope.Resolve<ITraceRpcModule>(), Is.InstanceOf<TraceStoreRpcModule>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scope.Resolve<ITraceRpcModule>(), Is.InstanceOf<TraceStoreRpcModule>());
+            Assert.That(container.ResolveOptional<TraceAddressIndex>() is not null, Is.EqualTo(addressIndexEnabled));
+        }
     }
 
     [Test]
@@ -78,6 +83,29 @@ public class TraceStoreModuleTests
 
         int expectedCapacity = configuredCapacity.HasValue ? int.Max(1, configuredCapacity.Value) : 2;
         factory.Received(expectedCapacity + 1).Create();
+    }
+
+    [Test]
+    public void Rejects_address_index_with_default_retention_before_resolving_services()
+    {
+        TraceStoreConfig config = new() { Enabled = true, AddressIndexEnabled = true };
+
+        Assert.That(() => { using IContainer container = BuildContainer(config); },
+            Throws.ArgumentException.With.Message.Contains("AddressIndexEnabled requires BlocksToKeep=0"));
+    }
+
+    [Test]
+    public void Trace_database_retains_the_repair_marker_until_the_pruner_acknowledges_it()
+    {
+        using MemDb db = new();
+        IDbFactory dbFactory = Substitute.For<IDbFactory>();
+        dbFactory.CreateDb(Arg.Any<DbSettings>()).Returns(db);
+        using IContainer container = BuildContainer(new TraceStoreConfig { Enabled = true },
+            builder => builder.AddSingleton(dbFactory));
+
+        Assert.That(container.ResolveKeyed<IDb>(TraceStorePlugin.DbName), Is.SameAs(db));
+        dbFactory.Received(1).CreateDb(Arg.Is<DbSettings>(settings =>
+            settings.DbName == TraceStorePlugin.DbName && settings.PersistRepairMarkerUntilAcknowledged));
     }
 
     [Test]

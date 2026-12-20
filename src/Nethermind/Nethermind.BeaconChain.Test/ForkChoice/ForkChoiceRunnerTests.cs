@@ -271,6 +271,8 @@ public class ForkChoiceRunnerTests
         Assert.That(block.JustifiedEpoch, Is.EqualTo(runner.JustifiedCheckpoint.Epoch));
         Assert.That(block.FinalizedEpoch, Is.EqualTo(runner.FinalizedCheckpoint.Epoch));
 
+        Assert.That(anchorOnly.BootstrapCheckpoint, Is.EqualTo(new CheckpointRef(chain.AnchorState.GetCurrentEpoch(), chain.AnchorRoot)));
+        Assert.That(withBlock.BootstrapCheckpoint, Is.EqualTo(anchorOnly.BootstrapCheckpoint));
         Assert.That(withBlock.JustifiedCheckpoint, Is.EqualTo(runner.JustifiedCheckpoint));
         Assert.That(withBlock.FinalizedCheckpoint, Is.EqualTo(runner.FinalizedCheckpoint));
         Assert.That(withBlock.ProposerBoostRoot, Is.EqualTo(chain.BlockRoot), "a block imported at the start of its own slot holds the boost, and the copy says so");

@@ -97,7 +97,7 @@ public class ExecutionPayloadEnvelopePoolCanonicalTests
         (Hash256 head, Hash256 headHash) = chain.Put(Base + 1, genesis, genesisHash);
         (Hash256 next, _) = chain.Put(Base + 2, head, headHash);
         HeadAdvancingStatusSource source = new((chain.HeadStatus(head, Base + 1), head), (chain.HeadStatus(next, Base + 2), next));
-        ExecutionPayloadEnvelopePool pool = new(store: chain.Store, status: source);
+        ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: chain.Store, status: source);
         foreach (Hash256 root in new[] { genesis, head })
         {
             pool.Add(root, chain.Envelope(root));
@@ -123,17 +123,6 @@ public class ExecutionPayloadEnvelopePoolCanonicalTests
         chain.SetHead(head, Base + 3);
 
         Assert.That(chain.ServedRoots(Base, 3), Is.EqualTo(new[] { genesis, onChain }), "a reorged-out root the index still names is not served");
-    }
-
-    [Test]
-    public void Serves_nothing_without_a_store_or_a_status([Values] bool withStore)
-    {
-        EnvelopeChain chain = new(withStore, withStatus: !withStore);
-        (Hash256 head, _) = chain.Put(Base, Hash256.Zero, Hash256.Zero);
-        chain.AddEnvelopes(head);
-        chain.SetHead(head, Base);
-
-        Assert.That(chain.ServedRoots(Base, 1), Is.Empty);
     }
 
     [Test]
@@ -324,9 +313,9 @@ internal sealed class EnvelopeChain
     public static readonly BeaconChainSpec Spec = Sepolia;
 
     private readonly IColumnsDb<BeaconChainDbColumns> _db;
-    private readonly Dictionary<Hash256, (ulong Slot, Hash256 BlockHash)> _blocks = [];
+    private readonly Dictionary<Hash256, (ulong Slot, Hash256 BlockHash, ulong GasLimit)> _blocks = [];
 
-    public EnvelopeChain(bool withStore = true, bool withStatus = true, IColumnsDb<BeaconChainDbColumns>? db = null)
+    public EnvelopeChain(IColumnsDb<BeaconChainDbColumns>? db = null)
     {
         _db = db ?? new MemColumnsDb<BeaconChainDbColumns>();
         Store = new BeaconChainStore(_db, Spec);
@@ -334,7 +323,7 @@ internal sealed class EnvelopeChain
         {
             CurrentStatus = new StatusMessageV2
             {
-                ForkDigest = ForkDigest.Compute(Spec, Spec.GloasForkEpoch),
+                ForkDigest = ForkDigest.Compute(Spec, Spec.GloasForkEpoch).ToArray(),
                 FinalizedRoot = Hash256.Zero,
                 FinalizedEpoch = Spec.GloasForkEpoch,
                 HeadRoot = Hash256.Zero,
@@ -342,7 +331,7 @@ internal sealed class EnvelopeChain
                 EarliestAvailableSlot = FirstGloasSlot,
             },
         };
-        Pool = new ExecutionPayloadEnvelopePool(store: withStore ? Store : null, status: withStatus ? Status : null);
+        Pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(Store, Status);
     }
 
     public BeaconChainStore Store { get; }
@@ -361,7 +350,7 @@ internal sealed class EnvelopeChain
         Hash256 root = SszRoots.HashTreeRoot(block.Message);
         Store.PutForkedBlock(root, new ForkedSignedBeaconBlock.OfGloas(block));
         if (salt == 0) Store.SetCanonicalRoot(slot, root);
-        _blocks[root] = (slot, bid.BlockHash);
+        _blocks[root] = (slot, bid.BlockHash, bid.GasLimit);
         return (root, bid.BlockHash);
     }
 
@@ -371,7 +360,7 @@ internal sealed class EnvelopeChain
         Hash256 root = SszRoots.HashTreeRoot(block.Message!);
         Store.PutBlock(root, block);
         Store.SetCanonicalRoot(slot, root);
-        _blocks[root] = (slot, Hash256.Zero);
+        _blocks[root] = (slot, Hash256.Zero, 0);
         return root;
     }
 
@@ -407,7 +396,7 @@ internal sealed class EnvelopeChain
     {
         Message = new ExecutionPayloadEnvelope
         {
-            Payload = new ExecutionPayloadGloas { SlotNumber = _blocks[root].Slot, BlockHash = _blocks[root].BlockHash, Withdrawals = [] },
+            Payload = new ExecutionPayloadGloas { SlotNumber = _blocks[root].Slot, BlockHash = _blocks[root].BlockHash, GasLimit = _blocks[root].GasLimit, Withdrawals = [] },
             ExecutionRequests = new ExecutionRequestsGloas(),
             BuilderIndex = Presets.BuilderIndexSelfBuild,
             BeaconBlockRoot = root,

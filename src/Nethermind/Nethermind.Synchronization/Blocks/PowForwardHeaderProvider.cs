@@ -275,7 +275,13 @@ public class PowForwardHeaderProvider(
                 return null;
             }
 
-            headersToRequest = Math.Min(headersToRequest, (ulong)bestPeer.MaxHeadersPerRequest());
+            int maxHeadersPerRequest = GetMaxHeadersPerRequest(bestPeer);
+            if (maxHeadersPerRequest <= 1)
+            {
+                return null;
+            }
+
+            headersToRequest = Math.Min(headersToRequest, (ulong)maxHeadersPerRequest);
             if (_logger.IsTrace) _logger.Trace($"Full sync request {_currentNumber}+{headersToRequest} to peer {bestPeer:hide} with {bestPeer.HeadNumber} blocks. Got {_currentNumber} and asking for {headersToRequest} more.");
 
             cancellation.ThrowIfCancellationRequested();
@@ -296,6 +302,8 @@ public class PowForwardHeaderProvider(
                     if (!CheckAncestorJump(bestPeer, headersSpan[0], ref _currentNumber)) continue;
                 }
 
+                // Only a batch that connects to our chain can be returned to the caller.
+                ValidateSeals(headers, cancellation, forceAll: true);
                 IOwnedReadOnlyList<BlockHeader> result = headers;
                 headers = null; // The caller owns it from here.
                 return result;
@@ -363,11 +371,10 @@ public class PowForwardHeaderProvider(
             cancellation.ThrowIfCancellationRequested();
             headers = FilterPosHeader(headers);
 
-            // Consistency must be checked before seals: ValidateSeals force-validates the last header, and
+            // Consistency must be checked before seals: ValidateSeals force-validates each header, and
             // its peer-chosen Number picks the Ethash epoch, whose cache is then built synchronously
             // (gigabytes, or billions of seed-hash rounds) before anything else could reject the response.
             ValidateBatchConsistency(peer, headers.AsSpan(), currentNumber);
-            ValidateSeals(headers, cancellation);
             return headers;
         }
         catch
@@ -404,12 +411,12 @@ public class PowForwardHeaderProvider(
         }
     }
 
-    protected void ValidateSeals(IReadOnlyList<BlockHeader?> headers, CancellationToken cancellation)
+    protected void ValidateSeals(IReadOnlyList<BlockHeader?> headers, CancellationToken cancellation, bool forceAll = false)
     {
         if (_logger.IsTrace) _logger.Trace("Starting seal validation");
         HintBatchRange(headers);
         ConcurrentQueue<Exception> exceptions = new();
-        int randomNumberForValidation = _rnd.Next(Math.Max(0, headers.Count - 2));
+        int randomNumberForValidation = forceAll ? -1 : _rnd.Next(Math.Max(0, headers.Count - 2));
         Parallel.For(0, headers.Count, (i, state) =>
         {
             if (cancellation.IsCancellationRequested)
@@ -430,11 +437,11 @@ public class PowForwardHeaderProvider(
                 bool lastBlock = i == headers.Count - 1;
                 // PoSSwitcher can't determine if a block is a terminal block if TD is missing due to another
                 // problem. In theory, this should not be a problem, but additional seal check does no harm.
-                bool terminalBlock = !lastBlock
+                bool terminalBlock = !forceAll && !lastBlock
                                      && headers.Count > 1
                                      && headers[i + 1].Difficulty == 0
                                      && headers[i].Difficulty != 0;
-                bool forceValidation = lastBlock || i == randomNumberForValidation || terminalBlock;
+                bool forceValidation = forceAll || lastBlock || i == randomNumberForValidation || terminalBlock;
                 if (!sealValidator.ValidateSeal(header, forceValidation))
                 {
                     if (_logger.IsTrace) _logger.Trace("One of the seals is invalid");
@@ -486,7 +493,11 @@ public class PowForwardHeaderProvider(
     /// <summary>Whether the seal validator needs a range hint to validate <paramref name="header"/>.</summary>
     protected virtual bool NeedsSealHint(BlockHeader header) => true;
 
-    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > (blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero);
+    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > ((blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero);
+
+    /// <summary>Returns the maximum number of headers to request from the selected peer. Values of one or less disable forward requests.</summary>
+    /// <param name="peer">The peer selected for the forward-header request.</param>
+    protected virtual int GetMaxHeadersPerRequest(PeerInfo peer) => peer.MaxHeadersPerRequest();
 
     protected virtual IOwnedReadOnlyList<BlockHeader> FilterPosHeader(IOwnedReadOnlyList<BlockHeader> headers) => headers;
 }

@@ -95,7 +95,7 @@ public sealed class SnapshotBundle : IDisposable
 
         ExpandCurrentPooledContent();
 
-        Metrics.ActiveSnapshotBundle++;
+        Metrics.IncrementActiveSnapshotBundle();
     }
 
     /// <summary>The buffer the trie nodes written through this bundle are recorded in, also resolving the nodes warmed for the current block; <c>null</c> for a trie-less bundle.</summary>
@@ -173,6 +173,14 @@ public sealed class SnapshotBundle : IDisposable
             return;
         }
 
+        GetSnapshotSlot(key, selfDestructStateIdx, out value);
+    }
+
+    internal bool HasBufferedStorage => !_changedSlots.IsEmpty || !_selfDestructedAccountAddresses.IsEmpty;
+
+    // The snapshot list stays fixed until Commit, which joins the parent-slot readers.
+    internal void GetSnapshotSlot(HashedKey<(Address, UInt256)> key, int selfDestructStateIdx, out UInt256? value)
+    {
         // Self-destructed at the point of the latest change
         if (selfDestructStateIdx == _snapshots.Count + _readOnlySnapshotBundle.SnapshotCount)
         {
@@ -183,7 +191,7 @@ public sealed class SnapshotBundle : IDisposable
         int currentBundleSelfDestructIdx = selfDestructStateIdx - _readOnlySnapshotBundle.SnapshotCount;
         for (int i = _snapshots.Count - 1; i >= 0; i--)
         {
-            if (_snapshots[i].TryGetStorage(key, out slotValue))
+            if (_snapshots[i].TryGetStorage(key, out UInt256? slotValue))
             {
                 value = slotValue;
                 return;
@@ -589,6 +597,6 @@ public sealed class SnapshotBundle : IDisposable
         // The scope's pins and the snapshots' pins keep the private records readable until they are released.
         if (_ownsNodeRecordBuffer) _nodeRecordBuffer!.Dispose();
 
-        Metrics.ActiveSnapshotBundle--;
+        Metrics.DecrementActiveSnapshotBundle();
     }
 }

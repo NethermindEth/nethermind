@@ -130,18 +130,6 @@ public class BlockHeaderBuilder : BuilderBase<BlockHeader>
 
     public BlockHeaderBuilder WithNumber(int blockNumber) => WithNumber((ulong)blockNumber);
 
-    public BlockHeaderBuilder WithTotalDifficulty(long totalDifficulty)
-    {
-        TestObjectInternal.TotalDifficulty = (ulong)totalDifficulty;
-        return this;
-    }
-
-    public BlockHeaderBuilder WithTotalDifficulty(ulong totalDifficulty)
-    {
-        TestObjectInternal.TotalDifficulty = totalDifficulty;
-        return this;
-    }
-
     public BlockHeaderBuilder WithGasLimit(ulong gasLimit)
     {
         TestObjectInternal.GasLimit = gasLimit;

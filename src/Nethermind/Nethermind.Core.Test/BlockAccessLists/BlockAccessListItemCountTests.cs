@@ -7,6 +7,7 @@ using System.Reflection;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp.Eip7928;
 using NUnit.Framework;
 using CoreCollectionExtensions = Nethermind.Core.Collections.CollectionExtensions;
 
@@ -179,12 +180,31 @@ public class BlockAccessListItemCountTests
         BlockAccessListAtIndex next = new() { Index = 2 };
         mutate(next);
         int counted = bal.CountNewItems(next);
-        bal.Merge(next);
+
+        byte[] beforeRejection = BlockAccessListDecoder.EncodeToBytes(bal);
+        bool rejected = !bal.TryMergeWithinBudget(next, counted - 1, out _);
+        byte[] afterRejection = BlockAccessListDecoder.EncodeToBytes(bal);
+        bool exactFit = bal.TryMergeWithinBudget(next, counted, out int exactItems);
+        GeneratedBlockAccessList withRoom = new();
+        withRoom.Merge(first);
+        bool fitsWithRoom = withRoom.TryMergeWithinBudget(next, long.MaxValue, out int added);
+        GeneratedBlockAccessList reference = new();
+        reference.Merge(first);
+        reference.Merge(next);
+        byte[] expectedBytes = BlockAccessListDecoder.EncodeToBytes(reference);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(rejected, Is.True);
+            Assert.That(afterRejection, Is.EqualTo(beforeRejection));
+            Assert.That(exactFit, Is.True);
+            Assert.That(fitsWithRoom, Is.True);
+            Assert.That(added, Is.EqualTo(expected));
+            Assert.That(exactItems, Is.EqualTo(expected));
             Assert.That(counted, Is.EqualTo(expected));
             Assert.That(bal.ItemCount - before, Is.EqualTo(counted));
+            Assert.That(BlockAccessListDecoder.EncodeToBytes(bal), Is.EqualTo(expectedBytes));
+            Assert.That(BlockAccessListDecoder.EncodeToBytes(withRoom), Is.EqualTo(expectedBytes));
         }
     }
 

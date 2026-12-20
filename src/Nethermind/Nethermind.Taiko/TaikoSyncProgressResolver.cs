@@ -48,6 +48,7 @@ public sealed class TaikoSyncProgressResolver(
     }
 
     public ulong FindBestFullState() => inner.FindBestFullState();
+    public void OnStateSynced(ulong blockNumber) => inner.OnStateSynced(blockNumber);
     public bool IsFastBlocksHeadersFinished() => inner.IsFastBlocksHeadersFinished();
     public bool IsFastBlocksBodiesFinished() => inner.IsFastBlocksBodiesFinished();
     public bool IsFastBlocksReceiptsFinished() => inner.IsFastBlocksReceiptsFinished();

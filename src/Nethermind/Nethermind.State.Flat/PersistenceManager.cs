@@ -58,9 +58,16 @@ public class PersistenceManager(
     private readonly ulong _compactSize = configuration.CompactSize;
     private readonly long _maxInMemorySnapshotBytes = (long)configuration.MaxInMemorySnapshotBytes;
     private readonly bool _enableLongFinality = configuration.EnableLongFinality;
+    // Under long finality a forced fold waits one CompactSize past the backstop, so a fold of at most CompactSize
+    // keeps the new base at or below the EIP-8252 window floor (head - backstop) and every
+    // in-window post-state stays reconstructable — including the last finalized block's, which a reorg may fork at.
+    // A wider bulk-imported base is persisted whole; it never held per-block states, so no stored state is lost.
+    private ulong ForcedPersistDepth => _backstopReorgDepth.SaturatingAdd(_enableLongFinality ? _compactSize : 0);
     // SemaphoreSlim rather than a Lock: the AddToPersistence drain awaits the compactor's async
     // Enqueue while holding the mutex, which a Lock.Scope (a ref struct) cannot span.
     private readonly SemaphoreSlim _persistenceLock = new(1, 1);
+    // The last persist's page-cache drop of its base blob ranges; joined by the next one and on dispose.
+    private Task _droppingBlobRanges = Task.CompletedTask;
     private StateId? _lastWarnedStall;
     private bool _warnedHeldPastBackstop;
     private const int InitialShutdownTailCapacity = 256;
@@ -113,11 +120,15 @@ public class PersistenceManager(
     ///   <item>Backstop fallback (if the finalized trigger persisted nothing): if
     ///   <c>snapshotsDepth &gt; </c> the backstop depth (<c>LongFinalityMaxReorgDepth</c> when long
     ///   finality is enabled, otherwise <c>MaxReorgDepth</c>, raised to at least
-    ///   <c>MinReorgDepth + CompactSize</c>) -> seed = the committed head.</item>
+    ///   <c>MinReorgDepth + CompactSize</c>) plus <c>CompactSize</c> when long finality is enabled, so a fold of at most <c>CompactSize</c>
+    ///   keeps the new base at or below the window floor (<c>head - backstop</c>), both measured from the forkchoice head
+    ///   (<see cref="IStateHeaderProvider.ForkchoiceHead"/>) -> seed = that head; when it is unknown or at or
+    ///   below the persisted base, the committed head, then the longest chain, then <c>latestSnapshot</c>.</item>
     ///   <item>Otherwise → no candidate; Phase 1 doesn't run, fall through to Phase 2.</item>
     /// </list>
     /// Phase 2 runs only with <see cref="_enableLongFinality"/> enabled AND
-    /// <c>SnapshotCount &gt; MaxInMemoryBaseSnapshotCount</c>. When it finds no conversion and a positive
+    /// <c>SnapshotCount &gt; MaxInMemoryBaseSnapshotCount</c>, and not while the next boundary is finalized
+    /// and merely short of the finalized trigger's depth gate within the count limit. When it finds no conversion and a positive
     /// <c>MaxInMemorySnapshotBytes</c> is exceeded, the next in-memory snapshot is force-persisted if that
     /// leaves at least <c>MinReorgDepth</c> blocks above the new base.
     /// </remarks>
@@ -135,6 +146,19 @@ public class PersistenceManager(
         ulong snapshotsDepth = currentPersistedState == StateId.PreGenesis
             ? latestSnapshot.BlockNumber + 1
             : latestSnapshot.BlockNumber.SaturatingSub(currentPersistedState.BlockNumber);
+
+        // The forkchoice-selected head anchors the backstop: a competing branch's newPayload advances the
+        // committed state and `latestSnapshot`, but the forced persist must fold along the chain forkchoice
+        // actually chose, or it prunes the selected head's branch. Use it only when it sits above the base
+        // (a head at or below it is stale/orphaned); null otherwise, and the committed/latest fallback holds.
+        StateId? forkchoiceHead = finalizedStateProvider.ForkchoiceHead is { } fcHeader
+            && (currentPersistedState == StateId.PreGenesis || fcHeader.Number > currentPersistedState.BlockNumber)
+            ? new StateId(fcHeader)
+            : null;
+        StateId forcedAnchor = forkchoiceHead ?? latestSnapshot;
+        ulong forcedDepth = currentPersistedState == StateId.PreGenesis
+            ? forcedAnchor.BlockNumber + 1
+            : forcedAnchor.BlockNumber.SaturatingSub(currentPersistedState.BlockNumber);
 
         // A held persist (the history image of a sync pivot reads the persisted columns) only converts.
         bool held = captureHook is { HoldsFlatPersist: true };
@@ -170,24 +194,37 @@ public class PersistenceManager(
         // persistable candidate (e.g. its synthetic boundary seed matched no live snapshot). An
         // `else if` here would let the always-satisfied finalized depth gate permanently shadow it
         // once MinReorgDepth is configured near the backstop depth, so deep state would never persist.
-        // Seed from the committed head so the forced persist follows the canonical chain rather than an
-        // arbitrary/longest fork (which RemoveSiblingAndDescendents would then orphan); fall back to the
-        // longest chain, then the latest state, only when nothing was committed this session.
-        if (!held && snapshotsDepth > _backstopReorgDepth)
+        // Measure the depth and seed from the forkchoice-selected head so the fold follows the chain
+        // forkchoice chose, not a competing branch whose newPayload advanced the committed state (which
+        // RemoveSiblingAndDescendents would then orphan). Fall back to committed, longest chain, then latest
+        // when the head is unknown or at or below the persisted base.
+        if (!held && forcedDepth > ForcedPersistDepth)
         {
             (PersistedSnapshot? persisted, Snapshot? inMemory) =
-                snapshotRepository.FindSnapshotToPersist(ForcedPersistSeed(latestSnapshot), currentPersistedState, _compactSize);
+                snapshotRepository.FindSnapshotToPersist(ForcedPersistSeed(forkchoiceHead, latestSnapshot), currentPersistedState, _compactSize);
             if (persisted is not null || inMemory is not null)
             {
                 if (_logger.IsWarn) _logger.Warn(
-                    $"In-memory state depth {snapshotsDepth} exceeded the force-persist backstop {_backstopReorgDepth}; " +
+                    $"In-memory state depth {forcedDepth} exceeded the force-persist backstop {_backstopReorgDepth}; " +
                     $"forcing persistence to bound memory (finalized block {finalizedBlockNumber}).");
                 return (persisted, inMemory, null);
             }
         }
 
         // ---- Phase 2: conversion to the persisted-snapshot tier ----
-        ConversionCandidate? conversion = _enableLongFinality && snapshotRepository.SnapshotCount > _maxInMemoryBaseSnapshotCount
+        // The finalized trigger above gates on the depth of the snapshot this job was queued for, while
+        // SnapshotCount also counts the blocks committed since. While catching up, that backlog alone pushes
+        // the count past the limit although finality is not stalled, and converting then routes every block
+        // through the persisted tier. With the next boundary finalized and only its depth gate pending, the
+        // jobs already queued persist it to RocksDB, so conversion waits for them while the job-relative
+        // depth still fits the count limit.
+        bool finalizedPersistPending = !held && finalizedBlockNumber >= nextBoundary
+            && latestSnapshot.BlockNumber.SaturatingSub(nextBoundary) < _minReorgDepth
+            && snapshotsDepth <= (ulong)_maxInMemoryBaseSnapshotCount
+            && snapshotRepository.GetLastCommittedStateId() is { } committed
+            && committed.BlockNumber.SaturatingSub(nextBoundary) >= _minReorgDepth;
+        ConversionCandidate? conversion = _enableLongFinality && !finalizedPersistPending
+            && snapshotRepository.SnapshotCount > _maxInMemoryBaseSnapshotCount
             ? TryFindSnapshotToConvert(currentPersistedState) : null;
         if (!held && conversion is null && _maxInMemorySnapshotBytes > 0 && snapshotsDepth > _minReorgDepth
             && snapshotRepository.InMemoryBytes > _maxInMemorySnapshotBytes
@@ -199,11 +236,11 @@ public class PersistenceManager(
             return (null, byteBudgetPersist, null);
         }
 
-        if (!held && conversion is null && snapshotsDepth > _backstopReorgDepth && _logger.IsWarn
-            && _lastWarnedStall != currentPersistedState)
+        if (!held && conversion is null && forcedDepth > ForcedPersistDepth
+            && _logger.IsWarn && _lastWarnedStall != currentPersistedState)
         {
             _lastWarnedStall = currentPersistedState;
-            _logger.Warn($"In-memory state depth {snapshotsDepth} exceeded the force-persist backstop {_backstopReorgDepth}, " +
+            _logger.Warn($"In-memory state depth {forcedDepth} exceeded the force-persist backstop {_backstopReorgDepth}, " +
                 $"but neither persistence nor conversion found a candidate (persisted {currentPersistedState}, " +
                 $"latest {latestSnapshot}, finalized block {finalizedBlockNumber}).");
         }
@@ -234,8 +271,8 @@ public class PersistenceManager(
             || !snapshotRepository.HasBasePersistedSnapshot(currentPersistedState))
         && latestSnapshot.BlockNumber.SaturatingSub(nextBoundary) < _minReorgDepth + _compactSize;
 
-    private StateId ForcedPersistSeed(in StateId latestSnapshot) =>
-        snapshotRepository.GetLastCommittedStateId() ?? snapshotRepository.GetLastSnapshotId() ?? latestSnapshot;
+    private StateId ForcedPersistSeed(StateId? forkchoiceHead, in StateId latestSnapshot) =>
+        forkchoiceHead ?? snapshotRepository.GetLastCommittedStateId() ?? snapshotRepository.GetLastSnapshotId() ?? latestSnapshot;
 
     /// <summary>
     /// Byte-pressure fallback of <see cref="DetermineSnapshotAction"/>: the next in-memory snapshot to persist,
@@ -696,8 +733,15 @@ public class PersistenceManager(
 
     public void Dispose()
     {
-        _cts.Dispose();
-        _persistenceLock.Dispose();
+        try
+        {
+            JoinBlobDrop(_droppingBlobRanges);
+        }
+        finally
+        {
+            _cts.Dispose();
+            _persistenceLock.Dispose();
+        }
     }
 
     internal void PersistSnapshot(Snapshot snapshot)
@@ -785,59 +829,122 @@ public class PersistenceManager(
     {
         long sw = Stopwatch.GetTimestamp();
 
-        // A linked CompactSized's NodeRefs scatter across the base snapshots' blob arenas, so
-        // the table scan below reads blobs out of order. Prefetch every base's contiguous RLP
-        // region up front so the kernel can stream them in as bulk read-ahead; once the
-        // CompactSized is written the same regions are dropped from the page cache (below) —
-        // they won't be read again. The leases are held for the whole method.
-        using PersistedSnapshotList bases = snapshotRepository.LeaseBaseSnapshotsInRange(snapshot.From, snapshot.To);
-        foreach (PersistedSnapshot baseSnapshot in bases)
-            baseSnapshot.AdviseWillNeedBlobRange();
+        if (OperatingSystem.IsLinux())
+            _droppingBlobRanges = WriteWithBlobReadAhead(snapshot, _droppingBlobRanges);
+        else
+            WritePersistedSnapshot(snapshot);
 
+        Metrics.FlatPersistenceTime.Observe(Stopwatch.GetTimestamp() - sw);
+    }
+
+    /// <summary>Persists the snapshot synchronously and returns the pending page-cache eviction.</summary>
+    internal Task WriteWithBlobReadAhead(PersistedSnapshot snapshot, Task previousDrop)
+    {
+        PersistedSnapshotList bases = snapshotRepository.LeaseBaseSnapshotsInRange(snapshot.From, snapshot.To);
+        bool handedOff = false;
+        try
+        {
+            // A linked CompactSized reads blobs out of order. Prefetch each base's contiguous range.
+            bool hasRanges = false;
+            foreach (PersistedSnapshot baseSnapshot in bases)
+            {
+                if (baseSnapshot.BlobRange.IsEmpty) continue;
+                hasRanges = true;
+                baseSnapshot.AdviseWillNeedBlobRange();
+            }
+
+            WritePersistedSnapshot(snapshot);
+            JoinBlobDrop(previousDrop);
+            if (!hasRanges) return Task.CompletedTask;
+
+            // Transfer the original leases only once the worker has been scheduled.
+            Task drop = Task.Run(() => DropBlobRanges(bases));
+            handedOff = true;
+            return drop;
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                try
+                {
+                    bases.Dispose();
+                }
+                catch (Exception e)
+                {
+                    // Cleanup must neither mask a write failure nor turn a committed batch into a failed persist.
+                    if (_logger.IsError) _logger.Error("Failed to release base blob ranges", e);
+                }
+            }
+        }
+    }
+
+    private void WritePersistedSnapshot(PersistedSnapshot snapshot)
+    {
         using WholeReadSession session = snapshot.BeginWholeReadSession();
         WholeReadScanner scanner = PersistedSnapshotScanner.ForWholeRead(session, snapshot);
-        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(snapshot.From, snapshot.To))
+        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(snapshot.From, snapshot.To);
+        try
+        {
+            // Single walk over column 0x01: SD, account, and slot sub-tags all sit in the
+            // same per-address inner table, so one outer pass + TryResolveAll resolves all
+            // three for each address. Per-address ordering (SD before SetAccount/SetStorage)
+            // is preserved within the row; cross-address ordering is irrelevant to the
+            // write batch.
+            foreach (WholeReadScanner.PerAddressEntry entry in scanner.PerAddresses)
+            {
+                Address address = entry.Address.ToAddress();
+                if (entry.SelfDestructFlag is false)
+                    batch.SelfDestruct(address);
+
+                if (entry.HasAccount)
+                    entry.WriteAccount(batch, address);
+
+                foreach (WholeReadScanner.SlotEntry slot in entry.Slots)
+                    batch.SetStorage(address, slot.Slot, slot.Value);
+            }
+
+            foreach (WholeReadScanner.StateNodeEntry entry in scanner.StateNodes)
+                entry.Write(batch);
+
+            foreach (WholeReadScanner.StorageNodeEntry entry in scanner.StorageNodes)
+                entry.Write(batch);
+        }
+        catch
+        {
+            // Disposal alone would commit the part written so far and record snapshot.To as persisted.
+            batch.Abort();
+            throw;
+        }
+    }
+
+    private void JoinBlobDrop(Task drop)
+    {
+        try
+        {
+            drop.GetAwaiter().GetResult();
+        }
+        catch (Exception e)
+        {
+            // The batch is already durable. A failed last-lease cleanup must not poison later persists.
+            if (_logger.IsError) _logger.Error("Failed to release base blob ranges", e);
+        }
+    }
+
+    private void DropBlobRanges(PersistedSnapshotList bases)
+    {
+        using (bases)
         {
             try
             {
-                // Single walk over column 0x01: SD, account, and slot sub-tags all sit in the
-                // same per-address inner table, so one outer pass + TryResolveAll resolves all
-                // three for each address. Per-address ordering (SD before SetAccount/SetStorage)
-                // is preserved within the row; cross-address ordering is irrelevant to the
-                // write batch.
-                foreach (WholeReadScanner.PerAddressEntry entry in scanner.PerAddresses)
-                {
-                    Address address = entry.Address.ToAddress();
-                    if (entry.SelfDestructFlag is false)
-                        batch.SelfDestruct(address);
-
-                    if (entry.HasAccount)
-                        entry.WriteAccount(batch, address);
-
-                    foreach (WholeReadScanner.SlotEntry slot in entry.Slots)
-                        batch.SetStorage(address, slot.Slot, slot.Value);
-                }
-
-                foreach (WholeReadScanner.StateNodeEntry entry in scanner.StateNodes)
-                    entry.Write(batch);
-
-                foreach (WholeReadScanner.StorageNodeEntry entry in scanner.StorageNodes)
-                    entry.Write(batch);
+                foreach (PersistedSnapshot baseSnapshot in bases)
+                    baseSnapshot.AdviseDontNeedBlobRange();
             }
-            catch
+            catch (Exception e)
             {
-                // Disposal alone would commit the part written so far and record snapshot.To as persisted.
-                batch.Abort();
-                throw;
+                if (_logger.IsDebug) _logger.Debug($"Could not drop base blob ranges from the page cache: {e.Message}");
             }
         }
-
-        // The CompactSized is now in RocksDB — drop the prefetched base blob ranges from the
-        // page cache rather than leaving them hot until the base snapshots are pruned.
-        foreach (PersistedSnapshot baseSnapshot in bases)
-            baseSnapshot.AdviseDontNeedBlobRange();
-
-        Metrics.FlatPersistenceTime.Observe(Stopwatch.GetTimestamp() - sw);
     }
 
 }
