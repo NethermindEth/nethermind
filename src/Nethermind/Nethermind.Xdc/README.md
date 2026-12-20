@@ -405,6 +405,24 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
   sync has stored the bodies below the pivot that the first epoch rewards read.
 
+### Snap sync and flat storage
+
+On a fresh database (`xdc-testnet` for Apothem):
+
+```sh
+nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
+```
+
+Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
+covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
+(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
+too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty` for a recent canonical pivot.
+
+Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+XDC profiles keep it disabled.
+
 ---
 
 ## Execution differences
@@ -445,7 +463,11 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 ### Gas limit and base fee
 
 - [`XdcGasLimitCalculator`](XdcGasLimitCalculator.cs) uses a fixed target (`TargetBlockGasLimit`, default
-  420,000,000) until `DynamicGasLimitBlock`, after which the standard target-adjusted calculator applies.
+  420,000,000) until `DynamicGasLimitBlock`. After genesis, each step towards the target must satisfy the parent gas limit bound.
+  Before the fork, coordinate the same target across producers. A producer that uses a different fixed ceiling
+  can build an invalid successor after the gas limit moves towards another target.
+  From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
+  producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
 - [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
   enabled, mirroring the reference client.
 
@@ -497,7 +519,7 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getSnapshotAtHash(hash)` | Candidate snapshot at a block hash |
 | `XDPoS_getSigners(block)` | Authorised signers at a block number |
 | `XDPoS_getSignersAtHash(hash)` | Authorised signers at a block hash |
-| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block |
+| `XDPoS_getMasternodesByNumber(block)` | Masternodes, standby nodes and penalties at a block; once the tiered reward fork is active, also the protector and observer tiers, each tier present only when it has nodes |
 | `XDPoS_getLatestPoolStatus()` | Current vote pool and timeout pool, keyed by pool key |
 | `XDPoS_getV2BlockByNumber(block)` | V2 block info: round, QC, committed status |
 | `XDPoS_getV2BlockByHash(hash)` | Same, by hash |
@@ -522,6 +544,11 @@ is not accepted by the log filter bounds of `eth_getLogs` and `eth_newFilter`, b
 | `eth_getOwnerByCoinbase(coinbase, block)` | Masternode owner for a coinbase address |
 | `eth_getRewardByHash(blockHash)` | Epoch reward breakdown for an epoch-switch block |
 | `eth_getTransactionAndReceiptProof(txHash)` | Merkle proofs for a transaction and its receipt |
+
+`eth_getTransactionAndReceiptProof` returns as `receiptRoot` the root of the trie its receipt proof is built from, as
+the reference client does. That trie holds each receipt with its transaction's type, while the header's `receiptsRoot`
+holds a sign transaction's receipt as a legacy receipt. In a block with a typed sign transaction the two roots
+therefore differ, for every transaction in the block, and the proof verifies against `receiptRoot` only.
 
 ---
 
@@ -550,6 +577,7 @@ on the block number *and* the consensus round.
 | `blockSignerContract` | address | Target of signing transactions |
 | `randomizeSMCBinary` | address | Randomize contract; fee-exempt |
 | `XDCXAddressBinary`, `XDCXLendingAddressBinary`, `XDCXLendingFinalizedTradeAddressBinary`, `tradingStateAddressBinary` | address | DEX/lending contracts with special transaction handling |
+| `trc21IssuerSMC`, `xdcxListingSMC`, `relayerRegistrationSMC`, `lendingRegistrationSMC` | address | Registration contracts reported by `XDPoS_networkInformation`; the zero address when unset |
 | `MergeSignRange` | blocks | Only blocks at multiples of this height are signed and counted for rewards. `15` |
 | `RangeReturnSigner` | blocks | Comeback scan window before `TIPUpgradePenalty`. `150` |
 | `genesisMasternodes` | address[] | Initial committee; parsed from genesis `extraData` when `switchBlock == 0` |
@@ -566,7 +594,7 @@ on the block number *and* the consensus round.
 | `BlackListHFNumber` | Blacklist enforcement |
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
-| `DynamicGasLimitBlock` | Target-adjusted gas limit instead of the fixed target |
+| `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
 
 ### `v2Configs` — round-scoped parameters
 

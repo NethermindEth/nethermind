@@ -1789,6 +1789,37 @@ public class HistoryWriterTests
     }
 
     [Test]
+    public void V3_RewrittenSlotSurvivesUntilNextDestructInSameWalk([Values] bool initiallyEmpty, [Values] bool persisted)
+    {
+        (HistoryWriter writer, HistoryReader reader) = CreateWindowedPair(retentionBlocks: 1000);
+        if (!initiallyEmpty)
+            _db.GetColumnDb(FlatDbColumns.Storage).PutSpan(StorageKey(AddrA, Slot2), EncodedHistorySlot(0x0b));
+        writer.SeedGenesis([], StateAt(0).StateRoot);
+
+        if (initiallyEmpty) CommitBlock(0, 1, storageChanges: [(AddrA, Slot2, HistorySlot(0x0b))]);
+        ulong first = initiallyEmpty ? 2UL : 1UL;
+        CommitBlock(first - 1, first, storageChanges: [(AddrA, Slot1, HistorySlot(0x0a))], selfDestructs: [(AddrA, false)]);
+        CommitBlock(first, first + 1, accountChanges: [(AddrA, null)], selfDestructs: [(AddrA, false)]);
+        CommitBlock(first + 1, first + 2, accountChanges: [(AddrA, new Account(1, 100))], storageChanges: [(AddrA, Slot1, HistorySlot(0x0c))]);
+        if (persisted)
+        {
+            for (ulong height = 1; height <= first + 2; height++) ConvertToPersistedTier(height);
+        }
+
+        writer.CaptureUpTo(StateAt(first + 2), _repository, CancellationToken.None);
+        _db.GetColumnDb(FlatDbColumns.Storage).Remove(StorageKey(AddrA, Slot2));
+        _db.GetColumnDb(FlatDbColumns.Storage).PutSpan(StorageKey(AddrA, Slot1), EncodedHistorySlot(0x0c));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetStorage(first - 1, AddrA, Slot1, out _), Is.False);
+            Assert.That(reader.TryGetStorage(first, AddrA, Slot1, out UInt256 value), Is.True);
+            Assert.That(value.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 0x0a }));
+            Assert.That(reader.TryGetStorage(first + 1, AddrA, Slot1, out _), Is.False);
+        }
+    }
+
+    [Test]
     public void V3_SlotFirstWrittenBelowADestructInTheSameWalk_ReadsItsValueBetweenTheTwoBlocks()
     {
         (HistoryWriter windowedWriter, HistoryReader windowedReader) = CreateWindowedPair(retentionBlocks: 1000);

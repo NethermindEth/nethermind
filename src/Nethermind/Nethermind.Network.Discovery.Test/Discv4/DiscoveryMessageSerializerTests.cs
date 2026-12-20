@@ -153,6 +153,22 @@ public class DiscoveryMessageSerializerTests
             Throws.TypeOf<NetworkingException>().And.Message.EqualTo("Invalid packet hash"));
     }
 
+    [Test]
+    public void PingMessage_rejects_recovery_id_above_one([Values(2, 3, 27, 255)] int recoveryId)
+    {
+        PingMsg message =
+            new(_privateKey.PublicKey, 60 + _timestamper.UnixTime.MillisecondsLong, _farAddress, _nearAddress,
+                new byte[32])
+            { FarAddress = _farAddress };
+
+        byte[] data = _messageSerializationService.SerializeToArray(message);
+        data[Hash256.Size + Signature.Size - 1] = (byte)recoveryId;
+        ValueKeccak.Compute(data.AsSpan(Hash256.Size)).Bytes.CopyTo(data);
+
+        Assert.That(() => _messageSerializationService.Deserialize<PingMsg>(data),
+            Throws.TypeOf<NetworkingException>().And.Message.EqualTo("Invalid signature recovery id"));
+    }
+
     [TestCase("10.0.0.5", "192.168.1.2")]
     [TestCase("2001:db8::1", "2001:db8::2")]
     public void PingMessage_Serializes_Endpoint_Ports_In_Discv4_Order(string sourceIpAddress, string destinationIpAddress)

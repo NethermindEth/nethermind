@@ -139,8 +139,8 @@ namespace Nethermind.AuRa.Test
         private static (BlockHeader Parent, BlockHeader Header) AtGnosisLondon(TestStateHeaderProvider stateHeaderProvider, IBlockTree blockTree)
         {
             BlockHeader parent = Build.A.BlockHeader.WithNumber(GnosisSpecProvider.LondonBlockNumber - 1)
-                .WithStateRoot(stateHeaderProvider.Parent!.StateRoot!).WithTotalDifficulty(0).TestObject;
-            blockTree.Insert(parent);
+                .WithStateRoot(stateHeaderProvider.Parent!.StateRoot!).TestObject;
+            blockTree.Insert(parent, UInt256.Zero);
             stateHeaderProvider.Parent = parent;
             return (parent, Build.A.BlockHeader.WithAuthor(TestItem.AddressD).WithParent(parent).TestObject);
         }
@@ -171,8 +171,7 @@ namespace Nethermind.AuRa.Test
                 BlockHeader header = Build.A.BlockHeader
                     .WithAuthor(TestItem.AddressD)
                     .WithParent(parent)
-                    .WithTimestamp(parent.Timestamp + 12)
-                    .WithTotalDifficulty(0).TestObject;
+                    .WithTimestamp(parent.Timestamp + 12).TestObject;
                 header.IsPostMerge = isPostMerge;
                 Block block = Build.A.Block.WithHeader(header).TestObject;
                 BlockHeader res = auRaBlockProcessor.Process(
@@ -180,7 +179,7 @@ namespace Nethermind.AuRa.Test
                     new List<Block> { block },
                     ProcessingOptions.None,
                     NullBlockTracer.Instance)[0].Header;
-                blockTree.Insert(res);
+                blockTree.Insert(res, UInt256.Zero);
                 return res;
             }
 

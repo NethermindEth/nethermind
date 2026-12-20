@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using ConcurrentCollections;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
@@ -14,6 +15,8 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.State;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.Sync;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
@@ -114,7 +117,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddSingleton<ISyncModeSelector>(_ =>
             {
                 ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.Full : SyncMode.StateNodes);
                 selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
                     .Returns(call => Interlocked.Increment(ref waitCount) == 1
                         ? Task.CompletedTask
@@ -134,7 +137,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             if (staticPivot)
             {
                 await round.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.FastSync));
+                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.Full));
             }
             else
             {
@@ -169,7 +172,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddSingleton<ISyncModeSelector>(_ =>
             {
                 ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.Full : SyncMode.StateNodes);
                 selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
                     .Returns(call => Interlocked.Increment(ref waitCount) == 1
                         ? Task.CompletedTask
@@ -191,7 +194,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (staticPivot)
             {
-                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.FastSync));
+                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.Full));
             }
         }
         finally
@@ -200,6 +203,69 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
 
         _ = _snapSyncRunner.Received(staticPivot ? 1 : 0).Run(Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Snap_sync_waits_for_the_headers_again_after_a_state_nodes_mode_drop()
+    {
+        const ulong header = 100;
+        int waitCount = 0;
+        ulong lagAfterReconnect = 300;
+        TaskCompletionSource lagRechecked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource snapStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddSingleton<ISyncModeSelector>(_ =>
+            {
+                ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.Disconnected : SyncMode.Full | SyncMode.StateNodes);
+                selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+                    .Returns(_ =>
+                    {
+                        Interlocked.Increment(ref waitCount);
+                        return Task.CompletedTask;
+                    });
+                return selector;
+            })
+            .AddSingleton<ISyncProgressResolver>(_ =>
+            {
+                ISyncProgressResolver resolver = Substitute.For<ISyncProgressResolver>();
+                resolver.FindBestHeader().Returns(header);
+                return resolver;
+            })
+            .AddSingleton<IBeaconSyncStrategy>(_ =>
+            {
+                IBeaconSyncStrategy strategy = Substitute.For<IBeaconSyncStrategy>();
+                strategy.GetTargetBlockHeight().Returns(_ =>
+                {
+                    if (Volatile.Read(ref waitCount) <= 1) return (ulong?)header;
+                    lagRechecked.TrySetResult();
+                    return header + Volatile.Read(ref lagAfterReconnect);
+                });
+                return strategy;
+            }));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        BlockHeader pivot = container.Resolve<IBlockTree>().FindHeader(10)!;
+        _snapSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            snapStarted.TrySetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+        });
+
+        using CancellationTokenSource cts = new();
+        Task snap = runner.RunSnapSyncWithBalHealing(pivot, cts.Token);
+        try
+        {
+            Task first = await Task.WhenAny(lagRechecked.Task, snapStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(first, Is.SameAs(lagRechecked.Task), "snap sync must not start while the headers are far behind");
+
+            Volatile.Write(ref lagAfterReconnect, 0);
+            await snapStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await CancelAndDrain(cts, snap);
+        }
     }
 
     private static async Task CancelAndDrain(CancellationTokenSource cancellation, Task task)
@@ -614,7 +680,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     }
 
     [Test]
-    public async Task Syncs_to_a_new_pivot_when_the_tree_sync_pivot_is_reorged_out_during_verification()
+    public async Task Syncs_to_a_new_pivot_when_the_tree_sync_pivot_is_reorged_out_during_verification([Values] bool intermediate)
     {
         RemoteDbContext remote = new(_logManager);
         remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
@@ -624,7 +690,9 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
         IBlockTree? blockTree = null;
         List<BlockHeader> verified = [];
+        List<BlockHeader> consumed = [];
         await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
+            .AddDecorator<IStateSyncPivot>((_, inner) => intermediate ? new IntermediateStateSyncPivot(inner, consumed.Add) : inner)
             .AddDecorator<ISyncConfig>((_, cfg) =>
             {
                 cfg.VerifyTrieOnStateSyncFinished = true;
@@ -642,14 +710,78 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
-        Assert.That(verified, Has.Count.EqualTo(2));
+        Assert.That(verified, Has.Count.EqualTo(intermediate ? 3 : 2));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(verified[1].Hash, Is.Not.EqualTo(verified[0].Hash));
             Assert.That(blockTree.IsMainChain(verified[1]), Is.True);
+            Assert.That(consumed, Is.EqualTo(intermediate ? new[] { verified[1] } : []));
         }
 
         stateBoundary.Received(1).OldestStateBlock = verified[1].Number;
+    }
+
+    [TestCase(true, TestName = "Does_not_publish_an_unverified_intermediate_flat_state_when_final_verification_is_disabled")]
+    [TestCase(false, TestName = "Releases_intermediate_flat_state_when_the_consumer_throws")]
+    public async Task Failed_intermediate_flat_state_does_not_leave_published_state(bool failVerification)
+    {
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(TestItem.AddressA, Build.An.Account.WithBalance(1).TestObject);
+        remote.StateTree.Commit();
+
+        List<BlockHeader> verified = [];
+        List<BlockHeader> consumed = [];
+        bool stateWasAvailableToConsumer = false;
+        await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
+            .AddDecorator<IStateSyncPivot>((context, inner) =>
+            {
+                FlatSyncState syncState = context.Resolve<FlatSyncState>();
+                return new IntermediateStateSyncPivot(inner, pivot =>
+                {
+                    consumed.Add(pivot);
+                    stateWasAvailableToConsumer = syncState.HasState(new StateId(pivot));
+                    throw new InvalidOperationException("Gap snapshot consumer failed.");
+                });
+            })
+            .AddDecorator<ISyncConfig>((_, config) =>
+            {
+                config.VerifyTrieOnStateSyncFinished = false;
+                return config;
+            })
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+            {
+                verified.Add(pivot);
+                return !failVerification;
+            })), useFlatDb: true);
+        IStateSyncRunner runner = container.Resolve<IStateSyncRunner>();
+
+        InvalidOperationException? failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            runner.Run(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength)));
+
+        Assert.That(verified, Has.Count.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure?.Message, Does.Contain(failVerification ? "did not pass verification" : "Gap snapshot consumer failed"));
+            Assert.That(consumed, Has.Count.EqualTo(failVerification ? 0 : 1));
+            Assert.That(stateWasAvailableToConsumer, Is.EqualTo(!failVerification));
+            Assert.That(container.Resolve<FlatSyncState>().HasState(new StateId(verified[0])), Is.False);
+            Assert.That(container.Resolve<IStateBoundary>().OldestStateBlock, Is.Null);
+        }
+    }
+
+    private sealed class IntermediateStateSyncPivot(IStateSyncPivot inner, Action<BlockHeader> consume) : IStateSyncPivot
+    {
+        private bool _completed;
+        public BlockHeader? GetPivotHeader() => inner.GetPivotHeader();
+        public void UpdateHeaderForcefully() => inner.UpdateHeaderForcefully();
+        public ConcurrentHashSet<Hash256> UpdatedStorages => inner.UpdatedStorages;
+        public ulong Diff => inner.Diff;
+        public bool CanFinalize(BlockHeader pivot) => _completed;
+        public void OnStateSynced(BlockHeader pivot)
+        {
+            consume(pivot);
+            _completed = true;
+        }
     }
 
     // On a slow chain or a large state, verification outlasts the 128 blocks the full state finder looks back by default.
@@ -713,7 +845,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         ISyncPeer peer = Substitute.For<ISyncPeer>();
         peer.HeadHash.Returns(bestHeader.Hash);
         peer.HeadNumber.Returns(bestHeader.Number);
-        peer.TotalDifficulty.Returns(bestHeader.TotalDifficulty!.Value);
+        peer.TotalDifficulty.Returns(blockTree.GetTotalDifficulty(bestHeader)!.Value);
         peer.IsInitialized.Returns(true);
         ISyncPeerPool peerPool = Substitute.For<ISyncPeerPool>();
         peerPool.InitializedPeers.Returns(_ => [new PeerInfo(peer)]);
