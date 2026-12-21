@@ -420,8 +420,11 @@ public partial class BlockProcessorTests
             ReadResult read = await pipe.Reader.ReadAsync(readTimeout.Token);
             try
             {
-                Assert.That(read.Buffer.Length, Is.GreaterThan(16 * 1024), "only the second result can fill the pipe");
-                Assert.That(run.IsCompleted, Is.False);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(read.Buffer.Length, Is.GreaterThan(16 * 1024), "only the second result can fill the pipe");
+                    Assert.That(run.IsCompleted, Is.False);
+                }
                 flushStarted.Set();
                 GethTraceDeadlineException? failure = await Assert.ThrowsAsync<GethTraceDeadlineException>(async () => await run.WaitAsync(TimeSpan.FromSeconds(10)));
                 Assert.That(failure!.Message, Is.EqualTo("execution timeout"), "worker expiry must wake the writer without draining the pipe");
