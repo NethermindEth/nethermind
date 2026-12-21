@@ -101,9 +101,9 @@ public class NativeCallTracerCallFrameConverter : JsonConverter<NativeCallTracer
         }
         else if (isEip8037Enabled)
         {
-            ulong spill = (ulong)Math.Max(0, value.StateGasUsed - (long)value.StateGasReservoir);
+            ulong spill = value.GasUsedIsRegular ? 0 : (ulong)Math.Max(0, value.StateGasUsed - (long)value.StateGasReservoir);
             writer.WritePropertyName("regularGasUsed"u8);
-            WriteValue(writer, value.RegularGasUsed ?? value.GasUsed - spill, options);
+            WriteValue(writer, value.GasUsed - spill, options);
             writer.WritePropertyName("stateGasUsed"u8);
             if (value.StateGasUsed < 0)
                 writer.WriteStringValue($"-0x{-value.StateGasUsed:x}");

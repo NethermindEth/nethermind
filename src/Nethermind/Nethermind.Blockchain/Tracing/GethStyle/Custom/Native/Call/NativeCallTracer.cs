@@ -450,7 +450,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
                 frameCallFrame.GasUsed = frameReceipt.ExecutionGasUsed;
                 // Each frame is a top-level invocation, so only its receipt has its state gas.
                 frameCallFrame.StateGasUsed = (long)frameReceipt.StateGasUsed;
-                frameCallFrame.RegularGasUsed = frameReceipt.ExecutionGasUsed;
+                frameCallFrame.GasUsedIsRegular = true;
 
                 if (_config.WithLog && frameReceipt.Logs.Length == 0)
                 {
@@ -485,6 +485,8 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             To = frame.Target ?? _sender,
             Value = isStatic ? null : frame.Value,
             Input = frame.Data,
+            // A default-code VERIFY frame runs outside the VM, from its whole state gas limit.
+            StateGasReservoir = frameReceipt.Status == TxFrameReceipt.StatusSuccess ? frame.StateGasLimit : 0,
             Error = UndispatchedFrameError(frameIndex, frameReceipt)
         };
     }

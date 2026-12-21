@@ -438,7 +438,8 @@ public static partial class EvmInstructions
         bool chargesNewAccount = ChargesNewAccount<TSpec>(state, target, hasValueTransfer);
         if (chargesNewAccount && !TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref gas)) goto OutOfGas;
         // A later halt drops the step's state gas cost, and a refill on low balance does not lower it, as for CALL.
-        if (TTracingInst.IsActive && TEip8037.IsActive && chargesNewAccount) vm.TraceOperationStateGasCost(TGasPolicy.GetNewAccountStateCost());
+        long traceStateGasCost = TTracingInst.IsActive && TEip8037.IsActive && chargesNewAccount ? TGasPolicy.GetNewAccountStateCost() : 0;
+        if (traceStateGasCost != 0) vm.TraceOperationStateGasCost(traceStateGasCost);
 
         // EIP-8279: both post balances, as for a value CALL.
         Address executingAccount = vmState.Env.ExecutingAccount;
@@ -466,6 +467,8 @@ public static partial class EvmInstructions
                 UInt256 executingBalance = state.GetBalance(executingAccount);
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in executingBalance, executingBalance - value))
                     goto OutOfGas;
+                if (TTracingInst.IsActive && TEip8037.IsActive)
+                    traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in executingBalance, executingBalance - value);
             }
 
             if (vmState.AccessTracker.IsTransientCreate(state, target, out original))
@@ -473,7 +476,11 @@ public static partial class EvmInstructions
                 UInt256 targetBalance = state.GetBalance(target);
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in targetBalance, targetBalance + value))
                     goto OutOfGas;
+                if (TTracingInst.IsActive && TEip8037.IsActive)
+                    traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in targetBalance, targetBalance + value);
             }
+
+            if (TTracingInst.IsActive && TEip8037.IsActive) vm.TraceOperationStateGasCost(traceStateGasCost);
         }
 
         // Traced as a zero-gas CALL that runs no code.

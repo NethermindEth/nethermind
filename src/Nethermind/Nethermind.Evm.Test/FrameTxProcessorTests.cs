@@ -6064,6 +6064,36 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    /// <summary>A default-code <c>VERIFY</c> frame runs outside the VM from its whole state gas limit, while a
+    /// skipped frame never starts.</summary>
+    [Test]
+    public void TraceCall_DefaultCodeVerifyFrame_EntersWithItsStateGasLimit()
+    {
+        const ulong verifyStateGasLimit = 50_000;
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        DeployContract(Recipient, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        DeployContract(Observer, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, executionGasLimit: 200_000,
+            verifyStateGasLimit, UInt256.Zero, default);
+
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, verify,
+            Frame(FrameMode.Sender, FrameFlags.AtomicBatch, target: Recipient),
+            Frame(FrameMode.Sender, target: Observer));
+
+        (JsonDocument trace, TxFrameReceipt[] receipts) = TraceCall(tx);
+        using JsonDocument document = trace;
+        JsonElement frames = document.RootElement.GetProperty("calls");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipts[1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(receipts[3].Status, Is.EqualTo(TxFrameReceipt.StatusSkipped));
+            Assert.That(frames[1].GetProperty("stateGasReservoir").GetString(), Is.EqualTo($"0x{verifyStateGasLimit:x}"));
+            Assert.That(frames[1].GetProperty("regularGasUsed").GetString(), Is.EqualTo($"0x{receipts[1].ExecutionGasUsed:x}"));
+            Assert.That(frames[3].GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0x0"));
+        }
+    }
+
     private static IEnumerable<TestCaseData> PreDispatchTraceCases()
     {
         foreach (PreDispatchExit exit in Enum.GetValues<PreDispatchExit>())

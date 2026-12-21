@@ -577,8 +577,11 @@ public partial class GethStyleTracer(
                 () => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options), options.TxHash, options.DeadlineScope),
             { Tracer.Length: > 0 } => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options),
             // A simulation runs blocks of more than one fork through this tracer, so it reads the fork of each block.
-            _ => new GethLikeBlockMemoryTracer(options, (long)specProvider.GetSpec(block).GasCosts.DestroyRefund, specProvider.GetSpec(block).IsEip8037Enabled, specProvider),
+            _ => CreateMemoryTracer(options, specProvider.GetSpec(block), specProvider),
         };
+
+    private static GethLikeBlockMemoryTracer CreateMemoryTracer(GethTraceOptions options, IReleaseSpec spec, ISpecProvider specProvider) =>
+        new(options, (long)spec.GasCosts.DestroyRefund, spec.IsEip8037Enabled, specProvider);
 
     private static NativeTracerFactory CreateNativeTracerFactory(GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider, Func<Block, Transaction, BlockLogIndex>? logIndex) =>
         (b, tx) => GethLikeNativeTracerFactory.CreateTracer(

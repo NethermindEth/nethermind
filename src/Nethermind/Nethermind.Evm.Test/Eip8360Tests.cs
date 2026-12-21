@@ -41,6 +41,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     private static readonly IReleaseSpec EnabledSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true };
     private static readonly ISpecProvider EnabledSpecProvider = new TestSpecProvider(EnabledSpec);
     private static readonly IReleaseSpec SetSelfDelegateSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip7851Enabled = true };
+    private static readonly IReleaseSpec PaySpec = new OverridableReleaseSpec(EnabledSpec) { IsEip5920Enabled = true };
     private static readonly IReleaseSpec SetCodeFromSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8360Enabled = true, IsEip8298Enabled = true };
 
     private static readonly Address Factory = TestItem.AddressC;
@@ -449,17 +450,7 @@ public class Eip8360Tests : VirtualMachineTestsBase
     [TestCase(false, TestName = "SELFDESTRUCT crediting a TCREATE account charges state gas")]
     public void Self_destruct_follows_the_eip_tables(bool fromTransientCreate)
     {
-        byte[] init = fromTransientCreate ? Prepare.EvmCode.SELFDESTRUCT(Sink).Done : EmptyInit;
-        Address tcreated = TCreateAddress(Factory, init);
-        // A pre-existing library, so EIP-6780 only moves its balance.
-        InstallCode(Library, Prepare.EvmCode.SELFDESTRUCT(tcreated).Done, 4);
-        Prepare factory = Prepare.EvmCode.TCreate(init, Salt, (UInt256)(fromTransientCreate ? 5 : 0)).Op(Instruction.POP);
-        if (!fromTransientCreate)
-        {
-            factory.Call(Library, CallGas).Op(Instruction.POP);
-        }
-
-        InstallCode(Factory, factory.STOP().Done, 100);
+        Address tcreated = InstallTransientCreateTransfer(Instruction.SELFDESTRUCT, fromTransientCreate);
 
         TestAllTracerWithOutput tracer = Run();
 
@@ -518,18 +509,9 @@ public class Eip8360Tests : VirtualMachineTestsBase
     [TestCase(false, TestName = "PAY crediting a TCREATE account charges state gas")]
     public void Pay_follows_the_eip_tables(bool fromTransientCreate)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(EnabledSpec) { IsEip5920Enabled = true };
-        byte[] init = fromTransientCreate ? Eip5920Tests.Pay(Prepare.EvmCode, Sink, 5).STOP().Done : EmptyInit;
-        Address tcreated = TCreateAddress(Factory, init);
-        Prepare factory = Prepare.EvmCode.TCreate(init, Salt, (UInt256)(fromTransientCreate ? 5 : 0)).Op(Instruction.POP);
-        if (!fromTransientCreate)
-        {
-            Eip5920Tests.Pay(factory, tcreated, 4).Op(Instruction.POP);
-        }
+        Address tcreated = InstallTransientCreateTransfer(Instruction.PAY, fromTransientCreate);
 
-        InstallCode(Factory, factory.STOP().Done, 100);
-
-        TestAllTracerWithOutput tracer = Run(spec);
+        TestAllTracerWithOutput tracer = Run(PaySpec);
 
         using (Assert.EnterMultipleScope())
         {
@@ -539,6 +521,22 @@ public class Eip8360Tests : VirtualMachineTestsBase
             Assert.That(TestState.GetBalance(Sink), Is.EqualTo((UInt256)(fromTransientCreate ? 6 : 1)));
             AssertFinalized(tcreated, (UInt256)(fromTransientCreate ? 0 : 4));
         }
+    }
+
+    /// <remarks>The transfers pay no NEW_ACCOUNT, so the step's state gas is the EIP-8360 balance change alone.</remarks>
+    [Test]
+    public void Struct_log_reports_the_state_gas_of_a_tcreate_balance_change(
+        [Values(Instruction.SELFDESTRUCT, Instruction.PAY)] Instruction opcode, [Values] bool fromTransientCreate)
+    {
+        InstallTransientCreateTransfer(opcode, fromTransientCreate);
+        (Block block, Transaction tx) = BuildFactoryCall();
+        GethLikeTxMemoryTracer tracer = new(tx, GethTraceOptions.Default, isEip8037Enabled: true);
+
+        ExecuteFactoryCall(block, tx, tracer, PaySpec);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        GethTxTraceEntry step = trace.Entries.Single(e => e.Opcode == opcode.ToString());
+        Assert.That(step.StateGasCost, Is.EqualTo(fromTransientCreate ? -GasCostOf.NewAccountState : GasCostOf.NewAccountState));
     }
 
     [Test]
@@ -1151,6 +1149,32 @@ public class Eip8360Tests : VirtualMachineTestsBase
         spec ??= Spec;
         (processor ?? _processor).Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
         TestState.Commit(spec);
+    }
+
+    /// <summary>Installs a factory that moves value out of the TCREATE account it creates, or into it, with
+    /// <paramref name="opcode"/>: SELFDESTRUCT or PAY.</summary>
+    /// <returns>The TCREATE account.</returns>
+    private Address InstallTransientCreateTransfer(Instruction opcode, bool fromTransientCreate)
+    {
+        bool selfDestructs = opcode == Instruction.SELFDESTRUCT;
+        byte[] init = !fromTransientCreate ? EmptyInit
+            : selfDestructs ? Prepare.EvmCode.SELFDESTRUCT(Sink).Done
+            : Eip5920Tests.Pay(Prepare.EvmCode, Sink, 5).STOP().Done;
+        Address tcreated = TCreateAddress(Factory, init);
+        Prepare factory = Prepare.EvmCode.TCreate(init, Salt, (UInt256)(fromTransientCreate ? 5 : 0)).Op(Instruction.POP);
+        if (!fromTransientCreate && selfDestructs)
+        {
+            // A pre-existing library, so EIP-6780 only moves its balance.
+            InstallCode(Library, Prepare.EvmCode.SELFDESTRUCT(tcreated).Done, 4);
+            factory.Call(Library, CallGas).Op(Instruction.POP);
+        }
+        else if (!fromTransientCreate)
+        {
+            Eip5920Tests.Pay(factory, tcreated, 4).Op(Instruction.POP);
+        }
+
+        InstallCode(Factory, factory.STOP().Done, 100);
+        return tcreated;
     }
 
     private (Block Block, Transaction Tx) BuildFactoryCall()

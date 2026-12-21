@@ -511,12 +511,17 @@ public static partial class EvmInstructions
         // EIP-8360: price the balance changes of TCREATE accounts on either side of the transfer. A self-targeting
         // SELFDESTRUCT moves no value; a pre-EIP-8246 burn happens at tx finalization, outside the tables.
         ulong traceTransientCreateCost = 0;
+        long traceStateGasCost = TTracingInst.IsActive && TEip8037.IsActive && chargesNewAccount ? TGasPolicy.GetNewAccountStateCost() : 0;
         if (TSpec.IsEip8360Enabled && vmState.AccessTracker.TransientCreates is not null && !result.IsZero && !inheritor.Equals(executingAccount))
         {
             if (vmState.IsTransientCreateContext
                 && vmState.AccessTracker.IsTransientCreate(state, executingAccount, out UInt256 original))
             {
-                if (TTracingInst.IsActive) traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in result);
+                if (TTracingInst.IsActive)
+                {
+                    traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in result);
+                    if (TEip8037.IsActive) traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in result, UInt256.Zero);
+                }
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in result, UInt256.Zero))
                 {
                     if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, "out of gas");
@@ -527,7 +532,11 @@ public static partial class EvmInstructions
             if (vmState.AccessTracker.IsTransientCreate(state, inheritor, out original))
             {
                 UInt256 inheritorBalance = state.GetBalance(inheritor);
-                if (TTracingInst.IsActive) traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in inheritorBalance);
+                if (TTracingInst.IsActive)
+                {
+                    traceTransientCreateCost += TransientCreateBalanceWriteCost<TSpec>(in original, in inheritorBalance);
+                    if (TEip8037.IsActive) traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in inheritorBalance, inheritorBalance + result);
+                }
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in inheritorBalance, inheritorBalance + result))
                 {
                     if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, "out of gas");
@@ -536,7 +545,7 @@ public static partial class EvmInstructions
             }
         }
 
-        if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, null);
+        if (TTracingInst.IsActive) TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, traceAccessCost, chargesNewAccount, traceTransientCreateCost, null, traceStateGasCost);
 
         // EIP-8279: a sweep to another account puts both post balances in the block access list.
         if (TSpec.IsEip8279Enabled && !result.IsZero && !inheritor.Equals(executingAccount)
@@ -596,6 +605,15 @@ public static partial class EvmInstructions
     private static ulong TransientCreateBalanceWriteCost<TSpec>(in UInt256 original, in UInt256 current) where TSpec : struct, ISelfDestructSpec =>
         TSpec.IsEip8038Enabled && current == original ? Eip8038Constants.AccountWrite : 0;
 
+    /// <summary>The signed state gas EIP-8360 charges for a TCREATE account's balance change under EIP-8037: NEW_ACCOUNT
+    /// when the balance leaves a zero original balance, and a refill of it when the balance returns to zero.</summary>
+    private static long TransientCreateBalanceStateCost<TGasPolicy>(in UInt256 original, in UInt256 current, in UInt256 next)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy> =>
+        !original.IsZero || current == next ? 0
+        : current.IsZero ? TGasPolicy.GetNewAccountStateCost()
+        : next.IsZero ? -TGasPolicy.GetNewAccountStateCost()
+        : 0;
+
     /// <summary>Reports SELFDESTRUCT's cost from the step after its last gas charge and before it moves the balance, as Geth charges it before executing.</summary>
     /// <remarks>
     /// The cost holds execution gas alone, as Geth's <c>OnOpcode</c> reports it, so state gas (EIP-8037's new account,
@@ -603,7 +621,7 @@ public static partial class EvmInstructions
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(VirtualMachine<TGasPolicy> vm, ulong accessCost, bool chargesNewAccount,
-        ulong transientCreateCost, string? error)
+        ulong transientCreateCost, string? error, long stateGasCost = 0)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TEip8037 : struct, IFlag
         where TSpec : struct, ISelfDestructSpec
@@ -615,7 +633,7 @@ public static partial class EvmInstructions
         if (TEip8037.IsActive && error is null)
         {
             vm.TraceOperationGasCost(gasCost);
-            if (chargesNewAccount) vm.TraceOperationStateGasCost(TGasPolicy.GetNewAccountStateCost());
+            if (stateGasCost != 0) vm.TraceOperationStateGasCost(stateGasCost);
         }
         vm.TraceOperationReady(gasCost, error);
     }
