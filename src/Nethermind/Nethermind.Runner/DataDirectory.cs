@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.IO;
-using System.Linq;
 using Nethermind.Logging;
 
 namespace Nethermind.Runner;
@@ -28,7 +29,7 @@ internal static class DataDirectory
     /// an empty <c>keystore</c> directory, and they decide the data directory together, so the node key, the JWT secret
     /// and the database never come from different locations.
     /// </remarks>
-    public static string GetDefault(string? configuredDbPath, string? configuredKeyStoreDirectory, string executingDirectory,
+    public static string GetDefault(string configuredDbPath, string configuredKeyStoreDirectory, string executingDirectory,
         string userDataDirectory, ILogger logger)
     {
         string path = string.IsNullOrEmpty(userDataDirectory) ? string.Empty : Path.Join(userDataDirectory, Name);
@@ -57,13 +58,11 @@ internal static class DataDirectory
         return path;
     }
 
-    private static bool HoldsData(string? path, string executingDirectory)
+    private static bool HoldsData(string path, string executingDirectory)
     {
         // Rooted and explicitly relative paths do not depend on the data directory
         if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || PathUtils.IsExplicitlyRelative(path)) return false;
 
-        string fullPath = Path.Join(executingDirectory, path);
-
-        return Directory.Exists(fullPath) && Directory.EnumerateFileSystemEntries(fullPath).Any();
+        return DatabaseDirectory.HasEntries(Path.Join(executingDirectory, path));
     }
 }

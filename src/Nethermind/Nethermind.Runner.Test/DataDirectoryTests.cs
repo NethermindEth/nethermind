@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System.IO;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.IO;
@@ -14,8 +16,8 @@ public class DataDirectoryTests
     private static readonly string DbPath = Path.Combine("nethermind_db", "mainnet");
     private const string KeyStoreDirectory = "keystore";
 
-    private TempPath _root;
-    private TestLogger _logger;
+    private TempPath _root = null!;
+    private TestLogger _logger = null!;
 
     private string ExecutingDirectory => Path.Combine(_root.Path, "package");
     private string UserDataDirectory => Path.Combine(_root.Path, "user");

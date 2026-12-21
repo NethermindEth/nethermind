@@ -232,9 +232,14 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
 
     pluginLoader.OrderPlugins(pluginConfig);
 
-    string? configuredDbPath = initConfig.BaseDbPath;
-    ResolveDataDirectory(parseResult.GetValue(BasicOptions.DataDirectory),
-        initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
+    // A null value from the configuration would otherwise resolve to the data directory itself, which --purge-db deletes
+    initConfig.BaseDbPath ??= "db";
+    initConfig.LogDirectory ??= "logs";
+    keyStoreConfig.KeyStoreDirectory ??= "keystore";
+
+    string configuredDbPath = initConfig.BaseDbPath;
+    string? dataDirectory = parseResult.GetValue(BasicOptions.DataDirectory);
+    ResolveDataDirectory(dataDirectory, initConfig, keyStoreConfig, snapshotConfig, jsonRpcConfig);
 
     IpMasker.Enabled = initConfig.MaskIpsInLogs;
     NLogManager logManager = new(initConfig.LogFileName, initConfig.LogDirectory, initConfig.LogRules);
@@ -246,7 +251,7 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     logger = logManager.GetClassLogger<Program>();
 
     ConfigureSeqLogger(configProvider);
-    ResolveDatabaseDirectory(parseResult.GetValue(BasicOptions.DatabasePath), configuredDbPath, initConfig);
+    ResolveDatabaseDirectory(parseResult.GetValue(BasicOptions.DatabasePath), configuredDbPath, !string.IsNullOrWhiteSpace(dataDirectory), initConfig);
 
     if (parseResult.GetValue(BasicOptions.PurgeDb))
     {
@@ -553,9 +558,9 @@ RootCommand CreateRootCommand()
 
 ILogger GetCriticalLogger() => NLogConfigurator.GetCriticalLogger(logger);
 
-void ResolveDatabaseDirectory(string? path, string? configuredDbPath, IInitConfig initConfig)
+void ResolveDatabaseDirectory(string? path, string configuredDbPath, bool dataDirPassed, IInitConfig initConfig)
 {
-    initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, logger);
+    initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, dataDirPassed, logger);
 
     if (!string.IsNullOrWhiteSpace(path) && logger.IsInfo) logger.Info($"{nameof(initConfig.BaseDbPath)}: {Path.GetFullPath(initConfig.BaseDbPath):hide}");
 }
