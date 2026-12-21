@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 namespace Nethermind.Core.Collections;
@@ -183,6 +184,30 @@ public sealed class SeqlockCache<TKey, TValue>
 
         value = default;
         return false;
+    }
+
+    /// <summary>Starts loading the two entries <paramref name="key"/> can occupy into the CPU caches, for a lookup soon after.</summary>
+    /// <remarks>A table larger than the last-level cache makes the first lookup of a key a memory read; a prefetch overlaps it with other work.</remarks>
+    public void Prefetch(in TKey key)
+    {
+        if (!Sse.IsSupported) return;
+        long hashCode = key.GetHashCode64();
+        ref Entry entries = ref MemoryMarshal.GetArrayDataReference(_entries);
+        // The mask confines each index to its half of _entries.
+        PrefetchEntry(ref Unsafe.Add(ref entries, (int)hashCode & _setMask));
+        PrefetchEntry(ref Unsafe.Add(ref entries, _sets + ((int)(hashCode >> Way1Shift) & _setMask)));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe void PrefetchEntry(ref Entry entry)
+    {
+        // Only hint addresses inside this entry. Its value can span cache lines beyond the header.
+        const int LineSize = 64;
+        byte* start = (byte*)Unsafe.AsPointer(ref entry);
+        Sse.Prefetch0(start);
+        int nextLine = LineSize - (int)((nuint)start & (LineSize - 1));
+        for (int offset = nextLine; offset < Unsafe.SizeOf<Entry>(); offset += LineSize)
+            Sse.Prefetch0(start + offset);
     }
 
     /// <summary>

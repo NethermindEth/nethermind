@@ -12,7 +12,7 @@ namespace Nethermind.Synchronization.ParallelSync
     {
         private TaskCompletionSource? _taskCompletionSource = null;
         public abstract Task<T> PrepareRequest(CancellationToken token = default);
-        public abstract SyncResponseHandlingResult HandleResponse(T response, PeerInfo peer = null);
+        public abstract SyncResponseHandlingResult HandleResponse(T response, PeerInfo? peer = null);
         public abstract bool IsMultiFeed { get; }
         public abstract AllocationContexts Contexts { get; }
         public SyncFeedState CurrentState { get; private set; }

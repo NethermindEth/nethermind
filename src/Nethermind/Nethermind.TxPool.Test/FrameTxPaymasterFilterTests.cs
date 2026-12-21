@@ -119,6 +119,23 @@ public class FrameTxPaymasterFilterTests
     }
 
     [Test]
+    public void Accept_DelegatedPaymaster_IsCappedAsNonCanonicalPaymaster()
+    {
+        TestReadOnlyStateProvider state = new();
+        state.CreateAccount(Sender, Unit.Ether);
+        state.InsertCode([.. Eip7702Constants.DelegationHeader, .. OtherPaymaster.Bytes], Paymaster);
+        PendingPaymasterCache cache = new();
+        Transaction first = FrameTx([OnlyVerify(PrefixFrameGas), Pay(Paymaster, PrefixFrameGas)], nonce: 0);
+        Transaction second = FrameTx([OnlyVerify(PrefixFrameGas), Pay(Paymaster, PrefixFrameGas)], nonce: 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Accept(state, cache, first), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(Accept(state, cache, second), Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached));
+        }
+    }
+
+    [Test]
     public void Accept_FirstPendingTxAdmitted_SecondRejected()
     {
         TestReadOnlyStateProvider state = new();

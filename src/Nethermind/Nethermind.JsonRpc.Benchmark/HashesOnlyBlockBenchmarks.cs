@@ -28,7 +28,7 @@ namespace Nethermind.JsonRpc.Benchmark;
 [MemoryDiagnoser]
 public class HashesOnlyBlockBenchmarks
 {
-    private readonly BlockForRpcFactory _factory = new(NullBlockTimestampMsProvider.Instance);
+    private readonly BlockForRpcFactory _factory = new(Build.A.BlockTree().TestObject, NullBlockTimestampMsProvider.Instance);
     private readonly ArrayBufferWriter<byte> _buffer = new(1 << 20);
     private Hash256[] _hashObjects = null!;
     private BlockStore _blockStore = null!;
@@ -45,7 +45,7 @@ public class HashesOnlyBlockBenchmarks
         MemDb blockDb = new();
         _blockStore = new BlockStore(blockDb);
         _reader = new HashesOnlyBlockReader(blockDb, new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()),
-            new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject, MainnetSpecProvider.Instance);
+            new HeaderStore(new MemDb(), new MemDb()), Build.A.BlockTree().TestObject);
         _block = BuildBlock(Transactions);
         _blockStore.Insert(_block);
         _cached = _reader.Read(_block.Number, _block.Hash!)!;

@@ -318,7 +318,7 @@ namespace Nethermind.EthStats.Integrations
             }
         }
 
-        private static EthStatsBlock CreateBlockModel(CoreBlock block)
+        private EthStatsBlock CreateBlockModel(CoreBlock block)
         {
             List<EthStatsTransaction> transactions = [with(block.Transactions.Length)];
             foreach (CoreTransaction transaction in block.Transactions)
@@ -341,7 +341,7 @@ namespace Nethermind.EthStats.Integrations
                 block.GasUsed,
                 block.GasLimit,
                 block.Difficulty.ToString(),
-                (block.TotalDifficulty ?? 0).ToString(),
+                (_blockTree.GetTotalDifficulty(block.Header) ?? 0).ToString(),
                 transactions,
                 (block.TxRoot ?? Keccak.Zero).ToString(),
                 (block.StateRoot ?? Keccak.Zero).ToString(),

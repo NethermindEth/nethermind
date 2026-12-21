@@ -25,9 +25,9 @@ public class TaikoExecutionPayloadV3 : ExecutionPayloadV3
         _ => 1
     };
 
-    public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public override Result<Block> TryGetBlock()
     {
-        Result<Block> result = base.TryGetBlock(totalDifficulty);
+        Result<Block> result = base.TryGetBlock();
         if (result.IsSuccess && HeaderDifficulty is not null)
         {
             result.Data.Header.Difficulty = HeaderDifficulty.Value;

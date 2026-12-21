@@ -239,7 +239,7 @@ public class DebugRpcModule(
                         return ResultWrapper<GethLikeTxTrace>.Fail(moveError, ErrorCodes.InvalidInput);
                 }
                 if (StateOverrideValidation.GetStorageConflictError(address, accountOverride) is { } storageError)
-                    return ResultWrapper<GethLikeTxTrace>.Fail(storageError, ErrorCodes.InvalidInput);
+                    return ResultWrapper<GethLikeTxTrace>.Fail(storageError, ErrorCodes.InvalidParams);
             }
         }
 
@@ -1874,11 +1874,6 @@ public class DebugRpcModule(
             {
                 error = GetRlpDecodingFailureResult<TResult>("rlp: too few elements for types.extblock", redactDecodingDiagnostic);
                 return null;
-            }
-
-            if (block.TotalDifficulty is null)
-            {
-                block.Header.TotalDifficulty = 1;
             }
         }
         catch (RlpReaderException exception)
