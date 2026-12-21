@@ -56,6 +56,9 @@ WORKDIR /nethermind
 # ENV DOTNET_GCLargePages=1
 # ENV DOTNET_GCRegionRange=0x800000000
 
+# Keeps the data in the volumes below rather than in the per-user data directory
+ENV NETHERMIND_INITCONFIG_DATADIR=/nethermind
+
 VOLUME /nethermind/keystore
 VOLUME /nethermind/logs
 VOLUME /nethermind/nethermind_db

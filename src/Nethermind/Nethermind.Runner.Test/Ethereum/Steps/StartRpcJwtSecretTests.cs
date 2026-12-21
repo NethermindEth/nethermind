@@ -87,6 +87,41 @@ public class StartRpcJwtSecretTests
 
     [Test, NonParallelizable, Platform(Exclude = "Win")]
     [UnsupportedOSPlatform("windows")]
+    public void KeepWorkingDirectorySecret_keeps_the_secret_in_place_unless_others_can_write([Values] bool othersCanWrite)
+    {
+        // Without --data-dir, earlier versions read the secret from the working directory, so consensus clients may point there
+        string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";
+        string previousWorkingDirectory = Directory.GetCurrentDirectory();
+        DirectoryInfo workingDirectory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string workingDirectorySecret = Path.Join(workingDirectory.FullName, keyStoreDirectory, "jwt-secret");
+            Directory.CreateDirectory(Path.GetDirectoryName(workingDirectorySecret)!);
+            File.WriteAllText(workingDirectorySecret, "secret");
+
+            File.SetUnixFileMode(workingDirectory.FullName, othersCanWrite
+                ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute
+                : UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.SetCurrentDirectory(workingDirectory.FullName);
+            JsonRpcConfig jsonRpcConfig = new();
+
+            StartRpc.KeepWorkingDirectorySecret(new KeyStoreConfig { KeyStoreDirectory = keyStoreDirectory }, jsonRpcConfig);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(jsonRpcConfig.JwtSecretFile, othersCanWrite ? Is.Null : Is.EqualTo(Path.Join(Directory.GetCurrentDirectory(), keyStoreDirectory, "jwt-secret")));
+                Assert.That(File.Exists(workingDirectorySecret), Is.True);
+            }
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(previousWorkingDirectory);
+            workingDirectory.Delete(recursive: true);
+        }
+    }
+
+    [Test, NonParallelizable, Platform(Exclude = "Win")]
+    [UnsupportedOSPlatform("windows")]
     public void ConfigureJwtSecret_does_not_warn_when_no_secret_is_moved_away_from_a_shared_working_directory()
     {
         string keyStoreDirectory = $"keystore-{Guid.NewGuid():N}";

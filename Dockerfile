@@ -48,6 +48,9 @@ LABEL org.opencontainers.image.title="Nethermind" \
 
 WORKDIR /nethermind
 
+# Keeps the data in the volumes below rather than in the per-user data directory
+ENV NETHERMIND_INITCONFIG_DATADIR=/nethermind
+
 VOLUME /nethermind/keystore
 VOLUME /nethermind/logs
 VOLUME /nethermind/nethermind_db

@@ -38,6 +38,9 @@ FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute
 
 WORKDIR /nethermind
 
+# Keeps the data in the volumes below rather than in the per-user data directory
+ENV NETHERMIND_INITCONFIG_DATADIR=/nethermind
+
 VOLUME /nethermind/diag
 VOLUME /nethermind/keystore
 VOLUME /nethermind/logs
