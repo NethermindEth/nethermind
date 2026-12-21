@@ -909,7 +909,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
             ? ProtocolVerifiers.GetHaltingCode(resolvedTarget, WorldState, out Address? delegation)
             : _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out delegation);
-        if (delegation == Eip8141Constants.DefaultAccountAddress)
+        if (delegation == Eip8141Constants.DefaultAccountAddress && Eip8141Constants.IsDelegatedToDefaultAccount(codeInfo.CodeSpan))
         {
             codeInfo = CodeInfo.Empty;
             delegation = null;
@@ -1279,10 +1279,12 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return true;
     }
 
-    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds a
-    /// delegation of either form to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
-    /// <param name="isDelegated">Whether the account holds such a delegation rather than no code.</param>
-    /// <param name="isKeyed">Whether the delegation is the EIP-7851 ECDSA-disabled one, which makes the account a keyed account.</param>
+    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or is a keyed
+    /// account, holding the EIP-7851 ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
+    /// <remarks>An EIP-7702 delegation <c>0xef0100 || DEFAULT_ACCOUNT</c> does not run the default code: the frame follows it as
+    /// an ordinary delegation to an address without code.</remarks>
+    /// <param name="isDelegated">Whether the account holds the keyed delegation rather than no code.</param>
+    /// <param name="isKeyed">Whether the account is a keyed account.</param>
     private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool isDelegated, out bool isKeyed)
     {
         if (!WorldState.IsContract(account))
@@ -1293,10 +1295,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan;
-        isDelegated = ICodeInfoRepository.TryGetDelegatedAddress(code, spec, out Address? delegation)
-            && delegation == Eip8141Constants.DefaultAccountAddress;
-        isKeyed = isDelegated && Eip7851Constants.IsEcdsaDisabledDelegatedCode(code);
-        return isDelegated;
+        isKeyed = spec.IsEip7851Enabled && Eip8141Constants.IsDelegatedToDefaultAccount(code);
+        isDelegated = isKeyed;
+        return isKeyed;
     }
 
     /// <summary>The selector of the set-delegate, set-key or vouch operation that <paramref name="data"/> opens with, if any.</summary>
