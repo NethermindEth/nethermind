@@ -5716,6 +5716,25 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxUnrecognizedPrefix));
         }
 
+        // Ahead of FrameTxProofFilter and the simulation: a sponsor proof that does not verify still gets
+        // FrameTxSponsored rather than Invalid, and the prefix is never simulated.
+        [Test]
+        public void SubmitTx_SponsoredFrameTx_IsRejectedBeforeProofsAndSimulationWhilePaymastersAreOff()
+        {
+            _paymastersAdmitted = false;
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
+            FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB, proofIndex: 1); // the proof still claims AddressD
+            tx.Hash = tx.CalculateHash();
+            EnsureSenderBalance(TestItem.AddressD, MaxCostOf(tx));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxSponsored));
+                simulator.DidNotReceive().Simulate(Arg.Any<Transaction>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>(), Arg.Any<Func<bool>>());
+            }
+        }
+
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
         [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]
