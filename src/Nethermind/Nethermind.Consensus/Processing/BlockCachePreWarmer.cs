@@ -41,6 +41,8 @@ namespace Nethermind.Consensus.Processing;
 public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessingProgress
 {
     private const int MinTransactionsForReactiveWarming = 3;
+    private const ulong AutomaticConcurrencyGasUsedLimit = 15_000_000;
+    private const int AutomaticConcurrencyTransactionCountLimit = 128;
 
     /// <summary>How long a warmup pass spins for the next sender before falling back to sleeping.</summary>
     private static readonly TimeSpan SenderArrivalWindow = TimeSpan.FromMilliseconds(1);
@@ -50,6 +52,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private static readonly ParallelOptions HelperOptions = new() { MaxDegreeOfParallelism = 2 };
 
     private readonly int _concurrencyLevel;
+    private readonly bool _automaticConcurrency;
     // On a CPU with performance and efficiency cores, which workers run where; null elsewhere.
     private readonly PerformanceCores.PrewarmSplit? _coreSplit;
     // Speculative warming runs in the idle gap alongside RPC, so it is capped below the reactive level to leave cores free.
@@ -161,6 +164,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         _handoff = handoff;
         _readAhead = readAhead;
         _readAheadColdReads = Math.Max(0, readAheadColdReads);
+        _automaticConcurrency = concurrency == 0;
         _concurrencyLevel = concurrency == 0 ? Environment.ProcessorCount - 1 : concurrency;
         _speculativeConcurrencyLevel = speculativeConcurrency == 0 ? Math.Max(1, _concurrencyLevel / 2) : speculativeConcurrency;
         _parallelExecutionBatchRead = parallelExecutionBatchRead;
@@ -225,6 +229,13 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         if (parent is null || _concurrencyLevel <= 1 || cancellationToken.IsCancellationRequested) return null;
 
+        int executionConcurrency = GetExecutionConcurrency(
+            _concurrencyLevel,
+            _automaticConcurrency,
+            suggestedBlock.GasUsed,
+            suggestedBlock.Transactions.Length,
+            spec.BlockLevelAccessListsEnabled);
+
         // Asked once, up front: a recovery that ends before the block is done is still the one every wait below rests on.
         ISenderRecoveryProgress? recovery = _senderRecovery?.GetInFlight(suggestedBlock.Transactions);
         PrewarmingSession session = new(cancellationToken, _logger);
@@ -237,7 +248,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // them, and a footprint they record replaces the seeded one.
             bool seeds = footprints is not null && recorded is { Count: > 0 };
             (BlockState blockState, ParallelOptions parallelOptions, AddressWarmer addressWarmer) = PrepareWarm(
-                suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, _concurrencyLevel, token, warmSystemAccessLists: true,
+                suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, executionConcurrency, token, warmSystemAccessLists: true,
                 warmCalldataAddresses: true, handColdChainsToDiscovery: true, readAhead: _readAhead);
             Volatile.Write(ref _recovery, recovery);
             if (footprints is not null)
@@ -263,7 +274,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             session.Start(() =>
             {
                 // The coordinator owns the caller slot; all nested fan-outs share the remaining workers.
-                using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginLimitedWorkerScope(_concurrencyLevel);
+                using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginLimitedWorkerScope(executionConcurrency);
                 using ParallelUnbalancedWork.BackgroundWork? seedWork = seeds
                     ? ParallelUnbalancedWork.BackgroundFor(0, 1, HelperOptions, _ =>
                     {
@@ -1468,6 +1479,26 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     internal bool IsBalReadWarmingEnabled(IReleaseSpec spec)
         => _parallelExecutionBatchRead && spec.BlockLevelAccessListsEnabled;
+
+    internal static int GetExecutionConcurrency(
+        int concurrency,
+        bool automaticConcurrency,
+        ulong gasUsed,
+        int transactionCount,
+        bool balFork)
+    {
+        if (!automaticConcurrency
+            || balFork
+            || gasUsed is 0 or > AutomaticConcurrencyGasUsedLimit
+            || transactionCount is < 1 or > AutomaticConcurrencyTransactionCountLimit
+            || concurrency <= 4)
+        {
+            return concurrency;
+        }
+
+        int halfRoundedUp = concurrency / 2 + concurrency % 2;
+        return Math.Min(concurrency, Math.Max(4, halfRoundedUp));
+    }
 
     /// <summary>Reports main-thread progress (called via <see cref="PrewarmerTxAdapter"/>) so warming can skip already-started txs.</summary>
     /// <remarks>Only the single main execution thread writes, in ascending tx order, so a plain release store publishes progress to the polling warmup workers — no interlocked read-modify-write is needed.</remarks>
