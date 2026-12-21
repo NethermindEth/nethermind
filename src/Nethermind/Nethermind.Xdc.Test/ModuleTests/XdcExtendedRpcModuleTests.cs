@@ -39,7 +39,7 @@ public class XdcExtendedRpcModuleTests
     private static IEnumerable<TestCaseData> ConfigCases()
     {
         yield return new TestCaseData("xdc-testnet.json", XdcForkIdConformanceTests.TestnetGenesisHash, 90_000_000UL,
-            84_733_000UL, "0x74a32537", null,
+            84_733_000UL, "0x74a32537", null, null,
             new[]
             {
                 "Berlin", "Byzantium", "Cancun", "Constantinople", "Denylist", "DynamicGasLimit", "EIP1559", "EIP158", "Gas2500x",
@@ -57,7 +57,7 @@ public class XdcExtendedRpcModuleTests
             new[] { "MASTERNODE_VOTING_SMC", "RANDOMIZE_SMC", "HISTORY_STORAGE_ADDRESS" })
             .SetName("Apothem past every fork");
         yield return new TestCaseData("xdc.json", XdcForkIdConformanceTests.MainnetGenesisHash, 80_370_000UL,
-            80_370_000UL, "0x3c70f2df", 80_370_900UL,
+            80_370_000UL, "0x3c70f2df", 80_370_900UL, 98_802_000UL,
             new[]
             {
                 "Berlin", "Byzantium", "Constantinople", "Denylist", "EIP158", "Gas50x", "Homestead", "Istanbul", "London",
@@ -77,7 +77,7 @@ public class XdcExtendedRpcModuleTests
     [TestCaseSource(nameof(ConfigCases))]
     public void XDPoS_getConfig_reports_the_configuration_active_at_the_head(
         string chainSpecFile, Hash256 genesisHash, ulong head,
-        ulong expectedActivation, string expectedForkId, ulong? expectedNext,
+        ulong expectedActivation, string expectedForkId, ulong? expectedNext, ulong? expectedLast,
         string[] expectedForks, string[] expectedPrecompiles, string[] expectedSystemContracts)
     {
         IXdcExtendedRpcModule module = CreateConfigModule(chainSpecFile, genesisHash, head);
@@ -93,6 +93,7 @@ public class XdcExtendedRpcModuleTests
             Assert.That(current["precompiles"]!.AsObject().Select(static p => p.Key), Is.EqualTo(expectedPrecompiles));
             Assert.That(current["systemContracts"]!.AsObject().Select(static c => c.Key), Is.EqualTo(expectedSystemContracts));
             Assert.That(config["next"]?["activationBlock"]?.GetValue<string>(), Is.EqualTo(expectedNext is { } next ? $"0x{next:x}" : null));
+            Assert.That(config["last"]?["activationBlock"]?.GetValue<string>(), Is.EqualTo(expectedLast is { } last ? $"0x{last:x}" : null));
             Assert.That(config.AsObject().ContainsKey("next") && config.AsObject().ContainsKey("last"), Is.True, "next and last are always present");
         }
     }
@@ -100,13 +101,14 @@ public class XdcExtendedRpcModuleTests
     [Test]
     public async Task XDPoS_getSigningTxCountByEpoch_counts_each_signer_once_per_sign_slot_of_the_epoch()
     {
-        // Epoch switches at 0, 5 and 10; with a merge sign range of 2 the epoch before block 10 has sign slots 6 and 8.
-        SigningChain chain = new(lastBlock: 10, epochSwitches: [0, 5, 10]);
+        // Epoch switches at 0, 6 and 10; with a merge sign range of 2 the epoch before block 10 has sign slots 8 and 6,
+        // the previous epoch switch, which the walk includes as XDPoSChain does.
+        SigningChain chain = new(lastBlock: 10, epochSwitches: [0, 6, 10]);
         chain.Sign(inBlock: 9, signedBlock: 8, TestItem.AddressA, TestItem.AddressB, TestItem.AddressA);
         chain.Sign(inBlock: 7, signedBlock: 6, TestItem.AddressA);
-        // Neither block 7 nor block 4 is a sign slot of the epoch.
-        chain.Sign(inBlock: 5, signedBlock: 7, TestItem.AddressC);
+        // Block 4 is not in the epoch, and block 5, before the previous epoch switch, is not walked.
         chain.Sign(inBlock: 6, signedBlock: 4, TestItem.AddressC);
+        chain.Sign(inBlock: 5, signedBlock: 8, TestItem.AddressC);
         // Block 10 opens the next epoch, so what it carries is not counted.
         chain.Sign(inBlock: 10, signedBlock: 8, TestItem.AddressC);
 
