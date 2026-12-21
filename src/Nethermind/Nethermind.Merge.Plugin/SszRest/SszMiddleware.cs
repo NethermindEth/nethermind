@@ -363,10 +363,15 @@ public sealed class SszMiddleware
             return false;
         }
 
-        if (!SszRestPaths.IsForkSupported(headerValue, _specProvider.GetFinalSpec()))
+        if (!SszRestPaths.SupportedForks.Contains(headerValue) &&
+            (!SszRestPaths.IsBogotaFork(headerValue) ||
+            !SszRestPaths.IsForkSupported(headerValue, _specProvider.GetFinalSpec())))
         {
-            error = SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest,
-                $"Fork '{headerValue}' is not supported by this EL", MergeErrorCodes.UnsupportedFork);
+            error = SszEndpointHandlerBase.WriteErrorAsync(
+                ctx,
+                StatusCodes.Status400BadRequest,
+                $"Fork '{headerValue}' is not supported by this EL",
+                MergeErrorCodes.UnsupportedFork);
             return false;
         }
 

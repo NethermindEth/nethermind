@@ -38,6 +38,7 @@ public class ChainParametersTests
             "Eip6110TransitionTimestamp",
             "Eip8272TransitionTimestamp",
             "Eip8483TransitionTimestamp",
+            "BogotaTransitionTimestamp",
         ];
 
         const ulong testValue = 1ul;

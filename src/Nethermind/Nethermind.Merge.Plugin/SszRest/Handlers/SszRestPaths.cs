@@ -69,6 +69,8 @@ public static class SszRestPaths
         SupportedForks.Contains(fork) ||
         (fork.Equals(_bogotaForkName, StringComparison.OrdinalIgnoreCase) && spec.IsEip7805Enabled);
 
+    public static bool IsBogotaFork(string fork) => fork.Equals(_bogotaForkName, StringComparison.OrdinalIgnoreCase);
+
     public static IReadOnlyList<string> GetSupportedForks(IReleaseSpec spec) =>
         IsForkSupported(_bogotaForkName, spec) ? SupportedForksWithBogota : SupportedForksOrdered;
 
