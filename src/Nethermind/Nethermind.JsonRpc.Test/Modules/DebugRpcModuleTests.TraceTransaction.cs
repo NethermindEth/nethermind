@@ -454,7 +454,7 @@ public partial class DebugRpcModuleTests
         DeadlineExecution clock = new() { Expiry = expires ? "after" : "reset" };
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
-        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        ulong nonce = chain.ReadOnlyState.GetNonce(TestItem.AddressB);
         byte[] code = new byte[24_001];
         for (int i = 0; i < code.Length - 1; i += 3)
         {
