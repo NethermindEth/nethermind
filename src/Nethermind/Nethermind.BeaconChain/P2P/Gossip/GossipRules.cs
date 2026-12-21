@@ -20,7 +20,7 @@ public sealed class GossipRules(SlotClock slotClock, ILogManager logManager, Bea
     private readonly StoredBlockSlots _storedBlockSlots = new(store, slotClock, logManager.GetClassLogger<GossipRules>(), "beacon gossip stored block slots");
 
     /// <summary>Decodes an SSZ message.</summary>
-    public static T Decode<T>(byte[] payload) where T : ISszCodec<T>
+    public static T Decode<T>(ReadOnlySpan<byte> payload) where T : ISszCodec<T>
     {
         T.Decode(payload, out T value);
         return value;

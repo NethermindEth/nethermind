@@ -382,11 +382,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, ILogManager logManager,
             return MessageValidity.Throttled;
         }
 
-        if (verdict is { DeferToSlot: not null })
+        if (verdict is { DeferToSlot: ulong deferToSlot })
         {
             // phase0 p2p: [IGNORE] a future slot, which MAY be queued; the message is ignored now, so no verdict waits for its slot.
             // The consumer holds it until its slot starts.
-            GossipVerdict held = GossipVerdict.Local();
+            GossipVerdict held = GossipVerdict.HeldUntil(deferToSlot);
             held.ReleaseOnThrottle(releaseSeen);
             if (charge is not null)
             {
