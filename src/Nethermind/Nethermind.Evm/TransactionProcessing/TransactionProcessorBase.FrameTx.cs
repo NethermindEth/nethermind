@@ -868,9 +868,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (frame.Mode == FrameMode.Verify
             && !Eip8141Constants.IsProtocolVerifier(resolvedTarget)
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
-            && RunsDefaultCode(resolvedTarget, spec, out _, out bool isKeyed))
+            && RunsDefaultCode(resolvedTarget, spec, out bool usesKeystore))
         {
-            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, isKeyed, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
+            TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, usesKeystore, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
             // The entry charge warms the target on this path too; a failing default-code frame is a failing
             // VERIFY frame, which invalidates the transaction, so there is nothing to unwind.
             if (spec.UseHotAndColdStorage && !defaultCode.IsError && !defaultCode.ShouldRevert)
@@ -893,21 +893,28 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         if (spec.IsEip7851Enabled && spec.IsEip8141Enabled
-            && frame.Mode == FrameMode.Sender
-            && resolvedTarget == frameContext.Sender
-            && GetDefaultSenderOperation(frame.Data.Span) is uint selector
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
-            && RunsDefaultCode(resolvedTarget, spec, out bool senderIsDelegated, out bool senderIsKeyed))
+            && RunsDefaultCode(resolvedTarget, spec, out bool targetUsesKeystore))
         {
-            return selector == Eip8141Constants.SetDelegateSelector
-                ? ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, isTracingInstructions, out gasUsed, out stateGasUsed)
-                : ExecuteDefaultSetKey<TTracing>(frame, resolvedTarget, caller, frameContext, spec, frameGas, in accessTracker, senderIsDelegated, senderIsKeyed, tracer, isTracingInstructions, out gasUsed, out stateGasUsed);
+            if (frame.Mode == FrameMode.Sender && resolvedTarget == frameContext.Sender && !frame.Data.IsEmpty
+                && frame.Data.Span[0] is Eip8141Constants.SetDelegateSelector or Eip8141Constants.VouchSelector)
+            {
+                return frame.Data.Span[0] == Eip8141Constants.SetDelegateSelector
+                    ? ExecuteDefaultSetDelegate(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, targetUsesKeystore, isTracingInstructions, out gasUsed, out stateGasUsed)
+                    : ExecuteDefaultSenderVouch(frame, resolvedTarget, frameContext, spec, frameGas, in accessTracker, targetUsesKeystore, isTracingInstructions, out gasUsed, out stateGasUsed);
+            }
+
+            if (targetUsesKeystore && IsDefaultCodeCall(frame.Data.Span))
+            {
+                return ExecuteDefaultCall(frame, resolvedTarget, caller, in value, frameContext, spec, frameGas, in accessTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
+            }
         }
 
         CodeInfo codeInfo = ProtocolVerifiers.IsActive(resolvedTarget, spec)
             ? ProtocolVerifiers.GetHaltingCode(resolvedTarget, WorldState, out Address? delegation)
             : _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out delegation);
-        if (delegation == Eip8141Constants.DefaultAccountAddress)
+        if (delegation == Eip8141Constants.DefaultAccountAddress && spec.IsEip7851Enabled && spec.IsEip8141Enabled
+            && Eip7851Constants.IsEcdsaDisabledDelegatedCode(_codeInfoRepository.GetCachedCodeInfoNoDelegation(resolvedTarget, spec).CodeSpan))
         {
             codeInfo = CodeInfo.Empty;
             delegation = null;
@@ -1162,7 +1169,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         throw new NotSupportedException("EIP-8141 proof frames with a contract verifier are not supported in the zkEVM guest.");
 
     /// <summary>
-    /// EIP-8141 default code of a <c>VERIFY</c> frame: require empty data and that the transaction proves the target's account key,
+    /// EIP-8141 default code of a <c>VERIFY</c> frame: require that the transaction proves the target's key that <c>frame.data</c> names,
     /// then APPROVE.
     /// </summary>
     /// <remarks>Every claim holds by the time a non-proof frame runs, so the claim is only looked up, as <c>HASCLAIM</c> does.
@@ -1171,20 +1178,20 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// Execution gas the frame already owes for its target's access, charged before dispatch and known to
     /// fit within <see cref="TxFrame.ExecutionGasLimit"/>.
     /// </param>
-    /// <param name="isKeyed">Whether the target is a keyed account, whose key the default code reads from its storage.</param>
-    private TransactionSubstate ExecuteDefaultVerifyCode(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext, IReleaseSpec spec, in StackAccessTracker accessTracker, bool isKeyed, bool isTracingInstructions, ulong entryExecution, out ulong gasUsed, out long stateGasUsed)
+    /// <param name="usesKeystore">Whether the target is delegated to the default code, whose keys are its Keystore rows.</param>
+    private TransactionSubstate ExecuteDefaultVerifyCode(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext, IReleaseSpec spec, in StackAccessTracker accessTracker, bool usesKeystore, bool isTracingInstructions, ulong entryExecution, out ulong gasUsed, out long stateGasUsed)
     {
         gasUsed = entryExecution;
         stateGasUsed = 0;
 
         FrameFlags allowedScope = frame.AllowedApproveScope;
-        if (allowedScope == 0 || !frame.Data.IsEmpty)
+        if (allowedScope == 0)
         {
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
 
         TGasPolicy keyGas = TGasPolicy.FromULong(frame.ExecutionGasLimit - entryExecution);
-        EvmExceptionType keyOutcome = ProvesAccountKey(resolvedTarget, isKeyed, frameContext, ref keyGas, in accessTracker, spec);
+        EvmExceptionType keyOutcome = ProvesAccountKey(resolvedTarget, usesKeystore, frame.Data.Span, frameContext, ref keyGas, in accessTracker, spec);
         if (keyOutcome == EvmExceptionType.OutOfGas)
         {
             gasUsed = frame.ExecutionGasLimit;
@@ -1225,208 +1232,155 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return DefaultCodeSuccess();
     }
 
-    /// <summary><c>proves_key(tx, *account_key(account))</c>: whether the transaction proves the key of <paramref name="account"/>.</summary>
-    /// <remarks>A keyed account's key is read from its storage, each word charged from <paramref name="gas"/> as an <c>SLOAD</c>
-    /// executed by the account. Any other account's key is its address under <c>SECP256K1_VERIFIER</c>.</remarks>
-    /// <returns><see cref="EvmExceptionType.None"/> if the key is proven, <see cref="EvmExceptionType.OutOfGas"/> if a read cannot be
-    /// paid for, otherwise <see cref="EvmExceptionType.Revert"/>.</returns>
-    [SkipLocalsInit]
-    private EvmExceptionType ProvesAccountKey(Address account, bool isKeyed, FrameTxContext frameContext, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec)
-    {
-        if (!isKeyed)
-        {
-            Span<byte> addressKey = stackalloc byte[ValueHash256.MemorySize];
-            addressKey.Clear();
-            account.Bytes.CopyTo(addressKey[(ValueHash256.MemorySize - Address.Size)..]);
-            return frameContext.ProvesKey(Eip8141Constants.Secp256k1VerifierAddress, addressKey) ? EvmExceptionType.None : EvmExceptionType.Revert;
-        }
+    /// <summary><c>proves_account_key(tx, account, name)</c> over the signature hash.</summary>
+    private EvmExceptionType ProvesAccountKey(Address account, bool usesKeystore, ReadOnlySpan<byte> name, FrameTxContext frameContext, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec) =>
+        Eip8141DefaultCode.ProvesAccountKey(WorldState, VirtualMachine.TxExecutionContext.BalDataMeter, frameContext, account, usesKeystore, name,
+            frameContext.SigHash40, ref gas, in accessTracker, spec);
 
-        Span<byte> stored = stackalloc byte[Eip8141Constants.AccountKeyMaxWords * ValueHash256.MemorySize];
-        if (!TryLoadKeyWord(account, 0, stored, ref gas, in accessTracker, spec) || !TryLoadKeyWord(account, 1, stored, ref gas, in accessTracker, spec))
-        {
-            return EvmExceptionType.OutOfGas;
-        }
-
-        int keyLength = stored[Address.Size];
-        if (keyLength is < Eip8141Constants.MinAccountKeyLength or > Eip8141Constants.MaxAccountKeyLength)
-        {
-            return EvmExceptionType.Revert;
-        }
-
-        if (keyLength > Eip8141Constants.MaxTwoWordAccountKeyLength && !TryLoadKeyWord(account, 2, stored, ref gas, in accessTracker, spec))
-        {
-            return EvmExceptionType.OutOfGas;
-        }
-
-        return frameContext.ProvesKey(new Address(stored[..Address.Size]), stored.Slice(Address.Size + 1, keyLength))
-            ? EvmExceptionType.None
-            : EvmExceptionType.Revert;
-    }
-
-    private bool TryLoadKeyWord(Address account, int index, Span<byte> stored, ref TGasPolicy gas, in StackAccessTracker accessTracker, IReleaseSpec spec)
-    {
-        StorageCell cell = new(account, Eip8141Constants.KeySlot + (UInt256)(ulong)index);
-        if (!TGasPolicy.TryConsumeStorageAccessGas(ref gas, in accessTracker, in cell, StorageAccessType.SLOAD, spec)
-            || VirtualMachine.TxExecutionContext.BalDataMeter?.TryMeterStorageKey(in cell) == false)
-        {
-            return false;
-        }
-
-        WorldState.Get(in cell, out UInt256 word);
-        word.ToBigEndian(stored.Slice(index * ValueHash256.MemorySize, ValueHash256.MemorySize));
-        return true;
-    }
-
-    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds a
-    /// delegation of either form to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
-    /// <param name="isDelegated">Whether the account holds such a delegation rather than no code.</param>
-    /// <param name="isKeyed">Whether the delegation is the EIP-7851 ECDSA-disabled one, which makes the account a keyed account.</param>
-    private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool isDelegated, out bool isKeyed)
+    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds an
+    /// ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
+    /// <param name="usesKeystore">Whether the delegation is the EIP-7851 ECDSA-disabled one, so that its keys are its Keystore rows.</param>
+    private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool usesKeystore)
     {
         if (!WorldState.IsContract(account))
         {
-            isDelegated = false;
-            isKeyed = false;
+            usesKeystore = false;
             return true;
         }
 
-        ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan;
-        isDelegated = ICodeInfoRepository.TryGetDelegatedAddress(code, spec, out Address? delegation)
-            && delegation == Eip8141Constants.DefaultAccountAddress;
-        isKeyed = isDelegated && Eip7851Constants.IsEcdsaDisabledDelegatedCode(code);
-        return isDelegated;
+        usesKeystore = spec.IsEip7851Enabled
+            && Eip8141Constants.IsDelegatedToDefaultAccount(_codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan);
+        return usesKeystore;
     }
 
-    /// <summary>The selector of the set-delegate or set-key operation that <paramref name="data"/> opens with, if any.</summary>
-    private static uint? GetDefaultSenderOperation(ReadOnlySpan<byte> data)
-    {
-        if (data.Length < sizeof(uint)) return null;
-        uint selector = BinaryPrimitives.ReadUInt32BigEndian(data);
-        return selector is Eip8141Constants.SetDelegateSelector or Eip8141Constants.SetKeySelector ? selector : null;
-    }
+    /// <summary>Whether the default code answers <paramref name="data"/>, sent to an account delegated to it, with an ERC-1271
+    /// <c>isValidSignature</c> or the vouch operation rather than as empty code.</summary>
+    private static bool IsDefaultCodeCall(ReadOnlySpan<byte> data) =>
+        (data.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(data) == Eip8141Constants.Erc1271Selector)
+        || (!data.IsEmpty && data[0] == Eip8141Constants.VouchSelector);
 
     /// <summary>
     /// EIP-8141 set-delegate operation of the default code: writes the EIP-7851 ECDSA-disabled delegation <c>0xef0101 || delegate</c>
     /// for the sender.
     /// </summary>
     /// <remarks>
-    /// Reverts when the data is not <c>SET_DELEGATE_SELECTOR || delegate</c>, the delegate is zero or <c>DEFAULT_ACCOUNT</c>, or the
-    /// transaction does not prove the sender's key. A charge its pool cannot cover halts exceptionally, including one for reading
-    /// the key of a keyed account. The delegate is not accessed, and the self-transfer of the frame's value changes no balance.
+    /// <c>frame.data</c> is <c>SET_DELEGATE_SELECTOR || delegate || name</c>. An account delegated to the default code proves its key
+    /// that <c>name</c> names and cannot delegate to the default code again. An account without code proves its ECDSA key, and
+    /// delegating to the default code it also proves the key <c>name</c> under the verifier of its Keystore row; to any other
+    /// delegate <c>name</c> is empty. A failed check reverts; a charge its pool cannot cover halts, including one for reading a row.
+    /// The delegate is not accessed, and the self-transfer of the frame's value changes no balance.
     /// </remarks>
     /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
-    /// <param name="isDelegated">The sender already holds an indicator, which the write replaces without new state, as <c>SETSELFDELEGATE</c> does.</param>
-    /// <param name="isKeyed">Whether the sender is a keyed account.</param>
-    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool isDelegated, bool isKeyed, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    /// <param name="usesKeystore">The sender is delegated to the default code, an indicator the write replaces without new state.</param>
+    private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool usesKeystore, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        const int addressOffset = Eip8141Constants.SetDelegateDataLength - Address.Size;
+        const int addressOffset = 1;
         StackAccessTracker frameTracker = accessTracker;
         frameTracker.TakeSnapshot();
 
-        EvmExceptionType outcome = data.Length != Eip8141Constants.SetDelegateDataLength
-            || !data[addressOffset..].ContainsAnyExcept((byte)0)
-            || data[addressOffset..].SequenceEqual(Eip8141Constants.DefaultAccountAddress.Bytes)
-            ? EvmExceptionType.Revert
-            : ProvesAccountKey(sender, isKeyed, frameContext, ref frameGas, in frameTracker, spec);
-        if (outcome == EvmExceptionType.None && !TryWriteEcdsaDisabledDelegation(ref frameGas, sender, data[addressOffset..], isDelegated, spec))
+        EvmExceptionType outcome = EvmExceptionType.Revert;
+        if (data.Length >= Eip8141Constants.SetDelegateDataLength && data[addressOffset..Eip8141Constants.SetDelegateDataLength].ContainsAnyExcept((byte)0))
         {
-            outcome = EvmExceptionType.OutOfGas;
+            ReadOnlySpan<byte> delegateAddress = data[addressOffset..Eip8141Constants.SetDelegateDataLength];
+            ReadOnlySpan<byte> name = data[Eip8141Constants.SetDelegateDataLength..];
+            bool toDefaultAccount = delegateAddress.SequenceEqual(Eip8141Constants.DefaultAccountAddress.Bytes);
+            if (usesKeystore)
+            {
+                outcome = toDefaultAccount ? EvmExceptionType.Revert : ProvesAccountKey(sender, usesKeystore: true, name, frameContext, ref frameGas, in frameTracker, spec);
+            }
+            else
+            {
+                outcome = ProvesAccountKey(sender, usesKeystore: false, [], frameContext, ref frameGas, in frameTracker, spec);
+                if (outcome == EvmExceptionType.None)
+                {
+                    outcome = toDefaultAccount
+                        ? ProvesAccountKey(sender, usesKeystore: true, name, frameContext, ref frameGas, in frameTracker, spec)
+                        : name.IsEmpty ? EvmExceptionType.None : EvmExceptionType.Revert;
+                }
+            }
+
+            if (outcome == EvmExceptionType.None && !TryWriteEcdsaDisabledDelegation(ref frameGas, sender, delegateAddress, WorldState.IsContract(sender), spec))
+            {
+                outcome = EvmExceptionType.OutOfGas;
+            }
+        }
+
+        return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
+    }
+
+    /// <summary>EIP-8141 vouch operation in the <c>SENDER</c> frame of the sender to itself: with <c>frame.data</c>
+    /// <c>VOUCH_SELECTOR || key || value || name</c>, writes <c>value</c> to the EIP-8565 vouch storage of the sender at <c>key</c>
+    /// if the transaction proves the sender's key that <c>name</c> names.</summary>
+    /// <remarks>A failed check reverts; a charge its pool cannot cover halts, including one for reading a row.</remarks>
+    private TransactionSubstate ExecuteDefaultSenderVouch(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool usesKeystore, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
+    {
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        StackAccessTracker frameTracker = accessTracker;
+        frameTracker.TakeSnapshot();
+
+        EvmExceptionType outcome = data.Length < Eip8141Constants.VouchDataLength
+            ? EvmExceptionType.Revert
+            : ProvesAccountKey(sender, usesKeystore, data[Eip8141Constants.VouchDataLength..], frameContext, ref frameGas, in frameTracker, spec);
+        if (outcome == EvmExceptionType.None)
+        {
+            if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(WorldState, sender, data);
+            else outcome = EvmExceptionType.OutOfGas;
         }
 
         return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
     }
 
     /// <summary>
-    /// EIP-8141 set-key operation of the default code: stores <c>verifier || len(key) || key</c> at <c>KEY_SLOT</c> and makes the
-    /// sender a keyed account if it is not one yet.
+    /// EIP-8141 call to the default code in a <c>SENDER</c> or <c>DEFAULT</c> frame to an account delegated to it: an ERC-1271
+    /// <c>isValidSignature</c>, answered with <c>ERC1271_SELECTOR</c> or <c>0xffffffff</c> right-padded to 32 bytes, or the vouch
+    /// operation proven by the call message.
     /// </summary>
-    /// <remarks>
-    /// Reverts when the data is not 56 to 88 bytes, or the transaction does not prove both the sender's key and the new one. A charge
-    /// its pool cannot cover halts exceptionally. The first time, it writes <c>0xef0101 || DEFAULT_ACCOUNT</c> with the charges of the
-    /// set-delegate operation. The words are then written by <c>SSTORE</c>s the sender executes in increasing slot order, so they take
-    /// that instruction's checks, charges, refunds and journaling; the gas of the pushes feeding them is given back up front.
-    /// </remarks>
-    /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
-    /// <param name="isDelegated">The sender already holds an indicator, which the write replaces without new state.</param>
-    /// <param name="isKeyed">Whether the sender is a keyed account, whose key is replaced.</param>
-    private TransactionSubstate ExecuteDefaultSetKey<TTracing>(TxFrame frame, Address sender, Address caller, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, in StackAccessTracker accessTracker, bool isDelegated, bool isKeyed, ITxTracer tracer, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
-        where TTracing : struct, IFlag
+    /// <remarks>The frame's value moves first and, as every write of the frame, is undone if it reverts or halts.</remarks>
+    private TransactionSubstate ExecuteDefaultCall(TxFrame frame, Address account, Address caller, scoped in UInt256 value, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, scoped in StackAccessTracker accessTracker, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        const int verifierOffset = sizeof(uint);
-        const int keyOffset = verifierOffset + Address.Size;
         StackAccessTracker frameTracker = accessTracker;
         frameTracker.TakeSnapshot();
+        if (spec.UseHotAndColdStorage) frameTracker.WarmUp(account);
         Snapshot snapshot = WorldState.TakeSnapshot();
-
-        EvmExceptionType outcome = data.Length is < Eip8141Constants.SetKeyMinDataLength or > Eip8141Constants.SetKeyMaxDataLength
-            ? EvmExceptionType.Revert
-            : ProvesAccountKey(sender, isKeyed, frameContext, ref frameGas, in frameTracker, spec);
-        if (outcome == EvmExceptionType.None && !frameContext.ProvesKey(new Address(data[verifierOffset..keyOffset]), data[keyOffset..]))
+        if (!value.IsZero && caller != account)
         {
-            outcome = EvmExceptionType.Revert;
+            WorldState.SubtractFromBalance(caller, in value, spec);
+            WorldState.AddToBalance(account, in value, spec);
         }
 
-        if (outcome == EvmExceptionType.None && !isKeyed
-            && !TryWriteEcdsaDisabledDelegation(ref frameGas, sender, Eip8141Constants.DefaultAccountAddress.Bytes, isDelegated, spec))
+        BalDataMeter? balDataMeter = VirtualMachine.TxExecutionContext.BalDataMeter;
+        byte[]? output = null;
+        EvmExceptionType outcome;
+        if (data[0] == Eip8141Constants.VouchSelector)
         {
-            outcome = EvmExceptionType.OutOfGas;
+            outcome = data.Length < Eip8141Constants.VouchDataLength ? EvmExceptionType.Revert
+                : frame.IsStatic ? EvmExceptionType.StaticCallViolation
+                : !TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.CallClaimGas) ? EvmExceptionType.OutOfGas
+                : Eip8141DefaultCode.ProvesCall(WorldState, balDataMeter, frameContext, account, data[Eip8141Constants.VouchDataLength..],
+                    data[..Eip8141Constants.VouchDataLength], ref frameGas, in frameTracker, spec);
+            if (outcome == EvmExceptionType.None)
+            {
+                if (TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.VouchGas)) Eip8141DefaultCode.WriteVouch(WorldState, account, data);
+                else outcome = EvmExceptionType.OutOfGas;
+            }
+        }
+        else
+        {
+            outcome = TGasPolicy.TryConsume(ref frameGas, Eip8141Constants.CallClaimGas)
+                ? Eip8141DefaultCode.IsValidSignature(WorldState, balDataMeter, frameContext, account, data, ref frameGas, in frameTracker, spec)
+                : EvmExceptionType.OutOfGas;
+            if (outcome != EvmExceptionType.OutOfGas)
+            {
+                output = Eip8141DefaultCode.Erc1271Output(outcome == EvmExceptionType.None);
+                outcome = EvmExceptionType.None;
+            }
         }
 
-        if (outcome != EvmExceptionType.None)
-        {
-            return CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
-        }
-
-        CodeInfo keyStore = new(CreateKeyStoreCode(data[verifierOffset..], out ulong pushGas));
-        TGasPolicy.UpdateGasUp(ref frameGas, pushGas);
-        TransactionSubstate substate = ExecuteFrameCode<TTracing>(frame, keyStore, sender, delegation: null, caller, in UInt256.Zero, frameGas,
-            in frameTracker, spec, tracer, isTracingInstructions, out gasUsed, out stateGasUsed);
-        if (substate.IsError || substate.ShouldRevert)
-        {
-            WorldState.Restore(snapshot);
-            frameTracker.Restore();
-        }
-
-        return substate;
-    }
-
-    /// <summary>Code that stores <c>verifier || len(key) || key</c>, right-padded to whole words, at <c>KEY_SLOT</c> onwards,
-    /// in increasing slot order.</summary>
-    /// <remarks>All <c>PUSH32 word, PUSH32 slot</c> pairs come first, last word deepest, followed by one <c>SSTORE</c> per word.
-    /// The up-front push credit is then spent before any store, so the EIP-2200 stipend check of each <c>SSTORE</c> sees no
-    /// leftover credit.</remarks>
-    /// <param name="verifierAndKey">The set-key data after its selector.</param>
-    /// <param name="pushGas">The gas of the pushes, which the operation does not charge.</param>
-    private static byte[] CreateKeyStoreCode(ReadOnlySpan<byte> verifierAndKey, out ulong pushGas)
-    {
-        const int wordSize = ValueHash256.MemorySize;
-        const int pushPairLength = 2 * (1 + wordSize);
-        int keyLength = verifierAndKey.Length - Address.Size;
-        int words = keyLength > Eip8141Constants.MaxTwoWordAccountKeyLength ? Eip8141Constants.AccountKeyMaxWords : Eip8141Constants.AccountKeyMaxWords - 1;
-
-        Span<byte> record = stackalloc byte[words * wordSize];
-        record.Clear();
-        verifierAndKey[..Address.Size].CopyTo(record);
-        record[Address.Size] = (byte)keyLength;
-        verifierAndKey[Address.Size..].CopyTo(record[(Address.Size + 1)..]);
-
-        byte[] code = new byte[words * (pushPairLength + 1) + 1];
-        for (int i = 0; i < words; i++)
-        {
-            int word = words - 1 - i;
-            Span<byte> pushes = code.AsSpan(i * pushPairLength, pushPairLength);
-            pushes[0] = (byte)Instruction.PUSH32;
-            record.Slice(word * wordSize, wordSize).CopyTo(pushes[1..]);
-            pushes[1 + wordSize] = (byte)Instruction.PUSH32;
-            (Eip8141Constants.KeySlot + (UInt256)(ulong)word).ToBigEndian(pushes.Slice(2 + wordSize, wordSize));
-        }
-
-        code.AsSpan(words * pushPairLength, words).Fill((byte)Instruction.SSTORE);
-
-        pushGas = (ulong)(2 * words) * GasCostOf.VeryLow;
-        return code;
+        if (outcome != EvmExceptionType.None) WorldState.Restore(snapshot);
+        TransactionSubstate substate = CompleteDefaultOperation(frame, frameGas, outcome, in frameTracker, isTracingInstructions, out gasUsed, out stateGasUsed);
+        return output is null ? substate : new TransactionSubstate(output, refund: 0, destroyList: null, logs: null, shouldRevert: false);
     }
 
     /// <summary>Charges and writes the EIP-7851 ECDSA-disabled delegation <c>0xef0101 || delegate</c> for <paramref name="sender"/>:

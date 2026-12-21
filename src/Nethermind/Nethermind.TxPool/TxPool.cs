@@ -749,13 +749,18 @@ namespace Nethermind.TxPool
             // A delegated sender runs the delegate's code, so that account is a dependency too; the sender's
             // own code hash only pins the designation.
             Address? delegated = resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null;
+            bool readsKeystore = resolveDelegation
+                && (UsesKeystore(tx.SenderAddress!)
+                    || (hasDistinctPayer && UsesKeystore(payer!))
+                    || (hasDistinctPaymaster && UsesKeystore(paymaster!)));
             FrameTxCodeDependency[] codeDependencies = _codeDependencies.Get(tx.Hash!.ValueHash256);
-            AddressAsKey[] accounts = new AddressAsKey[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + codeDependencies.Length];
+            AddressAsKey[] accounts = new AddressAsKey[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + (readsKeystore ? 1 : 0) + codeDependencies.Length];
             int next = 0;
             accounts[next++] = tx.SenderAddress!;
             if (hasDistinctPayer) accounts[next++] = payer!;
             if (hasDistinctPaymaster) accounts[next++] = paymaster!;
             if (delegated is not null) accounts[next++] = delegated;
+            if (readsKeystore) accounts[next++] = Eip8141Constants.KeystoreAddress;
             foreach (FrameTxCodeDependency dependency in codeDependencies) accounts[next++] = dependency.Account;
 
             if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, accounts);
@@ -879,6 +884,12 @@ namespace Nethermind.TxPool
                 ? new Address(code[Eip7702Constants.DelegationHeaderLength..])
                 : null;
         }
+
+        /// <summary>Whether <paramref name="address"/> holds <c>0xef0101 || DEFAULT_ACCOUNT</c>, so its keys are
+        /// <c>KEYSTORE</c> rows a head can change without touching the account (EIP-8141 "Replacement and Eviction").</summary>
+        private bool UsesKeystore(Address address) =>
+            _accounts.TryGetAccount(address, out AccountStruct account) && account.HasCode
+            && Eip8141Constants.IsDelegatedToDefaultAccount(_headInfo.ReadOnlyStateProvider.GetCodeSpan(address));
 
         private void OnHeadChange(object? sender, BlockReplacementEventArgs e)
         {

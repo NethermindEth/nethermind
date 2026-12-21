@@ -169,9 +169,13 @@ public sealed class FrameTxContext(
     }
 
     /// <summary><c>proves_key</c>: whether some proof frame at <paramref name="verifier"/> proves <paramref name="key"/> over the
-    /// signature hash of 32 or of 40 bytes, the claim <c>len(key) || m || key || sig_hash_40[:m]</c> for either <c>m</c>.</summary>
+    /// signature hash of 32 or of 40 bytes.</summary>
+    public bool ProvesKey(Address verifier, ReadOnlySpan<byte> key) => Proves(verifier, key, SigHash40);
+
+    /// <summary><c>proves</c>: whether some proof frame at <paramref name="verifier"/> proves <paramref name="key"/> over
+    /// <paramref name="msg40"/> or its first 32 bytes, the claim <c>len(key) || m || key || msg40[:m]</c> for either <c>m</c>.</summary>
     [SkipLocalsInit]
-    public bool ProvesKey(Address verifier, ReadOnlySpan<byte> key)
+    public bool Proves(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg40)
     {
         ValueHash256 verifierWord = AddressWord(verifier);
         Span<byte> claim = stackalloc byte[TxFrame.ClaimHeaderLength + key.Length + FrameTxSigHash.WideLength];
@@ -181,7 +185,7 @@ public sealed class FrameTxContext(
         foreach (int msgLength in (ReadOnlySpan<int>)[ValueHash256.MemorySize, FrameTxSigHash.WideLength])
         {
             claim[1] = (byte)msgLength;
-            SigHash40[..msgLength].CopyTo(claim[msgOffset..]);
+            msg40[..msgLength].CopyTo(claim[msgOffset..]);
             if (HasClaim(in verifierWord, claim[..(msgOffset + msgLength)])) return true;
         }
 
