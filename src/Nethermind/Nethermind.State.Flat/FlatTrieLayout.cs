@@ -34,18 +34,19 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
     public int ElidedStorageSlots => StorageTrieBucketSize > 0 ? StorageTrieBucketSize : ElideStorageLeaves ? 1 : 0;
 
     /// <summary>The layout <paramref name="config"/> asks a new DB to use; an unset flag elides.</summary>
-    /// <exception cref="InvalidConfigurationException"><see cref="IFlatDbConfig.StorageTrieBucketSize"/> is out of range, or set with storage leaves stored.</exception>
+    /// <exception cref="InvalidConfigurationException"><see cref="IFlatDbConfig.StorageTrieBucketSize"/> is out of range, or set with trie leaves stored.</exception>
     public static FlatTrieLayout FromConfig(IFlatDbConfig config)
     {
         int bucketSize = config.StorageTrieBucketSize;
         if (bucketSize is < 0 or > MaxStorageTrieBucketSize)
             throw new InvalidConfigurationException(
                 $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} must be between 0 and {MaxStorageTrieBucketSize}, but is {bucketSize}.", -1);
-        if (bucketSize > 0 && config.ElideStorageLeaves is false)
+        if (bucketSize > 0 && config.ElideTrieLeaves is false)
             throw new InvalidConfigurationException(
-                $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} elides storage leaves too, so it needs {nameof(IFlatDbConfig.ElideStorageLeaves)} unset or true.", -1);
+                $"{nameof(IFlatDbConfig)}.{nameof(IFlatDbConfig.StorageTrieBucketSize)} elides storage leaves too, so it needs {nameof(IFlatDbConfig.ElideTrieLeaves)} unset or true.", -1);
 
-        return new(config.ElideStorageLeaves ?? true, config.ElideStateLeaves ?? true, bucketSize);
+        bool elide = config.ElideTrieLeaves ?? true;
+        return new(elide, elide, bucketSize);
     }
 
     /// <summary>Decides the layout of the flat DB: the recorded one, else the configured one for a new DB, which is then recorded.</summary>
@@ -62,7 +63,7 @@ public sealed record FlatTrieLayout(bool ElideStorageLeaves, bool ElideStateLeav
         ILogger logger = logManager.GetClassLogger<FlatTrieLayout>();
         if (config.Layout != FlatLayout.Flat)
         {
-            if (config.ElideStorageLeaves is true || config.ElideStateLeaves is true || config.StorageTrieBucketSize > 0)
+            if (config.ElideTrieLeaves is true || config.StorageTrieBucketSize > 0)
             {
                 if (logger.IsWarn) logger.Warn($"Flat DB trie leaf elision needs the {FlatLayout.Flat} layout, but the layout is {config.Layout}; storing every trie node.");
             }

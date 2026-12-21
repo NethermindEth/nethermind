@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using Nethermind.Core;
@@ -68,7 +67,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     [Test]
     public void Verify_CleanState_Succeeds()
     {
-        SeedState(AccountCount, index => index == 0 ? LargeSlotCount : SlotCounts[index % SlotCounts.Length]);
+        SeedState(AccountCount, index => index is 0 or 1 ? LargeSlotCount : SlotCounts[index % SlotCounts.Length]);
 
         (bool isOk, FlatTrieVerifier.VerificationStats stats, TestLogger logger) = VerifyStreaming();
 
@@ -139,6 +138,7 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     [TestCase(Corruption.StorageNodeMissing)]
     [TestCase(Corruption.LargeStorageNodeChanged)]
     [TestCase(Corruption.LargeStorageNodeMissing)]
+    [TestCase(Corruption.LargeFlatSlotAddedAtLastKey)]
     public void Verify_CorruptedStorage_CountsAsTheTrieWalk(Corruption corruption)
     {
         SeedState(AccountCount, index => index == 0 ? LargeSlotCount : SlotCounts[index % SlotCounts.Length]);
@@ -165,6 +165,8 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
     [TestCase(Corruption.TruncatedExtraAccount)]
     [TestCase(Corruption.MalformedSlotExtraAccount)]
     [TestCase(Corruption.LastKeyExtraAccount)]
+    [TestCase(Corruption.LastKeyEmptyRow)]
+    [TestCase(Corruption.LastKeyLongRow)]
     [TestCase(Corruption.StateNodeChanged)]
     [TestCase(Corruption.StateNodeMissing)]
     public void Verify_CorruptedStateTrie_CountsAccountsAsTheTrieWalk(Corruption corruption)
@@ -410,25 +412,6 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         }
     }
 
-    [Test]
-    public void Verify_LastAccountLookupThrows_DisposesEveryAccountIterator()
-    {
-        ConcurrentQueue<IPersistence.IFlatIterator> iterators = new();
-        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
-        reader.CreateAccountIterator(default, default).ReturnsForAnyArgs(_ =>
-        {
-            IPersistence.IFlatIterator iterator = Substitute.For<IPersistence.IFlatIterator>();
-            iterators.Enqueue(iterator);
-            return iterator;
-        });
-        reader.GetAccountRaw(default).ReturnsForAnyArgs(_ => throw new InvalidOperationException("lookup failed"));
-
-        FlatTrieVerifier verifier = new(LimboLogs.Instance);
-        Assert.That(() => verifier.Verify(reader, new ReaderTrieStore(reader, null), Keccak.EmptyTreeHash, CancellationToken.None),
-            Throws.InvalidOperationException);
-        foreach (IPersistence.IFlatIterator iterator in iterators) iterator.Received(1).Dispose();
-    }
-
     public enum Corruption
     {
         StorageVersionChanged,
@@ -439,12 +422,15 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         StorageNodeMissing,
         LargeStorageNodeChanged,
         LargeStorageNodeMissing,
+        LargeFlatSlotAddedAtLastKey,
         FlatStorageRootChanged,
         FlatAccountChanged,
         FlatAccountRemoved,
         TruncatedExtraAccount,
         MalformedSlotExtraAccount,
         LastKeyExtraAccount,
+        LastKeyEmptyRow,
+        LastKeyLongRow,
         StateNodeChanged,
         StateNodeMissing,
     }
@@ -484,6 +470,9 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             case Corruption.LargeStorageNodeMissing:
                 WriteStorageNode(largeAddress, StoredChild(largeAddress, 0), null);
                 break;
+            case Corruption.LargeFlatSlotAddedAtLastKey:
+                WriteFlatSlot(largeAddress, ValueKeccak.MaxValue, [0xAB]);
+                break;
             case Corruption.FlatStorageRootChanged:
                 WriteFlatAccount(_addresses[0], new Account(999, 999, Keccak.Compute("stale"), Keccak.OfAnEmptyString));
                 break;
@@ -498,7 +487,13 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
                 WriteFlatSlot(TestItem.AddressA, 0, Enumerable.Repeat((byte)0xEE, 200).ToArray());
                 break;
             case Corruption.LastKeyExtraAccount:
-                _db.GetColumnDb(FlatDbColumns.Account).PutSpan(Enumerable.Repeat((byte)0xFF, 20).ToArray(), AccountDecoder.Slim.Encode(new Account(1, 1)));
+                WriteLastFlatAccountKey(AccountDecoder.Slim.Encode(new Account(1, 1)));
+                break;
+            case Corruption.LastKeyEmptyRow:
+                WriteLastFlatAccountKey([]);
+                break;
+            case Corruption.LastKeyLongRow:
+                WriteLastFlatAccountKey(Enumerable.Repeat((byte)0xEE, 257).ToArray());
                 break;
             case Corruption.FlatAccountRemoved:
                 WriteFlatAccount(_addresses[5], null);
@@ -524,7 +519,8 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
             case Corruption.FlatSlotChanged when !_layout.ElideStorageLeaves:
                 Assert.That(stats.MismatchedSlot, Is.EqualTo(1));
                 break;
-            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount or Corruption.MalformedSlotExtraAccount or Corruption.LastKeyExtraAccount:
+            case Corruption.FlatSlotAdded or Corruption.TruncatedExtraAccount or Corruption.MalformedSlotExtraAccount or Corruption.LastKeyExtraAccount
+                or Corruption.LastKeyEmptyRow or Corruption.LastKeyLongRow or Corruption.LargeFlatSlotAddedAtLastKey:
                 Assert.That(stats.MissingInTrie, Is.GreaterThanOrEqualTo(1));
                 break;
             case Corruption.FlatSlotRemoved when !_layout.ElideStorageLeaves:
@@ -632,24 +628,29 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
         return key;
     }
 
-    private static byte[] StorageKey(Address address, UInt256 slot)
+    private static byte[] StorageKey(Address address, in ValueHash256 slotKey)
     {
         ValueHash256 addressHash = ValueKeccak.Compute(address.Bytes);
         byte[] key = new byte[52];
         addressHash.Bytes[..4].CopyTo(key);
-        SlotKey(slot).Bytes.CopyTo(key.AsSpan(4));
+        slotKey.Bytes.CopyTo(key.AsSpan(4));
         addressHash.Bytes[4..20].CopyTo(key.AsSpan(36));
         return key;
     }
 
-    private byte[] ReadFlatSlot(Address address, UInt256 slot) => _db.GetColumnDb(FlatDbColumns.Storage).Get(StorageKey(address, slot))!;
+    private byte[] ReadFlatSlot(Address address, UInt256 slot) => _db.GetColumnDb(FlatDbColumns.Storage).Get(StorageKey(address, SlotKey(slot)))!;
 
-    private void WriteFlatSlot(Address address, UInt256 slot, byte[]? value)
+    private void WriteFlatSlot(Address address, UInt256 slot, byte[]? value) => WriteFlatSlot(address, SlotKey(slot), value);
+
+    private void WriteFlatSlot(Address address, in ValueHash256 slotKey, byte[]? value)
     {
         IDb storage = _db.GetColumnDb(FlatDbColumns.Storage);
-        if (value is null) storage.Remove(StorageKey(address, slot));
-        else storage.PutSpan(StorageKey(address, slot), value);
+        if (value is null) storage.Remove(StorageKey(address, slotKey));
+        else storage.PutSpan(StorageKey(address, slotKey), value);
     }
+
+    private void WriteLastFlatAccountKey(byte[] value) =>
+        _db.GetColumnDb(FlatDbColumns.Account).PutSpan(Enumerable.Repeat((byte)0xFF, 20).ToArray(), value);
 
     private void WriteFlatAccount(Address address, Account? account)
     {

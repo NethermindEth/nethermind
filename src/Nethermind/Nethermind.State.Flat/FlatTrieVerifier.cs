@@ -5,7 +5,6 @@ using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
@@ -327,52 +326,10 @@ public partial class FlatTrieVerifier
         }
         else
         {
-            // The end is exclusive, so CreateAccountIterator reads the last flat account key apart.
+            // Last partition ends at 0xFF...FF (inclusive via iterator semantics)
             end = new ValueHash256(Bytes.FromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"));
         }
         return (start, end);
-    }
-
-    /// <summary>
-    /// Iterates the flat accounts from <paramref name="startKey"/> to <paramref name="endKey"/>, exclusive, and then the
-    /// account at the last flat key when <paramref name="toLastKey"/>.
-    /// </summary>
-    /// <remarks>
-    /// A flat account key keeps the first 20 bytes of the account hash, so the exclusive end of the last range leaves out
-    /// the all-0xFF key; it is read with a point lookup instead.
-    /// </remarks>
-    private static IPersistence.IFlatIterator CreateAccountIterator(IPersistence.IPersistenceReader reader, in ValueHash256 startKey, in ValueHash256 endKey, bool toLastKey)
-    {
-        byte[]? lastAccount = toLastKey ? reader.GetAccountRaw(LastFlatAccountKey) : null;
-        IPersistence.IFlatIterator iterator = reader.CreateAccountIterator(startKey, endKey);
-        return lastAccount is null ? iterator : new LastAccountIterator(iterator, lastAccount);
-    }
-
-    private static readonly ValueHash256 LastFlatAccountKey = CreateLastFlatAccountKey();
-
-    private static ValueHash256 CreateLastFlatAccountKey()
-    {
-        ValueHash256 key = default;
-        key.BytesAsSpan[..FlatKeyLength].Fill(0xFF);
-        return key;
-    }
-
-    /// <summary>Iterates <paramref name="inner"/>, then one more account at <see cref="LastFlatAccountKey"/>.</summary>
-    private sealed class LastAccountIterator(IPersistence.IFlatIterator inner, byte[] lastAccount) : IPersistence.IFlatIterator
-    {
-        private bool _onLastAccount;
-
-        public bool MoveNext()
-        {
-            if (_onLastAccount) return false;
-            if (inner.MoveNext()) return true;
-            _onLastAccount = true;
-            return true;
-        }
-
-        public ValueHash256 CurrentKey => _onLastAccount ? LastFlatAccountKey : inner.CurrentKey;
-        public ReadOnlySpan<byte> CurrentValue => _onLastAccount ? lastAccount : inner.CurrentValue;
-        public void Dispose() => inner.Dispose();
     }
 
     /// <summary>
@@ -409,7 +366,7 @@ public partial class FlatTrieVerifier
     {
         (ValueHash256 startKey, ValueHash256 endKey) = GetPartitionBounds(partition);
 
-        using IPersistence.IFlatIterator flatIter = CreateAccountIterator(reader, startKey, endKey, toLastKey: partition == PartitionCount - 1);
+        using IPersistence.IFlatIterator flatIter = reader.CreateAccountIterator(startKey, endKey);
         // Trie node keys are path-ordered, so this forward scan benefits from iterator readahead.
         TrieNodeResolverWithReadFlags readAheadTrieStore = new(trieStore, ReadFlags.HintReadAhead);
         TrieLeafIterator trieIter = new(readAheadTrieStore, stateRoot, LogTrieNodeException, startKey, endKey);
@@ -503,31 +460,16 @@ public partial class FlatTrieVerifier
     /// <summary>
     /// Phase 1 of preimage mode: spools every flat account keyed by its address hash, without reading the trie.
     /// </summary>
-    /// <remarks>
-    /// The account iterator's upper bound is exclusive, so the all-0xFF address, which holds a balance on mainnet, is
-    /// read with a point lookup instead.
-    /// </remarks>
     private void SpoolPreimageAccounts(IPersistence.IPersistenceReader reader, SortedSpool accounts, CancellationToken cancellationToken)
     {
         using SortedSpool.Writer writer = accounts.CreateWriter();
         long spooled = 0;
-        using (IPersistence.IFlatIterator flatIter = reader.CreateAccountIterator(ValueKeccak.Zero, ValueKeccak.MaxValue))
+        using IPersistence.IFlatIterator flatIter = reader.CreateAccountIterator(ValueKeccak.Zero, ValueKeccak.MaxValue);
+        while (flatIter.MoveNext())
         {
-            while (flatIter.MoveNext())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                SpoolPreimageAccount(writer, flatIter.CurrentKey, flatIter.CurrentValue);
-                if (++spooled % AccountSpoolLogInterval == 0 && _logger.IsInfo) _logger.Info($"Sorting flat accounts: {spooled:N0} read");
-            }
-        }
-
-        Address lastAddress = new("0xffffffffffffffffffffffffffffffffffffffff");
-        if (reader.GetAccount(lastAddress) is { } lastAccount)
-        {
-            ValueHash256 lastAddressKey = ValueKeccak.Zero;
-            lastAddress.Bytes.CopyTo(lastAddressKey.BytesAsSpan);
-            using ArrayPoolSpan<byte> lastAccountRlp = AccountDecoder.Slim.EncodeToArrayPoolSpan(lastAccount);
-            SpoolPreimageAccount(writer, lastAddressKey, lastAccountRlp);
+            cancellationToken.ThrowIfCancellationRequested();
+            SpoolPreimageAccount(writer, flatIter.CurrentKey, flatIter.CurrentValue);
+            if (++spooled % AccountSpoolLogInterval == 0 && _logger.IsInfo) _logger.Info($"Sorting flat accounts: {spooled:N0} read");
         }
     }
 
@@ -813,8 +755,7 @@ public partial class FlatTrieVerifier
     /// Deciding per partition rather than once per job lets a whale dequeued while every worker is busy
     /// run sequentially, then fan out the moment other workers go idle — the single-worker tail this
     /// targets. The offload cap is checked at reservation time only, so concurrency can transiently
-    /// exceed the pool size by at most the partition count. Like the account partitions, the ranges
-    /// exclude a slot hashed to exactly 0xFF…FF (probability 2⁻²⁵⁶).
+    /// exceed the pool size by at most the partition count.
     /// </remarks>
     private void VerifyStorageHashedPartitioned(
         StorageVerificationJob job,
@@ -830,6 +771,7 @@ public partial class FlatTrieVerifier
             for (int partition = 0; partition < PartitionCount; partition++)
             {
                 (ValueHash256 startKey, ValueHash256 endKey) = GetPartitionBounds(partition);
+                bool endExclusive = partition < PartitionCount - 1;
                 if (TryReserveOffloadSlot())
                 {
                     offloaded ??= new Task[PartitionCount];
@@ -839,7 +781,7 @@ public partial class FlatTrieVerifier
                     {
                         try
                         {
-                            VerifyStorageHashedRange(job, reader, storageTrieStore, startKey, endKey, endExclusive: true, cancellationToken);
+                            VerifyStorageHashedRange(job, reader, storageTrieStore, startKey, endKey, endExclusive, cancellationToken);
                         }
                         finally
                         {
@@ -849,7 +791,7 @@ public partial class FlatTrieVerifier
                 }
                 else
                 {
-                    VerifyStorageHashedRange(job, reader, storageTrieStore, startKey, endKey, endExclusive: true, cancellationToken);
+                    VerifyStorageHashedRange(job, reader, storageTrieStore, startKey, endKey, endExclusive, cancellationToken);
                 }
             }
 
@@ -938,9 +880,10 @@ public partial class FlatTrieVerifier
     /// Verifies one slot-key range of a storage trie by co-iterating flat and trie leaves.
     /// </summary>
     /// <remarks>
-    /// The flat iterator's end bound is inclusive while <see cref="TrieLeafIterator"/>'s is exclusive;
-    /// <paramref name="endExclusive"/> drops the flat entry equal to <paramref name="endKey"/> so
-    /// partitioned calls cover disjoint [start, end) ranges on both sides.
+    /// The flat iterator's end bound is inclusive while <see cref="TrieLeafIterator"/>'s is exclusive below
+    /// <see cref="ValueKeccak.MaxValue"/>; <paramref name="endExclusive"/> drops the flat entry equal to
+    /// <paramref name="endKey"/> so partitioned calls cover disjoint [start, end) ranges on both sides, and the
+    /// last one also covers the slot at <see cref="ValueKeccak.MaxValue"/>.
     /// </remarks>
     private void VerifyStorageHashedRange(
         in StorageVerificationJob job,
@@ -954,7 +897,7 @@ public partial class FlatTrieVerifier
         using IPersistence.IFlatIterator flatIter = reader.CreateStorageIterator(job.FlatAccountKey, startKey, endKey);
         // Partitioned (whale) scans are long enough for iterator readahead to win; small tries stay on
         // point gets since readahead iterator seeks skip the bloom filter.
-        TrieLeafIterator trieIter = endExclusive
+        TrieLeafIterator trieIter = endExclusive || startKey != ValueKeccak.Zero
             ? new(new TrieNodeResolverWithReadFlags(storageTrieStore, ReadFlags.HintReadAhead), job.StorageRoot, LogTrieNodeException, startKey, endKey)
             : new(storageTrieStore, job.StorageRoot, LogTrieNodeException);
 
