@@ -53,8 +53,12 @@ public static partial class EvmInstructions
     {
         IReleaseSpec spec = vm.Spec;
         IWorldState state = vm.WorldState;
-        ReadOnlySpan<byte> data = vm.VmState.Memory.LoadAfterGas(in dataOffset, in dataLength).Span;
+        ReadOnlyMemory<byte> input = vm.VmState.Memory.LoadAfterGas(in dataOffset, in dataLength);
+        ReadOnlySpan<byte> data = input.Span;
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, gasLimitUl);
+        bool reportsAction = vm.IsTracingActions;
+        if (TTracingInst.IsActive) vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+        if (reportsAction) vm.TxTracer.ReportAction(gasLimitUl, callValue, caller, account, input, TOpCall.ExecutionType);
         Snapshot snapshot = state.TakeSnapshot();
         StackAccessTracker accessTracker = vm.VmState.AccessTracker;
         accessTracker.TakeSnapshot();
@@ -99,20 +103,28 @@ public static partial class EvmInstructions
         {
             state.Restore(snapshot);
             accessTracker.Restore();
+            ulong returnedGas = 0;
             if (outcome == EvmExceptionType.Revert)
             {
+                returnedGas = TGasPolicy.GetRemainingGas(in childGas);
+                if (reportsAction) vm.TxTracer.ReportActionRevert(returnedGas, default);
                 TGasPolicy.Refund(ref gas, in childGas);
             }
             else
             {
+                if (reportsAction) vm.TxTracer.ReportActionError(outcome);
                 TGasPolicy.ClearExecutionGas(ref childGas);
                 TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in childGas);
             }
 
             vm.ReturnDataBuffer = default;
-            return stack.PushZero<TTracingInst, OnFlag>();
+            EvmExceptionType failedPush = stack.PushZero<TTracingInst, OnFlag>();
+            if (TTracingInst.IsActive) vm.TxTracer.ReportGasUpdateForVmTrace(returnedGas, TGasPolicy.GetRemainingGas(in gas));
+            return failedPush;
         }
 
+        ulong gasLeft = TGasPolicy.GetRemainingGas(in childGas);
+        if (reportsAction) vm.TxTracer.ReportActionEnd(gasLeft, output ?? default(ReadOnlyMemory<byte>));
         TGasPolicy.Refund(ref gas, in childGas);
         vm.ReturnDataBuffer = output ?? default(ReadOnlyMemory<byte>);
         if (output is not null)
@@ -121,6 +133,8 @@ public static partial class EvmInstructions
             vm.VmState.Memory.SaveAfterGas(in outputOffset, output.AsSpan(0, copyLength));
         }
 
-        return stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
+        EvmExceptionType pushResult = stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
+        if (TTracingInst.IsActive) vm.TxTracer.ReportGasUpdateForVmTrace(gasLeft, TGasPolicy.GetRemainingGas(in gas));
+        return pushResult;
     }
 }

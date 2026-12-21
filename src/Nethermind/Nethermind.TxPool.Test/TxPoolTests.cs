@@ -7172,6 +7172,31 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Keystore_change_revalidates_only_senders_on_the_default_code([Values] bool onDefaultCode)
+        {
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+            if (onDefaultCode)
+            {
+                _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, Eip7851Constants.CreateEcdsaDisabledDelegation(Eip8141Constants.DefaultAccountAddress), Eip8141Prototype.Instance);
+            }
+
+            Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            Block parent = Build.A.Block.WithNumber(1).TestObject;
+            parent.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { TestItem.AddressF };
+            await RaiseBlockAddedToMainAndWaitForNewHead(parent);
+
+            SimulatesAs(simulator, FrameTxSimulationResult.Reject("keystore row cleared"));
+            Block keyCleared = Build.A.Block.WithNumber(2).WithParent(parent).TestObject;
+            keyCleared.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { Eip8141Constants.KeystoreAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(keyCleared);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(onDefaultCode ? 0 : 1));
+        }
+
+        [Test]
         public async Task Reorg_revalidates_frame_transactions_its_change_list_does_not_mention()
         {
             // A reorg reports the new branch's changes but not what the abandoned one reverted.

@@ -1642,6 +1642,54 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void Execute_TracedCallToTheDefaultCode_ReportsTheCallAndItsGas()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
+        byte[] hash = Keccak.Compute("permit"u8).BytesToArray();
+        DeployContract(SignatureChecker, CallAndStoreCode(Sender, IsValidSignatureData(hash, key)));
+        Transaction tx = FrameTx(nonce: 0, [KeyProof(key), CallProof(key, Sender, hash), KeyedVerifyFrame(key), Frame(FrameMode.Sender, target: SignatureChecker)]);
+        GethLikeTxMemoryTracer opcodeTracer = new(tx, GethTraceOptions.Default);
+        NativeCallTracer callTracer = new(tx, Spec, GethTraceOptions.Default with { Tracer = NativeCallTracer.CallTracer });
+        using CompositeTxTracer tracer = new(opcodeTracer, callTracer);
+
+        Assert.That(ProcessTraced(tx, tracer).TransactionExecuted, Is.True);
+
+        using GethLikeTxTrace opcodeTrace = opcodeTracer.BuildResult();
+        using GethLikeTxTrace callResult = callTracer.BuildResult();
+        JsonDocument callTrace = JsonDocument.Parse(JsonSerializer.Serialize(callResult.CustomTracerResult?.Value, EthereumJsonSerializer.JsonOptions));
+        List<GethTxTraceEntry> entries = [.. opcodeTrace.Entries];
+        int call = entries.FindIndex(static entry => entry.Opcode == nameof(Instruction.CALL));
+        JsonElement? defaultCodeCall = CallFromTo(callTrace.RootElement, SignatureChecker, Sender);
+        using (callTrace)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call, Is.GreaterThanOrEqualTo(0));
+            Assert.That(entries[call + 1].Depth, Is.EqualTo(entries[call].Depth));
+            Assert.That(defaultCodeCall, Is.Not.Null);
+            Assert.That(entries[call].GasCost, Is.GreaterThan(HexGas(defaultCodeCall!.Value, "gas")));
+            Assert.That(entries[call + 1].Gas,
+                Is.EqualTo(entries[call].Gas - entries[call].GasCost + HexGas(defaultCodeCall.Value, "gas") - HexGas(defaultCodeCall.Value, "gasUsed")));
+        }
+    }
+
+    private static ulong HexGas(JsonElement call, string property) => Convert.ToUInt64(call.GetProperty(property).GetString(), 16);
+
+    private static JsonElement? CallFromTo(JsonElement node, Address caller, Address callee)
+    {
+        if (!node.TryGetProperty("calls", out JsonElement calls)) return null;
+        bool isCaller = node.TryGetProperty("to", out JsonElement to) && string.Equals(to.GetString(), caller.ToString(), StringComparison.OrdinalIgnoreCase);
+        foreach (JsonElement child in calls.EnumerateArray())
+        {
+            if (isCaller && string.Equals(child.GetProperty("to").GetString(), callee.ToString(), StringComparison.OrdinalIgnoreCase)) return child;
+            if (CallFromTo(child, caller, callee) is JsonElement nested) return nested;
+        }
+
+        return null;
+    }
+
+    [Test]
     public void Execute_IsValidSignatureOfAKeyedAccountOutsideAFrameTransaction_IsRejected()
     {
         UseBogotaWithFrames(eip7851: true);
