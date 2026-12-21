@@ -253,6 +253,17 @@ public sealed class SszMiddleware
             Metrics.SszRestRequestsClientErrorTotal++;
             await SszEndpointHandlerBase.WriteErrorAsync(ctx, StatusCodes.Status413PayloadTooLarge, ex.Message);
         }
+        catch (Exception ex) when (!bodyRead && (ex is IOException and not EndOfStreamException or OperationCanceledException || ctx.RequestAborted.IsCancellationRequested))
+        {
+            // The client sent a bad body or went away before sending all of it, e.g. on its own request timeout.
+            // On a connection or HTTP/2 stream reset, Kestrel fails the read with a plain IOException before it cancels RequestAborted.
+            Metrics.SszRestRequestsClientErrorTotal++;
+            if (_logger.IsDebug) _logger.Debug($"SSZ-REST request body not read at {ctx.Request.Path.Value}: {ex.Message}");
+            if (!ctx.RequestAborted.IsCancellationRequested && ex is BadHttpRequestException or OperationCanceledException)
+                await SszEndpointHandlerBase.WriteErrorAsync(ctx,
+                    ex is BadHttpRequestException bad ? bad.StatusCode : StatusCodes.Status400BadRequest,
+                    ex is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } ? ex.Message : "Request body could not be read");
+        }
         catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
         {
             // Malformed SSZ encoding is 400 with type=ssz-decode-error, no detail (execution-apis#793).
