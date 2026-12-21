@@ -182,7 +182,7 @@ namespace Nethermind.TxPool
         /// <remarks>An EIP-8141 <see cref="Transaction.MaxFeePerGas"/> spreads <c>max_fee</c> over the frame gas alone, so it is
         /// also capped by <c>max_fee</c> over the intrinsic-inclusive <c>max_gas</c>: a <c>max_fee</c> short of
         /// <c>required_max_fee</c> then ranks below the base fee, as an under-priced EIP-1559 transaction does.
-        /// A pooled blob record carries no frames, so it keeps the frame gas view.</remarks>
+        /// A pooled blob record carries no frames; the pool caps its <see cref="Transaction.MaxFeePerGas"/> the same way when it creates it.</remarks>
         internal static UInt256 CalculateEffectiveGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee, IReleaseSpec spec)
         {
             UInt256 effectiveGasPrice = tx.CalculateEffectiveGasPrice(eip1559Enabled, baseFee);

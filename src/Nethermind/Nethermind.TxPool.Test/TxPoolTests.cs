@@ -4814,26 +4814,30 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task Full_pool_ranks_a_frame_tx_by_max_fee_over_max_gas([Values] bool afterNewHead)
+        public async Task Full_pool_ranks_a_frame_tx_by_max_fee_over_max_gas([Values] bool afterNewHead, [Values] bool keyed)
         {
             const ulong baseFee = 7;
             _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).TestObject;
-            _txPool = CreatePool(new TxPoolConfig { Size = 1 }, new TestSpecProvider(Eip8141Prototype.Instance));
+            ISpecProvider specProvider = KeyedNonceSpecProvider();
+            _txPool = CreatePool(new TxPoolConfig { Size = 1 }, specProvider);
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
 
             // The per-gas view over the frame gas alone outranks the honest transaction, while max_fee is one wei
             // short of max_gas * base_fee, so the transaction can never be included at this base fee.
-            Transaction budgetShort = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null, maxPriorityFeePerGas: 100, maxFeePerGas: 100);
+            Transaction budgetShort = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null, maxPriorityFeePerGas: 100, maxFeePerGas: 100,
+                nonceKeys: keyed ? [UInt256.One] : null);
             budgetShort.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort);
-            FrameTxValidation.TryCalculateGasBudget(budgetShort, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
+            FrameTxValidation.TryCalculateGasBudget(budgetShort, specProvider.GenesisSpec, out _, out _, out ulong maxGas);
             budgetShort.MaxFee = (UInt256)maxGas * baseFee - 1;
             budgetShort.Hash = budgetShort.CalculateHash();
 
             Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             if (afterNewHead)
             {
-                await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).TestObject);
+                Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).TestObject;
+                await RaiseBlockAddedToMainAndWaitForNewHead(head);
+                Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
             }
 
             Transaction honest = Build.A.Transaction.WithType(TxType.EIP1559)

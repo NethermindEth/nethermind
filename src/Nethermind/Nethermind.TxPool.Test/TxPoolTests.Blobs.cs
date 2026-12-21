@@ -4259,6 +4259,35 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Blob_frame_tx_keeps_its_max_gas_rank_after_a_new_head()
+        {
+            const ulong baseFee = 7;
+            _blockTree.Head = Build.A.Block.WithNumber(_blockTree.Head!.Number).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+
+            // The pooled record has no frames, so the head update can only rank it by what admission left on it.
+            MempoolTransaction budgetShort = BuildBlobFrameTx(nonce: 0, blobCount: 1, withSidecar: true);
+            budgetShort.Transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(budgetShort.Transaction);
+            FrameTxValidation.TryCalculateGasBudget(budgetShort.Transaction, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
+            budgetShort.Transaction.MaxFee = (UInt256)maxGas * baseFee - 1;
+            budgetShort.Transaction.Hash = budgetShort.Transaction.CalculateHash();
+
+            Assert.That(_txPool.SubmitTx(budgetShort, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Block head = Build.A.Block.WithNumber(_blockTree.Head!.Number + 1).WithBaseFeePerGas(baseFee).WithExcessBlobGas(0).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(head);
+            Assert.That(() => _txPool.IsRevalidatedFor(head.Header), Is.True.After(Timeout, 10));
+
+            _txPool.TryGetBlobTxSortingEquivalent(budgetShort.Transaction.Hash!, out MempoolTransaction pooled);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_headInfo.CurrentBaseFee, Is.EqualTo((UInt256)baseFee), "the budget is priced at this base fee, or this pins nothing");
+                Assert.That(pooled.Transaction.Frames, Is.Null, "the record must lack the frames, or this pins nothing");
+                Assert.That(pooled.GasBottleneck, Is.LessThan((UInt256)baseFee), "a max_fee short of required_max_fee ranks below the base fee");
+            }
+        }
+
+        [Test]
         public void should_not_request_blob_tx_with_nonce_gap_again_while_the_gap_is_open()
         {
             _txPool = CreatePool(
