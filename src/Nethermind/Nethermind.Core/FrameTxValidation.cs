@@ -687,7 +687,9 @@ public static class FrameTxValidation
         }
 
         ulong tokens = 0;
-        ulong contentBytes = 0;
+        // EIP-8141 prices the fixed-width fields of BasicFrame and the data bytes, independent of the RLP encoding.
+        const ulong fixedFrameBytes = 1 + 1 + Address.Size + 2 * sizeof(ulong) + 32;
+        ulong contentBytes = (ulong)frames.Length * fixedFrameBytes;
         ulong verifierProofBytes = 0;
         ulong totalFrameGas = 0;
         ulong totalStateGas = 0;
@@ -700,8 +702,8 @@ public static class FrameTxValidation
                 ? CountCalldataTokens(frame.GetClaim(), spec)
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            contentBytes += (ulong)frame.EncodedLength;
-            if (Eip8141Constants.IsProofFloorPriced(frame))
+            contentBytes += (ulong)frame.Data.Length;
+            if (Eip8141Constants.IsProofFloorPriced(frame, transaction.SenderAddress))
             {
                 verifierProofBytes += (ulong)frame.Proof.Length;
             }

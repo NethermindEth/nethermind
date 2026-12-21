@@ -82,10 +82,10 @@ public struct ReceiptRecoveryBlock
         return transaction ?? throw new RlpReaderException("Transaction decoding returned null.");
     }
 
-    /// <summary>Returns the hash of the next transaction without decoding its fields.</summary>
+    /// <summary>Returns the hash of the next transaction.</summary>
     /// <remarks>
-    /// Legacy transactions hash their complete RLP list, while typed transactions hash the contents
-    /// of the enclosing RLP string. The database-backed path hashes those slices directly.
+    /// The database-backed path decodes frame transactions to derive their SSZ signature hash.
+    /// Other transactions hash the legacy RLP list or the typed envelope directly.
     /// </remarks>
     public Hash256 GetNextTransactionHash()
     {
@@ -109,7 +109,7 @@ public struct ReceiptRecoveryBlock
         return transactionHash;
     }
 
-    /// <summary>Returns the hash of the next transaction without decoding its fields or allocating a <see cref="Hash256"/>.</summary>
+    /// <summary>Returns the hash of the next transaction without allocating a <see cref="Hash256"/>.</summary>
     /// <remarks><inheritdoc cref="GetNextTransactionHash" path="/remarks"/></remarks>
     public ValueHash256 GetNextTransactionValueHash()
     {

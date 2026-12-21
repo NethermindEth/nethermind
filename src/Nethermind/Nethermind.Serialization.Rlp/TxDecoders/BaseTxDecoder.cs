@@ -25,7 +25,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
     public abstract void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None);
 
     /// <summary>Decodes a transaction sequence whose fields and trailing items <typeparamref name="TPayload"/> decodes.</summary>
-    protected void DecodeTransaction<TPayload>(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    protected void DecodeTransaction<TPayload>([NotNull] ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
         where TPayload : struct, ITxPayloadDecoder
     {
         if (rlpBehaviors.IsTrustedInput())
@@ -40,7 +40,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
 
     // A root of its own: inlined into the dispatch, it would use up the inline budget that the reads need.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void DecodeTransaction<TPayload, TCanonicalChecks>(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    private void DecodeTransaction<TPayload, TCanonicalChecks>([NotNull] ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
         where TPayload : struct, ITxPayloadDecoder
         where TCanonicalChecks : struct, IFlag
     {

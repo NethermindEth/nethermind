@@ -837,12 +837,15 @@ public class ExecutionPayloadTests
     }
 
     [Test]
-    public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction)
+    public void Names_an_ancestor_only_when_the_transactions_decode([Values] bool malformedTransaction, [Values] bool frame)
     {
-        byte[] transaction = malformedTransaction ? [0xC0] : TxDecoder.Instance.Encode(Build.A.Transaction.SignedAndResolved().TestObject, RlpBehaviors.SkipTypedWrapping);
+        Transaction transaction = frame ? FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify()) : Build.A.Transaction.SignedAndResolved().TestObject;
+        byte[] encoded = malformedTransaction
+            ? frame ? [(byte)TxType.FrameTx, 0xC0] : [0xC0]
+            : TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         DecodeProbePayload payload = DecodeProbePayload.From(Build.A.Block.WithNumber(1).TestObject);
-        payload.Transactions = [transaction];
-        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+        payload.Transactions = [encoded];
+        payload.BlockHash = payload.CalculateHashFromEncodedPayload() ?? TestItem.KeccakB;
 
         using (Assert.EnterMultipleScope())
         {

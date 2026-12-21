@@ -625,8 +625,8 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8250Prototype.Instance));
         FrameTransactionForRpc tx = UnsignedFrameRequest();
         tx.MaxFeePerGas = 1;
-        // The second nonce needs one more RLP byte, so the first call's budget would be too small.
-        Dictionary<string, object> stateOverrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x7f", balance = OneEther } };
+        // The second nonce has one more non-zero byte in its eight-byte sequence.
+        Dictionary<string, object> stateOverrides = new() { [TestItem.AddressC.ToString()] = new { nonce = "0x100", balance = OneEther } };
         object block = new { calls = new[] { tx, tx }, stateOverrides, blockOverrides = new { baseFeePerGas = "0x1" } };
         object payload = new { blockStateCalls = new[] { block }, validation, returnFullTransactionObjects = true };
 
@@ -636,7 +636,7 @@ public partial class EthRpcModuleTests
         Assert.That(parsed["error"], Is.Null, response);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(parsed.SelectTokens("result[0].transactions[*].nonce").Values<string>(), Is.EqualTo(new[] { "0x7f", "0x80" }), response);
+            Assert.That(parsed.SelectTokens("result[0].transactions[*].nonce").Values<string>(), Is.EqualTo(new[] { "0x100", "0x101" }), response);
             Assert.That(parsed.SelectTokens("result[0].calls[*].status").Values<string>(), Is.EqualTo(new[] { "0x1", "0x1" }), response);
         }
     }

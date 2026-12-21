@@ -189,20 +189,20 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
     /// <summary>Decodes a body, but keeps each transaction in its encoded form.</summary>
     /// <remarks>
     /// <para>
-    /// Each transaction is a pooled <see cref="Transaction"/> that holds only its type and, as its pre-hash, the bytes
-    /// that the transaction trie stores. This is enough for the transaction root and the transaction hash, and saves
-    /// decoding transactions that are stored but not executed. Return the transactions to
-    /// <see cref="TxDecoder.TxObjectPool"/> before <paramref name="body"/> is released, and never execute or encode them.
+    /// Each pooled <see cref="Transaction"/> holds its type and wire encoding. EIP-8141 frame transactions also
+    /// hold the signature hash. The trie derives their SSZ roots from the wire encoding.
+    /// Return the transactions to <see cref="TxDecoder.TxObjectPool"/> before <paramref name="body"/> is released,
+    /// and never execute or encode them.
     /// </para>
     /// <para>
-    /// The fields inside a transaction are not checked, so compare the transaction root with the header before the
+    /// Only frame transactions have their fields decoded, so compare the transaction root with the header before the
     /// body is trusted. All other items get the checks of the full decode, and the uncles must be in the encoding
     /// that <see cref="IHeaderDecoder"/> writes: the uncles hash is computed from that encoding, so a body kept as
     /// received is covered by it only then.
     /// </para>
     /// <para>
-    /// The first read of a transaction's <see cref="Transaction.Hash"/> drops its encoding, so compute the transaction
-    /// root before reading any hash.
+    /// Compute the transaction root before reading <see cref="Transaction.Hash"/> because the first read drops
+    /// the encoding for other transaction types.
     /// </para>
     /// </remarks>
     /// <param name="body">The encoded body with its sequence prefix. The transactions refer to these bytes.</param>
@@ -463,7 +463,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
                     transaction.Type = (TxType)envelope[0];
                     Memory<byte> envelopeMemory = itemsSource.Slice(items.BytesRead - envelope.Length, envelope.Length);
                     transaction.SetPreHashMemoryNoLock(envelopeMemory);
-                    // A frame transaction's hash is not that of its encoding, which the transaction root still reads.
+                    // Keep the wire encoding for the trie, which also commits to the proofs.
                     if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxHash.ComputeValue(envelopeMemory)));
                 }
             }

@@ -9,6 +9,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -29,6 +30,34 @@ public class ReceiptTrieTests
     private static readonly ReceiptMessageDecoder _decoder = new();
     private static readonly int[] RootCounts = [0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 80, 81, 127, 128, 129, 143, 144, 145, 255, 256, 257, 271, 272, 273, 4096];
     private static readonly int[] InlineCounts = [1, 2, 3, 4, 8, 16, 128, 129, 144, 257];
+
+    [Test]
+    public void Frame_receipt_requires_a_payer_and_frame_results([Values] bool missingPayer)
+    {
+        TxReceipt receipt = FrameTxSszTests.CreateReceipt();
+        if (missingPayer) receipt.Payer = null;
+        else receipt.FrameReceipts = [];
+
+        Assert.That(() => ReceiptTrie.CalculateRoot(Eip8141Prototype.Instance, [receipt], _decoder),
+            Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void Frame_receipt_leaf_is_the_typed_ssz_root([Values(2, 128)] int count)
+    {
+        TxReceipt regular = Build.A.Receipt.WithAllFieldsFilled.WithTxType(TxType.EIP1559).TestObject;
+        TxReceipt[] receipts = Enumerable.Repeat(regular, count).ToArray();
+        receipts[count / 2] = FrameTxSszTests.CreateReceipt();
+
+        byte[] regularRlp = _decoder.Encode(regular, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.Eip658Receipts);
+        byte[] frameLeaf = [0x06, .. Bytes.FromHexString(FrameTxSszTests.ReceiptRoot)];
+        PatriciaTree expected = new();
+        for (int i = 0; i < count; i++) expected.Set(Rlp.Encode(i), i == count / 2 ? frameLeaf : regularRlp);
+        expected.UpdateRootHash();
+
+        Assert.That(ReceiptTrie.CalculateRoot(Bogota.Instance, receipts, _decoder), Is.EqualTo(expected.RootHash));
+        AssertRootMatches(Bogota.Instance, receipts, _decoder);
+    }
 
     [Test]
     public void Direct_root_matches_mutable_trie(

@@ -175,6 +175,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                     }
                     else if (!unservable && TryGetPooledTransactionToServe(hash, out responseTx) && CanServePooledTransaction(responseTx))
                     {
+                        // The pool also indexes frames by their RPC hash, which cannot identify the requested proof.
+                        if (responseTx.Type == TxType.FrameTx && FrameTxHash.GetFullHash(responseTx.Transaction).ValueHash256 != hash) continue;
                         txSize = responseTx.GetLength();
                     }
                     else
