@@ -246,7 +246,7 @@ internal sealed partial class SweepRunner(SweepConfiguration configuration)
             ["NETWORK"] = Get("NETWORK"), ["JSONRPC_MODULES"] = Get("JSONRPC_MODULES"), ["LAYOUT_FLAGS"] = Get("STATE_LAYOUT") == "flat" ? "--FlatDb.Enabled=true" : "",
             ["ADDITIONAL_FLAGS"] = flags, ["ARM_SCRATCH_DIR"] = armScratch, ["HEALTH_TIMEOUT"] = Get("HEALTH_TIMEOUT"), ["DOTTRACE"] = "false",
             ["RPC_GAS_CAP"] = configuration.Corpus ? "1000000000000" : "", ["NODE_ENV_VARS"] = BenchmarkProcess.EnvironmentValue("NODE_ENV_VARS") + (arm.Environment.Length > 0 ? " " + arm.Environment : ""),
-            ["DIAG_DIR"] = Get("DIAG_DIR"), ["CONTAINER_NAME"] = container, ["RPC_PORT"] = "8545"
+            ["CPU_COUNTERS"] = Get("CPU_COUNTERS"), ["DIAG_DIR"] = Get("DIAG_DIR"), ["CONTAINER_NAME"] = container, ["RPC_PORT"] = "8545"
         };
         var started = await Script("start-node.cs", [], environment, cancellationToken);
         if (started.Code != 0)

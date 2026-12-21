@@ -59,6 +59,20 @@ tests.Case("nethermind receipt tx hash default yields to environment and CLI ove
     var arguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
     RpcScriptTests.Assert(arguments[^1] == "--Receipt.StoreTxHashes=true", "explicit CLI receipt setting was not kept last");
 });
+tests.Case("counter diagnostics retain Nethermind production defaults", () =>
+{
+    var values = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["CLIENT"] = "nethermind", ["CPU_COUNTERS"] = "true", ["RPC_GAS_CAP"] = "1000000000000"
+    };
+    var arguments = NodeConfiguration.Arguments((name, fallback) => values.GetValueOrDefault(name, fallback));
+    RpcScriptTests.Assert(arguments.All(argument => !argument.StartsWith("--JsonRpc.Timeout=", StringComparison.Ordinal) &&
+        !argument.StartsWith("--JsonRpc.GasCap=", StringComparison.Ordinal) &&
+        argument is not "--Pruning.Mode=None" and not "--HealthChecks.Enabled=false" and not "--Metrics.Enabled=false"),
+        "counter diagnostics changed production defaults");
+    RpcScriptTests.Assert(NodeConfiguration.EnvironmentVariables("nethermind", "NETHERMIND_EXPERIMENTAL_X=1", passiveCounters: true)
+        .SequenceEqual(["NETHERMIND_EXPERIMENTAL_X=1"]), "counter diagnostics changed receipt configuration");
+});
 tests.Case("explicit empty rates and tracer survive defaults", () =>
 {
     var values = EnvironmentValues(); values["CORPUS_TRACER"] = "";
