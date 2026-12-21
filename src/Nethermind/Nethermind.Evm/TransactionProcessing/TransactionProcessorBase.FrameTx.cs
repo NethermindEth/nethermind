@@ -1328,7 +1328,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// Reverts when the data is not 56 to 88 bytes, or the transaction does not prove both the sender's key and the new one. A charge
     /// its pool cannot cover halts exceptionally. The first time, it writes <c>0xef0101 || DEFAULT_ACCOUNT</c> with the charges of the
     /// set-delegate operation. The words are then written by <c>SSTORE</c>s the sender executes in increasing slot order, so they take
-    /// that instruction's checks, charges, refunds and journaling; the gas of the pushes feeding them is given back up front.
+    /// that instruction's checks, charges, refunds and journaling; the gas of the pushes feeding them is given back up front, and all
+    /// pushes run before the first <c>SSTORE</c>, so each one sees the gas a native store would.
     /// </remarks>
     /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
     /// <param name="isDelegated">The sender already holds an indicator, which the write replaces without new state.</param>
@@ -1376,13 +1377,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     }
 
     /// <summary>Code that stores <c>verifier || len(key) || key</c>, right-padded to whole words, at <c>KEY_SLOT</c> onwards,
-    /// one <c>PUSH32 word, PUSH32 slot, SSTORE</c> per word in increasing slot order.</summary>
+    /// in increasing slot order.</summary>
+    /// <remarks>All <c>PUSH32 word, PUSH32 slot</c> pairs come first, last word deepest, followed by one <c>SSTORE</c> per word.
+    /// The up-front push credit is then spent before any store, so the EIP-2200 stipend check of each <c>SSTORE</c> sees no
+    /// leftover credit.</remarks>
     /// <param name="verifierAndKey">The set-key data after its selector.</param>
     /// <param name="pushGas">The gas of the pushes, which the operation does not charge.</param>
     private static byte[] CreateKeyStoreCode(ReadOnlySpan<byte> verifierAndKey, out ulong pushGas)
     {
         const int wordSize = ValueHash256.MemorySize;
-        const int storeLength = 2 * (1 + wordSize) + 1;
+        const int pushPairLength = 2 * (1 + wordSize);
         int keyLength = verifierAndKey.Length - Address.Size;
         int words = keyLength > Eip8141Constants.MaxTwoWordAccountKeyLength ? Eip8141Constants.AccountKeyMaxWords : Eip8141Constants.AccountKeyMaxWords - 1;
 
@@ -1391,16 +1395,18 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         record[Address.Size] = (byte)keyLength;
         verifierAndKey[Address.Size..].CopyTo(record.AsSpan(Address.Size + 1));
 
-        byte[] code = new byte[words * storeLength + 1];
+        byte[] code = new byte[words * (pushPairLength + 1) + 1];
         for (int i = 0; i < words; i++)
         {
-            Span<byte> store = code.AsSpan(i * storeLength, storeLength);
-            store[0] = (byte)Instruction.PUSH32;
-            record.AsSpan(i * wordSize, wordSize).CopyTo(store[1..]);
-            store[1 + wordSize] = (byte)Instruction.PUSH32;
-            (Eip8141Constants.KeySlot + (UInt256)(ulong)i).ToBigEndian(store.Slice(2 + wordSize, wordSize));
-            store[^1] = (byte)Instruction.SSTORE;
+            int word = words - 1 - i;
+            Span<byte> pushes = code.AsSpan(i * pushPairLength, pushPairLength);
+            pushes[0] = (byte)Instruction.PUSH32;
+            record.AsSpan(word * wordSize, wordSize).CopyTo(pushes[1..]);
+            pushes[1 + wordSize] = (byte)Instruction.PUSH32;
+            (Eip8141Constants.KeySlot + (UInt256)(ulong)word).ToBigEndian(pushes.Slice(2 + wordSize, wordSize));
         }
+
+        code.AsSpan(words * pushPairLength, words).Fill((byte)Instruction.SSTORE);
 
         pushGas = (ulong)(2 * words) * GasCostOf.VeryLow;
         return code;
