@@ -831,6 +831,7 @@ public partial class EthRpcModule(
 
     public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default)
     {
+        using EthCallDiagnosticScope diagnosticScope = EthCallDiagnosticScope.Start();
         CallTxExecutor executor = Interlocked.Exchange(ref _idleCallExecutor, null)
             ?? new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider);
         try
