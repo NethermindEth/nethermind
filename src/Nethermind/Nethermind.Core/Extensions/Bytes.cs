@@ -209,6 +209,8 @@ namespace Nethermind.Core.Extensions
             return result;
         }
 
+        public static byte[] Concat(byte[] part1, byte[] part2) => Concat(part1.AsSpan(), part2.AsSpan());
+
         public static byte[] Concat(byte[][] parts) => Concat(parts.AsSpan());
 
         public static byte[] Concat(params ReadOnlySpan<byte[]> bytes)
