@@ -99,10 +99,12 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private Task? _recoveryTask;
     private Task? _processorTask;
     private DateTime _lastProcessedBlock;
+    // The last total difficulty looked up for the metric, and the last block that has it; both null when it was unknown.
+    private UInt256? _lastTotalDifficulty;
+    private Hash256? _lastTotalDifficultyBlockHash;
 
     private int _currentRecoveryQueueSize;
     private bool _isProcessingBlock;
-    private const int MaxBranchSize = 8192;
     private readonly CompositeBlockTracer _compositeBlockTracer = new();
     private readonly Stopwatch _stopwatch = new();
     private readonly BlockProcessingPauseGate _pauseGate = new();
@@ -408,7 +410,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
     private void OnNewHeadBlock(object? sender, BlockEventArgs e) => _lastProcessedBlock = DateTime.UtcNow;
 
-    private void OnNewBestBlock(object sender, BlockEventArgs blockEventArgs)
+    private void OnNewBestBlock(object? sender, BlockEventArgs blockEventArgs)
     {
         ProcessingOptions options = ProcessingOptions.None;
         if (_options.StoreReceiptsByDefault)
@@ -750,7 +752,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
                 if (isTrace) TraceProcessing(block);
 
                 _stats.Start();
-                Block processedBlock = Process(block, blockRef.ProcessingOptions, _compositeBlockTracer.GetTracer(), deadline?.Token ?? CancellationToken, out string? error);
+                Block? processedBlock = Process(block, blockRef.ProcessingOptions, _compositeBlockTracer.GetTracer(), deadline?.Token ?? CancellationToken, out string? error);
 
                 if (processedBlock is null)
                 {
@@ -808,7 +810,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void NotifyFailedOrSkipped(BlockRef blockRef, VerdictSource? verdict, Block block, string error)
+        void NotifyFailedOrSkipped(BlockRef blockRef, VerdictSource? verdict, Block block, string? error)
         {
             if (_logger.IsTrace) _logger.Trace($"Failed / skipped processing {block.ToString(Block.Format.Full)}");
             OnBlockRemoved(new BlockRemovedEventArgs(blockRef.BlockHash, ProcessingResult.ProcessingError, error), verdict, processed: true);
@@ -861,9 +863,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             return null;
         }
 
-        UInt256 totalDifficulty = suggestedBlock.TotalDifficulty ?? 0;
-        if (_logger.IsTrace) _logger.Trace($"Total difficulty of block {suggestedBlock.ToString(Block.Format.Short)} is {totalDifficulty}");
-
         bool shouldProcess =
             suggestedBlock.IsGenesis
             || _blockTree.IsBetterThanHead(suggestedBlock.Header)
@@ -871,7 +870,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
 
         if (!shouldProcess)
         {
-            if (_logger.IsDebug) _logger.Debug($"Skipped processing of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)}, Head = {_blockTree.Head?.Header?.ToString(BlockHeader.Format.Short)}, total diff = {totalDifficulty}, head total diff = {_blockTree.Head?.TotalDifficulty}");
+            if (_logger.IsDebug) _logger.Debug($"Skipped processing of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)}, Head = {_blockTree.Head?.Header?.ToString(BlockHeader.Format.Short)}");
             return null;
         }
 
@@ -891,8 +890,7 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            if (_logger.IsTrace) _logger.Trace($"Setting total on last processed to {lastProcessed.ToString(Block.Format.Short)}");
-            lastProcessed.Header.TotalDifficulty = suggestedBlock.TotalDifficulty;
+            UpdateTotalDifficultyMetric(lastProcessed);
         }
         else
         {
@@ -932,6 +930,19 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     public bool IsProcessingBlocks(ulong? maxProcessingInterval) =>
         _processorTask?.IsCompleted == false && _recoveryTask?.IsCompleted == false &&
         (_pauseGate.IsPaused || maxProcessingInterval is null || _lastProcessedBlock.AddSeconds(maxProcessingInterval.Value) > DateTime.UtcNow);
+
+    private void UpdateTotalDifficultyMetric(Block lastProcessed)
+    {
+        // A zero-difficulty block has the total difficulty of its parent.
+        if (!lastProcessed.Difficulty.IsZero || lastProcessed.ParentHash != _lastTotalDifficultyBlockHash)
+        {
+            _lastTotalDifficulty = _blockTree.GetTotalDifficulty(lastProcessed.Header);
+        }
+
+        // Set even without a lookup, as another processor, such as the startup warm-up's, may have overwritten it.
+        Metrics.TotalDifficulty = _lastTotalDifficulty ?? UInt256.Zero;
+        _lastTotalDifficultyBlockHash = _lastTotalDifficulty is null ? null : lastProcessed.Hash;
+    }
 
     private Block[]? ProcessBranch(in ProcessingBranch processingBranch, ProcessingOptions options, IBlockTracer tracer, CancellationToken token, out string? error)
     {

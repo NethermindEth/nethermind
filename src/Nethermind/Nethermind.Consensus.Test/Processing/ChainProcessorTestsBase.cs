@@ -88,7 +88,6 @@ public abstract class ChainProcessorTestsBase
     {
         BlockTree = Build.A.BlockTree().WithoutSettingHead.TestObject;
         Block genesis = Build.A.Block.Genesis.TestObject;
-        genesis.Header.TotalDifficulty = genesis.Header.Difficulty;
         BlockTree.SuggestBlock(genesis);
         BlockTree.TryUpdateMainChain(genesis.Header, wereProcessed: true, preloadedBlocks: [genesis]);
 
@@ -105,7 +104,6 @@ public abstract class ChainProcessorTestsBase
         Block block = Build.A.Block
             .WithParent(head)
             .WithStateRoot(Keccak.EmptyTreeHash)
-            .WithTotalDifficulty(totalDifficulty)
             .TestObject;
         block.Header.Hash = block.Header.CalculateHash();
         return block;

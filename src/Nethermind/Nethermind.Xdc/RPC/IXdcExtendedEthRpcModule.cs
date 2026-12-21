@@ -26,8 +26,15 @@ public interface IXdcExtendedEthRpcModule : IRpcModule
     Task<ResultWrapper<XdcEpochRewards>> eth_getRewardByHash(
         Hash256 blockHash);
 
+    /// <summary>Returns Merkle proofs for a transaction and its receipt.</summary>
+    /// <remarks>
+    /// The returned <c>receiptRoot</c> is the root of the trie the receipt proof is built from, as in the reference
+    /// client, and not the header's <c>receiptsRoot</c>. That trie holds each receipt with its transaction's type,
+    /// while the header holds a sign transaction's receipt as legacy, so in a block with a typed sign transaction the
+    /// two roots differ for every transaction in the block.
+    /// </remarks>
     [JsonRpcMethod(
-        Description = "Returns Merkle proofs for a transaction and its receipt.",
+        Description = "Returns Merkle proofs for a transaction and its receipt. receiptRoot is the root of the proof trie, which differs from the header's receiptsRoot in a block with a typed sign transaction.",
         IsSharable = true,
         IsImplemented = true)]
     Task<ResultWrapper<XdcTransactionAndReceiptProof?>> eth_getTransactionAndReceiptProof(Hash256 transactionHash);

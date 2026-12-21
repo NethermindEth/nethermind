@@ -58,7 +58,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         Nethermind.Core.Transaction truncated = SignedFrameTx();
         TxFrame proof = truncated.Frames![0];
         truncated.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value,
-            proof.Data[..(TxFrame.ClaimLength - 1)].ToArray());
+            proof.Data[..(TxFrame.MinClaimLength - 1)].ToArray());
         yield return new TestCaseData(truncated).SetName("Data shorter than a claim");
     }
 
@@ -91,7 +91,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         Nethermind.Core.Transaction tx = SignedFrameTx();
         TxFrame proof = tx.Frames![0];
         byte[] data = proof.Data.ToArray();
-        Span<byte> sBytes = data.AsSpan(TxFrame.ClaimLength + 33, 32);
+        Span<byte> sBytes = data.AsSpan(TxFrame.MinClaimLength + 33, 32);
         UInt256 s = new(sBytes, isBigEndian: true);
         (SecP256k1Curve.N - s).ToBigEndian(sBytes);
         tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);

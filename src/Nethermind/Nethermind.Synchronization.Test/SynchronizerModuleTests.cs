@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -177,6 +178,38 @@ public class SynchronizerModuleTests
         }
     }
 
+    [Test, CancelAfter(30_000)]
+    public async Task Synchronizer_dispose_waits_for_fast_headers_runner_past_the_feeds_budget(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource runnerGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken runnerToken = default;
+        IHeadersSyncRunner headersSyncRunner = Substitute.For<IHeadersSyncRunner>();
+        headersSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(ci =>
+        {
+            runnerToken = ci.Arg<CancellationToken>();
+            return runnerGate.Task;
+        });
+
+        await using IContainer container = BuildSyncContainer(headersSyncRunner: headersSyncRunner);
+        ISynchronizer synchronizer = container.Resolve<ISynchronizer>();
+        synchronizer.Start();
+
+        Task disposeTask = synchronizer.DisposeAsync().AsTask();
+        try
+        {
+            await WaitForCancellation(runnerToken, cancellationToken);
+            // Longer than the five seconds the other feeds get.
+            await Task.Delay(TimeSpan.FromSeconds(6), cancellationToken);
+            Assert.That(disposeTask.IsCompleted, Is.False, "DisposeAsync must wait for the fast headers runner");
+        }
+        finally
+        {
+            runnerGate.TrySetResult();
+        }
+
+        await disposeTask.WaitAsync(cancellationToken);
+    }
+
     [Test]
     public async Task Downloader_sync_event_is_reported_once([Values] bool fastSync)
     {
@@ -208,7 +241,8 @@ public class SynchronizerModuleTests
         IStateSyncRunner? stateSyncRunner = null,
         ISyncFeed<BlocksRequest>? forwardSyncFeed = null,
         ILogManager? logManager = null,
-        bool fastSync = true)
+        bool fastSync = true,
+        IHeadersSyncRunner? headersSyncRunner = null)
     {
         SyncConfig syncConfig = new() { FastSync = fastSync, SnapSync = fastSync };
 
@@ -220,6 +254,7 @@ public class SynchronizerModuleTests
 
         if (forwardSyncFeed is not null) builder.AddSingleton(forwardSyncFeed);
         if (logManager is not null) builder.AddSingleton(logManager);
+        if (headersSyncRunner is not null) builder.RegisterInstance(headersSyncRunner).Named<IHeadersSyncRunner>(nameof(HeadersSyncRunner));
 
         return builder.Build();
     }
@@ -238,7 +273,7 @@ public class SynchronizerModuleTests
             container.Resolve<INodeStatsManager>(),
             container.Resolve<SyncFeedComponent<BlocksRequest>>(),
             container.Resolve<IStateSyncRunner>(),
-            container.ResolveNamed<SyncFeedComponent<HeadersSyncBatch>>(nameof(HeadersSyncFeed)),
+            container.ResolveNamed<IHeadersSyncRunner>(nameof(HeadersSyncRunner)),
             container.Resolve<SyncFeedComponent<BodiesSyncBatch>>(),
             container.Resolve<SyncFeedComponent<ReceiptsSyncBatch>>(),
             container.Resolve<SyncFeedComponent<BlockAccessListsSyncBatch>>(),

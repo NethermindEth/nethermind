@@ -112,7 +112,6 @@ public static unsafe partial class EvmInstructions
             // 0x05 and 0x06 are undefined: the envelope has no per-gas fee caps, and max_cost depends on the
             // including block's base fees.
             0x07 => stack.PushUInt256<TTracingInst>((UInt256)(blobHashes?.Length ?? 0)),
-            0x08 => stack.PushBytes<TTracingInst>(ctx.SigHash.BytesAsSpan),
             0x09 => stack.PushUInt256<TTracingInst>((UInt256)ctx.Frames.Length),
             0x0A => stack.PushUInt256<TTracingInst>((UInt256)ctx.CurrentFrameIndex),
             0x0B => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
@@ -233,9 +232,10 @@ public static unsafe partial class EvmInstructions
         return stack.PushUInt32<TTracingInst, OnFlag>(status);
     }
 
-    /// <summary>HASCLAIM (0xb4): push 1 if some proof frame proves the claim <c>(verifier, key, msg)</c>, and 0 otherwise.</summary>
-    /// <remarks>A transaction is valid only if every claim holds, so 1 means <c>verifier</c> accepted a proof for <c>key</c>
-    /// and <c>msg</c>. Operands are compared as whole words (EIP-8141 § HASCLAIM).</remarks>
+    /// <summary>HASCLAIM (0xb4): push 1 if some proof frame at <c>verifier</c> proves the claim in memory
+    /// <c>[offset, offset + length)</c>, both length bytes included, and 0 otherwise.</summary>
+    /// <remarks>A transaction is valid only if every claim holds, so 1 means <c>verifier</c> accepted a proof for the claim's
+    /// <c>key</c> and <c>msg</c>. A <c>length</c> no claim can have costs 3 and touches no memory (EIP-8141 § HASCLAIM).</remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static EvmExceptionType InstructionHasClaim<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -246,14 +246,18 @@ public static unsafe partial class EvmInstructions
         if (ctx is null) return EvmExceptionType.BadInstruction;
 
         if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        // Spec stack order: verifier on top, then key, then msg.
+        // Spec stack order: verifier on top, then offset, then length.
         if (!stack.PopWord256(out Span<byte> verifierWord)) return EvmExceptionType.StackUnderflow;
         ValueHash256 verifier = new(verifierWord);
-        if (!stack.PopWord256(out Span<byte> keyWord)) return EvmExceptionType.StackUnderflow;
-        ValueHash256 key = new(keyWord);
-        if (!stack.PopWord256(out Span<byte> msgWord)) return EvmExceptionType.StackUnderflow;
+        if (!stack.PopUInt256(out UInt256 offset, out UInt256 length)) return EvmExceptionType.StackUnderflow;
 
-        return ctx.HasClaim(in verifier, in key, new ValueHash256(msgWord))
+        if (length < TxFrame.MinClaimLength || length > TxFrame.MaxClaimLength) return stack.PushZero<TTracingInst, OnFlag>();
+
+        ulong words = (length.u0 + 31) / 32;
+        if (!TGasPolicy.UpdateGas(ref gas, GasCostOf.VeryLow * words)) return EvmExceptionType.OutOfGas;
+        if (!TGasPolicy.UpdateMemoryCost(ref gas, in offset, in length, ref vm.VmState.Memory)) return EvmExceptionType.OutOfGas;
+
+        return ctx.HasClaim(in verifier, vm.VmState.Memory.LoadSpanAfterGas(in offset, in length))
             ? stack.PushOne<TTracingInst>()
             : stack.PushZero<TTracingInst, OnFlag>();
     }

@@ -88,7 +88,7 @@ public class TaikoExecutionPayload : ExecutionPayload, IExecutionPayloadParams, 
     // but that value is never read by the Taiko code path. Removing the previous (also 3-returning)
     // Taiko override eliminates dead code without changing observable behaviour.
 
-    public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public override Result<Block> TryGetBlock()
     {
         if (Withdrawals is null && Transactions is null)
         {
@@ -112,7 +112,6 @@ public class TaikoExecutionPayload : ExecutionPayload, IExecutionPayloadParams, 
                 MixHash = PrevRandao,
                 Author = FeeRecipient,
                 IsPostMerge = true,
-                TotalDifficulty = totalDifficulty,
                 TxRoot = TxHash,
                 WithdrawalsRoot = WithdrawalsHash,
             };
@@ -121,7 +120,7 @@ public class TaikoExecutionPayload : ExecutionPayload, IExecutionPayloadParams, 
             return new Block(header, Array.Empty<Transaction>(), Array.Empty<BlockHeader>(), Array.Empty<Withdrawal>());
         }
 
-        Result<Block> result = base.TryGetBlock(totalDifficulty);
+        Result<Block> result = base.TryGetBlock();
         if (result.IsSuccess)
         {
             Block block = result.Data;

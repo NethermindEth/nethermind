@@ -2580,7 +2580,7 @@ public partial class DebugRpcModuleTests
         JToken error = JToken.Parse(response)["error"]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That(error["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams));
             Assert.That(error["message"]!.Value<string>(), Is.EqualTo($"account {address} has both 'state' and 'stateDiff'"));
         }
     }
@@ -2702,7 +2702,7 @@ public partial class DebugRpcModuleTests
         JToken json = JToken.Parse(response);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((int?)json["error"]?["code"], Is.EqualTo(-32000), response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
             Assert.That((string?)json["error"]?["message"], Is.EqualTo("account 0x000000000000000000000000000000000000dEaD has both 'state' and 'stateDiff'"), response);
             Assert.That(json["result"], Is.Null, response);
         }
@@ -2805,12 +2805,12 @@ public partial class DebugRpcModuleTests
         }
     }
 
-    private static void AssertTraceCallInputError(string response, string message)
+    private static void AssertTraceCallInputError(string response, string message, int code = ErrorCodes.InvalidInput)
     {
         JToken json = JToken.Parse(response);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That((int?)json["error"]?["code"], Is.EqualTo(code), response);
             Assert.That((string?)json["error"]?["message"], Is.EqualTo(message), response);
             Assert.That(json["result"], Is.Null, response);
             Assert.That(json["error"]?["data"], Is.Null, response);
@@ -2876,7 +2876,7 @@ public partial class DebugRpcModuleTests
         string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
             new { to = TestItem.AddressC.ToString(), gasPrice = "0x1", maxFeePerGas = "0x2" }, "latest",
             new { stateOverrides = overrides });
-        AssertTraceCallInputError(response, expected);
+        AssertTraceCallInputError(response, expected, scenario == "storage-before-move" ? ErrorCodes.InvalidParams : ErrorCodes.InvalidInput);
     }
 
     private static readonly (string Input, string Expected)[] TraceCallPrecompileSourceCases =

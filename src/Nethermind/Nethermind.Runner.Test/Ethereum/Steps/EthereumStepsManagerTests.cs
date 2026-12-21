@@ -146,7 +146,7 @@ namespace Nethermind.Runner.Test.Ethereum.Steps
                 }
             }
             if (storedPivot)
-                tree.Insert(pivot.Header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+                tree.Insert(pivot.Header, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
 
             using ILifetimeScope restartedScope = container.BeginLifetimeScope(builder => builder
                 .AddSingleton<IBlockTree, BlockTree>()

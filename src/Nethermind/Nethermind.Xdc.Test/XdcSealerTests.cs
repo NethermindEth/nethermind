@@ -25,7 +25,7 @@ internal class XdcSealerTests
         Block block = Build.A.Block.WithHeader(Build.A.XdcBlockHeader().TestObject).TestObject;
 
         // Act
-        Block sealedBlock = await sealer.SealBlock(block, CancellationToken.None);
+        Block sealedBlock = (await sealer.SealBlock(block, CancellationToken.None))!;
         XdcBlockHeader sealedHeader = (XdcBlockHeader)sealedBlock.Header;
 
         // Assert

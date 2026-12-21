@@ -41,8 +41,12 @@ public class BlockForRpc
 
     public BlockForRpc() { }
 
+    /// <summary>The block's encoded length, as <see cref="Size"/> reports it.</summary>
+    // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
+    internal static long GetSize(Block block) => block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+
     [SkipLocalsInit]
-    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+    public BlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
     {
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
@@ -76,20 +80,13 @@ public class BlockForRpc
             SlotNumber = block.SlotNumber;
         }
 
-        // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded. A chain that
-        // merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
-        // chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
-        if (specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null)
-        {
-            TotalDifficulty = block.TotalDifficulty;
-        }
+        TotalDifficulty = totalDifficulty;
 
         Number = block.Number;
         ParentHash = block.ParentHash;
         ReceiptsRoot = block.ReceiptsRoot;
         Sha3Uncles = block.UnclesHash;
-        // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
-        Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+        Size = GetSize(block);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
         TimestampMs = timestampMs;
