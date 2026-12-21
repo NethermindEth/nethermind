@@ -795,11 +795,11 @@ public class ExecutionPayloadTests
 
     private const ulong Eip1559TransitionBlock = 12_965_000;
 
-    // (30M + 30M / 1024) / 9,000; doubled by the elasticity multiplier at the EIP-1559 fork block.
-    [TestCase(Eip1559TransitionBlock + 1, 3_336, true)]
-    [TestCase(Eip1559TransitionBlock + 1, 3_337, false)]
-    [TestCase(Eip1559TransitionBlock, 6_673, true)]
-    [TestCase(Eip1559TransitionBlock, 6_674, false)]
+    // (30M + 30M / 1024) / 10,500; doubled by the elasticity multiplier at the EIP-1559 fork block.
+    [TestCase(Eip1559TransitionBlock + 1, 2_859, true)]
+    [TestCase(Eip1559TransitionBlock + 1, 2_860, false)]
+    [TestCase(Eip1559TransitionBlock, 5_719, true)]
+    [TestCase(Eip1559TransitionBlock, 5_720, false)]
     public void Bounds_count_by_parent_gas_limit(ulong blockNumber, int count, bool expected)
     {
         bool result = Guard(parentProcessed: true).IsWithinParentGasLimit(Payload(count, blockNumber), London.Instance, out string? error, out Hash256? latestValidHash);
