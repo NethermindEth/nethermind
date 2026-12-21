@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/Nethermind.PQ/Nethermind.PQ.csproj" />
     <ProjectReference Include="../../src/Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <PackageReference Include="Ethereum.LeanPq" Version="0.19.2" />
     <Content Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

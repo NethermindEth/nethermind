@@ -4,11 +4,15 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
     <PackageId>Nethermind.PQ.Ethereum</PackageId>
-    <Description>Efficient C# hash-based signatures of Ethereum's post-quantum proposals: leanXMSS, leanSPHINCS and leanSig, on the vectorised hash engines of Nethermind.PQ.</Description>
+    <Description>Efficient C# hash-based signatures of Ethereum's post-quantum proposals: leanXMSS, leanSPHINCS and leanSig, on the vectorised hash engines of Nethermind.PQ, and a verifier of leanVM aggregate proofs.</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Nethermind.PQ/Nethermind.PQ.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- WithCulture: otherwise MSBuild on Windows reads "bin" as a culture and moves the program to a satellite assembly. -->
+    <EmbeddedResource Include="LeanVm/AggregationGuest.bin.br" LogicalName="Nethermind.PQ.Ethereum.LeanVm.AggregationGuest.bin.br" WithCulture="false" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.PQ.Tests" />

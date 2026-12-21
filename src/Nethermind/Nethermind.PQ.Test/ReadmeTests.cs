@@ -1,5 +1,6 @@
 using Nethermind.PQ.Ethereum.LeanSig;
 using Nethermind.PQ.Ethereum.LeanSphincs;
+using Nethermind.PQ.Ethereum.LeanVm;
 using Nethermind.PQ.Ethereum.LeanXmss;
 using Nethermind.PQ.Lms;
 using Nethermind.PQ.Primitives;
@@ -82,6 +83,15 @@ internal static class ReadmeTests
             WotsPlus.GenerateKey(context, 16, seed, publicKey);
             WotsPlus.Sign(context, 16, seed, message, signature);
             Check.True(WotsPlus.Verify(context, 16, publicKey, message, signature), "WOTS+ example");
+        }
+        {
+            byte[] proof = File.ReadAllBytes(Check.DataFile("LeanVmRoot.proof"));
+            (byte[] leanXmssClaims, byte[] leanSphincsClaims) = LeanVmReference.ReadClaims(File.ReadAllBytes(Check.DataFile("LeanVmRoot.claims")));
+
+            // A leanVM aggregate: one proof for many claims, each a 32-byte public key then the 32-byte message it signed.
+            LeanVmAggregate.Prepare();                                      // optional: loads the aggregation program now
+            bool valid = LeanVmAggregate.Verify(proof, leanXmssClaims, leanSphincsClaims);
+            Check.True(valid, "leanVM example");
         }
         if (!TestOptions.Quick)
         {
