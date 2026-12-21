@@ -244,42 +244,6 @@ internal class XdcBlockProcessorTests
         }
     }
 
-    // XDPoSChain skips the fee checks of a call without a gas price but still has BASEFEE push the block's base fee.
-    [Test]
-    public async Task Call_without_gas_price_reads_the_block_base_fee([Values("eth_call", "eth_estimateGas")] string method, [Values] bool eip1559Enabled)
-    {
-        using XdcTestBlockchain chain = await CreateRpcChain();
-        chain.ChangeReleaseSpec(spec => spec.IsEip1559Enabled = eip1559Enabled);
-        // Returns BASEFEE, or reverts unless it equals XDPoSChain's initial base fee so that eth_estimateGas checks it too.
-        byte[] code = Prepare.EvmCode
-            .Op(Instruction.BASEFEE)
-            .PushData(0)
-            .Op(Instruction.MSTORE)
-            .PushData(XdcBaseFeeCalculator.BaseFee)
-            .Op(Instruction.BASEFEE)
-            .Op(Instruction.EQ)
-            // The offset of the JUMPDEST below.
-            .PushData(20)
-            .Op(Instruction.JUMPI)
-            .PushData(0)
-            .PushData(0)
-            .Op(Instruction.REVERT)
-            .Op(Instruction.JUMPDEST)
-            .PushData(32)
-            .PushData(0)
-            .Op(Instruction.RETURN)
-            .Done;
-
-        IEthRpcModule eth = chain.Container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
-        string response = await RpcTest.TestSerializedRequest(eth, method,
-            new { from = TestItem.AddressA.ToString(), input = code.ToHexString(true), gas = "0x30d40" }, "latest");
-
-        JToken json = JToken.Parse(response);
-        Assert.That(json["error"], Is.Null, response);
-        if (method == "eth_call")
-            Assert.That((string?)json["result"], Is.EqualTo(((UInt256)XdcBaseFeeCalculator.BaseFee).ToBigEndian().ToHexString(true)), response);
-    }
-
     // The RPC modules need a fork id, which the test chain spec cannot provide.
     private static Task<XdcTestBlockchain> CreateRpcChain() =>
         XdcTestBlockchain.Create(1, configurer: builder => builder.AddSingleton(Substitute.For<IForkInfo>()));

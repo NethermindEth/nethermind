@@ -7,25 +7,12 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Int256;
-using Nethermind.Xdc.Spec;
 
 namespace Nethermind.Xdc;
 
-internal sealed class XdcBlockExecutionContextFactory(XdcChainSpecEngineParameters engineParameters) : IBlockExecutionContextFactory
+internal sealed class XdcBlockExecutionContextFactory : IBlockExecutionContextFactory
 {
-    /// <inheritdoc/>
-    /// <remarks>
-    /// A call without a gas price runs on a header whose base fee is zeroed so that no fee check fails. XDPoSChain skips
-    /// only those checks: its BASEFEE still pushes the block's base fee. Once EIP-1559 is active an XDC block never has a
-    /// zero base fee, so a zero one is restored from the gas price tier for BASEFEE, while fees stay charged against zero.
-    /// </remarks>
-    BlockExecutionContext IBlockExecutionContextFactory.Create(BlockHeader header, IReleaseSpec spec)
-    {
-        BlockExecutionContext context = Create(header, spec);
-        return spec.IsEip1559Enabled && header.BaseFeePerGas.IsZero
-            ? context.WithBaseFeeOverride(engineParameters.ResolveBaseFee(header.Number))
-            : context;
-    }
+    BlockExecutionContext IBlockExecutionContextFactory.Create(BlockHeader header, IReleaseSpec spec) => Create(header, spec);
 
     /// <summary>Builds the context XDC executes the transactions of <paramref name="header"/> with.</summary>
     internal static BlockExecutionContext Create(BlockHeader header, IReleaseSpec spec)
