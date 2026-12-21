@@ -112,13 +112,16 @@ public class GethStyleTracerTests
             mux.StartNewBlockTrace(Build.A.Block.TestObject);
             using (mux.StartNewTxTrace(Build.A.Transaction.WithHash(TestItem.KeccakA).TestObject)) mux.EndTxTrace();
             transaction = 1;
-            Assert.That(Assert.Throws<InvalidOperationException>(() =>
+            using (Assert.EnterMultipleScope())
             {
-                using ITxTracer tracer = mux.StartNewTxTrace(Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject);
-                mux.EndTxTrace();
-            }), Is.SameAs(failure));
-            Assert.That(mux.BuildResult(), Has.Count.EqualTo(1));
-            Assert.That(mux.BuildResult(), Has.Count.EqualTo(1));
+                Assert.That(Assert.Throws<InvalidOperationException>(() =>
+                {
+                    using ITxTracer tracer = mux.StartNewTxTrace(Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject);
+                    mux.EndTxTrace();
+                }), Is.SameAs(failure));
+                Assert.That(mux.BuildResult(), Has.Count.EqualTo(1));
+                Assert.That(mux.BuildResult(), Has.Count.EqualTo(1));
+            }
         }
         using (Assert.EnterMultipleScope())
         {

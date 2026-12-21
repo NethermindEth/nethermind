@@ -2852,7 +2852,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         {
             ExecutionCancellationToken = external.Token,
             Tracer = script
-        }), script == "{fault:function(){}}" ? Throws.TypeOf<ArgumentException>() : Throws.InstanceOf<Exception>());
+        }), script == "{fault:function(){}}" ? Throws.TypeOf<InvalidDataException>().With.Message.EqualTo("trace object must expose a function result()") : Throws.InstanceOf<Exception>());
         external.Cancel();
         Assert.That(() => engine.CreateTracer("{fault:function(){},result:function(){return {};}}"), Throws.Nothing);
     }

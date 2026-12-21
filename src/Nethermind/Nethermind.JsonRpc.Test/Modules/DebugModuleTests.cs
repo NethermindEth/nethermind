@@ -1553,7 +1553,7 @@ public class DebugModuleTests
             return Task.FromResult(0);
         });
         List<ulong> replayed = [];
-        module.TraceChainReplay = (block, _, _) =>
+        module.TraceChainReplay = (block, _, _, _) =>
         {
             replayed.Add(block.Number);
             return tracerError && block.Number == 1
@@ -1590,12 +1590,66 @@ public class DebugModuleTests
             if (index == 0 && tracerError)
             {
                 JsonElement traces = payload.GetProperty("result").GetProperty("traces");
-                Assert.That(traces[0].GetProperty("error").GetString(), Is.EqualTo("tracer failed"));
-                Assert.That(traces[1].ValueKind, Is.EqualTo(JsonValueKind.Null));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(traces[0].GetProperty("error").GetString(), Is.EqualTo("tracer failed"));
+                    Assert.That(traces[1].ValueKind, Is.EqualTo(JsonValueKind.Null));
+                }
             }
         }
         using ResultWrapper<bool> removed = RpcTest.WithContext(context, () => ((IDebugSubscriptionRpcModule)module).debug_unsubscribe(response.Data));
         Assert.That(removed.Data, Is.True, "completed subscriptions remain explicitly unsubscribable");
+    }
+
+    [Test]
+    public async Task TraceChain_applies_buffered_tracer_policy_before_replay()
+    {
+        JsonRpcConfig config = new()
+        {
+            MaxBufferedTraceLogSize = 1234,
+            JsTracerMaxCollectionLength = 100,
+            JsTracerMaxJsonParseLength = 200,
+            EnableInlineJsTracers = false
+        };
+        DebugRpcModule module = CreateTraceChainModule(config: config);
+        SetUpTraceChain();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("policy-client");
+        JsonRpcContext context = new(RpcEndpoint.Ws, client);
+        GethTraceOptions effective = GethTraceOptions.Default;
+        module.TraceChainReplay = (block, _, options, _) =>
+        {
+            effective = options;
+            return ChainTraces(block);
+        };
+        using PendingTraceChainResponse response = RpcTest.WithContext(context, () => (PendingTraceChainResponse)((IDebugSubscriptionRpcModule)module)
+            .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL), new TraceChainOptions { Limit = 2 }));
+        RpcTest.ConfigureTraceChainRental(response.Subscription, module);
+        response.TakeActivation().Activate();
+        await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(effective.OpcodeStepLimit, Is.EqualTo(2));
+            Assert.That(effective.Limit, Is.EqualTo(1234));
+            Assert.That(effective.JavaScriptMaxCollectionLength, Is.EqualTo(100));
+            Assert.That(effective.JavaScriptMaxJsonParseLength, Is.EqualTo(200));
+        }
+        response.Subscription.Abort();
+    }
+
+    [Test]
+    public void TraceChain_rejects_negative_opcode_limit_before_acknowledgement()
+    {
+        DebugRpcModule module = CreateTraceChainModule();
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        JsonRpcContext context = new(RpcEndpoint.Ws, client);
+        using ResultWrapper<string> response = RpcTest.WithContext(context, () => ((IDebugSubscriptionRpcModule)module)
+            .debug_subscribe("traceChain", new BlockParameter(0UL), new BlockParameter(1UL), new TraceChainOptions { Limit = -1 }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(response.Result.Error, Is.EqualTo("limit must be non-negative"));
+        }
     }
 
     [Test]
@@ -1608,6 +1662,8 @@ public class DebugModuleTests
         int disposedTraces = 0;
         TaskCompletionSource resultsDisposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource callbackEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource replayEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim releaseReplay = new();
         using ManualResetEventSlim releaseCallback = new();
         CancellationTokenRegistration registration = default;
         IDisposable traceResource = Substitute.For<IDisposable>();
@@ -1617,7 +1673,7 @@ public class DebugModuleTests
         });
         int replayedWhenNormalRequest = -1;
         int disposedWhenNormalRequest = -1;
-        _blockFinder.FindHeader(TestItem.KeccakD).Returns(_ =>
+        _blockFinder.FindHeader(TestItem.KeccakD, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing).Returns(_ =>
         {
             replayedWhenNormalRequest = replayed.Count;
             disposedWhenNormalRequest = Volatile.Read(ref disposedTraces);
@@ -1627,7 +1683,7 @@ public class DebugModuleTests
         factory.Create().Returns(_ =>
         {
             DebugRpcModule module = CreateTraceChainModule(manager);
-            module.TraceChainReplay = (block, _, token) =>
+            module.TraceChainReplay = (block, _, _, token) =>
             {
                 if (finish == "callback") registration = token.Register(() =>
                 {
@@ -1635,6 +1691,12 @@ public class DebugModuleTests
                     releaseCallback.Wait(TimeSpan.FromSeconds(10));
                 });
                 replayed.Add(block.Number);
+                if (block.Number == 1)
+                {
+                    replayEntered.TrySetResult();
+                    // Let the cancelled replay hand off a result so the fixture can check its disposal.
+                    if (!releaseReplay.Wait(TimeSpan.FromSeconds(10), CancellationToken.None)) throw new TimeoutException("Replay was not released.");
+                }
                 return block.Transactions.Select(tx => (TraceChainTransaction?)new TraceChainTransaction(
                     tx.Hash!, new GethLikeTxTrace(traceResource) { TxHash = tx.Hash }, null)).ToArray();
             };
@@ -1649,13 +1711,22 @@ public class DebugModuleTests
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
         client.Id.Returns("lease-client");
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
+        using MemoryMessageStream stream = new();
+        using SocketSendLock sendLock = new();
+        using SocketJsonRpcResponseSink<MemoryMessageStream> batchSink = new(stream, new NullJsonRpcLocalStats(), null, sendLock, context);
         TaskCompletionSource sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource allowSend = new(TaskCreationOptions.RunContinuationsAsynchronously);
         client.SendJsonRpcResult(Arg.Any<JsonRpcResult>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             sending.TrySetResult();
-            await allowSend.Task.WaitAsync(call.Arg<CancellationToken>());
-            return 0;
+            CancellationToken token = call.Arg<CancellationToken>();
+            await sendLock.WaitAsync(token);
+            try
+            {
+                await allowSend.Task.WaitAsync(token);
+                return 0;
+            }
+            finally { sendLock.Release(); }
         });
         using JsonRpcResponse response = await service.SendRequestAsync(RpcTest.BuildJsonRequest("debug_subscribe", "traceChain", "0x0", "0x4",
             new { timeout = invalidTimeout ? "bad" : null }), context);
@@ -1666,12 +1737,26 @@ public class DebugModuleTests
         try
         {
             subscription.Activate();
-            await sending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await replayEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await batchSink.BeginBatchAsync(CancellationToken.None);
+            using JsonRpcSuccessResponse firstItem = new() { Id = 1, Result = "first" };
+            await batchSink.WriteBatchItemAsync(firstItem, default, CancellationToken.None);
             Task<JsonRpcResponse> waiting = service.SendRequestAsync(
                 RpcTest.BuildJsonRequest("debug_traceBlockByHash", TestItem.KeccakD), context).AsTask();
             await pool.QueuedRentalStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.That(waiting.IsCompleted, Is.False);
-            Assert.That(replayed, Is.EqualTo(new ulong[] { 1 }), "the next block must wait for the previous send");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(waiting.IsCompleted, Is.False);
+                Assert.That(replayed, Is.EqualTo(new ulong[] { 1 }), "the next block must wait for the previous send");
+            }
+            if (finish != "callback")
+            {
+                releaseReplay.Set();
+                await sending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                JsonRpcResponse duringSend = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(RpcTest.AssertError(duringSend).Code, Is.EqualTo(ErrorCodes.ResourceNotFound),
+                    "ordinary Debug work must complete while notification sending is blocked");
+            }
             IJsonRpcDuplexClient otherClient = Substitute.For<IJsonRpcDuplexClient>();
             otherClient.Id.Returns("other-client");
             JsonRpcContext otherContext = new(RpcEndpoint.Ws, otherClient);
@@ -1687,23 +1772,29 @@ public class DebugModuleTests
             if (finish == "callback")
             {
                 await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                await resultsDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.That(waiting.IsCompleted, Is.False, "the block rental outlives cancellation callbacks even after result disposal");
+                releaseReplay.Set();
+                Assert.That(waiting.IsCompleted, Is.False, "the block rental outlives cancellation callbacks");
                 releaseCallback.Set();
+                await resultsDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             }
             using JsonRpcResponse normalResponse = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+            await batchSink.WriteBatchItemAsync(normalResponse, default, CancellationToken.None);
+            await batchSink.EndBatchAsync(CancellationToken.None);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(RpcTest.AssertError(normalResponse).Code, Is.EqualTo(ErrorCodes.ResourceNotFound));
                 Assert.That(replayedWhenNormalRequest, Is.EqualTo(1), "an already queued request runs before the next block");
-                Assert.That(disposedWhenNormalRequest, Is.EqualTo(2), "block results are disposed before returning the rental");
+                Assert.That(disposedWhenNormalRequest, Is.EqualTo(finish == "callback" ? 2 : 0),
+                    "detached results outlive the rental while sending; cancelled replay results are cleaned up before return");
             }
             if (finish == "completion")
                 await subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
+            releaseReplay.Set();
             releaseCallback.Set();
+            allowSend.TrySetResult();
             manager.RemoveClientSubscriptions(client);
             await subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
             registration.Dispose();
@@ -1721,7 +1812,7 @@ public class DebugModuleTests
         CancellationToken currentBlockToken = default;
         CancellationTokenRegistration oldRegistration = default;
         CancellationTokenRegistration currentRegistration = default;
-        module.TraceChainReplay = (block, _, token) =>
+        module.TraceChainReplay = (block, _, _, token) =>
         {
             if (block.Number == 1)
             {
@@ -1763,8 +1854,8 @@ public class DebugModuleTests
             {
                 Assert.That(oldBlockCallbacks, Is.Zero);
                 Assert.That(oldBlockToken.IsCancellationRequested, Is.False);
-                Assert.That(currentBlockCallbacks, Is.EqualTo(1));
-                Assert.That(currentBlockToken.IsCancellationRequested, Is.True);
+                Assert.That(currentBlockCallbacks, Is.Zero);
+                Assert.That(currentBlockToken.IsCancellationRequested, Is.False, "the sending block must already be unlinked before module reuse");
             }
         }
         finally
@@ -1877,7 +1968,7 @@ public class DebugModuleTests
                 {
                     await sending.Task.WaitAsync(TimeSpan.FromSeconds(5));
                     Task<IDebugRpcModule> normalRental = pool.GetModule(false);
-                    Assert.That(normalRental.IsCompleted, Is.False);
+                    Assert.That(normalRental.IsCompleted, Is.True, "the completed replay must release its rental before sending");
                     allowSend.SetResult();
                     held = await normalRental.WaitAsync(TimeSpan.FromSeconds(5));
                     await pool.NextRentalStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1897,8 +1988,11 @@ public class DebugModuleTests
             pool.ReturnModule(held!);
             held = null;
             using JsonRpcResponse normalResponse = await normal.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.That(RpcTest.AssertError(normalResponse).Code, Is.EqualTo(ErrorCodes.ResourceNotFound));
-            Assert.That(pool.ReturnCount, Is.EqualTo(afterFirstBlock ? 5 : acknowledge ? 4 : 3));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(RpcTest.AssertError(normalResponse).Code, Is.EqualTo(ErrorCodes.ResourceNotFound));
+                Assert.That(pool.ReturnCount, Is.EqualTo(afterFirstBlock ? 5 : acknowledge ? 4 : 3));
+            }
         }
         finally
         {
@@ -1917,7 +2011,7 @@ public class DebugModuleTests
         factory.Create().Returns(_ =>
         {
             DebugRpcModule module = CreateTraceChainModule(manager);
-            module.TraceChainReplay = (block, _, _) => { replayed = true; return ChainTraces(block); };
+            module.TraceChainReplay = (block, _, _, _) => { replayed = true; return ChainTraces(block); };
             return module;
         });
         ObservedExclusivePool pool = new(new BoundedModulePool<IDebugRpcModule>(factory, 1, 0));
@@ -2172,8 +2266,11 @@ public class DebugModuleTests
         Assert.That(result, Has.Length.EqualTo(3));
         if (failAt >= 0)
         {
-            Assert.That(result[failAt]!.Error, Is.EqualTo("tracer failed"));
-            Assert.That(result.Skip(failAt + 1), Is.All.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result[failAt]!.Error, Is.EqualTo("tracer failed"));
+                Assert.That(result.Skip(failAt + 1), Is.All.Null);
+            }
         }
         inner.Received(failAt < 0 ? 3 : failAt + 1).StartNewTxTrace(Arg.Any<Transaction>());
         foreach (IDisposable resource in resources) resource.DidNotReceive().Dispose();
@@ -2252,7 +2349,7 @@ public class DebugModuleTests
             .WithTransactions(original[1].Transactions).TestObject;
         _blockFinder.FindBlock(new BlockParameter(1UL)).Returns(replacement);
         Block? replayed = null;
-        module.TraceChainReplay = (block, _, _) => { replayed = block; return ChainTraces(block); };
+        module.TraceChainReplay = (block, _, _, _) => { replayed = block; return ChainTraces(block); };
         RpcTest.ConfigureTraceChainRental(response.Subscription, module);
         response.TakeActivation().Activate();
         await response.Subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
@@ -2264,7 +2361,7 @@ public class DebugModuleTests
     {
         DebugRpcModule module = CreateModule(config);
         module.TraceChainSubscriptions = manager ?? new SubscriptionManager(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
-        module.TraceChainReplay = static (block, _, _) => ChainTraces(block);
+        module.TraceChainReplay = static (block, _, _, _) => ChainTraces(block);
         return module;
     }
 

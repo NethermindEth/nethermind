@@ -3304,11 +3304,18 @@ public partial class DebugRpcModuleTests
     [TestCase("callTracer", true, "0", "execution timeout", 2)]
     [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 1)]
     [TestCase("{fault:function(){},result:function(ctx){if(ctx.txIndex==1)throw new Error('chain failure');return {index:ctx.txIndex};}}", true, null, null, 2)]
-    public async Task TraceChain_real_block_matches_block_trace(string? tracer, bool tracerError, string? timeout = null, string? firstError = null, int muxDepth = 0)
+    [TestCase(null, false, null, null, 0, 2, false)]
+    [TestCase(null, false, null, null, 0, 4, true)]
+    public async Task TraceChain_real_block_matches_block_trace(string? tracer, bool tracerError, string? timeout = null, string? firstError = null, int muxDepth = 0, int limit = 0, bool capBufferedTrace = false)
     {
         DeadlineExecution clock = new() { DeliverOnlyAtTarget = true };
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = false, EnableInlineJsTracers = true })
+            .WithConfig(new JsonRpcConfig
+            {
+                EnableTracingStreamMode = false,
+                EnableInlineJsTracers = true,
+                MaxBufferedTraceLogSize = capBufferedTrace ? 1 : 256 * 1024 * 1024
+            })
             .Build(builder => builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new DeadlineAdapter(inner, clock)));
         ulong first = chain.BlockTree.Head!.Number;
         ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head.Header, TestItem.AddressB);
@@ -3325,7 +3332,7 @@ public partial class DebugRpcModuleTests
             tracer = "muxTracer";
         }
         IDebugRpcModule module = chain.DebugRpcModule;
-        JToken? expected = tracerError ? null : JToken.Parse(await RpcTest.TestSerializedRequest(module, "debug_traceBlockByHash", block.Hash!, new { tracer, tracerConfig }))["result"]!;
+        JToken? expected = tracerError ? null : JToken.Parse(await RpcTest.TestSerializedRequest(module, "debug_traceBlockByHash", block.Hash!, new { tracer, tracerConfig, limit }))["result"]!;
         if (!tracerError) Assert.That((JArray)expected!, Has.Count.EqualTo(3));
         IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
         client.Id.Returns("real-chain-client");
@@ -3336,7 +3343,7 @@ public partial class DebugRpcModuleTests
             return Task.FromResult(0);
         });
         JsonRpcContext context = new(RpcEndpoint.Ws, client);
-        TraceChainOptions options = JsonSerializer.Deserialize<TraceChainOptions>(JsonSerializer.Serialize(new { tracer, timeout, tracerConfig }), EthereumJsonSerializer.JsonOptions)!;
+        TraceChainOptions options = JsonSerializer.Deserialize<TraceChainOptions>(JsonSerializer.Serialize(new { tracer, timeout, tracerConfig, limit }), EthereumJsonSerializer.JsonOptions)!;
         if (timeout == "0")
         {
             clock.Target = transactions[0].Nonce;
@@ -3373,7 +3380,16 @@ public partial class DebugRpcModuleTests
                     Assert.That(actual[2]!.Type, Is.EqualTo(JTokenType.Null), notification);
                 }
             }
-            else Assert.That(JToken.DeepEquals(actual, expected), Is.True, notification);
+            else
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(JToken.DeepEquals(actual, expected), Is.True, notification);
+                    if (tracer is null && limit > 0)
+                        foreach (JToken transaction in actual)
+                            Assert.That((JArray)transaction["result"]!["structLogs"]!, Has.Count.EqualTo(capBufferedTrace ? 1 : limit));
+                }
+            }
         }
         finally
         {

@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
 
@@ -69,7 +70,7 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
         {
             if (_finished || _disposed || _activated) return;
             _activated = true;
-            // The lease stays owned until replay, sends and cancellation callbacks have exited.
+            // A replay lease stays owned until execution and cancellation callbacks have exited.
             _ = Task.Run(RunAsync);
         }
     }
@@ -80,27 +81,38 @@ internal sealed class TraceChainSubscription : Subscription, IPostAcknowledgemen
         await JsonRpcDuplexClient.SendJsonRpcResult(message, token);
     }
 
-    internal async Task<bool> ReplayBlockAsync(ulong number, bool isLast, TraceChainOptions options, CancellationToken token)
+    internal async Task<bool> ReplayBlockAsync(ulong number, bool isLast, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        Action<IRpcModule> returnRental = _returnRental!;
-        IRpcModule rented = await _rentalPool!.RentExclusive(token);
-        bool transferred = false;
+        TraceChainBlock? result = null;
         try
         {
-            OwnLease(() => returnRental(rented));
-            transferred = true;
-            token.ThrowIfCancellationRequested();
-            DebugRpcModule module = rented as DebugRpcModule
-                ?? throw new InvalidOperationException("The rented module does not support chain replay.");
-            // Unlink the completed block and join any active parent callback before returning its module.
-            using CancellationTokenSource blockCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            await module.TraceChainBlockAsync(this, number, isLast, options, blockCancellation.Token);
+            Action<IRpcModule> returnRental = _returnRental!;
+            IRpcModule rented = await _rentalPool!.RentExclusive(token);
+            bool transferred = false;
+            try
+            {
+                OwnLease(() => returnRental(rented));
+                transferred = true;
+                token.ThrowIfCancellationRequested();
+                DebugRpcModule module = rented as DebugRpcModule
+                    ?? throw new InvalidOperationException("The rented module does not support chain replay.");
+                // Unlink the completed block and join any active parent callback before returning its module.
+                using CancellationTokenSource blockCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                result = module.TraceChainBlock(number, options, effective, blockCancellation.Token);
+            }
+            finally
+            {
+                if (!transferred) returnRental(rented);
+                else ReturnBlockLease();
+            }
+            // A batch can hold the socket lock while renting a module for its next item.
+            if (result.Traces.Length != 0 || isLast) await SendAsync(result, token);
         }
         finally
         {
-            if (!transferred) returnRental(rented);
-            else ReturnBlockLease();
+            if (result is not null)
+                foreach (TraceChainTransaction? trace in result.Traces) trace?.Result?.Dispose();
         }
         return !IsDisposed;
     }

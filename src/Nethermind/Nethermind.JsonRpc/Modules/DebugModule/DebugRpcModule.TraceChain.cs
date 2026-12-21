@@ -5,6 +5,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Core;
 using Nethermind.JsonRpc.Modules.Subscribe;
@@ -14,7 +15,7 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 public partial class DebugRpcModule
 {
     internal SubscriptionManager? TraceChainSubscriptions { get; set; }
-    internal Func<Block, TraceChainOptions, CancellationToken, TraceChainTransaction?[]>? TraceChainReplay { get; set; }
+    internal Func<Block, TraceChainOptions, GethTraceOptions, CancellationToken, TraceChainTransaction?[]>? TraceChainReplay { get; set; }
 
     ResultWrapper<string> IDebugSubscriptionRpcModule.debug_subscribe(string subscription, BlockParameter start, BlockParameter end, TraceChainOptions? options)
     {
@@ -23,7 +24,9 @@ public partial class DebugRpcModule
             return ResultWrapper<string>.Fail("notifications not supported", ErrorCodes.InvalidInput);
         if (subscription != "traceChain")
             return ResultWrapper<string>.Fail($"no \"{subscription}\" subscription in debug namespace", ErrorCodes.MethodNotFound);
-        if (RejectInlineTracer(options?.ToTraceOptions()))
+        GethTraceOptions requested = (options ?? new TraceChainOptions()).ToTraceOptions();
+        if (RejectNegativeOpcodeStepLimit<string>(requested) is { } limitError) return limitError;
+        if (RejectInlineTracer(requested))
             return ResultWrapper<string>.Fail(TracerRuntime.InlineTracerError(options?.Tracer), ErrorCodes.InvalidParams);
         if (start.Type == BlockParameterType.BlockHash || end.Type == BlockParameterType.BlockHash)
             return ResultWrapper<string>.Fail("Invalid subscription parameters", ErrorCodes.InvalidParams);
@@ -37,8 +40,9 @@ public partial class DebugRpcModule
         if (first >= last)
             return ResultWrapper<string>.Fail($"end block (#{last}) needs to come after start block (#{first})", ErrorCodes.InvalidInput);
 
+        GethTraceOptions effective = WithBufferedLimit(WithOpcodeStepLimit(requested));
         TraceChainSubscription pending = new(client, TraceChainSubscriptions, _logger,
-            (sink, token) => TraceChainAsync(sink, first, last, options ?? new TraceChainOptions(), token));
+            (sink, token) => TraceChainAsync(sink, first, last, options ?? new TraceChainOptions(), effective, token));
         try
         {
             TraceChainSubscriptions.AddSubscription(pending);
@@ -58,15 +62,15 @@ public partial class DebugRpcModule
         return ResultWrapper<bool>.Success(client is not null && TraceChainSubscriptions?.RemoveSubscription(client, subscriptionId) == true);
     }
 
-    private static async Task TraceChainAsync(TraceChainSubscription sink, ulong first, ulong last, TraceChainOptions options, CancellationToken token)
+    private static async Task TraceChainAsync(TraceChainSubscription sink, ulong first, ulong last, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         for (ulong number = first + 1; ; number++)
         {
-            if (!await sink.ReplayBlockAsync(number, number == last, options, token) || number == last) break;
+            if (!await sink.ReplayBlockAsync(number, number == last, options, effective, token) || number == last) break;
         }
     }
 
-    internal async Task TraceChainBlockAsync(TraceChainSubscription sink, ulong number, bool isLast, TraceChainOptions options, CancellationToken token)
+    internal TraceChainBlock TraceChainBlock(ulong number, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         // Like Geth traceChain, endpoints bound the heights; each block is fetched by number during replay.
@@ -75,15 +79,7 @@ public partial class DebugRpcModule
         using ResultWrapper<string>? stateError = CheckTraceBaseState<string>(block.Header);
         if (stateError is not null) throw new InvalidOperationException(stateError.Result.Error);
 
-        TraceChainTransaction?[] traces = TraceChainReplay!(block, options, token);
-        try
-        {
-            if (traces.Length != 0 || isLast)
-                await sink.SendAsync(new TraceChainBlock(number, block.Hash!, traces), token);
-        }
-        finally
-        {
-            foreach (TraceChainTransaction? trace in traces) trace?.Result?.Dispose();
-        }
+        TraceChainTransaction?[] traces = TraceChainReplay!(block, options, effective, token);
+        return new TraceChainBlock(number, block.Hash!, traces);
     }
 }

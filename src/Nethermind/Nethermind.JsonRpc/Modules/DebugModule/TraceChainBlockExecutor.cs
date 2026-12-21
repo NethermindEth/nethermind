@@ -18,13 +18,13 @@ internal sealed class TraceChainBlockExecutor(
     IOverridableEnv<GethStyleTracer.BlockProcessingComponents> environment,
     ISpecProvider specProvider)
 {
-    internal TraceChainTransaction?[] Trace(Block block, TraceChainOptions options, CancellationToken token)
+    internal TraceChainTransaction?[] Trace(Block block, TraceChainOptions options, GethTraceOptions effective, CancellationToken token)
     {
         using Scope<GethStyleTracer.BlockProcessingComponents> scope = environment.BuildAndOverrideAtTarget(block.Header);
         if (block.Transactions.Length == 0) return [];
         BlockLogIndex logIndex = new();
         GethTraceDeadlineScope cancellation = new() { External = token };
-        GethTraceOptions tracerOptions = options.ToTraceOptions() with
+        GethTraceOptions tracerOptions = effective with
         {
             DeadlineScope = cancellation,
             CollectCompletedTransactions = true
@@ -45,7 +45,7 @@ internal sealed class TraceChainBlockExecutor(
         try
         {
             scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay,
-                TransactionTraceBoundary.Wrap(tracer, block.Transactions[^1].Hash), token);
+                TransactionTraceBoundary.WrapAt(tracer, block.Transactions[^1].Hash, block.Transactions.Length - 1), token);
         }
         catch (Exception exception) when (!token.IsCancellationRequested && tracer.TransactionIndex >= 0)
         {

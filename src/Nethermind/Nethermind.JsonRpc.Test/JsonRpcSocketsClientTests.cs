@@ -267,6 +267,47 @@ public class JsonRpcSocketsClientTests
     }
 
     [Test]
+    public async Task TraceChain_unsubscribe_finishes_started_notification_and_preserves_connection()
+    {
+        using GatedMessageStream stream = new();
+        using TestClient<GatedMessageStream> client = new(stream);
+        SubscriptionManager manager = new(new SubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+        using TraceChainSubscription subscription = new(client.Client, manager, LimboLogs.Instance.GetClassLogger<JsonRpcSocketsClientTests>(),
+            (notification, token) => notification.SendAsync(new TraceChainBlock(1, TestItem.KeccakA, []), token));
+        manager.AddSubscription(subscription);
+        try
+        {
+            subscription.Activate();
+            await stream.EndOfMessageEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            bool removed = manager.RemoveSubscription(client.Client, subscription.Id);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(removed, Is.True);
+                Assert.That(subscription.Completion.IsCompleted, Is.False, "unsubscribe must not truncate an in-flight message");
+            }
+            stream.AllowEndOfMessage.SetResult();
+            await subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            using JsonRpcResult reply = JsonRpcResult.Single(new JsonRpcSuccessResponse { Id = 2, Result = true }, default);
+            await client.Client.SendJsonRpcResult(reply).WaitAsync(TimeSpan.FromSeconds(5));
+            string[] messages = Encoding.UTF8.GetString(stream.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(messages, Has.Length.EqualTo(2));
+            using JsonDocument notification = JsonDocument.Parse(messages[0]);
+            using JsonDocument unsubscribe = JsonDocument.Parse(messages[1]);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notification.RootElement.GetProperty("method").GetString(), Is.EqualTo("debug_subscription"));
+                Assert.That(unsubscribe.RootElement.GetProperty("result").GetBoolean(), Is.True);
+            }
+        }
+        finally
+        {
+            stream.AllowEndOfMessage.TrySetResult();
+            subscription.Abort();
+            await subscription.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Test]
     public async Task TraceChain_cancellation_callbacks_run_without_the_lifecycle_lock()
     {
         using ManualResetEventSlim releaseCallback = new();
@@ -1146,6 +1187,19 @@ public class JsonRpcSocketsClientTests
             writer.Write(Encoding.UTF8.GetBytes(new string('x', chunkSize)));
             await writer.FlushAsync(cancellationToken);
             writer.Write("\""u8);
+        }
+    }
+
+    private sealed class GatedMessageStream : MemoryMessageStream, IMessageBorderPreservingStream
+    {
+        internal TaskCompletionSource EndOfMessageEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource AllowEndOfMessage { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async ValueTask<int> IMessageBorderPreservingStream.WriteEndOfMessageAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+        {
+            EndOfMessageEntered.TrySetResult();
+            await AllowEndOfMessage.Task.WaitAsync(cancellationToken);
+            return await base.WriteEndOfMessageAsync(data, cancellationToken);
         }
     }
 
