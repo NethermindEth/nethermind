@@ -159,4 +159,31 @@ public class TrieLeafIteratorTests
         Assert.That(actualPathBytes, Is.EqualTo(expectedPathBytes),
             $"Expected: {expectedPath}, Actual: {iterator.CurrentPath.Path}");
     }
+
+    [Test]
+    public void Range_EndsBeforeItsEnd_UnlessTheEndIsTheLastPath()
+    {
+        ValueHash256 low = new("0x1000000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 middle = new("0x8000000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 beforeLast = new("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe");
+        foreach (ValueHash256 path in (ValueHash256[])[low, middle, beforeLast, ValueKeccak.MaxValue])
+        {
+            _stateTree.Set(path, TestItem.GenerateIndexedAccount(0));
+        }
+        _stateTree.Commit();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(LeafPaths(ValueKeccak.Zero, beforeLast), Is.EqualTo((ValueHash256[])[low, middle]));
+            Assert.That(LeafPaths(middle, ValueKeccak.MaxValue), Is.EqualTo((ValueHash256[])[middle, beforeLast, ValueKeccak.MaxValue]));
+        }
+    }
+
+    private List<ValueHash256> LeafPaths(in ValueHash256 start, in ValueHash256 end)
+    {
+        List<ValueHash256> paths = [];
+        TrieLeafIterator iterator = new(_trieStore, _stateTree.RootHash, startPath: start, endPath: end);
+        while (iterator.MoveNext()) paths.Add(iterator.CurrentPath.Path);
+        return paths;
+    }
 }

@@ -377,13 +377,20 @@ public sealed class ReadOnlySnapshotBundle(
         BloomFilter? filter = null;
         try
         {
-            // A key written by several snapshots is counted once per snapshot, which only lowers the false-positive rate.
-            long capacity = 0;
-            for (int i = 0; i < snapshots.Count; i++) capacity += snapshots[i].StoragesCount;
+            if (SlotFilterSeed is not null)
+            {
+                filter = SlotFilterSeed.Build(snapshots);
+            }
+            else
+            {
+                // A key written by several snapshots is counted once per snapshot, which only lowers the false-positive rate.
+                long capacity = 0;
+                for (int i = 0; i < snapshots.Count; i++) capacity += snapshots[i].StoragesCount;
 
-            // Snapshots that wrote no slot still get a filter: every read then skips them.
-            filter = new BloomFilter(Math.Max(capacity, 1), slotFilterBitsPerKey);
-            for (int i = 0; i < snapshots.Count; i++) snapshots[i].AddStorageKeysTo(filter);
+                // Snapshots that wrote no slot still get a filter: every read then skips them.
+                filter = new BloomFilter(Math.Max(capacity, 1), slotFilterBitsPerKey);
+                for (int i = 0; i < snapshots.Count; i++) snapshots[i].AddStorageKeysTo(filter);
+            }
         }
         catch (Exception)
         {
@@ -401,6 +408,9 @@ public sealed class ReadOnlySnapshotBundle(
         Metrics.RecordInMemorySlotFilterBuilt(filter.DataBytes, Stopwatch.GetTimestamp() - start);
         return filter;
     }
+
+    /// <summary>Where the slot filter starts from, shared with the bundles of other heads; <c>null</c> builds it from nothing.</summary>
+    internal SlotFilterSeed? SlotFilterSeed { get; init; }
 
     /// <summary>The published slot filter, or <c>null</c> while none is built.</summary>
     internal BloomFilter? SlotFilter => Volatile.Read(ref _slotFilter);

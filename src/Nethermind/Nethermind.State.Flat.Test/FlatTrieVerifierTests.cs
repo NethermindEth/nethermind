@@ -259,7 +259,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
     [Test]
     public void Verify_AccountsAtAddressRangeEdges_Match()
     {
-        // Edges of the preimage key range; the all-0xFF address sits on the iterator's exclusive upper bound.
+        // Edges of the preimage key range; the all-0xFF address is the last key of the iterator.
         (Address address, Account account)[] accounts =
         [
             (new Address("0x0000000000000000000000000000000000000000"), new Account(1, 100)),

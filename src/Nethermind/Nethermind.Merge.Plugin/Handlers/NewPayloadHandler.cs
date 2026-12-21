@@ -711,7 +711,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         if (!parentProcessed && processTerminalBlock) // so if parent wasn't processed
         {
-            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, parent: {parent}, parent TD: {_blockTree.GetTotalDifficulty(parent)}");
+            if (_logger.IsInfo) _logger.Info($"Forced processing block {block}, parent: {parent}");
 
             // if parent wasn't processed and we want to force processing terminal block then we need to allow to process whole branch, not just one block
             // in all other cases when parent is processed ProcessingOptions.IgnoreParentNotOnMainChain allows us to process just this block ignoring that its not on Head
