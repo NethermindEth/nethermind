@@ -138,8 +138,9 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
             EvmExceptionType.StackOverflow => StackOverflowError,
             EvmExceptionType.StackUnderflow when opcode is Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE =>
                 $"stack underflow ({stackHead} <=> {GetEip8024StackDepth(opcode, immediate)})",
-            // Geth rejects LOG and TSTORE while executing them; other writes fail in their gas function.
-            EvmExceptionType.StaticCallViolation when opcode is not (>= Instruction.LOG0 and <= Instruction.LOG4 or Instruction.TSTORE) =>
+            // Geth rejects LOG and TSTORE while executing them, and EIP-8565 VOUCH halts the same way; other writes fail
+            // in their gas function.
+            EvmExceptionType.StaticCallViolation when opcode is not (>= Instruction.LOG0 and <= Instruction.LOG4 or Instruction.TSTORE or Instruction.VOUCH) =>
                 "out of gas: write protection",
             _ => error.GetEvmExceptionDescription()
         };

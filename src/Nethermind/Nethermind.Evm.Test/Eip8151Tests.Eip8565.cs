@@ -28,14 +28,16 @@ public partial class Eip8151Tests
     [TestCase(97, true, false, TestName = "VOUCH key of the zero-padded words covers a short input")]
     [TestCase(160, true, false, TestName = "VOUCH key of the first 128 bytes covers a longer input")]
     [TestCase(128, true, true, TestName = "VOUCH by another account returns empty output")]
-    public void Vouch_opcode_returns_a_rejected_account_only_for_the_vouched_input(int inputLength, bool sameInput, bool vouchedByOtherAccount)
+    [TestCase(128, true, false, true, TestName = "VOUCH with only the top bit of the value set returns the address")]
+    public void Vouch_opcode_returns_a_rejected_account_only_for_the_vouched_input(int inputLength, bool sameInput, bool vouchedByOtherAccount,
+        bool topBitValue = false)
     {
         _spec.IsEip8565Enabled = true;
         byte[] input = CreateInputOfLength(inputLength);
         Address recovered = RecoveredAddress(CreatePaddedInput(input));
         byte[] key = VouchKey(input);
         if (!sameInput) key[^1] ^= 1;
-        byte[] vouchCode = Vouch(Prepare.EvmCode, key, UInt256.One).Op(Instruction.STOP).Done;
+        byte[] vouchCode = Vouch(Prepare.EvmCode, key, topBitValue ? UInt256.One << 255 : UInt256.One).Op(Instruction.STOP).Done;
         TestState.CreateAccountIfNotExists(recovered, 1.Ether);
         TestState.InsertCode(recovered, vouchedByOtherAccount ? ContractCode : vouchCode, _spec);
         TestState.CreateAccount(Helper, UInt256.Zero);
