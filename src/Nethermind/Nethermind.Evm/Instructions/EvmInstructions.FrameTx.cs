@@ -38,6 +38,10 @@ public static unsafe partial class EvmInstructions
         // scope it never exercises, so the ban belongs here rather than in envelope validation.
         if (frame.Mode == FrameMode.Assert) return EvmExceptionType.BadInstruction;
 
+        // EIP-8141: only a VERIFY frame lets APPROVE write in a static context; anywhere else the static context
+        // is a STATICCALL's own, and APPROVE halts there like any other write.
+        if (vm.VmState.IsStatic && frame.Mode != FrameMode.Verify) return EvmExceptionType.StaticCallViolation;
+
         Address resolvedTarget = ctx.ResolvedTarget(ctx.CurrentFrameIndex);
 
         // Only the resolved target (or a DELEGATECALL from it, which preserves ADDRESS) may approve.
