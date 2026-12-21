@@ -1463,6 +1463,35 @@ public partial class FrameTxProcessorTests
         if (!delegatedToDefaultAccount) Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.Positive);
     }
 
+    [TestCase(32, 0, false)]
+    [TestCase(32, 0, true)]
+    [TestCase(64, 0, false)]
+    [TestCase(64, 0, true)]
+    [TestCase(64, 1, false)]
+    [TestCase(64, 1, true)]
+    public void Execute_SetKeyStoreAtTheCallStipend_HaltsWithoutReadingTheSlot(int keyLength, int word, bool aboveStipend)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpSender(delegatedToDefaultAccount: false);
+        DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] key = AccountKey(keyLength);
+        ulong executionGasLimit = Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas
+            + (ulong)word * (Eip8038Constants.ColdStorageAccess + Eip8038Constants.StorageWrite)
+            + GasCostOf.CallStipend + (aboveStipend ? 1UL : 0UL);
+        TxFrame setKey = new(FrameMode.Sender, FrameFlags.None, target: null, executionGasLimit, SetKeyStateGasLimit, UInt256.Zero, SetKeyData(KeyVerifier, key));
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = ProcessTraced(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, KeyProof(key), SelfVerifyFrame(), setKey), tracer, out BlockAccessListAtIndex bal, parallel: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            Assert.That(bal.GetAccountChanges(Sender)!.StorageReads.Contains(Eip8141Constants.KeySlot + (UInt256)(ulong)word), Is.EqualTo(aboveStipend),
+                "EIP-2200: a store with only the call stipend left halts before it reads the slot");
+        }
+    }
+
     [Test]
     public void Execute_SetKeyOnAKeyedAccount_ReplacesTheKeyAndLeavesAnUnusedThirdWord()
     {
