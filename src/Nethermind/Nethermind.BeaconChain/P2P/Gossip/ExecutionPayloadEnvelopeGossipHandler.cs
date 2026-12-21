@@ -46,7 +46,7 @@ public sealed class ExecutionPayloadEnvelopeGossipHandler(BeaconChainSpec spec, 
     public int MaxSize => Eth2MessageId.MaxGossipSize;
 
     /// <inheritdoc/>
-    public SignedExecutionPayloadEnvelope Decode(byte[] payload, string topic) => GossipRules.Decode<SignedExecutionPayloadEnvelope>(payload);
+    public SignedExecutionPayloadEnvelope Decode(ReadOnlySpan<byte> payload, string topic) => GossipRules.Decode<SignedExecutionPayloadEnvelope>(payload);
 
     /// <inheritdoc/>
     public GossipCheck? Check(SignedExecutionPayloadEnvelope envelope, PeerId? source) => ValidateEnvelope(envelope);

@@ -35,9 +35,9 @@ public sealed class BeaconBlockGossipHandler(BeaconChainSpec spec, BeaconChainSt
 
     int IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>.MaxSize => Eth2MessageId.MaxGossipSize;
 
-    ForkedSignedBeaconBlock.OfFulu IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>.Decode(byte[] payload, string topic) => new(GossipRules.Decode<SignedBeaconBlock>(payload));
+    ForkedSignedBeaconBlock.OfFulu IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>.Decode(ReadOnlySpan<byte> payload, string topic) => new(GossipRules.Decode<SignedBeaconBlock>(payload));
 
-    ForkedSignedBeaconBlock.OfGloas IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>.Decode(byte[] payload, string topic) => new(GossipRules.Decode<SignedBeaconBlockGloas>(payload));
+    ForkedSignedBeaconBlock.OfGloas IGossipMessageHandler<ForkedSignedBeaconBlock.OfGloas>.Decode(ReadOnlySpan<byte> payload, string topic) => new(GossipRules.Decode<SignedBeaconBlockGloas>(payload));
 
     GossipCheck? IGossipMessageHandler<ForkedSignedBeaconBlock.OfFulu>.Check(ForkedSignedBeaconBlock.OfFulu block, PeerId? source) => ValidateBlock(block, gloasTopic: false);
 
