@@ -1237,8 +1237,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         Eip8141DefaultCode.ProvesAccountKey(WorldState, VirtualMachine.TxExecutionContext.BalDataMeter, frameContext, account, usesKeystore, name,
             frameContext.SigHash40, ref gas, in accessTracker, spec);
 
-    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds a
-    /// delegation of either form to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
+    /// <summary>Whether a frame targeting <paramref name="account"/> runs the default code: the account has no code, or holds an
+    /// ECDSA-disabled delegation to <see cref="Eip8141Constants.DefaultAccountAddress"/>.</summary>
     /// <param name="usesKeystore">Whether the delegation is the EIP-7851 ECDSA-disabled one, so that its keys are its Keystore rows.</param>
     private bool RunsDefaultCode(Address account, IReleaseSpec spec, out bool usesKeystore)
     {
@@ -1248,11 +1248,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return true;
         }
 
-        ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan;
-        bool isDelegated = ICodeInfoRepository.TryGetDelegatedAddress(code, spec, out Address? delegation)
-            && delegation == Eip8141Constants.DefaultAccountAddress;
-        usesKeystore = isDelegated && Eip7851Constants.IsEcdsaDisabledDelegatedCode(code);
-        return isDelegated;
+        usesKeystore = spec.IsEip7851Enabled
+            && Eip8141Constants.IsDelegatedToDefaultAccount(_codeInfoRepository.GetCachedCodeInfoNoDelegation(account, spec).CodeSpan);
+        return usesKeystore;
     }
 
     /// <summary>Whether the default code answers <paramref name="data"/>, sent to an account delegated to it, with an ERC-1271

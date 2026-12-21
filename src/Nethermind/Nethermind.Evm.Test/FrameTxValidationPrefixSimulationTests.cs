@@ -758,6 +758,7 @@ public class FrameTxValidationPrefixSimulationTests
     public enum ForbiddenPaymasterDelegate
     {
         Codeless,
+        DefaultAccount,
         ChainedDelegation,
         SelfDelegation,
         Precompile,
@@ -772,6 +773,9 @@ public class FrameTxValidationPrefixSimulationTests
         {
             case ForbiddenPaymasterDelegate.Codeless:
                 delegateAddress = TestItem.AddressC;
+                break;
+            case ForbiddenPaymasterDelegate.DefaultAccount:
+                delegateAddress = Eip8141Constants.DefaultAccountAddress;
                 break;
             case ForbiddenPaymasterDelegate.ChainedDelegation:
                 DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApprovePayment));

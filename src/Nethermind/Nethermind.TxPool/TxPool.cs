@@ -889,7 +889,7 @@ namespace Nethermind.TxPool
         /// <c>KEYSTORE</c> rows a head can change without touching the account (EIP-8141 "Replacement and Eviction").</summary>
         private bool UsesKeystore(Address address) =>
             _accounts.TryGetAccount(address, out AccountStruct account) && account.HasCode
-            && Eip7851Constants.IsEcdsaDisabledDelegationTo(_headInfo.ReadOnlyStateProvider.GetCodeSpan(address), Eip8141Constants.DefaultAccountAddress.Bytes);
+            && Eip8141Constants.IsDelegatedToDefaultAccount(_headInfo.ReadOnlyStateProvider.GetCodeSpan(address));
 
         private void OnHeadChange(object? sender, BlockReplacementEventArgs e)
         {

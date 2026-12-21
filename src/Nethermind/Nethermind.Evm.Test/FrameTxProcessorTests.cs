@@ -1108,24 +1108,11 @@ public partial class FrameTxProcessorTests
     private static Transaction SelfSignedFrameTx(ulong nonce, params TxFrame[] frames) =>
         ProvedFrameTx(nonce, TestItem.PrivateKeyA, [SelfVerifyFrame(), .. frames]);
 
-    private void SetUpSender(bool delegatedToDefaultAccount)
-    {
-        if (delegatedToDefaultAccount)
-        {
-            DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: false), 1.Ether);
-            return;
-        }
-
-        _stateProvider.CreateAccount(Sender, 1.Ether);
-        _stateProvider.Commit(Spec);
-        _stateProvider.CommitTree(0);
-    }
-
     [Test]
-    public void Execute_SenderOnTheDefaultCode_ApprovesWithItsEcdsaKey([Values] bool delegatedToDefaultAccount)
+    public void Execute_CodelessSenderOnTheDefaultCode_ApprovesWithItsEcdsaKey()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        DeploySmartSender([]);
         FrameReceiptTracer tracer = new();
 
         TransactionResult result = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, target: Recipient, value: 5)), tracer: tracer);
@@ -1137,22 +1124,22 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
             Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
             Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(Eip8038Constants.WarmAccess), "verify frame gas");
-            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.EqualTo(delegatedToDefaultAccount ? DefaultAccountDelegation(ecdsaDisabled: false) : []), "sender code");
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
         }
     }
 
     [Test]
-    public void Execute_SenderWithEcdsaDisabledDelegationToDefaultAccount_IsNotApproved()
+    public void Execute_SenderDelegatedToDefaultAccount_IsNotApprovedByAnEcdsaProof([Values] bool ecdsaDisabled)
     {
         UseBogotaWithFrames(eip7851: true);
-        DeployContract(Sender, DefaultAccountDelegation(ecdsaDisabled: true), 1.Ether);
+        DeploySmartSender(DefaultAccountDelegation(ecdsaDisabled));
 
         TransactionResult result = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, target: Recipient, value: 5)));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
+            Assert.That(result.ErrorDescription, Does.Contain(ecdsaDisabled ? "VERIFY frame reverted" : "SENDER frame before execution approval"));
             Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(UInt256.Zero));
             Assert.That(_stateProvider.GetNonce(Sender), Is.Zero);
         }
@@ -1162,7 +1149,7 @@ public partial class FrameTxProcessorTests
     public void Execute_ProofFrameOnTheDefaultAccount_InvalidatesTheTransaction([Values] bool targetsDefaultAccount)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
+        DeploySmartSender(DefaultAccountDelegation(ecdsaDisabled: true));
         Address verifier = targetsDefaultAccount ? Eip8141Constants.DefaultAccountAddress : Sender;
 
         TransactionResult result = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA,
@@ -1187,32 +1174,17 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    [TestCaseSource(nameof(DefaultCodeProofReferences))]
-    public void DelegatedDefaultAccountVerify_DecidesAsTheDefaultCode(TxFrame proof, byte[] verifyData, bool approves)
-    {
-        UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
-        Transaction tx = FrameTx(nonce: 0, proof,
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 50_000, UInt256.Zero, verifyData));
-        Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
-        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
-
-        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance,
-            ExecutionOptions.FrameValidationPrefixOnly | ExecutionOptions.FrameProofsPreVerified);
-
-        Assert.That(result.TransactionExecuted, Is.EqualTo(approves), result.ErrorDescription);
-    }
-
     [Test]
     public void Execute_DelegatedDefaultAccount_ApprovesTheScopeItsFrameAllows([Values] bool splitScopes, [Values] bool noScope)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
         TxFrame[] verifyFrames = splitScopes
-            ? [DefaultCodeVerifyFrame(noScope ? FrameFlags.None : FrameFlags.ApproveExecution), DefaultCodeVerifyFrame(FrameFlags.ApprovePayment)]
-            : [DefaultCodeVerifyFrame(noScope ? FrameFlags.None : FrameFlags.ApproveExecutionAndPayment)];
+            ? [KeyedVerifyFrame(key, flags: noScope ? FrameFlags.None : FrameFlags.ApproveExecution), KeyedVerifyFrame(key, flags: FrameFlags.ApprovePayment)]
+            : [KeyedVerifyFrame(key, flags: noScope ? FrameFlags.None : FrameFlags.ApproveExecutionAndPayment)];
 
-        TransactionResult result = Process(ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, [.. verifyFrames, Frame(FrameMode.Sender, target: Recipient, value: 5)]));
+        TransactionResult result = Process(FrameTx(nonce: 0, [KeyProof(key), .. verifyFrames, Frame(FrameMode.Sender, target: Recipient, value: 5)]));
 
         using (Assert.EnterMultipleScope())
         {
@@ -1230,10 +1202,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_DefaultAccountSetDelegate_DecidesAsTheNativeOperation([Values] bool delegatedToDefaultAccount, [Values] DefaultCodeSetDelegateCase setDelegateCase)
+    public void Execute_DefaultAccountSetDelegate_DecidesAsTheNativeOperation([Values] DefaultCodeSetDelegateCase setDelegateCase)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        DeploySmartSender([]);
         byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
         byte[] data = setDelegateCase switch
         {
@@ -1256,10 +1228,10 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_SetDelegateToDefaultAccount_Reverts([Values] bool delegatedToDefaultAccount)
+    public void Execute_SetDelegateToDefaultAccount_Reverts()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        DeploySmartSender([]);
         byte[] codeBefore = _stateProvider.GetCode(Sender).ToArray();
         FrameReceiptTracer tracer = new();
 
@@ -1295,8 +1267,8 @@ public partial class FrameTxProcessorTests
         return FrameTxTestFrames.Proof(KeyVerifier, key, msg40[..32], [1], 50_000);
     }
 
-    private static TxFrame KeyedVerifyFrame(byte[] name, ulong gasLimit = 200_000) =>
-        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit, UInt256.Zero, name);
+    private static TxFrame KeyedVerifyFrame(byte[] name, ulong gasLimit = 200_000, FrameFlags flags = FrameFlags.ApproveExecutionAndPayment) =>
+        new(FrameMode.Verify, flags, target: null, gasLimit, UInt256.Zero, name);
 
     private static UInt256 KeystoreRow(Address verifier, byte config = 0)
     {
@@ -1430,14 +1402,11 @@ public partial class FrameTxProcessorTests
         Assert.That(result.TransactionExecuted, Is.False);
     }
 
-    [TestCase(false, 32)]
-    [TestCase(false, 44)]
-    [TestCase(true, 40)]
-    [TestCase(true, 64)]
-    public void Execute_SetDelegateToTheDefaultAccountWithAProvenRow_MakesItAKeyedAccount(bool delegatedToDefaultAccount, int keyLength)
+    [Test]
+    public void Execute_SetDelegateToTheDefaultAccountWithAProvenRow_MakesItAKeyedAccount([Values(32, 40, 44, 64)] int keyLength)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount);
+        DeploySmartSender([]);
         DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
         byte[] key = AccountKey(keyLength);
         WriteKeystoreRow(Sender, key, KeystoreRow(KeyVerifier));
@@ -1475,7 +1444,7 @@ public partial class FrameTxProcessorTests
     public void Execute_SetDelegateWithANameRefused_RevertsAndLeavesTheAccount([Values] SetDelegateNameRefusal refusal)
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: false);
+        DeploySmartSender([]);
         DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
         byte[] key = AccountKey(40);
         WriteKeystoreRow(Sender, key, refusal switch
@@ -1521,7 +1490,7 @@ public partial class FrameTxProcessorTests
     public void Execute_SetDelegateToTheDefaultAccountRevertedWithItsBatch_UndoesTheIndicator()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: false);
+        DeploySmartSender([]);
         DeployContract(KeyVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
         DeployContract(Observer, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
         byte[] key = AccountKey(44);
@@ -1602,6 +1571,31 @@ public partial class FrameTxProcessorTests
             .PushData(1).Op(Instruction.SSTORE)
             .PushData(outputOffset).Op(Instruction.MLOAD).PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done;
+    }
+
+    [Test]
+    public void Execute_FrameAndCallToDefaultAccountDelegation_RunDefaultCodeOnlyWhenEcdsaDisabled([Values] bool ecdsaDisabled, [Values] bool isStatic)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, DefaultAccountDelegation(ecdsaDisabled));
+        byte[] data = IsValidSignatureData(TestItem.KeccakA.BytesToArray(), AccountKey(40));
+        DeployContract(SignatureChecker, CallAndStoreCode(Observer, data, isStatic));
+        (EthereumTransactionProcessor processor, TracedAccessWorldState state) = TracedProcessor();
+        FrameReceiptTracer tracer = new();
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, data: data), Frame(FrameMode.Sender, target: SignatureChecker));
+
+        Assert.That(Process(processor, tx, tracer: tracer).TransactionExecuted, Is.True);
+
+        ulong frameGas = 2 * Eip8038Constants.ColdAccountAccess + (ecdsaDisabled ? Eip8141Constants.CallClaimGas + Eip8038Constants.ColdStorageAccess : 0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.EqualTo(frameGas));
+            Assert.That(StorageAt(new StorageCell(SignatureChecker, 1)), Is.EqualTo(UInt256.One), "call succeeded");
+            Assert.That(StorageAt(new StorageCell(SignatureChecker, 0)), Is.EqualTo(ecdsaDisabled ? new UInt256(Eip8141DefaultCode.Erc1271Output(false), isBigEndian: true) : UInt256.Zero));
+            Assert.That(state.GetGeneratingBlockAccessList()!.GetAccountChanges(Eip8141Constants.KeystoreAddress), ecdsaDisabled ? Is.Not.Null : Is.Null);
+        }
     }
 
     public enum Erc1271Case
@@ -1767,12 +1761,13 @@ public partial class FrameTxProcessorTests
     public void Execute_SenderOnDefaultAccountRedelegatesToAWallet_TheWalletApproves()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: true);
-        Address wallet = TestItem.AddressD;
+        byte[] key = AccountKey(40);
+        SetUpKeyedSender(key);
+        Address wallet = TestItem.AddressE;
         DeployContract(wallet, [.. ApproveCode(FrameFlags.ApproveExecutionAndPayment), (byte)Instruction.STOP]);
         FrameReceiptTracer tracer = new();
 
-        TransactionResult toWallet = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, data: SetDelegateData(wallet))), tracer: tracer);
+        TransactionResult toWallet = Process(FrameTx(nonce: 0, KeyProof(key), KeyedVerifyFrame(key), Frame(FrameMode.Sender, data: SetDelegateData(wallet, key))), tracer: tracer);
         byte[] codeOnWallet = _stateProvider.GetCode(Sender).ToArray();
         TransactionResult walletApproves = Process(FrameTx(nonce: 1, SelfVerifyFrame()));
 
@@ -1780,7 +1775,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(toWallet.TransactionExecuted, Is.True, toWallet.ErrorDescription);
             Assert.That(codeOnWallet, Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(wallet)), "code after the default code redelegates");
-            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "set-delegate execution gas");
+            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(3 * Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "set-delegate execution gas");
             Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.Zero, "replacing an indicator adds no state");
             Assert.That(walletApproves.TransactionExecuted, Is.True, walletApproves.ErrorDescription);
             Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(2UL));
@@ -1791,7 +1786,7 @@ public partial class FrameTxProcessorTests
     public void Execute_SenderFrameToTheDefaultAccountAddress_LeavesTheSenderCodeless()
     {
         UseBogotaWithFrames(eip7851: true);
-        SetUpSender(delegatedToDefaultAccount: false);
+        DeploySmartSender([]);
         FrameReceiptTracer tracer = new();
 
         TransactionResult result = Process(SelfSignedFrameTx(Frame(FrameMode.Sender, target: Eip8141Constants.DefaultAccountAddress, value: 3, data: SetDelegateData(SetDelegateTarget))), tracer: tracer);

@@ -108,14 +108,12 @@ public static class Eip8141Constants
     /// <summary><c>KEYSTORE</c>: the contract whose storage holds the key rows of the accounts delegated to the default code.</summary>
     public static readonly Address KeystoreAddress = new("0x81410000000000000000000000000000000081ce");
 
-    /// <summary><c>DEFAULT_ACCOUNT</c>: an account delegated here runs the default code, which has no code of its own.</summary>
+    /// <summary><c>DEFAULT_ACCOUNT</c>: the codeless target of ECDSA-disabled delegations to the default code.</summary>
     public static readonly Address DefaultAccountAddress = new("0x0000000000000000000000000000000000008141");
 
-    /// <summary>Whether <paramref name="code"/> is a delegation indicator of either form to <see cref="DefaultAccountAddress"/>,
-    /// so that a non-proof frame to the account runs the default code.</summary>
+    /// <summary>Whether <paramref name="code"/> is the ECDSA-disabled delegation <c>0xef0101 || DEFAULT_ACCOUNT</c>.</summary>
     public static bool IsDelegatedToDefaultAccount(ReadOnlySpan<byte> code) =>
-        Eip7851Constants.IsAnyDelegatedCode(code)
-        && code[Eip7702Constants.DelegationHeaderLength..].SequenceEqual(DefaultAccountAddress.Bytes);
+        Eip7851Constants.IsEcdsaDisabledDelegationTo(code, DefaultAccountAddress.Bytes);
 
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");
