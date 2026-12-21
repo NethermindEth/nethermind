@@ -20,8 +20,15 @@ internal sealed class MultiScanRangeView(Iterator iterator, ReadOptions readOpti
         return ++_range < ranges.Count;
     }
 
+    // RocksDB reports the cap as Status::PrefetchLimitReached, which the bindings surface only as this message.
+    private const string PrefetchLimitMessage = "prefetch limit";
+
+    public bool Stopped { get; private set; }
+
     public bool MoveNext()
     {
+        if (Stopped) return false;
+
         if (_started)
         {
             iterator.Next();
@@ -33,7 +40,16 @@ internal sealed class MultiScanRangeView(Iterator iterator, ReadOptions readOpti
         }
 
         if (iterator.Valid()) return true;
-        iterator.ThrowIfError();
+
+        try
+        {
+            iterator.ThrowIfError();
+        }
+        catch (RocksDbException e) when (e.Message.Contains(PrefetchLimitMessage, StringComparison.Ordinal))
+        {
+            Stopped = true;
+        }
+
         return false;
     }
 

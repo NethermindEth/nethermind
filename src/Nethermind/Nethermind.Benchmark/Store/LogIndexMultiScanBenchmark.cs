@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -30,7 +31,8 @@ namespace Nethermind.Benchmarks.Store;
 /// distribution, so a few addresses log in almost every block and most of them rarely. It is built once under
 /// <c>NETHERMIND_LOGINDEX_BENCH_DB</c> (the temp folder by default) and reused by later processes.
 /// A cold iteration reopens the database after dropping its files from the page cache (Linux only), so its reads
-/// come from the disk. <see cref="IoUring"/> sets <c>ROCKSDB_IO_URING</c> before the native library reads it.
+/// come from the disk. <see cref="IoUring"/> sets <see cref="ILogIndexConfig.UseIoUring"/>. The multi-scan caps keep
+/// their defaults.
 /// </remarks>
 [MemoryDiagnoser]
 public class LogIndexMultiScanBenchmark
@@ -66,9 +68,6 @@ public class LogIndexMultiScanBenchmark
     [GlobalSetup]
     public void Setup()
     {
-        // Set natively: the RocksDB build reads it with getenv on its first IO, and .NET keeps its own copy on Unix.
-        if (OperatingSystem.IsLinux()) _ = SetEnv("ROCKSDB_IO_URING", IoUring ? "1" : "0", 1);
-
         _dbPath = Environment.GetEnvironmentVariable("NETHERMIND_LOGINDEX_BENCH_DB")
             ?? Path.Combine(Path.GetTempPath(), "nethermind-logindex-multiscan-bench");
         string marker = Path.Combine(_dbPath, "complete-v1");
@@ -79,7 +78,7 @@ public class LogIndexMultiScanBenchmark
             File.WriteAllText(marker, "");
         }
 
-        _storage = Open(MultiScan);
+        _storage = Open(MultiScan, IoUring);
 
         Random random = new(Keys);
         HashSet<AddressAsKey> addresses = [];
@@ -107,11 +106,20 @@ public class LogIndexMultiScanBenchmark
                 DropFromPageCache(file);
         }
 
-        _storage = Open(MultiScan);
+        _storage = Open(MultiScan, IoUring);
     }
 
+    /// <remarks>
+    /// Prints the peak working set of the process, which also counts the native read-ahead buffers that
+    /// <see cref="MemoryDiagnoserAttribute"/> does not see. BenchmarkDotNet runs each case in its own process.
+    /// </remarks>
     [GlobalCleanup]
-    public void Cleanup() => Close(_storage);
+    public void Cleanup()
+    {
+        Close(_storage);
+        using Process process = Process.GetCurrentProcess();
+        Console.WriteLine($"// PeakWorkingSet Keys={Keys} MultiScan={MultiScan} Cold={Cold} Recent={Recent} IoUring={IoUring}: {process.PeakWorkingSet64 / (1024 * 1024)} MiB");
+    }
 
     [Benchmark]
     public long GetLogBlocks()
@@ -130,7 +138,7 @@ public class LogIndexMultiScanBenchmark
         Address[] pool = new Address[Population];
         for (int i = 0; i < Population; i++) pool[i] = AddressAt(i);
 
-        LogIndexStorage storage = Open(multiScan: false);
+        LogIndexStorage storage = Open(multiScan: false, ioUring: false);
         try
         {
             Random random = new(42);
@@ -164,14 +172,14 @@ public class LogIndexMultiScanBenchmark
         }
     }
 
-    private LogIndexStorage Open(bool multiScan)
+    private LogIndexStorage Open(bool multiScan, bool ioUring)
     {
         Directory.CreateDirectory(_dbPath);
         DbConfig dbConfig = new();
         RocksDbConfigFactory configFactory = new(dbConfig, new PruningConfig(), new TestHardwareInfo(8L * 1024 * 1024 * 1024), NullLogManager.Instance, validateConfig: false);
         RocksDbFactory dbFactory = new(configFactory, dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), NullLogManager.Instance, _dbPath);
         return new LogIndexStorage(dbFactory, NullLogManager.Instance,
-            new LogIndexConfig { Enabled = true, MaxReorgDepth = 64, UseMultiScan = multiScan });
+            new LogIndexConfig { Enabled = true, MaxReorgDepth = 64, UseMultiScan = multiScan, UseIoUring = ioUring });
     }
 
     private static void Close(LogIndexStorage storage)
@@ -197,9 +205,6 @@ public class LogIndexMultiScanBenchmark
         _ = FAdvise(fd, 0, 0, dontNeed);
         _ = CloseFile(fd);
     }
-
-    [DllImport("libc", EntryPoint = "setenv")]
-    private static extern int SetEnv(string name, string value, int overwrite);
 
     [DllImport("libc", EntryPoint = "open")]
     private static extern int OpenFile(string path, int flags);

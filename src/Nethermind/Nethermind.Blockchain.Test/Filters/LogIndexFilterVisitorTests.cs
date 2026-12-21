@@ -409,12 +409,16 @@ public class LogIndexFilterVisitorTests
         using TempPath dbPath = TempPath.GetTempDirectory();
         await using LogIndexStorage singleKey = await CreateIndexedStorageAsync(Path.Combine(dbPath.Path, "single"), multiScan: false);
         await using LogIndexStorage multiScan = await CreateIndexedStorageAsync(Path.Combine(dbPath.Path, "multi"), multiScan: true);
+        await using LogIndexStorage ioUring = await CreateIndexedStorageAsync(Path.Combine(dbPath.Path, "io-uring"), multiScan: true, ioUring: true);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(singleKey.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock), Is.EqualTo(expected));
-            Assert.That(multiScan.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock), Is.EqualTo(expected));
-            Assert.That(multiScan.EnumerateBlockNumbersFor(filter, 17, 63), Is.EqualTo(expected.Where(static b => b is >= 17 and <= 63)));
+            foreach (LogIndexStorage storage in new[] { multiScan, ioUring })
+            {
+                Assert.That(storage.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock), Is.EqualTo(expected));
+                Assert.That(storage.EnumerateBlockNumbersFor(filter, 17, 63), Is.EqualTo(expected.Where(static b => b is >= 17 and <= 63)));
+            }
         }
     }
 
@@ -422,14 +426,14 @@ public class LogIndexFilterVisitorTests
     /// Indexes <see cref="LogIndexRanges"/> into RocksDB, half forward and half backward in batches of ten blocks,
     /// with chunks small enough that every key spans several of them.
     /// </summary>
-    private static async Task<LogIndexStorage> CreateIndexedStorageAsync(string path, bool multiScan)
+    private static async Task<LogIndexStorage> CreateIndexedStorageAsync(string path, bool multiScan, bool ioUring = false)
     {
         Directory.CreateDirectory(path);
         DbConfig dbConfig = new();
         RocksDbConfigFactory configFactory = new(dbConfig, new PruningConfig(), new TestHardwareInfo(0), LimboLogs.Instance);
         RocksDbFactory dbFactory = new(configFactory, dbConfig, new HyperClockCacheWrapper(), new RealFileSystem(), LimboLogs.Instance, path);
         LogIndexStorage storage = new(dbFactory, LimboLogs.Instance,
-            new LogIndexConfig { Enabled = true, MaxReorgDepth = 1, CompressionDistance = 4, UseMultiScan = multiScan });
+            new LogIndexConfig { Enabled = true, MaxReorgDepth = 1, CompressionDistance = 4, UseMultiScan = multiScan, UseIoUring = ioUring });
 
         const int batchSize = 10;
         const int half = (int)(ToBlock + 1) / 2;

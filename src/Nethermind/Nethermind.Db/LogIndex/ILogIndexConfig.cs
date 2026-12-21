@@ -100,4 +100,11 @@ public interface ILogIndexConfig : IConfig
         HiddenFromDocs = true
     )]
     bool UseMultiScan { get; set; }
+
+    [ConfigItem(
+        Description = "Whether RocksDB reads the log index with io_uring on Linux. Other databases are not affected.",
+        DefaultValue = "false",
+        HiddenFromDocs = true
+    )]
+    bool UseIoUring { get; set; }
 }

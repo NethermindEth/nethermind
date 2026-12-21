@@ -165,8 +165,13 @@ namespace Nethermind.Core
         ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None);
 
         /// <summary>Reads several ranges, in ascending order and not overlapping, through one view.</summary>
+        /// <param name="ranges">The ranges to read.</param>
+        /// <param name="maxReadAheadBytes">
+        /// Caps the data that the store reads up front, as the store measures it; 0 means no cap. Past the cap the view
+        /// stops, see <see cref="IMultiRangeView.Stopped"/>.
+        /// </param>
         /// <remarks>A store may read the data of all the ranges together up front; by default each range gets its own view.</remarks>
-        IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges) => new SequentialMultiRangeView(this, ranges);
+        IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, long maxReadAheadBytes = 0) => new SequentialMultiRangeView(this, ranges);
 
         /// <summary>
         /// Finds the first <c>key</c> with <c>lowerBoundIncl &lt;= key &lt; upperBoundExcl</c>,
@@ -272,8 +277,14 @@ namespace Nethermind.Core
         /// <summary>Moves to the next range, before its first key; false after the last range.</summary>
         bool MoveNextRange();
 
-        /// <summary>Moves to the next key of the current range; false at its end.</summary>
+        /// <summary>Moves to the next key of the current range; false at its end, or when the view has <see cref="Stopped"/>.</summary>
         bool MoveNext();
+
+        /// <summary>
+        /// Whether the view stopped at its read-ahead cap. The current range and the ranges after it are then
+        /// incomplete, so read them another way.
+        /// </summary>
+        bool Stopped { get; }
 
         ReadOnlySpan<byte> CurrentKey { get; }
         ReadOnlySpan<byte> CurrentValue { get; }
@@ -295,6 +306,7 @@ namespace Nethermind.Core
         }
 
         public bool MoveNext() => _view!.MoveNext();
+        public bool Stopped => false;
         public ReadOnlySpan<byte> CurrentKey => _view!.CurrentKey;
         public ReadOnlySpan<byte> CurrentValue => _view!.CurrentValue;
         public void Dispose() => _view?.Dispose();

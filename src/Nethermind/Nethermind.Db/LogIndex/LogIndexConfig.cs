@@ -31,4 +31,6 @@ public class LogIndexConfig : ILogIndexConfig
     public bool DetailedLogs { get; set; } = false;
 
     public bool UseMultiScan { get; set; } = false;
+
+    public bool UseIoUring { get; set; } = false;
 }

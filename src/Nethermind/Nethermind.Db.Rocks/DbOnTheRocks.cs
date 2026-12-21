@@ -962,16 +962,22 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         }
     }
 
-    // Experiment switch, so one build can measure the multi-range scan with and without async IO.
-    private static readonly bool MultiScanAsyncIo = Environment.GetEnvironmentVariable("NETHERMIND_MULTISCAN_ASYNC_IO") != "0";
-
     /// <inheritdoc/>
-    /// <remarks>One RocksDB multi-range scan: creating it reads the data blocks of every range together.</remarks>
-    public IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges)
+    /// <remarks>
+    /// One RocksDB multi-range scan: creating it reads the data blocks of every range together, with async IO.
+    /// <paramref name="maxReadAheadBytes"/> caps the compressed blocks read from each table file.
+    /// </remarks>
+    public IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, long maxReadAheadBytes = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxReadAheadBytes);
         ThrowIfDisposing();
 
-        ReadOptions readOptions = CreateReadOptions();
+        return GetMultiRangeView(ranges, maxReadAheadBytes, CreateReadOptions(), _columnFamily);
+    }
+
+    /// <summary>Opens a multi-range scan that reads with <paramref name="readOptions"/>, which the view then owns.</summary>
+    internal IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, long maxReadAheadBytes, ReadOptions readOptions, IColumnFamilyHandle? cf)
+    {
         readOptions.SetTotalOrderSeek(true);
 
         ScanRange[] scanRanges = new ScanRange[ranges.Count];
@@ -979,7 +985,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
 
         try
         {
-            return new MultiScanRangeView(_db.NewMultiScanIterator(scanRanges, _columnFamily, readOptions, MultiScanAsyncIo), readOptions, ranges);
+            return new MultiScanRangeView(_db.NewMultiScanIterator(scanRanges, cf, readOptions, useAsyncIo: true, maxPrefetchSize: (ulong)maxReadAheadBytes), readOptions, ranges);
         }
         catch (RocksDbException e)
         {
