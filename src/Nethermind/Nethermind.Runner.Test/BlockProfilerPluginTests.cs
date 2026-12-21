@@ -63,7 +63,7 @@ public class BlockProfilerPluginTests
 
     [TestCase(true)]
     [TestCase(false)]
-    public void Counting_holds_the_verdicts_until_the_branch_completes(bool branchSucceeds)
+    public void Counting_passes_verdicts_without_changing_branch_event_order(bool branchSucceeds)
     {
         IBranchProcessor inner = Substitute.For<IBranchProcessor>();
         using CountingBranchProcessor counting = new(inner, LimboLogs.Instance);
@@ -79,7 +79,7 @@ public class BlockProfilerPluginTests
             inner.BlocksProcessing += Raise.EventWith(inner, new BlocksProcessingEventArgs([first, second]));
             inner.BlockExecuted += Raise.EventWith(inner, new BlockExecutedEventArgs(first));
             inner.BlockExecuted += Raise.EventWith(inner, new BlockExecutedEventArgs(second));
-            Assert.That(answered, Is.Empty, "no verdict leaves before the branch completes");
+            Assert.That(answered, Is.EqualTo(new[] { first, second }), "counting must not delay block events");
 
             inner.BranchProcessingCompleted += Raise.EventWith(inner, branchSucceeds
                 ? new BranchProcessingCompletedEventArgs([first, second], 2)
@@ -90,7 +90,7 @@ public class BlockProfilerPluginTests
             ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
         }
 
-        Assert.That(answered, Is.EqualTo(branchSucceeds ? new[] { first, second } : Array.Empty<Block>()));
+        Assert.That(answered, Is.EqualTo(new[] { first, second }));
     }
 
     [Test]

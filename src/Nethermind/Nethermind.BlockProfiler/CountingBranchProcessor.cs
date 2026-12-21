@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Runtime;
 using System.Threading;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -19,37 +18,16 @@ namespace Nethermind.BlockProfiler;
 /// commit. Enabled by <c>NETHERMIND_COUNT_INSTRUCTIONS=1</c>.
 /// </summary>
 /// <remarks>
-/// <para>
 /// A block's window runs from <see cref="IBranchProcessor.BlockProcessing"/> to <see cref="IBranchProcessor.BlockProcessed"/>:
 /// transaction execution up to <see cref="IBlockProcessor.TransactionsExecuted"/>, the receipts and the state root up
 /// to the verdict (<see cref="IBranchProcessor.BlockExecuted"/>), then the tree commit. Only the processing thread is
-/// counted, so the counts repeat between runs only when nothing is handed to other threads: run with
-/// <see cref="DeterministicBenchmark"/> on, <c>DOTNET_PROCESSOR_COUNT=1</c> and prewarming off.
-/// </para>
-/// <para>
-/// <c>DOTNET_PROCESSOR_COUNT=1</c> also makes the runtime fall back to workstation GC, which collects on the thread that
-/// allocates. Each branch therefore runs in a no-GC region entered before its window, with the scheduler's forced
-/// collections held off; run with <c>--Init.DisableGcOnNewPayload=false</c> so the region is this decorator's alone.
-/// The verdict is held until the branch completes, so the answered newPayload's forkchoiceUpdated cannot run beside
-/// the commit.
-/// </para>
-/// <para>
-/// <c>NETHERMIND_COUNT_PIN_CPU=n</c> keeps the processing thread on CPU n and the node's other threads off it, which
-/// steadies the cycle counts; the instruction counts don't need it. It takes effect only with
-/// <see cref="DeterministicBenchmark"/> on, whose processing thread is dedicated, and needs <c>Blocks.ProcessingCores</c>
-/// unset, whose scope puts the thread's CPU set back after every iteration.
-/// </para>
-/// <para>
-/// Only branches on the block processing thread are counted; block building and the tracing and simulate calls run
-/// branches of their own on other threads, and their verdicts pass straight through.
-/// </para>
+/// counted. Other work, including prewarming, remains on its normal threads and is intentionally outside these
+/// per-thread counters. The decorator leaves the node's scheduling, GC and event ordering unchanged.
 /// </remarks>
 public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
 {
-    private static readonly int s_pinCpu = int.TryParse(Environment.GetEnvironmentVariable("NETHERMIND_COUNT_PIN_CPU"), out int cpu) ? cpu : -1;
     private static int s_armedLogged;
     private static int s_errorLogged;
-    private static int s_pinned;
 
     private readonly IBranchProcessor _inner;
     private readonly IBlockProcessor? _blockProcessor;
@@ -59,9 +37,6 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
     private bool _executedRead;
     private ThreadInstructionCounter.Sample _judged;
     private bool _judgedRead;
-    private GCScheduler.ForcedGCExclusionScope? _forcedGCExclusion;
-    private EventHandler<BlockExecutedEventArgs>? _blockExecuted;
-    private readonly List<BlockExecutedEventArgs> _pendingVerdicts = [];
     // Whether the current branch runs on the block processing thread and is counted.
     private bool _counting;
 
@@ -104,23 +79,6 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
             }
         }
 
-        _forcedGCExclusion = GCScheduler.Instance.ExcludeForcedGC();
-        if (s_pinCpu >= 0 && DeterministicBenchmark.Enabled) PinProcessingThread();
-        // The region's own collection runs here, before any block window opens.
-        NoGcRegion.TryEnter(_logger);
-    }
-
-    private void PinProcessingThread()
-    {
-        bool pinned = ThreadAffinity.PinCurrentThread(s_pinCpu);
-        // Threads started since the last branch inherited the full set, so move them off every time.
-        int moved = pinned ? ThreadAffinity.ExcludeFromOtherThreads(s_pinCpu) : 0;
-        if (Interlocked.Exchange(ref s_pinned, 1) == 0 && _logger.IsInfo)
-        {
-            _logger.Info(pinned
-                ? $"EXPB-COUNT block processing kept on CPU {s_pinCpu}, {moved} other threads moved off it"
-                : $"EXPB-COUNT could not pin block processing to CPU {s_pinCpu}");
-        }
     }
 
     private void OnBlockProcessing(object? sender, BlockEventArgs e)
@@ -136,14 +94,7 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
 
     private void OnInnerBlockExecuted(object? sender, BlockExecutedEventArgs e)
     {
-        if (!_counting)
-        {
-            _blockExecuted?.Invoke(this, e);
-            return;
-        }
-
-        _judgedRead = _block.IsOnCurrentThread && ThreadInstructionCounter.TryRead(out _judged);
-        _pendingVerdicts.Add(e);
+        if (_counting) _judgedRead = _block.IsOnCurrentThread && ThreadInstructionCounter.TryRead(out _judged);
     }
 
     private void OnBlockProcessed(object? sender, BlockProcessedEventArgs e)
@@ -173,17 +124,6 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
     {
         if (!_counting) return;
         _counting = false;
-        NoGcRegion.Exit(_logger);
-        _forcedGCExclusion?.Dispose();
-        _forcedGCExclusion = null;
-
-        // Hands the held verdicts on, unless the branch failed after reaching them.
-        bool succeeded = e.Exception is null && e.ProcessedBlocksCount == e.SuggestedBlocks.Count;
-        if (succeeded)
-        {
-            foreach (BlockExecutedEventArgs verdict in _pendingVerdicts) _blockExecuted?.Invoke(this, verdict);
-        }
-        _pendingVerdicts.Clear();
     }
 
     /// <summary>Counter readings and runtime counts at a block window's start, on the thread that opened it.</summary>
@@ -222,9 +162,8 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
 
             total = end - Start;
             long allocated = GC.GetAllocatedBytesForCurrentThread() - _allocated;
-            // gc: collections that ran inside the window (the no-GC region keeps them at 0); mux: whether the kernel
-            // multiplexed the counters; jit: methods this thread compiled. Any of them non-zero makes the block's
-            // counts unrepresentative.
+            // gc: collections that ran inside the window; mux: whether the kernel multiplexed the counters; jit:
+            // methods this thread compiled. Any of them non-zero makes the block's counts unrepresentative.
             counts = $"instr={total.Instructions} cycles={total.Cycles} alloc={allocated} " +
                 $"gc={GC.CollectionCount(0) - _gen0}/{GC.CollectionCount(1) - _gen1}/{GC.CollectionCount(2) - _gen2} " +
                 $"mux={(total.Multiplexed ? 1 : 0)} jit={System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true) - _jitMethods}";
@@ -232,59 +171,10 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
         }
     }
 
-    /// <summary>The no-GC region a branch runs in, sized down once if the GC mode refuses the first size.</summary>
-    private static class NoGcRegion
-    {
-        // Nethermind's own newPayload region is 512 MB plus 64 MB of large objects.
-        private static readonly long[] s_sizes = [576L << 20, 256L << 20, 128L << 20];
-        private static int s_sizeIndex;
-        private static bool s_entered;
-
-        public static void TryEnter(ILogger logger)
-        {
-            s_entered = false;
-            if (GCSettings.LatencyMode == GCLatencyMode.NoGCRegion) return;
-            while (s_sizeIndex < s_sizes.Length)
-            {
-                long size = s_sizes[s_sizeIndex];
-                try
-                {
-                    s_entered = GC.TryStartNoGCRegion(size, Math.Min(size / 8, 64L << 20), disallowFullBlockingGC: true);
-                    return;
-                }
-                catch (ArgumentOutOfRangeException)
-                {
-                    if (logger.IsWarn) logger.Warn($"EXPB-COUNT no-GC region of {size >> 20} MB refused, trying smaller");
-                    s_sizeIndex++;
-                }
-                catch (InvalidOperationException)
-                {
-                    return;
-                }
-            }
-        }
-
-        public static void Exit(ILogger logger)
-        {
-            if (!s_entered) return;
-            s_entered = false;
-            if (GCSettings.LatencyMode != GCLatencyMode.NoGCRegion) return;
-            try
-            {
-                GC.EndNoGCRegion();
-            }
-            catch (InvalidOperationException exception)
-            {
-                // A collection can end the region between the mode check and EndNoGCRegion.
-                if (logger.IsDebug) logger.Debug($"EXPB-COUNT no-GC region already ended: {exception.Message}");
-            }
-        }
-    }
-
     public event EventHandler<BlockExecutedEventArgs>? BlockExecuted
     {
-        add => _blockExecuted += value;
-        remove => _blockExecuted -= value;
+        add => _inner.BlockExecuted += value;
+        remove => _inner.BlockExecuted -= value;
     }
 
     public event EventHandler<BlockProcessedEventArgs>? BlockProcessed
@@ -319,7 +209,6 @@ public sealed class CountingBranchProcessor : IBranchProcessor, IDisposable
         _inner.BlockProcessed -= OnBlockProcessed;
         _inner.BranchProcessingCompleted -= OnBranchProcessingCompleted;
         if (_blockProcessor is not null) _blockProcessor.TransactionsExecuted -= OnTransactionsExecuted;
-        _forcedGCExclusion?.Dispose();
         // The container owns the decorated instance; disposing it here would double-dispose.
     }
 }

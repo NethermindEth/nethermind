@@ -411,6 +411,7 @@ tests.Case("dispatch counts instructions of one nethermind image", () =>
     var (code, values, log) = Resolve(("DISPATCH_MEASUREMENT_MODE", "instructions"), ("DISPATCH_DOCKER_IMAGES", ""));
     Require(code == 0, log);
     Require(values["mode"] == "single" && values["measurement_mode"] == "instructions", "instruction dispatch mode");
+    Require(values.GetValueOrDefault("client_env", "") == "" && values.GetValueOrDefault("additional_extra_flags", "") == "", "instruction dispatch injected default tuning");
     Require(JsonNode.DeepEquals(JsonNode.Parse(values["cells"]), JsonNode.Parse("""[{"id":"fusaka","payload_set":"fusaka","amount":"25","delay_seconds":"0","mode":"instructions"}]""")), "instruction dispatch cell");
 });
 tests.Case("instruction cells check out the verifier", () =>
@@ -432,7 +433,7 @@ foreach (var (key, value, message) in new[]
 if (yq.Length > 0)
     tests.Case("render sets up the instruction cell", () =>
     {
-        JsonNode RenderScenario(string cellMode, string extraFlags, string clientEnv)
+        JsonNode RenderScenario(string cellMode, string extraFlags, string clientEnv, params string[] sourceExtraFlags)
         {
             var directory = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, Guid.NewGuid().ToString("N")));
             var topology = Path.Combine(directory.FullName, "cpu");
@@ -443,7 +444,14 @@ if (yq.Length > 0)
             }
             var source = Path.Combine(directory.FullName, "source.yaml");
             var rendered = Path.Combine(directory.FullName, "rendered.yaml");
-            File.WriteAllText(source, "resources:\n  cpu: 8\n  cpuset: \"2-7,10-15\"\n  infra_cpuset: \"0-1,8-9\"\n  mem: 64g\nscenarios:\n  nethermind:\n    amount: 10\n");
+            string sourceText = "resources:\n  cpu: 8\n  cpuset: \"2-7,10-15\"\n  infra_cpuset: \"0-1,8-9\"\n  mem: 64g\nscenarios:\n  nethermind:\n    amount: 10\n";
+            if (sourceExtraFlags.Any(sourceExtraFlag => sourceExtraFlag.Length > 0))
+            {
+                sourceText += "    extra_flags:\n";
+                foreach (var sourceExtraFlag in sourceExtraFlags.Where(sourceExtraFlag => sourceExtraFlag.Length > 0))
+                    sourceText += $"      - {sourceExtraFlag}\n";
+            }
+            File.WriteAllText(source, sourceText);
             var render = Body("Render benchmark config");
             // The test brings its own yq, so only the download is left out.
             var body = render[..render.IndexOf("YQ=\"${RUNNER_TEMP}/yq\"", StringComparison.Ordinal)] + render[render.IndexOf("sed \\", StringComparison.Ordinal)..];
@@ -452,6 +460,7 @@ if (yq.Length > 0)
                 ["YQ"] = yq, ["SOURCE_CONFIG_FILE"] = source, ["RENDERED_CONFIG_FILE"] = rendered, ["DOCKER_TAG"] = "test", ["DELAY_SECONDS"] = "0", ["AMOUNT"] = "10",
                 ["PAYLOAD_SET"] = "fusaka", ["STATE_LAYOUT"] = "flat", ["CLIENT"] = "nethermind", ["SCENARIO_NAME"] = "test", ["ADDITIONAL_EXTRA_FLAGS"] = extraFlags,
                 ["TRACE_BLOCKS"] = "", ["CLIENT_ENV"] = clientEnv, ["MEASUREMENT_MODE"] = "standard", ["EXPB_ENV_PASSTHROUGH"] = "", ["CELL_MODE"] = cellMode,
+                ["FLAT_WRITE_BUFFER_FLOOR"] = "67108864",
                 ["EXPB_DATA_DIR"] = "/data/expb-data", ["FLAT_SNAPSHOT_DIR"] = "/data/snapshot", ["FLAT_SNAPSHOT_BLOCK_DIR"] = "/data/snapshot-block",
                 ["CPU_TOPOLOGY_DIR"] = topology, ["DOCKER_CPU"] = "", ["DOCKER_CPUSET"] = "", ["DOCKER_INFRA_CPUSET"] = ""
             });
@@ -461,20 +470,21 @@ if (yq.Length > 0)
             return JsonNode.Parse(parsed.Output)!;
         }
 
-        var scenario = RenderScenario("instructions", "--Blocks.PreWarming=Block", "DOTNET_TieredPGO=1");
+        var scenario = RenderScenario("instructions", "--Blocks.PreWarming=Block", "");
         var environment = scenario["extra_env"]!;
-        Require(environment["NETHERMIND_COUNT_INSTRUCTIONS"]!.ToString() == "1" && environment["NETHERMIND_DETERMINISTIC_BENCHMARK"]!.ToString() == "1"
-            && environment["DOTNET_TieredCompilation"]!.ToString() == "0" && environment["DOTNET_PROCESSOR_COUNT"]!.ToString() == "1", "counting environment");
-        // The processing thread keeps the first CPU of the client's pinned set.
-        Require(environment["NETHERMIND_COUNT_PIN_CPU"]!.ToString() == "2", "pinned CPU");
+        Require(environment["NETHERMIND_COUNT_INSTRUCTIONS"]!.ToString() == "1" && environment.AsObject().Count == 1, "counting environment changed client defaults");
         Require(JsonNode.DeepEquals(scenario["security_opt"], JsonNode.Parse("""["seccomp=builtin"]""")) && JsonNode.DeepEquals(scenario["cap_add"], JsonNode.Parse("""["PERFMON"]""")), "counter permissions");
         var flags = scenario["extra_flags"]!.AsArray().Select(flag => flag!.ToString()).ToArray();
-        Require(flags.Contains("--FlatDb.MaxInMemoryBaseSnapshotCount=100000") && flags.Contains("--Merge.SweepMemory=NoGC"), "counting flags");
-        // A dispatch's own flags and client_env win over the counting setup.
-        Require(flags.Where(flag => flag.StartsWith("--Blocks.PreWarming", StringComparison.Ordinal)).SequenceEqual(["--Blocks.PreWarming=Block"]) && environment["DOTNET_TieredPGO"]!.ToString() == "1", "caller overrides lost");
+        Require(!flags.Any(flag => flag.Contains("PersistenceWriteBufferFloor", StringComparison.OrdinalIgnoreCase) || flag.Contains("CompactionOffset", StringComparison.OrdinalIgnoreCase)), "counter cell received timing tuner flags");
+        Require(flags.Where(flag => flag.StartsWith("--Blocks.PreWarming", StringComparison.Ordinal)).SequenceEqual(["--Blocks.PreWarming=Block"]), "caller override lost");
 
-        var timing = RenderScenario("timing", "", "");
-        Require(timing["extra_env"] is null && timing["cap_add"] is null && !(timing["extra_flags"]?.AsArray().Any(flag => flag!.ToString() == "--Blocks.PreWarming=None") ?? false), "timing cell got the counting setup");
+        var timing = RenderScenario("timing", "--FlatDb.PersistenceWriteBufferFloor=67108864, --FlatDb.CompactionOffset=0", "");
+        var timingFlags = timing["extra_flags"]!.AsArray().Select(flag => flag!.ToString()).ToArray();
+        Require(timing["extra_env"] is null && timing["cap_add"] is null && timingFlags.Contains("--FlatDb.PersistenceWriteBufferFloor=67108864") && timingFlags.Contains("--FlatDb.CompactionOffset=0"), "timing cell lost its tuner flags");
+
+        var sourceTuned = RenderScenario("instructions", "", "", "--FlatDb.CompactionOffset=5", "--Metrics.EnableDetailedMetric=true", "--Pruning.Mode=None", "--FlatDb.Enabled=true");
+        var sourceTunedFlags = sourceTuned["extra_flags"]!.AsArray().Select(flag => flag!.ToString()).ToArray();
+        Require(sourceTunedFlags.SequenceEqual(["--FlatDb.CompactionOffset=5", "--FlatDb.Enabled=true"]), "counter cell altered source scenario flags");
     });
 foreach (var (blocks, status) in new[]
 {

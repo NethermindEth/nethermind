@@ -171,7 +171,8 @@ on:
           Extra environment variables for the Nethermind client container (KEY=VALUE, comma-separated),
           injected into the scenario extra_env. Example: DOTNET_GCgen0size=0x20000000. Applied to every
           scenario, including each image of a multi-image run. Nethermind runs default
-          NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false unless this key is explicitly set in client_env.
+          NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false unless this key is explicitly set in client_env. The
+          instruction cell leaves this default unset so it observes the selected client's normal configuration.
           Real CLI flags retain precedence over this environment default.
         required: false
         default: ""
@@ -191,9 +192,10 @@ on:
           Processing measurement preset. standard preserves the normal RocksDB/client path;
           compute-warm enables EXPB_EVM_WARMUP=1 and raises the RPC gas cap for a lower-variance
           compute-focused signal. Compute-warm runs are not comparable with standard runs.
-          instructions counts the user-space instructions each block takes on the processing thread,
-          in a deterministic single-threaded mode that repeats within about 0.01% between runs
-          (Nethermind, one image); its timings are not comparable with the other presets.
+          instructions counts the user-space instructions and cycles each block takes on the processing thread
+          while retaining the selected Nethermind configuration, including its normal prewarming and worker settings
+          (Nethermind, one image). Background work is outside the processing-thread counters, and its timings are not
+          comparable with the other presets.
         required: false
         type: choice
         options:
@@ -591,7 +593,7 @@ jobs:
           # Default the FlatDb write-buffer (memtable) floor for flat layout by routing it through the
           # extra-flags pipeline, so it actually reaches Nethermind (same path as additional_extra_flags).
           # Skipped for non-flat layouts, when disabled (empty), or when the caller already set it.
-          if [[ "${client}" == "nethermind" && "${state_layout}" == "flat" && -n "${flat_write_buffer_floor:-}" ]]; then
+          if [[ "${client}" == "nethermind" && "${measurement_mode}" != "instructions" && "${state_layout}" == "flat" && -n "${flat_write_buffer_floor:-}" ]]; then
             if ! printf '%s' "${additional_extra_flags}" | grep -qi "PersistenceWriteBufferFloor"; then
               floor_flag="--FlatDb.PersistenceWriteBufferFloor=${flat_write_buffer_floor}"
               if [[ -n "${additional_extra_flags}" ]]; then
@@ -613,7 +615,7 @@ jobs:
           # unknown environment key, while they reject an unknown command-line option during startup.
           # Emit the environment default unless client_env explicitly sets the key. Real CLI flags retain
           # precedence over the environment, so explicit CLI opt-in experiments remain authoritative.
-          if [[ "${client}" == "nethermind" ]] \
+          if [[ "${client}" == "nethermind" && "${measurement_mode}" != "instructions" ]] \
             && ! printf '%s\n' "${client_env}" | tr '\r' '\n' | tr ',' '\n' | grep -Eq '^[[:space:]]*NETHERMIND_RECEIPTCONFIG_STORETXHASHES[[:space:]]*='; then
             if [[ -n "${client_env}" ]]; then
               client_env+=", "
@@ -1209,24 +1211,6 @@ jobs:
             printf '%s\n' '--JsonRpc.GasCap=1000000000000' >> "${flags_file}"
           fi
 
-          # Instruction counting keeps the whole run on the processing thread and in memory: no prewarming or trie
-          # warmers, compaction on that thread, no persistence within the run, and a newPayload that waits for a
-          # slower single-threaded block. The node's no-GC window on newPayload and its collections between calls
-          # are off, because the counter holds a no-GC region around each branch itself. A flag the caller set wins.
-          if [[ "${CELL_MODE:-}" == "instructions" ]]; then
-            for flag in \
-              --Blocks.PreWarming=None \
-              --FlatDb.TrieWarmerWorkerCount=0 \
-              --FlatDb.InlineCompaction=true \
-              --FlatDb.MinReorgDepth=100000 \
-              --FlatDb.MaxInMemoryBaseSnapshotCount=100000 \
-              --Merge.NewPayloadBlockProcessingTimeout=60000 \
-              --Init.DisableGcOnNewPayload=false \
-              --Merge.SweepMemory=NoGC; do
-              grep -qiF -- "${flag%%=*}=" "${flags_file}" || printf '%s\n' "${flag}" >> "${flags_file}"
-            done
-          fi
-
           YQ="${RUNNER_TEMP}/yq"
           case "$(uname -m)" in
             x86_64) yq_arch="amd64" ;;
@@ -1311,7 +1295,15 @@ jobs:
           # Zero disables the CPU quota; omitting cpu would restore EXPB's default quota.
           "${YQ}" -i '.resources.cpu = 0' "${RENDERED_CONFIG_FILE}"
 
+          # Counter cells remove only the two profiling/tuning flags supplied by the runner's scenario fixture.
+          # Keep FlatDb.Enabled and all explicit caller flags unchanged.
           scenario_key="${SCENARIO_NAME}"
+          if [[ "${CELL_MODE:-}" == "instructions" ]]; then
+            SK="${scenario_key}" "${YQ}" -i '
+              .scenarios[strenv(SK)].extra_flags = ((.scenarios[strenv(SK)].extra_flags // [])
+                | map(select(. != "--Metrics.EnableDetailedMetric=true" and . != "--Pruning.Mode=None")))
+            ' "${RENDERED_CONFIG_FILE}"
+          fi
 
           # Append extra flags using yq (proper YAML handling)
           while IFS= read -r flag; do
@@ -1326,25 +1318,12 @@ jobs:
             echo "Set NETHERMIND_PROFILE_BLOCKS=${TRACE_BLOCKS} for targeted dotTrace."
           fi
 
-          # Instruction counting: the BlockProfiler plugin reads the processing thread's counters through
-          # perf_event_open, which needs CAP_PERFMON and is allowed by Docker's built-in seccomp profile. The deterministic mode
-          # takes the work that races the processing thread off the path. The runtime compiles each method once and
-          # sizes itself for one CPU; the GC is not concurrent and keeps freed memory mapped, and the shared ArrayPool
-          # does not trim, since it trims by the clock. The processing thread gets the client's first CPU to itself.
-          # Set before client_env, so a dispatch can override any of them.
+          # Instruction counting reads the processing thread's counters through perf_event_open. It adds only the
+          # instrumentation variable and the permission required by that syscall, leaving all client defaults intact.
           if [[ "${CELL_MODE:-}" == "instructions" ]]; then
-            mapfile -t client_cpus < <(expand_cpus "$("${YQ}" -r '.resources.cpuset // ""' "${RENDERED_CONFIG_FILE}")")
             counting_env=(
               NETHERMIND_COUNT_INSTRUCTIONS=1
-              NETHERMIND_DETERMINISTIC_BENCHMARK=1
-              DOTNET_TieredCompilation=0
-              DOTNET_TieredPGO=0
-              DOTNET_PROCESSOR_COUNT=1
-              DOTNET_gcConcurrent=0
-              DOTNET_GCRetainVM=1
-              DOTNET_SYSTEM_BUFFERS_ARRAYPOOL_TRIMSHARED=0
             )
-            if [[ "${#client_cpus[@]}" -gt 0 ]]; then counting_env+=("NETHERMIND_COUNT_PIN_CPU=${client_cpus[0]}"); fi
             for entry in "${counting_env[@]}"; do
               SK="${scenario_key}" K="${entry%%=*}" V="${entry#*=}" \
                 "${YQ}" -i '.scenarios.[strenv(SK)].extra_env.[strenv(K)] = strenv(V)' "${RENDERED_CONFIG_FILE}"
