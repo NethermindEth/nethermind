@@ -23,7 +23,10 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
     private readonly ConcurrentDictionary<ValueHash256, Hash256> _hashByFullHash = new();
     private const int FullHashIndexPruneThreshold = 4096;
 
-    internal bool AddVerified(MempoolTransaction transaction)
+    internal bool AddVerified(MempoolTransaction transaction) => AddVerified(transaction, out _);
+
+    /// <param name="retained">The transaction the relay serves under the hash: the earlier variant when a frame transaction shares its hash.</param>
+    internal bool AddVerified(MempoolTransaction transaction, out MempoolTransaction retained)
     {
         Hash256 hash = transaction.Hash!;
         lock (_admission)
@@ -34,14 +37,15 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
             {
                 Transaction retainedTransaction = new();
                 transaction.Transaction.CopyTo(retainedTransaction, copyHash: true);
-                MempoolTransaction retained = transaction with { Transaction = retainedTransaction };
-                if (entry is null) entry = new(retained);
-                else entry.UpdateTransaction(retained);
+                MempoolTransaction copy = transaction with { Transaction = retainedTransaction };
+                if (entry is null) entry = new(copy);
+                else entry.UpdateTransaction(copy);
             }
             _transactions.Set(hash, entry, new MemoryCacheEntryOptions { Size = size, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10) });
             if (!_transactions.TryGetValue(hash, out _))
                 throw new RpcException(-32005, "The bounded transaction relay is full.");
-            if (transaction.Type == TxType.FrameTx) IndexFullHash(entry!.Transaction.Transaction, hash);
+            retained = entry!.Transaction;
+            if (transaction.Type == TxType.FrameTx) IndexFullHash(retained.Transaction, hash);
             return added;
         }
     }

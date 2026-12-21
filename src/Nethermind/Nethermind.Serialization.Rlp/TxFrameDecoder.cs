@@ -78,12 +78,11 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         if (elide)
         {
             int claimLength = item.ClaimLength;
-            Span<byte> elided = claimLength <= TxFrame.MaxClaimLength
-                ? stackalloc byte[TxFrame.MaxClaimLength + sizeof(uint)]
-                : new byte[claimLength + sizeof(uint)];
+            int elidedLength = claimLength + sizeof(uint);
+            writer.StartByteArray(elidedLength, firstByteLessThan128: false);
+            Span<byte> elided = writer.ReserveEncoded(elidedLength);
             item.Data.Span[..claimLength].CopyTo(elided);
             BinaryPrimitives.WriteUInt32BigEndian(elided[claimLength..], (uint)(item.Data.Length - claimLength));
-            writer.Encode(elided[..(claimLength + sizeof(uint))]);
         }
         else
         {
