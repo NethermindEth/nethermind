@@ -860,6 +860,51 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void Execute_FrameTargetSelfDestructsUnderEip4758_SendsTheBalanceAndKeepsTheCode()
+    {
+        _spec.IsEip4758Enabled = true;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done, 5);
+
+        FrameReceiptTracer tracer = new();
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)5));
+            Assert.That(_stateProvider.GetBalance(Observer), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.IsContract(Observer), Is.True);
+        }
+    }
+
+    [Test]
+    public void Execute_FrameCreatesAndSelfDestructsContractInSameTxUnderEip4758_KeepsTheCreatedAccount()
+    {
+        _spec.IsEip4758Enabled = true;
+        byte[] runtime = Prepare.EvmCode.PushData(Recipient).Op(Instruction.SELFDESTRUCT).Done;
+        byte[] init = Prepare.EvmCode.ForInitOf(runtime).Done;
+        byte[] salt = new byte[32];
+        Address child = ContractAddress.From(Observer, salt, init);
+
+        _stateProvider.CreateAccount(Recipient, 1);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.Create2(init, salt, 3).Op(Instruction.POP).Call(child, 100_000).Op(Instruction.STOP).Done, 3);
+
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, stateGasLimit: SetKeyStateGasLimit)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo((UInt256)4));
+            Assert.That(_stateProvider.IsContract(child), Is.True);
+        }
+    }
+
+    [Test]
     public void Execute_FrameTcreatesContract_KeepsOnlyItsBalanceAfterTheFrameTx()
     {
         UseBogotaWithEip8360();
