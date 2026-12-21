@@ -4,7 +4,7 @@
 using System.Collections;
 using Nethermind.BeaconChain.Types;
 
-namespace Nethermind.BeaconChain.P2P;
+namespace Nethermind.BeaconChain.P2P.SyncCommittee;
 
 /// <summary>The altair <c>syncnets</c> bitvector: a set of the <see cref="SyncCommitteeContribution.SubnetCount"/> sync committee subnets.</summary>
 /// <remarks>Immutable, as <see cref="Attnets"/>.</remarks>

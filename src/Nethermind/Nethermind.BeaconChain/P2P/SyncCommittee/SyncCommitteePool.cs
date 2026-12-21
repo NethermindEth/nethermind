@@ -8,7 +8,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 
-namespace Nethermind.BeaconChain.P2P;
+namespace Nethermind.BeaconChain.P2P.SyncCommittee;
 
 /// <summary>
 /// The sync committee messages and contributions this node validated: one contribution aggregated from the messages of each subcommittee

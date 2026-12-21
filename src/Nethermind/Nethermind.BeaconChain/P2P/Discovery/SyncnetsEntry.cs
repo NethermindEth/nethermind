@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.Network.Enr;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;

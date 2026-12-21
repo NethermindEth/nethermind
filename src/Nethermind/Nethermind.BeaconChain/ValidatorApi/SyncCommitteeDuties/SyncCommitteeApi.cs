@@ -4,7 +4,6 @@
 using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections.Concurrent;
 using Nethermind.BeaconChain.ForkChoice;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
