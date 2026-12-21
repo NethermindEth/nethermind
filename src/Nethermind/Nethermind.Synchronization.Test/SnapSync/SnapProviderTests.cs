@@ -1417,7 +1417,7 @@ public partial class SnapProviderTests
             if (request == movePivotAt) MovePivot(uninterruptedPivot, 2, secondRoot);
         });
 
-        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(resumedDb, LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
+        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(resumedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled).CreateReader();
         SnapCheckpoint? finished = BasePersistence.ReadSnapCheckpoint(resumedDb.GetColumnDb(FlatDbColumns.Metadata)) is { } record ? SnapCheckpoint.Decode(record) : null;
         using (Assert.EnterMultipleScope())
         {
@@ -1504,7 +1504,7 @@ public partial class SnapProviderTests
         SnapSstIngestion ingestion = new(ingestedDb, ingestLeaves, ingestTrieNodes: true, bucketBytes: 512, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
         FlatSnapTrieFactory ingestedFactory = new(
             new RocksDbPersistence(ingestedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout, snapSstIngestion: ingestion),
-            Substitute.For<IPersistenceManager>(), ingestedDb, new MemDb(), syncConfig, LimboLogs.Instance, trieLayout, ingestion);
+            Substitute.For<IPersistenceManager>(), ingestedDb, new MemDb(), syncConfig, ingestion, LimboLogs.Instance, trieLayout);
         IStateSyncPivot ingestedPivot = CreatePivot(1, firstRoot);
         await RunSnapSync(ingestedFactory, syncConfig, ingestedPivot, server, beforeRequest: request =>
         {
@@ -1521,6 +1521,8 @@ public partial class SnapProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ingestion.IngestedFiles, Is.GreaterThan(SnapSstIngestion.BucketCount), "SST files ingested");
+            foreach (FlatDbColumns leaves in (FlatDbColumns[])[FlatDbColumns.Account, FlatDbColumns.Storage])
+                Assert.That(ingestion.IngestedFilesOf(leaves), ingestLeaves ? Is.Positive : Is.Zero, $"{leaves} SST files ingested");
             if (ingestLeaves && elideLeaves && !snapResume)
             {
                 Assert.That(ingestedPivot.UpdatedStorages, Is.SupersetOf(batchedPivot.UpdatedStorages), "accounts to heal");
@@ -1580,10 +1582,10 @@ public partial class SnapProviderTests
         TestSyncConfig syncConfig = new() { SnapSync = true };
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         HealingPivot pivot = new(headers[0], headers) { CanFinalizeAt = header => header == headers[^1] };
-        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, pivot, sourceStore);
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1648,13 +1650,13 @@ public partial class SnapProviderTests
         HealingPivot pivot = new(withPairs, withoutFirstSlots);
         await RunSnapSync(CreateFlatSnapTrieFactory(db, syncConfig, trieLayout), syncConfig, pivot, server, beforeRequest: request =>
             pivot.Header = request < lastAlternatingRequest && request / requestsPerRoot % 2 == 0 ? withPairs : withoutFirstSlots);
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: trieLayout);
         await HealWithTrieNodes(persistence, syncConfig, pivot, sourceStore);
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
         await RunSnapSync(CreateFlatSnapTrieFactory(atLastRootDb, syncConfig, trieLayout), syncConfig, new HealingPivot(withoutFirstSlots, withoutFirstSlots), server);
         // Heal the fixed-pivot reference at its final root before comparing the state columns.
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout), syncConfig,
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: trieLayout), syncConfig,
             new HealingPivot(withoutFirstSlots, withoutFirstSlots), sourceStore);
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
@@ -1721,13 +1723,13 @@ public partial class SnapProviderTests
         TestSyncConfig syncConfig = new() { SnapSync = true };
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         HealingPivot pivot = new(headers[0], headers) { CanFinalizeAt = header => header == headers[^1] };
-        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore, afterRequest: (request, _) =>
+        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, pivot, sourceStore, afterRequest: (request, _) =>
         {
             if (request == abandonAfterRequest) pivot.Header = headers[^1];
         });
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1783,13 +1785,13 @@ public partial class SnapProviderTests
         TestSyncConfig syncConfig = new() { SnapSync = true };
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         HealingPivot pivot = new(headers[0], headers) { CanFinalizeAt = header => header == headers[^1] };
-        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore, afterRequest: (_, batch) =>
+        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, pivot, sourceStore, afterRequest: (_, batch) =>
         {
             if (pivot.Header == headers[1] && batch.RequestedNodes!.Any(item => item.Address is not null && item.Path == extensionPath)) pivot.Header = headers[^1];
         });
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1842,13 +1844,13 @@ public partial class SnapProviderTests
         TestSyncConfig syncConfig = new() { SnapSync = true };
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         HealingPivot pivot = new(headers[0], headers) { CanFinalizeAt = header => header == headers[^1] };
-        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore, afterRequest: (_, batch) =>
+        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, pivot, sourceStore, afterRequest: (_, batch) =>
         {
             if (pivot.Header == headers[1] && batch.RequestedNodes!.Any(item => item.Address is null && item.Path == shallowerLeafPath)) pivot.Header = headers[^1];
         });
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1908,9 +1910,9 @@ public partial class SnapProviderTests
 
         TestSyncConfig syncConfig = new() { SnapSync = true };
         using SnapshotableMemColumnsDb<FlatDbColumns> atEmptyStorageDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atEmptyStorageDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[1], headers[1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atEmptyStorageDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[1], headers[1]), sourceStore);
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
 
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         SortedDictionary<string, string>? slotsAtEmptyStorage = null;
@@ -1928,7 +1930,7 @@ public partial class SnapProviderTests
                 columnsAtEmptyStorage = ReadColumns(db);
             }
         };
-        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, pivot, sourceStore);
 
         using (Assert.EnterMultipleScope())
         {
@@ -2000,7 +2002,7 @@ public partial class SnapProviderTests
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         HealingPivot pivot = new(headers[0], headers) { CanFinalizeAt = header => header == headers[^1] };
         bool movedOnWithTheLeafWaiting = false;
-        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore, afterRequest: (_, batch) =>
+        await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, pivot, sourceStore, afterRequest: (_, batch) =>
         {
             // The code is queued once the leaf is handled, so the round moves on before it is requested.
             if (pivot.Header != headers[1] || !batch.RequestedNodes!.Any(item => item.Address is null && item.Path == shallowerLeafPath)) return;
@@ -2009,7 +2011,7 @@ public partial class SnapProviderTests
         });
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
-        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), syncConfig, new HealingPivot(headers[^1], headers[^1]), sourceStore);
 
         using (Assert.EnterMultipleScope())
         {
@@ -2195,7 +2197,7 @@ public partial class SnapProviderTests
         using SnapshotableMemColumnsDb<FlatDbColumns> uninterruptedDb = new();
         await StartNode(uninterruptedDb, new HealingPivot(headers[1], headers[20], headers[40]), stopping: false).RunSnapSyncWithBalHealing(headers[1], default);
 
-        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(resumedDb, LimboLogs.Instance, NullTrieNodeLog.Instance).CreateReader();
+        using IPersistence.IPersistenceReader reader = new RocksDbPersistence(resumedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled).CreateReader();
         TestErrorLogManager verifierErrors = new();
         FlatTrieVerifier verifier = new(verifierErrors);
         verifier.Verify(reader, new FlatLocalDbContext.ReadOnlyTrieStore(reader), roots[40], default);
@@ -2232,7 +2234,7 @@ public partial class SnapProviderTests
                 return balStore.Get(call.ArgAt<ulong>(0), call.ArgAt<Hash256>(1));
             });
 
-            RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+            RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
             FlatBalHealing flatHealing = new(blockTree, observedBals, new TrieReassembler(persistence, LimboLogs.Instance), persistence,
                 Substitute.For<ITreeSyncStore>(), new MemDb(), new Lazy<ICodeRecovery>(Substitute.For<ICodeRecovery>()), LimboLogs.Instance);
             IBalHealing healing = Substitute.For<IBalHealing>();
@@ -2432,8 +2434,8 @@ public partial class SnapProviderTests
     }
 
     private static FlatSnapTrieFactory CreateFlatSnapTrieFactory(IColumnsDb<FlatDbColumns> db, ISyncConfig syncConfig, FlatTrieLayout? trieLayout = null) =>
-        new(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: trieLayout), Substitute.For<IPersistenceManager>(), db, new MemDb(), syncConfig,
-            LimboLogs.Instance, trieLayout);
+        new(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: trieLayout), Substitute.For<IPersistenceManager>(), db, new MemDb(), syncConfig,
+            SnapSstIngestion.Disabled, LimboLogs.Instance, trieLayout);
 
     private static IStateSyncPivot CreatePivot(ulong blockNumber, Hash256 stateRoot)
     {

@@ -133,7 +133,7 @@ public class FlatTrieLayoutTests
             Assert.That(logger.GetSnapshot().Any(line => line.Contains("did not finish")), Is.EqualTo(!convert));
         }
 
-        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout), state, storage);
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout), state, storage);
     }
 
     [Test]
@@ -160,7 +160,7 @@ public class FlatTrieLayoutTests
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         (List<(TreePath Path, byte[] Rlp)> state, List<(TreePath Path, byte[] Rlp)> storage) = WriteState(db, FlatTrieLayout.Full);
         BasePersistence.WriteTrieLayout(db.GetColumnDb(FlatDbColumns.Metadata), AllElided);
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
         {
             (TreePath path, byte[] rlp) = storage.First(node => LeafRlp.IsLeaf(node.Rlp));
@@ -175,7 +175,7 @@ public class FlatTrieLayoutTests
             Assert.That(reopened, Is.EqualTo(AllElided));
             Assert.That(CountStoredLeaves(db), Is.Positive.And.LessThan(state.Count + storage.Count));
         }
-        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: reopened), state, storage);
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: reopened), state, storage);
     }
 
     [Test]
@@ -203,7 +203,7 @@ public class FlatTrieLayoutTests
                 "an unconverted DB tells how to convert it");
         }
 
-        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout), stateNodes, storageNodes);
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout), stateNodes, storageNodes);
     }
 
     [Test]
@@ -213,7 +213,7 @@ public class FlatTrieLayoutTests
         (List<(TreePath Path, byte[] Rlp)> stateNodes, List<(TreePath Path, byte[] Rlp)> storageNodes) = WriteState(db, AllElided);
 
         Assert.That(CountStoredLeaves(db), Is.Zero);
-        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided), stateNodes, storageNodes);
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided), stateNodes, storageNodes);
     }
 
     /// <summary>Elision needs the <see cref="FlatLayout.Flat"/> key layout; the default flags must not warn on any other.</summary>
@@ -253,7 +253,7 @@ public class FlatTrieLayoutTests
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         FlatTrieLayout layout = convert ? FlatTrieLayout.Full : AllElided;
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout);
         ValueHash256 key = ValueKeccak.Zero;
         StorageTree.ComputeKeyWithLookup(UInt256.Zero, ref key);
         byte[] leaf = new byte[128];
@@ -265,7 +265,7 @@ public class FlatTrieLayoutTests
         }
 
         if (convert) new FlatTrieLayoutConverter(db, LimboLogs.Instance).Convert(layout, AllElided);
-        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided), [], [(TreePath.Empty, leaf)]);
+        AssertNodesLoad(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided), [], [(TreePath.Empty, leaf)]);
     }
 
     [Test]
@@ -288,7 +288,7 @@ public class FlatTrieLayoutTests
         using TempPath directory = TempPath.GetTempDirectory();
         FlatDbConfig logConfig = new() { TrieNodeLogEnabled = true, TrieNodeLogStateBytes = 8192, TrieNodeLogStorageBytes = 8192 };
         await using TrieNodeLog? log = trieNodeLog ? new TrieNodeLog(directory.Path, new RealFileSystem(), db, logConfig, LimboLogs.Instance) : null;
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, log ?? (ITrieNodeLog)NullTrieNodeLog.Instance, trieLayout: AllElided);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, log ?? (ITrieNodeLog)NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
 
         Address contract = TestItem.AddressA;
         ValueHash256 slotKey = ValueKeccak.Zero;
@@ -336,7 +336,7 @@ public class FlatTrieLayoutTests
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         (List<(TreePath Path, byte[] Rlp)> stateNodes, _) = WriteState(db, AllElided);
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.None))
         {
             for (int i = 0; i < StateAccounts; i++) batch.SetAccount(Address.FromNumber((UInt256)(i + 1)), new Account(1_000, 1_000));
@@ -358,7 +358,7 @@ public class FlatTrieLayoutTests
     public void Storage_read_by_hash_refuses_a_leaf_rebuilt_from_a_changed_slot()
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
         Address contract = TestItem.AddressA;
         ValueHash256 slotKey = ValueKeccak.Zero;
         StorageTree.ComputeKeyWithLookup(UInt256.One, ref slotKey);
@@ -393,7 +393,7 @@ public class FlatTrieLayoutTests
     public void State_leaf_rebuild_finds_the_last_account_under_its_path([Values(2, 40)] int depth)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: AllElided);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: AllElided);
         byte[] flatKey = [0xab, .. Enumerable.Repeat((byte)0xff, 19)];
         db.GetColumnDb(FlatDbColumns.Account).PutSpan(flatKey, AccountDecoder.Slim.Encode(new Account(1, 1)));
         ValueHash256 key = default;
@@ -441,7 +441,7 @@ public class FlatTrieLayoutTests
         NodeCollector collector = new();
         new PatriciaTree(store.GetTrieStore(null), LimboLogs.Instance).Accept(collector, state.RootHash, new VisitingOptions { MaxDegreeOfParallelism = 1 });
 
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: layout);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled, trieLayout: layout);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, new StateId(0, state.RootHash), WriteFlags.None))
         {
             foreach ((Address address, Account account) in written) batch.SetAccount(address, account);

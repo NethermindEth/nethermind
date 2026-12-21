@@ -327,7 +327,7 @@ public class BalApplierDifferentialTests(bool flatScope)
     private static (Hash256? Root, MemDb CodeDb) ApplyThroughHealing(AccountSpec[] pre, ReadOnlyBlockAccessList[] bals, Hash256[] targetRoots, bool blockByBlock)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> columns = new();
-        RocksDbPersistence persistence = new(columns, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(columns, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         Hash256 preRoot = CommitState(persistence, pre);
 
         IBlockTree blockTree = Substitute.For<IBlockTree>();
@@ -362,7 +362,7 @@ public class BalApplierDifferentialTests(bool flatScope)
     private static Hash256 CommitToNewPersistence(AccountSpec[] accounts)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> columns = new();
-        return CommitState(new RocksDbPersistence(columns, LimboLogs.Instance, NullTrieNodeLog.Instance), accounts);
+        return CommitState(new RocksDbPersistence(columns, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), accounts);
     }
 
     /// <summary>Writes a consistent flat state (leaves and trie nodes) without code bytes, and returns its root.</summary>

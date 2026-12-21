@@ -23,6 +23,7 @@ using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -45,7 +46,7 @@ public class ImporterTests
         _trieDb = new MemDb();
         _stateTree = new StateTree(new RawScopedTrieStore(_trieDb), LimboLogs.Instance);
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        _persistence = new RocksDbPersistence(_columnsDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         _importer = new Importer(new NodeStorage(_trieDb), _persistence, LimboLogs.Instance);
     }
 
@@ -549,7 +550,7 @@ public class ImporterTests
     private async Task AssertFlatHoldsWhatTheImporterWrites(INodeStorage halfPath, StateId state)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> importedDb = new();
-        await new Importer(halfPath, new RocksDbPersistence(importedDb, LimboLogs.Instance, NullTrieNodeLog.Instance), LimboLogs.Instance).Copy(state);
+        await new Importer(halfPath, new RocksDbPersistence(importedDb, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled), LimboLogs.Instance).Copy(state);
         using (Assert.EnterMultipleScope())
         {
             foreach (FlatDbColumns column in Enum.GetValues<FlatDbColumns>().Where(static column => column != FlatDbColumns.Metadata))

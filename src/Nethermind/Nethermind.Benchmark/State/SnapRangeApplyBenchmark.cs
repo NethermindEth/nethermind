@@ -66,8 +66,8 @@ public class SnapRangeApplyBenchmark
         // Without pruning, releasing a snapshot does not scan the whole database, which no real database does.
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new(neverPrune: true);
         FlatSnapTrieFactory factory = new(
-            new RocksDbPersistence(db, NullLogManager.Instance, NullTrieNodeLog.Instance),
-            Substitute.For<IPersistenceManager>(), db, new MemDb(), new SyncConfig(), NullLogManager.Instance);
+            new RocksDbPersistence(db, NullLogManager.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled),
+            Substitute.For<IPersistenceManager>(), db, new MemDb(), new SyncConfig(), SnapSstIngestion.Disabled, NullLogManager.Instance);
         foreach (Func<ISnapTrieFactory, AddRangeResult> addRange in _addRanges)
         {
             AddRangeResult result = addRange(factory);

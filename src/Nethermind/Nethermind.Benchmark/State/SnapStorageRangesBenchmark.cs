@@ -78,7 +78,7 @@ public class SnapStorageRangesBenchmark
 
         StateId stateId = new(0, _rootHash.ValueHash256);
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
-        RocksDbPersistence persistence = new(_columnsDb, NullLogManager.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(_columnsDb, NullLogManager.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         new Importer(nodeStorage, persistence, NullLogManager.Instance).Copy(stateId).GetAwaiter().GetResult();
         _nodeRecordBuffer = new NodeRecordBuffer(0, NodeRecordBuffer.DefaultGenerationBytes);
         _server = new SnapFlatStateServer(

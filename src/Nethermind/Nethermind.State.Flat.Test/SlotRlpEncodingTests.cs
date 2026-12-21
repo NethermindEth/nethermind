@@ -13,6 +13,7 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test;
@@ -45,7 +46,7 @@ public class SlotRlpEncodingTests
     {
         // Raw mode only exists for DBs synced before the feature; pin it to exercise the legacy path.
         if (!rlpWrap) BasePersistence.SetSlotEncoding(db.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
-        return new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        return new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
     }
 
     private static void WriteSlot(IPersistence persistence, in UInt256 value)
@@ -173,7 +174,7 @@ public class SlotRlpEncodingTests
         if (seedLayoutMarker) db.GetColumnDb(FlatDbColumns.Metadata).Set(LayoutKey, new[] { (byte)FlatLayout.Flat });
         WriteRawSlotToDb(db, Bytes.FromHexString("0102"));
 
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance); // no recorded SlotEncoding; raw slots win
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled); // no recorded SlotEncoding; raw slots win
         using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
         {
             UInt256 read = default;
@@ -192,7 +193,7 @@ public class SlotRlpEncodingTests
             Assert.That(ReadStoredSlotBytes(db), Is.EqualTo(Bytes.FromHexString("abcd"))); // raw, not RLP(0x82abcd)
         }
 
-        RocksDbPersistence reopened = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence reopened = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         using IPersistence.IPersistenceReader reader2 = reopened.CreateReader();
         UInt256 read2 = default;
         using (Assert.EnterMultipleScope())
@@ -209,7 +210,7 @@ public class SlotRlpEncodingTests
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         db.GetColumnDb(FlatDbColumns.Metadata).Set(LayoutKey, new[] { (byte)FlatLayout.Flat });
 
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         WriteSlot(persistence, BaseFlatPersistence.DecodeSlotValue(Bytes.FromHexString("0102")));
 
         using (Assert.EnterMultipleScope())

@@ -24,7 +24,7 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
     /// <exception cref="NotSupportedException">Always thrown; clearing a single column family is not supported.</exception>
     public override void Clear() => throw new NotSupportedException();
 
-    public ISstIngestWriteBatch StartSstIngestBatch(bool indexed = false) => new SstIngestWriteBatch(this, indexed);
+    public ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false) => new SstIngestWriteBatch(this, stagingDir, indexed);
 
     public string IngestStagingDir => Path.Combine(_instance.FullPath, "sst_ingest");
 
@@ -35,16 +35,9 @@ public class ColumnDb(RocksDbInstance instance, string name, IRocksDbConfig conf
             ?? throw new InvalidOperationException($"No column family options registered for column {Name}");
 
     /// <summary>Ingests <paramref name="file"/> into the column family, moving it into the database.</summary>
-    internal void IngestFile(string file)
-    {
-        try
-        {
-            _db.IngestExternalFiles([file], IngestOptions, _columnFamily);
-        }
-        catch (RocksDbException e)
-        {
-            HandleFatalDbError(e);
-            throw;
-        }
-    }
+    /// <remarks>
+    /// A failed ingest leaves the database unchanged, so it is not a fatal DB error: a damaged staged file, which RocksDB
+    /// reports as corruption, must not mark the whole database for repair. The caller handles the failure.
+    /// </remarks>
+    internal void IngestFile(string file) => _db.IngestExternalFiles([file], IngestOptions, _columnFamily);
 }

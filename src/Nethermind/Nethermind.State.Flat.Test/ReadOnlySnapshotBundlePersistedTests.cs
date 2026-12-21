@@ -14,6 +14,7 @@ using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -186,7 +187,7 @@ public class ReadOnlySnapshotBundlePersistedTests
         byte[] persistedRlp = Bytes.FromHexString(FlatTestHelpers.LeafRlpB);
 
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
         {
             if (storage) batch.SetStorageTrieNode(address, dbPath, dbRlp);

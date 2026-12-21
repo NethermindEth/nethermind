@@ -35,9 +35,9 @@ public class FlatSnapTrieFactory(
     IColumnsDb<FlatDbColumns> flatDb,
     [KeyFilter(DbNames.Code)] IDb codeDb,
     ISyncConfig syncConfig,
+    SnapSstIngestion sstIngestion,
     ILogManager logManager,
-    FlatTrieLayout? trieLayout = null,
-    SnapSstIngestion? sstIngestion = null) : ISnapTrieFactory
+    FlatTrieLayout? trieLayout = null) : ISnapTrieFactory
 {
     private const int AccountKeyLength = 20;
     private const int MaxNodePathLength = 64;
@@ -47,7 +47,7 @@ public class FlatSnapTrieFactory(
     public void EnsureInitialize()
     {
         Initialize();
-        if (!syncConfig.EnableSnapDoubleWriteCheck) sstIngestion?.Begin();
+        if (!syncConfig.EnableSnapDoubleWriteCheck) sstIngestion.Begin();
     }
 
     private void Initialize()
@@ -81,7 +81,7 @@ public class FlatSnapTrieFactory(
 
     public void FinalizeSync()
     {
-        sstIngestion?.End();
+        sstIngestion.End();
         persistence.Flush();
     }
 
@@ -128,7 +128,7 @@ public class FlatSnapTrieFactory(
     {
         if (checkpoint is not null)
         {
-            sstIngestion?.Drain();
+            sstIngestion.Drain();
             // Snap writes skip the WAL, so only a flush makes the data the checkpoint covers durable. The persistence
             // flush drains the trie node log but only logs a column that fails to flush, so each column is flushed
             // again, throwing, before a checkpoint can claim the data. Codes are written with the WAL.

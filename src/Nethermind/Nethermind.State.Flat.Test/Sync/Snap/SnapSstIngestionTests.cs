@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Db;
 using Nethermind.Db.Rocks;
@@ -19,6 +24,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync.Snap;
+using Nethermind.Synchronization.SnapSync;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
@@ -58,7 +64,7 @@ public class SnapSstIngestionTests
             Assert.That(Nonce(reader, AccountCount - 1), Is.EqualTo((UInt256)1));
             Assert.That(Slot(reader, Path(0), 0), Is.EqualTo((UInt256)9));
             Assert.That(Slot(reader, Path(0), 2), Is.EqualTo((UInt256)7));
-            Assert.That(Directory.GetFiles(((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account)).IngestStagingDir), Is.Empty);
+            Assert.That(Directory.GetFiles(StagingDir(db)), Is.Empty);
             Assert.That(ingestion.IsActive, Is.False);
         }
     }
@@ -134,11 +140,16 @@ public class SnapSstIngestionTests
         }
     }
 
+    /// <summary>
+    /// The sweep deletes only the files snap sync staged, also with ingestion off on the next run, and leaves the files
+    /// another consumer staged.
+    /// </summary>
     [Test]
-    public void Restart_keeps_ingested_leaves_drops_buffered_ones_and_sweeps_staged_files()
+    public void Restart_keeps_ingested_leaves_drops_buffered_ones_and_sweeps_staged_files([Values] bool ingestOnRestart)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         string stagingDir;
+        string otherConsumerFile;
         using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
         {
             SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
@@ -149,15 +160,19 @@ public class SnapSstIngestionTests
             WriteAccounts(persistence, 1, 1, nonce: 1);
 
             // A crash between staging a file and ingesting it leaves the file behind.
-            stagingDir = ((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account)).IngestStagingDir;
+            stagingDir = StagingDir(db);
             Directory.CreateDirectory(stagingDir);
             File.WriteAllBytes(System.IO.Path.Combine(stagingDir, "Account_0.sst"), [1, 2, 3]);
+            string otherConsumerDir = System.IO.Path.Combine(((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account)).IngestStagingDir, "other");
+            Directory.CreateDirectory(otherConsumerDir);
+            otherConsumerFile = System.IO.Path.Combine(otherConsumerDir, "Account_0.sst");
+            File.WriteAllBytes(otherConsumerFile, [1, 2, 3]);
             // No End: the process dies with the second account still buffered.
         }
 
         using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
         {
-            SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+            SnapSstIngestion ingestion = new(db, ingestLeaves: ingestOnRestart, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
             RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
             ingestion.Begin();
 
@@ -165,6 +180,7 @@ public class SnapSstIngestionTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(Directory.GetFiles(stagingDir), Is.Empty);
+                Assert.That(File.Exists(otherConsumerFile), Is.True);
                 Assert.That(Nonce(reader, 0), Is.EqualTo((UInt256)1));
                 Assert.That(reader.GetAccountRaw(Path(1)), Is.Null);
             }
@@ -180,7 +196,7 @@ public class SnapSstIngestionTests
         RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.EnableSnapDoubleWriteCheck.Returns(doubleWriteCheck);
-        FlatSnapTrieFactory factory = new(persistence, Substitute.For<IPersistenceManager>(), db, new MemDb(), syncConfig, LimboLogs.Instance, sstIngestion: ingestion);
+        FlatSnapTrieFactory factory = new(persistence, Substitute.For<IPersistenceManager>(), db, new MemDb(), syncConfig, ingestion, LimboLogs.Instance);
 
         factory.EnsureInitialize();
         bool wasActive = ingestion.IsActive;
@@ -213,7 +229,7 @@ public class SnapSstIngestionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ingestion.IngestedFiles, Is.GreaterThan(2 * SnapSstIngestion.BucketCount));
-            Assert.That(Directory.GetFiles(((ISstIngestible)db.GetColumnDb(FlatDbColumns.StateNodes)).IngestStagingDir), Is.Empty);
+            Assert.That(Directory.GetFiles(StagingDir(db)), Is.Empty);
         }
     }
 
@@ -346,6 +362,121 @@ public class SnapSstIngestionTests
         }
     }
 
+    /// <summary>
+    /// A checkpoint is written only once every write it covers is ingested, so a crash right after it loses no buffered
+    /// write that a resumed run would not fetch again.
+    /// </summary>
+    [Test]
+    public void A_checkpoint_is_saved_only_after_the_writes_it_covers_are_ingested([Values] bool ingestFails)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
+        {
+            SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+            RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
+            FlatSnapTrieFactory factory = new(persistence, Substitute.For<IPersistenceManager>(), db, new MemDb(), new SyncConfig(), ingestion, LimboLogs.Instance);
+
+            factory.EnsureInitialize();
+            // A file in place of the staging directory makes the ingest fail.
+            if (ingestFails) File.WriteAllBytes(((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account)).IngestStagingDir, []);
+            WriteAccounts(persistence, 0, 1, nonce: 1);
+            SnapCheckpoint checkpoint = new()
+            {
+                AnchorNumber = 1,
+                AnchorHash = TestItem.KeccakA,
+                Partitions = [new AccountRangeProgress(ValueKeccak.Zero, ValueKeccak.MaxValue, MoreAccountsToRight: true)],
+                StoragesToRetrieve = [],
+                StorageRanges = [],
+                AccountsToRefresh = [],
+                CodesToRetrieve = [],
+                UpdatedStorages = [],
+            };
+
+            if (ingestFails) Assert.Throws<InvalidOperationException>(() => factory.SaveCheckpoint(checkpoint));
+            else factory.SaveCheckpoint(checkpoint);
+            // No FinalizeSync: the process dies here.
+        }
+
+        using (IColumnsDb<FlatDbColumns> db = Open(directory.Path))
+        {
+            using IPersistence.IPersistenceReader reader = new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled).CreateReader();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(BasePersistence.ReadSnapCheckpoint(db.GetColumnDb(FlatDbColumns.Metadata)), ingestFails ? Is.Null : Is.Not.Null);
+                if (!ingestFails) Assert.That(Nonce(reader, 0), Is.EqualTo((UInt256)1));
+            }
+        }
+    }
+
+    /// <summary>
+    /// While a batch of a bucket is ingested, a later write of a key swaps out a newer batch behind it, and a read of the
+    /// key sees the newer value.
+    /// </summary>
+    [Test]
+    public void A_read_sees_the_newest_of_the_batches_waiting_for_ingest()
+    {
+        using ManualResetEventSlim ingestStarted = new();
+        using ManualResetEventSlim releaseIngest = new();
+        GatedIngestColumn stateNodes = new(ingestStarted, releaseIngest);
+        IColumnsDb<FlatDbColumns> db = Substitute.For<IColumnsDb<FlatDbColumns>>();
+        db.GetColumnDb(Arg.Any<FlatDbColumns>()).Returns(new MemDb());
+        db.GetColumnDb(FlatDbColumns.StateNodes).Returns(stateNodes);
+        db.GetColumnDb(FlatDbColumns.StorageNodes).Returns(new GatedIngestColumn(ingestStarted, releaseIngest));
+        // Every write fills its bucket, so each swaps out a batch of its own.
+        SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes: 1, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        byte[] key = [0x10, 1, 2, 3];
+        IWriteBatch writer = ingestion.WriterOf(FlatDbColumns.StateNodes)!;
+        ISortedKeyValueStore reads = ingestion.ReadsOf(FlatDbColumns.StateNodes)!;
+
+        ingestion.Begin();
+        Task first = Task.Run(() => writer.PutSpan(key, [1]));
+        Assert.That(ingestStarted.Wait(TimeSpan.FromSeconds(10)), Is.True, "first ingest started");
+        Task second = Task.Run(() => writer.PutSpan(key, [2]));
+
+        Assert.That(() => reads.Get(key), Is.EqualTo(new byte[] { 2 }).After(5000, 10));
+        releaseIngest.Set();
+        Task.WaitAll(first, second);
+        ingestion.End();
+
+        Assert.That(stateNodes.Get(key), Is.EqualTo(new byte[] { 2 }));
+    }
+
+    [Test]
+    public void Ingests_only_on_the_flat_layout([Values(FlatLayout.Flat, FlatLayout.FlatInTrie)] FlatLayout layout)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        SnapSstIngestion ingestion = new(db, new FlatDbConfig { Layout = layout }, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+
+        ingestion.Begin();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ingestion.IsActive, Is.EqualTo(layout == FlatLayout.Flat));
+            Assert.That(ingestion.WriterOf(FlatDbColumns.Account), layout == FlatLayout.Flat ? Is.Not.Null : Is.Null);
+            Assert.That(ingestion.WriterOf(FlatDbColumns.StateNodes), layout == FlatLayout.Flat ? Is.Not.Null : Is.Null);
+        }
+
+        ingestion.End();
+    }
+
+    /// <summary>A rerun in the same process, as after a pivot reorg, reports only the files it ingested.</summary>
+    [Test]
+    public void A_rerun_counts_only_its_own_files()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using IColumnsDb<FlatDbColumns> db = Open(directory.Path);
+        SnapSstIngestion ingestion = new(db, ingestLeaves: true, ingestTrieNodes: false, SnapSstIngestion.BucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, snapSstIngestion: ingestion);
+
+        for (int run = 0; run < 2; run++)
+        {
+            ingestion.Begin();
+            WriteAccounts(persistence, 0, 1, nonce: 1);
+            ingestion.End();
+            Assert.That(ingestion.IngestedFiles, Is.EqualTo(1), $"run {run}");
+        }
+    }
+
     private static (SnapSstIngestion, RocksDbPersistence) CreateNodeIngestion(IColumnsDb<FlatDbColumns> db, long bucketBytes)
     {
         SnapSstIngestion ingestion = new(db, ingestLeaves: false, ingestTrieNodes: true, bucketBytes, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
@@ -401,6 +532,8 @@ public class SnapSstIngestionTests
         return rlp;
     }
 
+    private static string StagingDir(IColumnsDb<FlatDbColumns> db) => SnapSstIngestion.StagingDirOf((ISstIngestible)db.GetColumnDb(FlatDbColumns.Account));
+
     private static IColumnsDb<FlatDbColumns> Open(string path)
     {
         DbConfig dbConfig = new();
@@ -438,5 +571,57 @@ public class SnapSstIngestionTests
         UInt256 value = default;
         Assert.That(reader.TryGetStorageRaw(account, Path(index), ref value), Is.True);
         return value;
+    }
+
+    /// <summary>A column whose first ingest waits for <paramref name="release"/>, and which then stores what a batch holds.</summary>
+    private sealed class GatedIngestColumn(ManualResetEventSlim started, ManualResetEventSlim release) : TestMemDb, ISstIngestible
+    {
+        private int _ingests;
+
+        private void OnIngest()
+        {
+            if (Interlocked.Increment(ref _ingests) != 1) return;
+
+            started.Set();
+            release.Wait();
+        }
+
+        // No file is staged, so the sweep finds nothing here.
+        public string IngestStagingDir { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString());
+
+        public ISstIngestWriteBatch StartSstIngestBatch(string stagingDir, bool indexed = false) => new Batch(this);
+
+        private sealed class Batch(GatedIngestColumn column) : ISstIngestWriteBatch
+        {
+            private readonly Dictionary<byte[], byte[]?> _writes = [with(Bytes.EqualityComparer)];
+
+            public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => _writes[key.ToArray()] = value;
+
+            public void PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => _writes[key.ToArray()] = value.ToArray();
+
+            public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => throw new NotSupportedException();
+
+            public void Clear() => throw new NotSupportedException();
+
+            public SstSealStats Seal() => new(_writes.Count, 0, 0);
+
+            public void Ingest()
+            {
+                column.OnIngest();
+                foreach ((byte[] key, byte[]? value) in _writes) column.Set(key, value);
+            }
+
+            public void DeleteStagedFile() { }
+
+            public bool TryGetBuffered(ReadOnlySpan<byte> key, out bool isDelete, out ReadOnlySpan<byte> value)
+            {
+                bool found = _writes.TryGetValue(key.ToArray(), out byte[]? written);
+                isDelete = found && written is null;
+                value = written;
+                return found;
+            }
+
+            public void Dispose() { }
+        }
     }
 }

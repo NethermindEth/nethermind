@@ -15,20 +15,22 @@ using Nethermind.RocksDbBindings.Native;
 namespace Nethermind.Db.Rocks;
 
 /// <summary>Buffers writes in memory and writes them sorted, the latest write of each key only, to one staged SST file.</summary>
+/// <param name="stagingDir">The directory to stage the file in.</param>
 /// <param name="indexed">Whether to keep a hash index of the keys, for <see cref="TryGetBuffered"/>.</param>
-/// <remarks>An indexed batch sorts a copy of its entries, so the index stays valid for lookups while the file is written.</remarks>
-internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = false) : ISstIngestWriteBatch
+/// <remarks>
+/// An indexed batch sorts a copy of its entries, so the index stays valid for lookups while the file is written. The
+/// buffers come from the shared pools, which release what stays unused after the ingestion ends.
+/// </remarks>
+internal sealed class SstIngestWriteBatch(ColumnDb columnDb, string stagingDir, bool indexed = false) : ISstIngestWriteBatch
 {
     private const int SlabSize = 1 << 20;
     private const int InitialIndexSize = 1 << 16;
 
     private static long _fileSeq;
-    private static readonly ArrayPool<byte> _slabPool = ArrayPool<byte>.Create(SlabSize, 1024);
-    private static readonly ArrayPool<Entry> _entryPool = ArrayPool<Entry>.Create(1 << 22, 8);
     private static readonly EnvOptions _envOptions = new();
 
     private readonly List<byte[]> _slabs = [];
-    private Entry[] _index = _entryPool.Rent(InitialIndexSize);
+    private Entry[] _index = ArrayPool<Entry>.Shared.Rent(InitialIndexSize);
     // Position + 1 of the latest entry of each key, by key hash, with linear probing; 0 is an empty slot.
     private int[]? _hashIndex = indexed ? RentHashIndex(2 * InitialIndexSize) : null;
     private int _hashIndexCount;
@@ -199,7 +201,7 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
             }
             while (_slabIndex < _slabs.Count && _slabs[_slabIndex].Length != SlabSize);
 
-            if (_slabIndex == _slabs.Count) _slabs.Add(_slabPool.Rent(SlabSize));
+            if (_slabIndex == _slabs.Count) _slabs.Add(ArrayPool<byte>.Shared.Rent(SlabSize));
             _slabOffset = 0;
         }
 
@@ -211,9 +213,9 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
 
     private void GrowIndex()
     {
-        Entry[] grown = _entryPool.Rent(_index.Length * 2);
+        Entry[] grown = ArrayPool<Entry>.Shared.Rent(_index.Length * 2);
         Array.Copy(_index, grown, _count);
-        _entryPool.Return(_index);
+        ArrayPool<Entry>.Shared.Return(_index);
         _index = grown;
     }
 
@@ -244,14 +246,14 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         Entry[] sorted = _index;
         if (_hashIndex is not null)
         {
-            sorted = _entryPool.Rent(_count);
+            sorted = ArrayPool<Entry>.Shared.Rent(_count);
             Array.Copy(_index, sorted, _count);
         }
 
         sorted.AsSpan(0, _count).Sort(comparer);
 
-        Directory.CreateDirectory(columnDb.IngestStagingDir);
-        string file = Path.Combine(columnDb.IngestStagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
+        Directory.CreateDirectory(stagingDir);
+        string file = Path.Combine(stagingDir, $"{columnDb.Name}_{Interlocked.Increment(ref _fileSeq)}.sst");
         (long Entries, long Deletes) written;
         try
         {
@@ -264,7 +266,7 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
         }
         finally
         {
-            if (sorted != _index) _entryPool.Return(sorted);
+            if (sorted != _index) ArrayPool<Entry>.Shared.Return(sorted);
         }
 
         _stagedFile = file;
@@ -339,10 +341,10 @@ internal sealed class SstIngestWriteBatch(ColumnDb columnDb, bool indexed = fals
     {
         foreach (byte[] slab in _slabs)
         {
-            if (slab.Length == SlabSize) _slabPool.Return(slab);
+            if (slab.Length == SlabSize) ArrayPool<byte>.Shared.Return(slab);
         }
         _slabs.Clear();
-        _entryPool.Return(_index);
+        ArrayPool<Entry>.Shared.Return(_index);
         _index = [];
         if (_hashIndex is not null) ArrayPool<int>.Shared.Return(_hashIndex);
         _hashIndex = null;

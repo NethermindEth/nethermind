@@ -19,7 +19,9 @@ using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Init.Modules;
 using Nethermind.Logging;
+using Nethermind.RocksDbBindings;
 using NUnit.Framework;
+using Testably.Abstractions;
 
 namespace Nethermind.Db.Test;
 
@@ -427,6 +429,36 @@ public class ColumnsDbTests
     private static ColumnsDb<ReceiptsColumns> Reopen(string path, IContainer container) =>
         TestRocksDbFactory.OpenColumnsDb<ReceiptsColumns>(path, new(nameof(DbNames.Receipts), path), container.Resolve<IDbConfig>(),
             container.Resolve<IRocksDbConfigFactory>());
+
+    /// <summary>
+    /// A damaged staged file fails its ingest as corruption, but the database is unchanged, so the ingest neither marks
+    /// it for repair nor shuts the node down.
+    /// </summary>
+    [Test]
+    public void A_failed_ingest_of_a_damaged_staged_file_is_not_a_fatal_db_error()
+    {
+        string path = Path.Combine(DbPath, "ingest");
+        bool didShutDown = false;
+        DbConfig dbConfig = new();
+        using ColumnsDb<ReceiptsColumns> db = (ColumnsDb<ReceiptsColumns>)new TestRocksDbFactory(
+                new RocksDbConfigFactory(dbConfig, new PruningConfig(), new TestHardwareInfo(), LimboLogs.Instance, validateConfig: false),
+                dbConfig, LimboLogs.Instance, path, new RealFileSystem())
+        { OnFatalShutdown = () => didShutDown = true }
+            .CreateColumnsDb<ReceiptsColumns>(new("Blocks", path) { DeleteOnStart = true });
+        ISstIngestible column = (ISstIngestible)db.GetColumnDb(ReceiptsColumns.Blocks);
+        string stagingDir = Path.Combine(column.IngestStagingDir, "test");
+        using ISstIngestWriteBatch batch = column.StartSstIngestBatch(stagingDir);
+        batch.PutSpan(TestItem.KeccakA.Bytes, [1]);
+        batch.Seal();
+        foreach (string file in Directory.GetFiles(stagingDir)) File.WriteAllBytes(file, new byte[(int)new FileInfo(file).Length]);
+
+        Assert.That(batch.Ingest, Throws.InstanceOf<RocksDbException>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(didShutDown, Is.False);
+            Assert.That(Directory.GetFiles(path, "corrupt.marker", SearchOption.AllDirectories), Is.Empty);
+        }
+    }
 
     [Test]
     public void SmokeTest()

@@ -43,7 +43,7 @@ public class FlatSnapTrieFactoryTests
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.EnableSnapDoubleWriteCheck.Returns(doubleWriteCheck);
 
-        FlatSnapTrieFactory factory = new(persistence, persistenceManager ?? Substitute.For<IPersistenceManager>(), new MemColumnsDb<FlatDbColumns>(), new MemDb(), syncConfig, LimboLogs.Instance);
+        FlatSnapTrieFactory factory = new(persistence, persistenceManager ?? Substitute.For<IPersistenceManager>(), new MemColumnsDb<FlatDbColumns>(), new MemDb(), syncConfig, SnapSstIngestion.Disabled, LimboLogs.Instance);
         return (factory, persistence, reader);
     }
 
@@ -96,7 +96,7 @@ public class FlatSnapTrieFactoryTests
     public void EnsureInitialize_WarnsOnlyWhenDiscardingState_AndLogsWipeDuration([Values] bool hasState)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         if (hasState)
         {
             using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
@@ -104,7 +104,7 @@ public class FlatSnapTrieFactoryTests
         }
 
         TestLogger logger = new();
-        FlatSnapTrieFactory factory = new(persistence, Substitute.For<IPersistenceManager>(), db, new MemDb(), Substitute.For<ISyncConfig>(), new OneLoggerLogManager(new ILogger(logger)));
+        FlatSnapTrieFactory factory = new(persistence, Substitute.For<IPersistenceManager>(), db, new MemDb(), Substitute.For<ISyncConfig>(), SnapSstIngestion.Disabled, new OneLoggerLogManager(new ILogger(logger)));
 
         factory.EnsureInitialize();
 
@@ -343,7 +343,7 @@ public class FlatSnapTrieFactoryTests
     public void EnsureInitialize_StartsOver_WhenTheCheckpointCannotBeResumed([Values] Unresumable reason)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled);
         WriteLastAccount(persistence);
 
         CreateResumingFactory(persistence, db).SaveCheckpoint(CreateCheckpoint());
@@ -493,14 +493,14 @@ public class FlatSnapTrieFactoryTests
 
     private static IPersistence CreatePersistence(IColumnsDb<FlatDbColumns> db, FlatLayout layout) => layout switch
     {
-        FlatLayout.Flat => new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance),
+        FlatLayout.Flat => new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, SnapSstIngestion.Disabled),
         FlatLayout.FlatInTrie => new FlatInTriePersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance),
         _ => throw new ArgumentOutOfRangeException(nameof(layout)),
     };
 
     private static FlatSnapTrieFactory CreateResumingFactory(IPersistence persistence, IColumnsDb<FlatDbColumns> db, int partitionCount = 2, bool snapResume = true) =>
         new(persistence, Substitute.For<IPersistenceManager>(), db, new MemDb(),
-            new SyncConfig { SnapResume = snapResume, SnapSyncAccountRangePartitionCount = partitionCount }, LimboLogs.Instance);
+            new SyncConfig { SnapResume = snapResume, SnapSyncAccountRangePartitionCount = partitionCount }, SnapSstIngestion.Disabled, LimboLogs.Instance);
 
     private static IColumnsDb<FlatDbColumns> CreateColumnsDbWithAccounts(IDb accounts)
     {
