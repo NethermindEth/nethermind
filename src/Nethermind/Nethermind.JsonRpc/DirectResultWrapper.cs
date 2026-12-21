@@ -30,8 +30,6 @@ namespace Nethermind.JsonRpc;
 /// <typeparam name="T">The RPC model the method declares.</typeparam>
 internal abstract class DirectResultWrapper<T> : ResultWrapper<T> where T : class?
 {
-    private T? _data;
-
     /// <summary>Builds the RPC model the JSON is equivalent to.</summary>
     protected abstract T CreateData();
 

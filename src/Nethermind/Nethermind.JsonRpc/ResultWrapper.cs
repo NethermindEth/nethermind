@@ -17,7 +17,7 @@ namespace Nethermind.JsonRpc
     {
         private int _responseContextClaimed;
 
-        private T _data;
+        private protected T _data;
 
         object? IResultWrapper.Data => Data;
         public T Data { get => GetData(); init => _data = value; }
