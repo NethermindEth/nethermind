@@ -347,7 +347,15 @@ public sealed class ReadOnlySnapshotBundle(
         Nethermind.Trie.Pruning.Metrics.IncrementLoadedFromDbNodesCount();
         long sw = recordDetailedMetrics ? Stopwatch.GetTimestamp() : 0;
         byte[]? value = null;
-        persistenceReader.TryLoadStorageRlp(address.ValueHash256, path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref value));
+        StorageTrieBuckets.Probe.Source probeSource = StorageTrieBuckets.Probe.Enter(StorageTrieBuckets.Probe.Source.RpcStore);
+        try
+        {
+            persistenceReader.TryLoadStorageRlp(address.ValueHash256, path, hash.ValueHash256, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref value));
+        }
+        finally
+        {
+            StorageTrieBuckets.Probe.Exit(probeSource);
+        }
         if (recordDetailedMetrics) Metrics.ReadOnlySnapshotBundleTimes.Observe(Stopwatch.GetTimestamp() - sw, _readStorageRlpLabel);
 
         return value;
@@ -522,7 +530,17 @@ public sealed class ReadOnlySnapshotBundle(
 
         public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => throw new NotSupportedException();
 
-        public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            bundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+        public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            StorageTrieBuckets.Probe.Source probeSource = StorageTrieBuckets.Probe.Enter(StorageTrieBuckets.Probe.Source.TrieRead);
+            try
+            {
+                return bundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+            }
+            finally
+            {
+                StorageTrieBuckets.Probe.Exit(probeSource);
+            }
+        }
     }
 }

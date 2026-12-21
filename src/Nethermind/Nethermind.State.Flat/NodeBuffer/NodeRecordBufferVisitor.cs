@@ -49,7 +49,15 @@ internal abstract class NodeRecordBufferVisitor(
 
         diagnostics?.RecordCacheMiss();
         NodeRecord? loaded = null;
-        bundle.TryLoadPersistedRlp(address, path, hash, readFlags, Decode, new LoadTarget(in hash, buffer, ref loaded));
+        Persistence.StorageTrieBuckets.Probe.Source probeSource = Persistence.StorageTrieBuckets.Probe.Enter(Persistence.StorageTrieBuckets.Probe.Source.Visitor);
+        try
+        {
+            bundle.TryLoadPersistedRlp(address, path, hash, readFlags, Decode, new LoadTarget(in hash, buffer, ref loaded));
+        }
+        finally
+        {
+            Persistence.StorageTrieBuckets.Probe.Exit(probeSource);
+        }
         record = loaded.GetValueOrDefault();
         return loaded.HasValue;
     }

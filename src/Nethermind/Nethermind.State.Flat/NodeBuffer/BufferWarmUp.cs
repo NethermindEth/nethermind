@@ -161,7 +161,18 @@ internal static class BufferWarmUp
 
         scratch.Clear();
         StorageTrieBuckets.LastRebuiltSlots = 0;
-        if (!TryRebuildLeaf(path, child, key, leafValue, scratch) && !reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch)) return false;
+        StorageTrieBuckets.Probe.Source probeSource = StorageTrieBuckets.Probe.Enter(StorageTrieBuckets.Probe.Source.WarmUp);
+        bool loaded;
+        try
+        {
+            loaded = TryRebuildLeaf(path, child, key, leafValue, scratch) || reader.TryLoadPersistedRlp(address, path, child.Data, ReadFlags.None, CopyRlp, scratch);
+        }
+        finally
+        {
+            StorageTrieBuckets.Probe.Exit(probeSource);
+        }
+
+        if (!loaded) return false;
 
         NodeRecordCodec.Decode(scratch.AsSpan(), out NodeRecordKind kind, out ushort hashMask);
         int length = NodeRecordCodec.AlignedLength(NodeRecordCodec.Length(BitOperations.PopCount(hashMask), scratch.Count));

@@ -64,8 +64,17 @@ internal sealed class NodeRecordTrie(SnapshotBundle bundle, Hash256? addressHash
     private ulong CopyRootRecord()
     {
         using LoadedRecordBuffer loaded = new();
-        if (!loaded.TryLoad(this, TreePath.Empty, Root.Hash, out NodeRecord record))
-            throw NodeRecordBulkSet.MissingNode(addressHash, TreePath.Empty, Root.Hash);
+        Persistence.StorageTrieBuckets.Probe.Source probeSource = Persistence.StorageTrieBuckets.Probe.Enter(Persistence.StorageTrieBuckets.Probe.Source.Publish);
+        NodeRecord record;
+        try
+        {
+            if (!loaded.TryLoad(this, TreePath.Empty, Root.Hash, out record))
+                throw NodeRecordBulkSet.MissingNode(addressHash, TreePath.Empty, Root.Hash);
+        }
+        finally
+        {
+            Persistence.StorageTrieBuckets.Probe.Exit(probeSource);
+        }
 
         return bundle.NodeRecordBuffer!.AppendRecordFromRlp(addressHash, TreePath.Empty, Root.Hash, record.Rlp, []);
     }

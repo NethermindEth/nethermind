@@ -294,7 +294,18 @@ public sealed class SnapshotBundle : IDisposable
         GuardDispose();
 
         if (!_transientResource.WarmedNodeBuffer.TryGet(address, path, out NodeRecord record, out _))
-            return StorageTrieBuckets.LoadPersisted(_readOnlySnapshotBundle, address, path, hash, action, arg);
+        {
+            StorageTrieBuckets.Probe.Source probeSource = StorageTrieBuckets.Probe.CurrentSource == StorageTrieBuckets.Probe.Source.Unknown
+                ? StorageTrieBuckets.Probe.Enter(StorageTrieBuckets.Probe.Source.Commit) : StorageTrieBuckets.Probe.CurrentSource;
+            try
+            {
+                return StorageTrieBuckets.LoadPersisted(_readOnlySnapshotBundle, address, path, hash, action, arg);
+            }
+            finally
+            {
+                StorageTrieBuckets.Probe.Exit(probeSource);
+            }
+        }
 
         action(record.Span, arg);
         return true;
@@ -408,8 +419,18 @@ public sealed class SnapshotBundle : IDisposable
 
         public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => _buffer.StartWriteBatch(alignedTotalLength);
 
-        public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            StorageTrieBuckets.LoadPersisted(_readOnly, _address, path, hash, action, arg);
+        public bool TryLoad<TArg>(in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            StorageTrieBuckets.Probe.Source probeSource = StorageTrieBuckets.Probe.Enter(StorageTrieBuckets.Probe.Source.EarlyApply);
+            try
+            {
+                return StorageTrieBuckets.LoadPersisted(_readOnly, _address, path, hash, action, arg);
+            }
+            finally
+            {
+                StorageTrieBuckets.Probe.Exit(probeSource);
+            }
+        }
 
         public void Dispose()
         {

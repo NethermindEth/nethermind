@@ -13,6 +13,7 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
 {
     private readonly WriteBufferAdjuster _adjuster = new(db, config?.PersistenceWriteBufferFloor ?? WriteBufferAdjuster.DefaultWriteBufferFloor);
     private int _layoutPersisted = BasePersistence.ValidateLayoutReturnFlag(db, FlatLayout.Flat);
+    private long _probeBatches;
     private readonly bool _rlpWrapSlots = BasePersistence.ResolveSlotEncoding(db, (ISortedKeyValueStore)db.GetColumnDb(FlatDbColumns.Storage), logManager.GetClassLogger<RocksDbPersistence>());
     private readonly PrefetchSampling _prefetchSampling = new();
 
@@ -182,6 +183,12 @@ public class RocksDbPersistence(IColumnsDb<FlatDbColumns> db, ILogManager logMan
         // A sync or import batch writes flat ranges and nodes out of order, and the trie node log holds nodes the snapshot
         // does not show, so neither can tell a bucket; they store the nodes, which reads use as they are.
         if (activeLayout is not { StorageTrieBucketSize: > 1 } || bypass || trieNodeLog is not NullTrieNodeLog) return writeBatch;
+
+        if (Interlocked.Increment(ref _probeBatches) % 32 == 0)
+        {
+            ILogger logger = logManager.GetClassLogger<RocksDbPersistence>();
+            if (logger.IsInfo) logger.Info($"Storage buckets after {_probeBatches:N0} batches; {StorageTrieBuckets.Probe.Line()}");
+        }
 
         return new StorageBucketWriteBatch(writeBatch, trieWriteBatch, activeLayout.StorageTrieBucketSize);
     }

@@ -88,6 +88,7 @@ internal static class StorageTrieBuckets
         if (ValueKeccak.Compute(rlp[..length]) != hash) return false;
 
         LastRebuiltSlots = end - start;
+        Interlocked.Increment(ref Probe.Current.Cached);
         action(rlp[..length], arg);
         return true;
     }
@@ -101,18 +102,34 @@ internal static class StorageTrieBuckets
     public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, int maxSlots,
         ValueHash256? hash, ReadOnlySpanAction<byte, TArg> action, TArg arg, SharedBuckets? shared = null) where TArg : allows ref struct
     {
-        if (hash is { } known && shared is not null && shared.TryRebuild(address, path, known, action, arg)) return true;
+        if (hash is { } known && shared is not null && shared.TryRebuild(address, path, known, action, arg))
+        {
+            Interlocked.Increment(ref Probe.Current.Shared);
+            return true;
+        }
 
         Bucket bucket = _lastBucket ??= new Bucket();
         bucket.ReaderId = 0;
 
+        Probe.Counters probe = Probe.Current;
+        long probeStart = System.Diagnostics.Stopwatch.GetTimestamp();
         int count = Collect(reader, address, path, bucket.Slots.AsSpan(0, maxSlots));
-        if (count == 0 || count > maxSlots) return false;
+        Interlocked.Add(ref probe.Ticks, System.Diagnostics.Stopwatch.GetTimestamp() - probeStart);
+        Interlocked.Increment(ref probe.RangeReads);
+        if (count == 0 || count > maxSlots)
+        {
+            Interlocked.Increment(ref probe.Failed);
+            return false;
+        }
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
         int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
         ValueHash256 rebuilt = ValueKeccak.Compute(rlp[..length]);
-        if (hash is { } expected && rebuilt != expected) return false;
+        if (hash is { } expected && rebuilt != expected)
+        {
+            Interlocked.Increment(ref probe.Failed);
+            return false;
+        }
 
         shared?.Add(address, path, bucket.Slots.AsSpan(0, count));
         bucket.ReaderId = readerId;
@@ -123,6 +140,60 @@ internal static class StorageTrieBuckets
         LastRebuiltSlots = count;
         action(rlp[..length], arg);
         return true;
+    }
+
+    /// <summary>Temporary probe: bucket rebuilds by the caller path and thread that asked for them.</summary>
+    internal static class Probe
+    {
+        internal enum Source { Unknown, WarmUp, Commit, Publish, EarlyApply, TrieRead, RpcStore, Visitor, Count }
+
+        internal sealed class Counters
+        {
+            public long RangeReads, Ticks, Shared, Cached, Failed;
+        }
+
+        [ThreadStatic] internal static Source CurrentSource;
+        [ThreadStatic] private static Counters?[]? _perSource;
+
+        private static readonly ConcurrentDictionary<(Source, string), Counters> All = new();
+
+        internal static Counters Current
+        {
+            get
+            {
+                Counters?[] perSource = _perSource ??= new Counters?[(int)Source.Count];
+                return perSource[(int)CurrentSource] ??= All.GetOrAdd((CurrentSource, ThreadKind()), static _ => new Counters());
+            }
+        }
+
+        internal static Source Enter(Source source)
+        {
+            Source previous = CurrentSource;
+            CurrentSource = source;
+            return previous;
+        }
+
+        internal static void Exit(Source previous) => CurrentSource = previous;
+
+        private static string ThreadKind()
+        {
+            Thread thread = Thread.CurrentThread;
+            string name = thread.Name ?? (thread.IsThreadPoolThread ? "pool" : "unnamed");
+            return System.Text.RegularExpressions.Regex.Replace(name, "[0-9]+", "#") + (thread.IsThreadPoolThread ? "[tp]" : "") + $"[{thread.Priority}]";
+        }
+
+        internal static string Line()
+        {
+            System.Text.StringBuilder line = new("bucket probe:");
+            foreach (KeyValuePair<(Source, string), Counters> entry in All.OrderBy(static e => e.Key.Item1).ThenBy(static e => e.Key.Item2))
+            {
+                Counters c = entry.Value;
+                double ms = Interlocked.Read(ref c.Ticks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                line.Append($" | {entry.Key.Item1}@{entry.Key.Item2}: range {Interlocked.Read(ref c.RangeReads):N0} ({ms:N0} ms), failed {Interlocked.Read(ref c.Failed):N0}, shared {Interlocked.Read(ref c.Shared):N0}, cached {Interlocked.Read(ref c.Cached):N0}");
+            }
+
+            return line.ToString();
+        }
     }
 
     /// <summary>The buckets one reader rebuilt, shared by its threads; the slots of a reader's snapshot never change.</summary>
