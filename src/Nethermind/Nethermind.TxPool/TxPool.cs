@@ -62,7 +62,6 @@ namespace Nethermind.TxPool
         private readonly IIncomingTxFilter[] _samplingPostHashFilters;
 
         private readonly HashCache _hashCache;
-        private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _poolHashByFullHash = new();
         private readonly Lazy<ClockCache<ValueHash256, ValueHash256>> _frameHashByFullHash;
         private readonly TxBroadcaster _broadcaster;
 
@@ -297,7 +296,6 @@ namespace Nethermind.TxPool
                     // Admission marks a pooled hash as known; a recreated record skipped admission, so peers'
                     // announcements of it would be fetched again and a resubmission rejected as a replacement.
                     _hashCache.SetLongTerm(restored.Hash!);
-                    MapFullHash(restored.Transaction);
                     if (HasExpiryDeadline(restored.Transaction)) _expiringFrameTxCount++;
                     // EIP-8141: the bound is summed over the pending set, so a record that survived the restart
                     // has to keep counting against its payer. Restored, not re-gated: the reservation was
@@ -631,7 +629,7 @@ namespace Nethermind.TxPool
         internal MempoolTransaction[] GetSenderSnapshot(Address address) => _transactions.GetReadOnlyBucketSnapshot(address);
         internal IChainHeadInfoProvider ChainHeadInfo => _headInfo;
         internal long AccountCacheVersion => _accountCache.Version;
-        internal int PooledFullHashMappingCount => _poolHashByFullHash.Count;
+        internal int PooledFullHashMappingCount => _transactions.FullHashIndexCount + _blobTransactions.FullHashIndexCount;
 
         internal ulong GetCachedNonce(Address address)
         {
@@ -653,15 +651,9 @@ namespace Nethermind.TxPool
         // only for testing reasons
         internal MempoolTransaction[] GetOwnPendingTransactions() => _broadcaster.GetSnapshot();
 
-        private void MapFullHash(Transaction tx)
-        {
-            if (tx.Type == TxType.FrameTx) _poolHashByFullHash[FrameTxHash.GetFullHash(tx).ValueHash256] = tx.Hash!.ValueHash256;
-        }
-
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
             TrackPoolMutation();
-            MapFullHash(args.Value.Transaction);
             AddPendingDelegations(args.Value.Transaction);
             if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
             // A blob record drops the frames the recent roots are read from, so index the full transaction the
@@ -694,7 +686,6 @@ namespace Nethermind.TxPool
         {
             TrackPoolMutation();
             Transaction removedTx = args.Value.Transaction;
-            if (removedTx.Type == TxType.FrameTx) _poolHashByFullHash.TryRemove(FrameTxHash.GetFullHash(removedTx).ValueHash256, out _);
             RemovePendingDelegations(removedTx);
             if (HasExpiryDeadline(removedTx))
             {
@@ -3335,14 +3326,17 @@ namespace Nethermind.TxPool
         private bool IsKnownByAnnouncedHash(in ValueHash256 hash)
         {
             if (_hashCache.Get(in hash)) return true;
-            if (!_poolHashByFullHash.TryGetValue(hash, out ValueHash256 mapped) && !(_frameHashByFullHash.IsValueCreated && _frameHashByFullHash.Value.TryGet(hash, out mapped))) return false;
+            if (!TryGetPoolHashByFullHash(in hash, out ValueHash256 mapped) && !(_frameHashByFullHash.IsValueCreated && _frameHashByFullHash.Value.TryGet(hash, out mapped))) return false;
             return _hashCache.Get(in mapped);
         }
+
+        private bool TryGetPoolHashByFullHash(in ValueHash256 fullHash, out ValueHash256 poolHash) =>
+            _transactions.TryGetKeyByFullHash(in fullHash, out poolHash) || _blobTransactions.TryGetKeyByFullHash(in fullHash, out poolHash);
 
         public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             transaction = null;
-            return _poolHashByFullHash.TryGetValue(fullHash, out ValueHash256 poolHash)
+            return TryGetPoolHashByFullHash(in fullHash, out ValueHash256 poolHash)
                 && TryGetPendingTransactionByHash(in poolHash, out transaction)
                 && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash
                 || _broadcaster.TryGetPersistentTxByFullHash(in fullHash, out transaction);

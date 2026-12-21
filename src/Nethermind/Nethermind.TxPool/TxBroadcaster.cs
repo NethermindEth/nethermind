@@ -46,7 +46,6 @@ namespace Nethermind.TxPool
         /// Transactions published locally (initiated by this node users).
         /// </summary>
         private readonly TxDistinctSortedPool _persistentTxs;
-        private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _persistentHashByFullHash = new();
 
         /// <summary>
         /// Transactions added by external peers between timer elapses.
@@ -215,13 +214,11 @@ namespace Nethermind.TxPool
         private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
         {
             Transaction insertedTx = args.Value.Transaction;
-            if (insertedTx.Type == TxType.FrameTx) _persistentHashByFullHash[FrameTxHash.GetFullHash(insertedTx).ValueHash256] = insertedTx.Hash!.ValueHash256;
             if (HasExpiryDeadline(insertedTx)) Interlocked.Increment(ref _expiringFrameTxCount);
         }
 
         private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
         {
-            if (args.Value.Transaction.Type == TxType.FrameTx) _persistentHashByFullHash.TryRemove(FrameTxHash.GetFullHash(args.Value.Transaction).ValueHash256, out _);
             if (HasExpiryDeadline(args.Value.Transaction))
             {
                 int remaining = Interlocked.Decrement(ref _expiringFrameTxCount);
@@ -510,10 +507,13 @@ namespace Nethermind.TxPool
 
         public bool TryGetPersistentTxByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
+            if (_persistentTxs.TryGetValueByFullHash(in fullHash, out transaction) && !transaction.CarriesBlobs)
+            {
+                return true;
+            }
+
             transaction = null;
-            return _persistentHashByFullHash.TryGetValue(fullHash, out ValueHash256 hash)
-                && TryGetPersistentTx(in hash, out transaction)
-                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash;
+            return false;
         }
 
         public bool ContainsTx(Hash256 hash) => _persistentTxs.ContainsKey(hash);
