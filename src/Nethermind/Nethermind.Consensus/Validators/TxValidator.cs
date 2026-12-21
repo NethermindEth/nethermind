@@ -307,7 +307,7 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
             {
                 if (frame.Mode == FrameMode.Assert)
                 {
-                    return FrameTxValidation.AssertFrameNotEnabled;
+                    return FrameTxValidation.InvalidMode;
                 }
             }
         }

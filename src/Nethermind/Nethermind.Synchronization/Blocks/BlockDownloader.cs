@@ -20,6 +20,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 using Nethermind.Stats;
@@ -290,6 +291,132 @@ namespace Nethermind.Synchronization.Blocks
 
             return _blockValidator.ValidateSuggestedBlock(block, parent, out errorMessage, validateHashes: false);
         }
+
+        /// <summary>
+        /// Reports each requested block whose body is bound to its header by the roots but cannot be decoded,
+        /// as such a body makes the block itself invalid, not only the peer that served it.
+        /// </summary>
+        private void ReportUndecodableBlocks(BlocksRequest response)
+        {
+            OwnedBlockBodies? ownedBodies = response.OwnedBodies;
+            IOwnedReadOnlyList<BlockHeader>? headers = response.BodiesRequests;
+            if (ownedBodies is null || headers is null) return;
+
+            for (int i = 0; i < ownedBodies.Count; i++)
+            {
+                ReadOnlySpan<byte> encodedBody = ownedBodies.GetEncoded(i).Span;
+                if (!IsUndecodableByItsBytes(encodedBody)) continue;
+                if (ReadBodyCommitments(encodedBody) is not { } commitments) continue;
+
+                foreach (BlockHeader header in headers.AsSpan())
+                {
+                    if (commitments == (header.TxRoot, header.UnclesHash, header.WithdrawalsRoot))
+                    {
+                        if (_logger.IsDebug) _logger.Debug($"Block {header.ToString(BlockHeader.Format.Short)} has a body that cannot be decoded");
+                        OnInvalidBlock(header);
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Decodes each body of a reply that does not decode as a whole, up to the first body that does not decode on its own.</summary>
+        /// <remarks>The bodies before it are kept, so their blocks are processed and the next request starts at the block that failed.</remarks>
+        private static BlockBody?[] DecodeBodiesBeforeFirstUndecodable(OwnedBlockBodies ownedBodies)
+        {
+            BlockBody?[] bodies = new BlockBody?[ownedBodies.Count];
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                BlockBody? body = null;
+                try
+                {
+                    RlpReader reader = new(ownedBodies.GetEncoded(i).Span);
+                    body = BlockBodyDecoder.Instance.Decode(ref reader);
+                    reader.CheckEnd();
+                }
+                catch (Exception)
+                {
+                    BlockBodyDecoder.ReturnTransactions(body);
+                    return bodies[..i];
+                }
+
+                bodies[i] = body;
+            }
+
+            return bodies;
+        }
+
+        private static (Hash256 TxRoot, Hash256 UnclesHash, Hash256? WithdrawalsRoot)? ReadBodyCommitments(ReadOnlySpan<byte> encodedBody)
+        {
+            try
+            {
+                RlpReader body = new RlpReader(encodedBody).EnterSequence(out _);
+                Hash256 txRoot = CalculateIndexedRoot(body.ReadEncodedItem(), BlockBodyDecoder.TransactionsCountLimit);
+                Hash256 unclesHash = Keccak.Compute(body.ReadEncodedItem());
+                Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem(), BlockBodyDecoder.WithdrawalsCountLimit) : null;
+                return body.HasNext ? null : (txRoot, unclesHash, withdrawalsRoot);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static Hash256 CalculateIndexedRoot(ReadOnlySpan<byte> encodedSequence, RlpLimit countLimit)
+        {
+            RlpReader items = new RlpReader(encodedSequence).EnterSequence(out _);
+            byte[][] values = new byte[items.CountItems(countLimit)][];
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (items.IsNextSequence)
+                {
+                    values[i] = items.ReadEncodedItem().ToArray();
+                    continue;
+                }
+
+                ReadOnlySpan<byte> envelope = items.ReadBytes();
+                if (envelope.IsEmpty || envelope[0] >= Rlp.EmptyListByte)
+                {
+                    throw new RlpReaderException("A string item must not hold what a list item encodes");
+                }
+
+                values[i] = envelope.ToArray();
+            }
+
+            return values.Length == 0 ? Keccak.EmptyTreeHash : TxTrie.CalculateRoot(values);
+        }
+
+        /// <summary>Whether the decoder rejects a body for its bytes: <c>true</c> only for an <see cref="RlpReaderException"/> that is not an <see cref="RlpLimitException"/> (a configurable limit does not make a body invalid) or is an <see cref="RlpFixedWidthException"/> (a field wider than its type is invalid on every network).</summary>
+        private static bool IsUndecodableByItsBytes(ReadOnlySpan<byte> encodedBody)
+        {
+            try
+            {
+                RlpReader reader = new(encodedBody);
+                BlockBody? body = BlockBodyDecoder.Instance.Decode(ref reader);
+                reader.CheckEnd();
+                BlockBodyDecoder.ReturnTransactions(body);
+                return false;
+            }
+            catch (RlpFixedWidthException)
+            {
+                return true;
+            }
+            catch (RlpLimitException)
+            {
+                return false;
+            }
+            catch (RlpReaderException)
+            {
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Called for a requested block that is invalid itself, not only as the peer served it.</summary>
+        protected virtual void OnInvalidBlock(BlockHeader header) { }
 
         private void PruneRequestMap(IOwnedReadOnlyList<BlockHeader> currentHeaders)
         {
@@ -569,8 +696,9 @@ namespace Nethermind.Synchronization.Blocks
                 catch (Exception e)
                 {
                     if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {e.Message}");
+                    ReportUndecodableBlocks(response);
                     if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
-                    bodies = null;
+                    bodies = DecodeBodiesBeforeFirstUndecodable(response.OwnedBodies!);
                     result = SyncResponseHandlingResult.LesserQuality;
                 }
             }

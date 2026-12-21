@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.ParallelSync;
@@ -38,6 +39,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         IBlocksConfig blocksConfig,
         BlockAccessListServingWindow balServingWindow,
         IBlockAccessListStore balStore,
+        IInvalidChainTracker invalidChainTracker,
         ILogManager logManager,
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
@@ -60,6 +62,13 @@ namespace Nethermind.Merge.Plugin.Synchronization
         private readonly ILogger _logger = logManager.GetClassLogger<MergeBlockDownloader>();
         private readonly bool _executionUsesAccessLists = BlockAccessListRecoveryStep.ExecutionUsesAccessLists(blocksConfig);
         private readonly BlockAccessListServingWindow _balServingWindow = balServingWindow;
+
+        protected override void OnInvalidBlock(BlockHeader header)
+        {
+            if (header.Hash is not { } hash || header.ParentHash is not { } parentHash) return;
+            if (!_blockTree.WasProcessed(header.Number - 1, parentHash)) return;
+            invalidChainTracker.OnInvalidBlock(hash, parentHash);
+        }
 
         /// <inheritdoc/>
         /// <remarks>

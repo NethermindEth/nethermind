@@ -31,7 +31,7 @@ public class FrameTxValidationTests
     }
 
     [TestCase(true, null)]
-    [TestCase(false, FrameTxValidation.AssertFrameNotEnabled)]
+    [TestCase(false, FrameTxValidation.InvalidMode)]
     public void IsWellFormed_AssertFrameGatedByItsFork_ReturnsExpectedError(bool assertEnabled, string? expectedError)
     {
         Transaction tx = CreateValidFrameTx(static tx =>

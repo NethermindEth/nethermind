@@ -34,6 +34,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
@@ -50,7 +51,9 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Core.Utils;
 using Nethermind.Merge.Plugin;
 using Nethermind.Stats;
+using Nethermind.History;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using NonBlocking;
 using NSubstitute.ExceptionExtensions;
@@ -935,6 +938,180 @@ public partial class BlockDownloaderTests
 
         Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+    }
+
+    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, TestName = "Legacy nonce above 64 bits")]
+    [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, TestName = "Malformed frame transaction")]
+    [TestCase(new byte[] { 0xea, 0x80, 0x01, 0x01, 0x80, 0xa1, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x80, 0x1b, 0x01, 0x01 }, TestName = "Legacy value above 256 bits")]
+    [TestCase(new byte[] { 0xea, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0xa1, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 }, TestName = "Legacy signature r above 256 bits")]
+    public async Task Reports_block_whose_body_matches_its_header_but_does_not_decode(byte[] encodedTx)
+    {
+        (SyncResponseHandlingResult result, BlockHeader requestedHeader, List<BlockHeader> invalidBlocks, Context ctx, PeerInfo peerInfo) =
+            await HandleUndecodableBody(encodedTx, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.EqualTo(new[] { requestedHeader }));
+        }
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[] { 0xc1, 0x80 }, TestName = "Undecodable body with items its header does not bind")]
+    [TestCase(new byte[] { 0x8a, 0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], TestName = "Valid legacy transaction wrapped in a string")]
+    public async Task Does_not_report_block_whose_body_its_header_does_not_bind_as_sent(byte[] encodedTx, byte[] extraItems)
+    {
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, Context ctx, PeerInfo peerInfo) =
+            await HandleUndecodableBody(encodedTx, extraItems);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_valid_withdrawal_is_wrapped_in_a_string()
+    {
+        byte[] withdrawal = [0xd8, 0x80, 0x80, 0x94, .. new byte[Address.Size], 0x80];
+        byte[] withdrawals = [(byte)(Rlp.EmptyListByte + 1 + withdrawal.Length), (byte)(Rlp.EmptyByteArrayByte + withdrawal.Length), .. withdrawal];
+
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody(ValidLegacyTx, withdrawals, TxTrie.CalculateRoot([withdrawal]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_body_only_exceeds_the_local_withdrawals_count_limit()
+    {
+        byte[][] leaves = new byte[BlockBodyDecoder.WithdrawalsCountLimit.Limit + 1][];
+        Array.Fill(leaves, new byte[] { Rlp.EmptyListByte });
+        byte[] withdrawals = [0xf9, (byte)(leaves.Length >> 8), (byte)leaves.Length, .. Enumerable.Repeat(Rlp.EmptyListByte, leaves.Length)];
+
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody(ValidLegacyTx, withdrawals, TxTrie.CalculateRoot(leaves));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Reports_block_whose_undecodable_body_carries_a_withdrawal()
+    {
+        byte[] encodedTx = [0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] withdrawal = [0xd8, 0x80, 0x80, 0x94, .. new byte[Address.Size], 0x80];
+
+        (SyncResponseHandlingResult result, BlockHeader requestedHeader, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody(encodedTx, EncodeList(withdrawal), TxTrie.CalculateRoot([withdrawal]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.EqualTo(new[] { requestedHeader }));
+        }
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_body_only_exceeds_the_local_blob_versioned_hashes_count_limit()
+    {
+        byte[] versionedHash = [0xa0, 0x01, .. new byte[Hash256.Size - 1]];
+        byte[] versionedHashes = EncodeList([.. Enumerable.Repeat(versionedHash, BlobTxDecoder.BlobVersionedHashesCountLimit.Limit + 1).SelectMany(static h => h)]);
+        byte[] blobTx = [(byte)TxType.Blob, .. EncodeList([0x01, 0x80, 0x01, 0x01, 0x01, 0x94, .. new byte[Address.Size], 0x80, 0x80, Rlp.EmptyListByte, 0x01, .. versionedHashes, 0x80, 0x01, 0x01])];
+
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody(Rlp.Encode(blobTx), [], txRoot: TxTrie.CalculateRoot([blobTx]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_body_adds_an_empty_transaction_its_root_drops()
+    {
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, _, _) =
+            await HandleUndecodableBody([.. ValidLegacyTx, Rlp.EmptyByteArrayByte], [], txRoot: TxTrie.CalculateRoot([ValidLegacyTx]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+    }
+
+    private static readonly byte[] ValidLegacyTx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+
+    private async Task<(SyncResponseHandlingResult, BlockHeader, List<BlockHeader>, Context, PeerInfo)> HandleUndecodableBody(byte[] encodedTx, byte[] extraItems, Hash256? withdrawalsRoot = null, Hash256? txRoot = null)
+    {
+        IContainer node = CreateNode(builder => builder.AddSingleton<BlockDownloader, InvalidBlockRecordingDownloader>());
+        Context ctx = node.Resolve<Context>();
+
+        Response options = Response.AllCorrect | Response.Consistent;
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
+        byte[] txs = EncodeList(encodedTx);
+        byte[] undecodableBody = EncodeList([.. txs, 0xc0, .. extraItems]);
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(undecodableBody.Length);
+        undecodableBody.CopyTo(memory.Memory);
+        blockRequest.OwnedBodies = new OwnedBlockBodies(memory, [new Range(0, undecodableBody.Length)], BlockBodyDecoder.Instance);
+        BlockHeader requestedHeader = blockRequest.BodiesRequests[0];
+        byte[] leaf = encodedTx[0] >= 0xc0 ? encodedTx : encodedTx[1..];
+        requestedHeader.TxRoot = txRoot ?? TxTrie.CalculateRoot([leaf]);
+        requestedHeader.UnclesHash = Keccak.OfAnEmptySequenceRlp;
+        requestedHeader.WithdrawalsRoot = withdrawalsRoot;
+
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(blockRequest, peerInfo);
+
+        InvalidBlockRecordingDownloader downloader = (InvalidBlockRecordingDownloader)ctx.FullSyncFeedComponent.BlockDownloader;
+        await node.DisposeAsync();
+        return (result, requestedHeader, downloader.InvalidBlocks, ctx, peerInfo);
+    }
+
+    private static byte[] EncodeList(byte[] content) => content.Length < 56
+        ? [(byte)(Rlp.EmptyListByte + content.Length), .. content]
+        : [0xf9, (byte)(content.Length >> 8), (byte)content.Length, .. content];
+
+    private sealed class InvalidBlockRecordingDownloader(
+        IBlockTree blockTree,
+        IBlockValidator blockValidator,
+        ISyncReport syncReport,
+        IReceiptStorage receiptStorage,
+        ISpecProvider specProvider,
+        IBetterPeerStrategy betterPeerStrategy,
+        IFullStateFinder fullStateFinder,
+        IForwardHeaderProvider forwardHeaderProvider,
+        ISyncPeerPool syncPeerPool,
+        IReceiptsRecovery receiptsRecovery,
+        IBlockProcessingQueue processingQueue,
+        ISyncConfig syncConfig,
+        BlockAccessListServingWindow balServingWindow,
+        ILogManager logManager)
+        : BlockDownloader(blockTree, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
+            forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, logManager)
+    {
+        public List<BlockHeader> InvalidBlocks { get; } = [];
+
+        protected override void OnInvalidBlock(BlockHeader header) => InvalidBlocks.Add(header);
     }
 
     [Test]

@@ -807,7 +807,7 @@ public static class RlpReaderExtensions
 
     // As the 32-byte limit of a byte string reports it.
     [DoesNotReturn, StackTraceHidden, MethodImpl(MethodImplOptions.NoInlining)]
-    internal static void ThrowOverL32(int length, int remaining) => Rlp.ThrowCountOverLimit((uint)length, remaining + length, RlpLimit.L32);
+    internal static void ThrowOverL32(int length, int remaining) => Rlp.ThrowCountOverLimit((uint)length, remaining + length, RlpLimit.L32, fixedWidth: true);
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowUnexpectedIntegerLength(int end, ReadOnlySpan<byte> bigEndian) =>

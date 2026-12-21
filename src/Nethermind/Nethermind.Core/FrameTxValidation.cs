@@ -19,7 +19,6 @@ public static class FrameTxValidation
     public const string MissingSender = "frame transaction sender must be set";
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF";
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
-    public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
     public const string InvalidFlags = "frame flags must not use reserved bits";
     public const string ValueOutsideSenderMode = "frame value is only allowed in SENDER mode";
     public const string ExecutionApprovalWrongTarget = "frames allowed to approve execution must target the sender";
@@ -103,7 +102,7 @@ public static class FrameTxValidation
 
             if (frame.Mode == FrameMode.Assert && !assertEnabled)
             {
-                error = AssertFrameNotEnabled;
+                error = InvalidMode;
                 return false;
             }
 
