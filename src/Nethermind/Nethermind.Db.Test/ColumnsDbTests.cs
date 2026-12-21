@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -289,6 +290,44 @@ public class ColumnsDbTests
 
         Assert.DoesNotThrow(() => prefetcher.Prefetch(keys, keyLength));
         Assert.That(Metrics.PrefetchedKeys - before, Is.EqualTo(count));
+    }
+
+    [Test]
+    public void Snapshot_multi_range_view_reads_what_range_views_read([Values] bool asyncIo, [Values] bool flush)
+    {
+        IDb column = _db.GetColumnDb(ReceiptsColumns.Blocks);
+        for (int i = 0; i < 200; i++) column.PutSpan(BitConverter.GetBytes(i * 7).Reverse().ToArray(), [(byte)i, 1]);
+        if (flush) _db.Flush();
+
+        KeyRange[] ranges =
+        [
+            new(Be(0), Be(30)),
+            new(Be(31), Be(32)),
+            new(Be(100), Be(400)),
+            new(Be(1390), Be(2000)),
+        ];
+
+        using IColumnDbSnapshot<ReceiptsColumns> snapshot = ((IColumnsDb<ReceiptsColumns>)_db).CreateSnapshot();
+        ISortedKeyValueStore store = (ISortedKeyValueStore)snapshot.GetColumn(ReceiptsColumns.Blocks);
+        using IMultiRangeView view = store.GetMultiRangeView(ranges, ReadFlags.HintCacheMiss | (asyncIo ? ReadFlags.HintAsyncIo : ReadFlags.None));
+        List<string> expected = [];
+        List<string> actual = [];
+        foreach (KeyRange range in ranges)
+        {
+            using ISortedView rangeView = store.GetViewBetween(range.First, range.Last);
+            while (rangeView.MoveNext()) expected.Add($"{Convert.ToHexString(rangeView.CurrentKey)}={Convert.ToHexString(rangeView.CurrentValue)}");
+            expected.Add("end");
+        }
+
+        while (view.MoveNextRange())
+        {
+            while (view.MoveNext()) actual.Add($"{Convert.ToHexString(view.CurrentKey)}={Convert.ToHexString(view.CurrentValue)}");
+            actual.Add("end");
+        }
+
+        Assert.That(actual, Is.EqualTo(expected));
+
+        static byte[] Be(int value) => BitConverter.GetBytes(value).Reverse().ToArray();
     }
 
     [Test]

@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.RocksDbBindings;
@@ -255,5 +256,23 @@ public class RocksDbReader(DbOnTheRocks mainDb,
         return (flags & ReadFlags.HintRepeatedReads) != 0
             ? new RebindableRocksdbSortedView(iterator, readOptions, _mainDb, firstKey.Length, lastKey.Length, totalOrder)
             : new RocksdbSortedView(iterator, readOptions);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>One RocksDB multi-range scan: preparing it reads the data blocks of every range together.</remarks>
+    public IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges, ReadFlags flags = ReadFlags.None)
+    {
+        ReadOptions readOptions = _readOptionsFactory();
+        if ((flags & ReadFlags.HintCacheMiss) != 0) readOptions.SetFillCache(false);
+        readOptions.SetTotalOrderSeek(true);
+        try
+        {
+            return new MultiScanRangeView(_mainDb.CreateMultiScanIterator(readOptions, ranges, (flags & ReadFlags.HintAsyncIo) != 0, _columnFamily), readOptions, ranges);
+        }
+        catch
+        {
+            readOptions.Dispose();
+            throw;
+        }
     }
 }

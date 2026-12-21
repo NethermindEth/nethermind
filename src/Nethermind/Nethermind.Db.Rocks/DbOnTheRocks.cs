@@ -962,6 +962,22 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         }
     }
 
+    /// <summary>Creates an iterator prepared for the <paramref name="ranges"/>, whose data blocks it reads together up front.</summary>
+    protected internal Iterator CreateMultiScanIterator(ReadOptions readOptions, IReadOnlyList<KeyRange> ranges, bool useAsyncIo, IColumnFamilyHandle? ch = null)
+    {
+        ScanRange[] scanRanges = new ScanRange[ranges.Count];
+        for (int i = 0; i < scanRanges.Length; i++) scanRanges[i] = new ScanRange(ranges[i].First, ranges[i].Last);
+        try
+        {
+            return _db.NewMultiScanIterator(scanRanges, ch, readOptions, useAsyncIo);
+        }
+        catch (RocksDbException e)
+        {
+            HandleFatalDbError(e);
+            throw;
+        }
+    }
+
     public IEnumerable<byte[]> GetAllKeys(bool ordered = false)
     {
         ThrowIfDisposing();
