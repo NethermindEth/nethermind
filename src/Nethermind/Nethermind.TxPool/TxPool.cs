@@ -290,6 +290,15 @@ namespace Nethermind.TxPool
             {
                 foreach (MempoolTransaction restored in _blobTransactions.GetSnapshot())
                 {
+                    // EIP-8141: a sponsored record that a run with FrameTxPaymastersEnabled persisted is dropped while
+                    // the flag is off, so nothing sponsored stays pending or is announced. Before any ledger is
+                    // seeded and before Removed is subscribed, so there is nothing to release.
+                    if (!txPoolConfig.FrameTxPaymastersEnabled && PendingPaymasterCache.KeyFor(restored.Transaction) is not null)
+                    {
+                        _blobTransactions.TryRemove(restored.Hash!);
+                        continue;
+                    }
+
                     // Admission marks a pooled hash as known; a recreated record skipped admission, so peers'
                     // announcements of it would be fetched again and a resubmission rejected as a replacement.
                     _hashCache.SetLongTerm(restored.Hash!);
