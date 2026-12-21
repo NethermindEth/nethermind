@@ -23,7 +23,7 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256 startingHash,
             in ValueHash256 limitHash,
             IReadOnlyList<PathWithAccount> accounts,
-            IByteArrayList proofs = null
+            IByteArrayList? proofs = null
         )
         {
             using ISnapTree<PathWithAccount> tree = factory.CreateStateTree();

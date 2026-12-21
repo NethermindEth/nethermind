@@ -55,6 +55,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
     private readonly bool _enableDetailedMetrics;
     private readonly FlatTrieLayout? _trieLayout;
     private readonly double _inMemorySlotFilterBitsPerKey;
+    private readonly SlotFilterSeed? _slotFilterSeed;
 
     public FlatDbManager(
         IResourcePool resourcePool,
@@ -79,6 +80,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         _logger = logManager.GetClassLogger<FlatDbManager>();
         _enableDetailedMetrics = enableDetailedMetrics;
         _inMemorySlotFilterBitsPerKey = config.InMemorySnapshotBloomBitsPerKey;
+        if (_inMemorySlotFilterBitsPerKey > 0) _slotFilterSeed = new SlotFilterSeed(_inMemorySlotFilterBitsPerKey, snapshotRepository);
 
         // Must run before any background worker or read can access the persisted tier.
         persistedSnapshotLoader.Load();
@@ -378,7 +380,8 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             // only shared bundles get bits per key. Nothing is built here: the first filtered read builds the filter.
             ReadOnlySnapshotBundle res = new(assembled.InMemory, persistenceReader, _enableDetailedMetrics,
                 new PersistedSnapshotStack(assembled.Persisted, _enableDetailedMetrics), _nodeRecordBuffer.PinAll(),
-                slotFilterBitsPerKey: shareable ? _inMemorySlotFilterBitsPerKey : 0);
+                slotFilterBitsPerKey: shareable ? _inMemorySlotFilterBitsPerKey : 0)
+            { SlotFilterSeed = shareable ? _slotFilterSeed : null };
 
             if (!shareable) return res;
 
@@ -604,6 +607,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         try
         {
             ClearReadOnlyBundleCache();
+            _slotFilterSeed?.Dispose();
 
             _compactorJobs.Writer.TryComplete();
             await _compactorTask;

@@ -314,7 +314,6 @@ public partial class EthRpcModuleTests
                 @this.Container.Resolve<FilterStore>(),
                 @this.Container.Resolve<FilterManager>(),
                 @this.BlockFinder,
-                @this.BlockTree,
                 @this.ReceiptFinder,
                 @this.StateReader,
                 txPool,
@@ -330,7 +329,7 @@ public partial class EthRpcModuleTests
                 12,
                 @this.HeadBlockSignal,
                 Substitute.For<IEthCapabilitiesProvider>(),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(@this.BlockTree, NullBlockTimestampMsProvider.Instance),
                 NullBlockTimestampMsProvider.Instance))
             .Build(specProvider);
         ulong includedGas = TransactionForRpc.FromTransaction(frameTx, new TransactionForRpcContext(
@@ -408,6 +407,21 @@ public partial class EthRpcModuleTests
                 Is.EqualTo("0x0000bff46984e3725691fa540a8c7589300d8282"));
             Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_EXIT_CONTRACT_ADDRESS")?.Value<string>(),
                 Is.EqualTo("0x000064d678505ad48f8ccb093bc65613800e8282"));
+        }
+    }
+
+    [Test]
+    public async Task Eth_config_includes_pq_registration_request_contracts()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Eip8483Prototype.Instance)));
+        JToken result = JToken.Parse(await ctx.Test.TestEthRpc("eth_config"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.SelectToken("result.current.systemContracts.VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress.ToString()));
+            Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress.ToString()));
         }
     }
 
@@ -3573,7 +3587,7 @@ public partial class EthRpcModuleTests
         Assert.That((new EthereumJsonSerializer().Serialize(new
         {
             jsonrpc = "2.0",
-            result = new BlockForRpc(block, true, Substitute.For<ISpecProvider>()),
+            result = new BlockForRpc(block, null, true, Substitute.For<ISpecProvider>()),
             id = 67
         })), Is.EqualTo(result));
     }

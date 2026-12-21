@@ -21,6 +21,16 @@ public static class FrameTxHash
     /// <summary>The identifying hash of <paramref name="transaction"/>, a frame transaction.</summary>
     public static Hash256 Compute(Transaction transaction) => new(ComputeValue(transaction));
 
+    /// <summary>Sets the identifying hash of the frame transaction <paramref name="transaction"/> from its current
+    /// fields and memoizes its signature hash alongside it.</summary>
+    /// <remarks>The signature hash is recorded after the hash, as setting the hash drops it.</remarks>
+    public static void SetHashes(Transaction transaction)
+    {
+        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(transaction);
+        transaction.Hash = new Hash256(ComputeValue(transaction, in sigHash, memoizeDigests: true));
+        transaction.FrameSigHash = new Hash256(sigHash);
+    }
+
     /// <summary>The hash of <paramref name="transaction"/> of any type: <see cref="Compute(Transaction)"/> for a frame
     /// transaction, otherwise that of its encoding.</summary>
     public static Hash256 ComputeAnyType(Transaction transaction) =>
@@ -29,12 +39,13 @@ public static class FrameTxHash
             : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
 
     /// <inheritdoc cref="Compute(Transaction)"/>
-    public static ValueHash256 ComputeValue(Transaction transaction) => ComputeValue(transaction, memoizeDigests: true);
+    public static ValueHash256 ComputeValue(Transaction transaction) =>
+        ComputeValue(transaction, FrameTxSigHash.ComputeValue(transaction), memoizeDigests: true);
 
     /// <param name="memoizeDigests">Whether to keep each proof digest on its frame; a transaction about to be discarded
     /// would only allocate them.</param>
     [SkipLocalsInit]
-    private static ValueHash256 ComputeValue(Transaction transaction, bool memoizeDigests)
+    private static ValueHash256 ComputeValue(Transaction transaction, in ValueHash256 sigHash, bool memoizeDigests)
     {
         TxFrame[] frames = transaction.Frames ?? [];
         // Every proof frame, not only the leading ones: the sig hash elides them all, so a misplaced proof must still be hashed.
@@ -62,7 +73,7 @@ public static class FrameTxHash
         preimage[1] = 0xf8;
         preimage[2] = 2 * (1 + Hash256.Size);
         preimage[3] = 0x80 + Hash256.Size;
-        FrameTxSigHash.ComputeValue(transaction).Bytes.CopyTo(preimage[4..]);
+        sigHash.Bytes.CopyTo(preimage[4..]);
         preimage[4 + Hash256.Size] = 0x80 + Hash256.Size;
         ValueKeccak.Compute(digests[..(proofCount * Hash256.Size)]).Bytes.CopyTo(preimage[(5 + Hash256.Size)..]);
         return ValueKeccak.Compute(preimage);
@@ -74,7 +85,18 @@ public static class FrameTxHash
         Transaction? transaction = null;
         RlpReader reader = new(typedEncoding);
         TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
-        ValueHash256 hash = ComputeValue(transaction!, memoizeDigests: false);
+        ValueHash256 hash = ComputeValue(transaction!, FrameTxSigHash.ComputeValue(transaction!), memoizeDigests: false);
+        TxDecoder.TxObjectPool.Return(transaction!);
+        return hash;
+    }
+
+    /// <summary>The identifying hash of the frame transaction whose typed encoding is <paramref name="typedEncoding"/>, decoded without copying the frame data.</summary>
+    public static ValueHash256 ComputeValue(Memory<byte> typedEncoding)
+    {
+        Transaction? transaction = null;
+        RlpReader reader = new(typedEncoding.Span);
+        TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes, typedEncoding);
+        ValueHash256 hash = ComputeValue(transaction!, FrameTxSigHash.ComputeValue(transaction!), memoizeDigests: false);
         TxDecoder.TxObjectPool.Return(transaction!);
         return hash;
     }
