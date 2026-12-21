@@ -465,7 +465,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
         public async Task GlobalInboundRateLimiter_IsNotSpentByAHostThePerIpLimiterRejects()
         {
             // The per-IP burst is 8; a single host sending far more must not use up the global budget for everyone else.
-            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler(globalInboundMessageBurst: 10);
+            (IKademliaAdapter adapter, DiscoveryHandler handler, List<byte[]> forwarded, IMessageSerializationService service) = CreateHandler(globalInboundMessageBurst: 10, inboundMessageTimeProvider: new ManualTimeProvider());
             using SemaphoreSlim called = new(0);
             adapter.When(x => x.OnIncomingMsg(Arg.Any<DiscoveryMsg>())).Do(_ => called.Release());
 
