@@ -389,7 +389,6 @@ public class FlatTrieLayoutTests
     }
 
     /// <summary>The flat account key with the highest bytes under a path is the last key of the range the rebuild scans.</summary>
-    /// <remarks>For the all-0xFF key no 20-byte key is above the range, so the rebuild reads it apart.</remarks>
     [Test]
     public void State_leaf_rebuild_finds_the_last_account_under_its_path([Values(2, 40)] int depth, [Values(0xab, 0xff)] byte firstByte)
     {
