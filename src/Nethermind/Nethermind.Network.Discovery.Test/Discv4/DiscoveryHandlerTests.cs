@@ -411,6 +411,11 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             await SleepWhileWaiting();
 
             await adapter.Received(8).OnIncomingMsg(Arg.Any<DiscoveryMsg>());
+
+            handler.Receive(PooledUdpReceiveResult.Copy((byte[])data.Clone(), _address2));
+            await SleepWhileWaiting();
+
+            await adapter.Received(8).OnIncomingMsg(Arg.Any<DiscoveryMsg>());
         }
 
         [TestCase("::ffff:127.0.0.2", "127.0.0.2")]
