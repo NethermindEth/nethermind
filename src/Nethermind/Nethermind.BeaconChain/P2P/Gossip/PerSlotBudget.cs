@@ -5,7 +5,7 @@
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
 /// <summary>A count of work items allowed per wall-clock slot, renewed when the slot changes; safe to call from several network threads.</summary>
-internal sealed class PerSlotBudget(int perSlot)
+public sealed class PerSlotBudget(int perSlot)
 {
     private readonly Lock _lock = new();
     private ulong _slot;

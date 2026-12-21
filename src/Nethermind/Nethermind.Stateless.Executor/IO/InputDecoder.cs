@@ -47,7 +47,10 @@ internal static partial class InputDecoder
         where TExecutionPayload : SszExecutionPayload, ISszCodec<TExecutionPayload>, new()
     {
         PlaceWitnessNodesInInput(data);
-        StatelessInput<TExecutionPayload>.Decode(data, out StatelessInput<TExecutionPayload> input);
+        StatelessInput<TExecutionPayload>? input = null;
+        DecodeAttachingStateNodes(data, ref input);
+        if (input is null)
+            StatelessInput<TExecutionPayload>.Decode(data, out input);
         NewPayloadRequest<TExecutionPayload>.Merkleize(input.NewPayloadRequest, out UInt256 root);
 
         // The earliest point the root exists, and everything below it - the spec provider, the block, the
@@ -75,4 +78,10 @@ internal static partial class InputDecoder
     /// <summary>Lets the witness state nodes the decoding of <paramref name="data"/> holds stay in it.</summary>
     /// <remarks>See <c>InputDecoder.zkevm.cs</c>.</remarks>
     static partial void PlaceWitnessNodesInInput(ReadOnlySpan<byte> data);
+
+    /// <summary>Decodes <paramref name="data"/> into <paramref name="input"/> where the guest's native tries take the
+    /// witness state nodes as it decodes them, rather than after; leaves <paramref name="input"/> null elsewhere.</summary>
+    /// <remarks>See <c>InputDecoder.zkevm.cs</c>.</remarks>
+    static partial void DecodeAttachingStateNodes<TExecutionPayload>(ReadOnlySpan<byte> data, ref StatelessInput<TExecutionPayload>? input)
+        where TExecutionPayload : SszExecutionPayload, ISszCodec<TExecutionPayload>, new();
 }

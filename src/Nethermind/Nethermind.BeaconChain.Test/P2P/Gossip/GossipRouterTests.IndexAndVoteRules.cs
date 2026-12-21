@@ -31,7 +31,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.AttesterSlashingReceived += (_, _) => received++;
+        router.Consumer().AttesterSlashingReceived += (_, _) => received++;
         IndexedAttestation first = CreateIndexedAttestation(1, 4);
         IndexedAttestation second = CreateIndexedAttestation(2, 3);
         first.AttestingIndices = indices1;
@@ -49,7 +49,7 @@ public partial class GossipRouterTests
     {
         GossipRouter router = CreateRouter();
         int received = 0;
-        router.GloasAttesterSlashingReceived += (_, _) => received++;
+        router.Consumer().GloasAttesterSlashingReceived += (_, _) => received++;
         ulong[] indices = [.. Enumerable.Range(0, Presets.MaxValidatorsPerCommittee * Presets.MaxCommitteesPerSlot + overBound).Select(static i => (ulong)i)];
         AttesterSlashingGloas slashing = GossipMessageValidatorTests.GloasSlashing(indices, [0], secondSource: 2, secondTarget: 3);
 
@@ -77,7 +77,7 @@ public partial class GossipRouterTests
         ColumnGossipRouter headers = new(Sepolia, clock, LimboLogs.Instance, forkChoice: snapshots);
         GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, store, headers: headers);
         int received = 0;
-        router.GloasAggregateAndProofReceived += (_, _) => received++;
+        router.Consumer().GloasAggregateAndProofReceived += (_, _) => received++;
 
         SignedAggregateAndProofGloas aggregate = VoteFor(blockRoot, voteSlot, index);
         aggregate.Message!.Aggregate!.CommitteeBits!.SetAll(false);
@@ -87,7 +87,7 @@ public partial class GossipRouterTests
         GossipDropReason? reason = !held ? GossipDropReason.UnknownBlock : index == 1 && finalizedAncestor && committeeIndex == 0 ? GossipDropReason.InvalidField : null;
         if (earlyNextSlot && reason is null && committeeIndex == 0)
         {
-            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 0)), "a valid early vote waits for its slot");
+            Assert.That((validity, received), Is.EqualTo((MessageValidity.Ignored, 1)), "a valid early vote is raised for the consumer to hold until its slot");
         }
         else
         {

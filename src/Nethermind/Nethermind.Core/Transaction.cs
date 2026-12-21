@@ -189,6 +189,7 @@ namespace Nethermind.Core
                 {
                     ClearPreHash();
                     IntrinsicGasMemo = null;
+                    FrameSigHash = null;
                     _hash = value;
                 }
             }
@@ -196,6 +197,10 @@ namespace Nethermind.Core
 
         private Memory<byte> _preHash;
         internal ref readonly Memory<byte> PreHash => ref _preHash;
+
+        /// <summary>Sets the hash while keeping the encoding the transaction root reads.</summary>
+        /// <remarks>For an EIP-8141 frame transaction, whose hash is not that of its encoding.</remarks>
+        internal void SetHashKeepingPreHashNoLock(Hash256 hash) => _hash = hash;
         private IMemoryOwner<byte>? _preHashMemoryOwner;
         public void SetPreHash(ReadOnlySpan<byte> transactionSequence)
         {
@@ -210,6 +215,7 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
 
             int size = transactionSequence.Length;
             _preHashMemoryOwner = MemoryPool<byte>.Shared.Rent(size);
@@ -222,8 +228,20 @@ namespace Nethermind.Core
             // Used to delay hash generation, as may be filtered as having too low gas etc
             _hash = null;
             IntrinsicGasMemo = null;
+            FrameSigHash = null;
             _preHash = transactionSequence;
             _preHashMemoryOwner = preHashMemoryOwner;
+        }
+
+        /// <summary>Publishes a batched hash only if this transaction still borrows exactly the bytes hashed.</summary>
+        internal void TrySetBorrowedHash(byte[] source, in ValueHash256 hash)
+        {
+            lock (this)
+            {
+                if (_hash is not null || _preHashMemoryOwner is not null || _preHash.IsEmpty || !_preHash.Equals(source.AsMemory())) return;
+                _hash = new Hash256(hash);
+                _preHash = default;
+            }
         }
 
         public void ClearPreHash()
@@ -272,8 +290,8 @@ namespace Nethermind.Core
         private sealed class FrameData
         {
             public TxFrame[]? Frames;
-            public TxFrameSignature[]? FrameSignatures;
             public UInt256[]? NonceKeys;
+            public Hash256? SigHash;
             public (int ZeroBytes, int NonZeroBytes) FrameCalldataStats;
 
             public FrameData Copy() => (FrameData)MemberwiseClone();
@@ -294,16 +312,15 @@ namespace Nethermind.Core
             }
         }
 
-        /// <summary>
-        /// List of protocol-validated signatures available to a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8141
-        /// </summary>
-        public TxFrameSignature[]? FrameSignatures
+        /// <summary>The EIP-8141 signature hash memoized when <see cref="Hash"/> was last computed from the transaction's fields.</summary>
+        /// <remarks>Whatever resets the hash drops it; a caller that changes a signed field but keeps the hash must drop it
+        /// too. Held by reference, so a concurrent reader never sees a torn value.</remarks>
+        public Hash256? FrameSigHash
         {
-            get => _frameData?.FrameSignatures;
-            set
+            get => _frameData?.SigHash;
+            internal set
             {
-                if (value is not null || _frameData is not null) (_frameData ??= new()).FrameSignatures = value;
+                if (value is not null || _frameData is not null) (_frameData ??= new()).SigHash = value;
             }
         }
 
@@ -492,6 +509,7 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx._frameData = _frameData?.Copy();
+            if (!copyHash) tx.FrameSigHash = null;
         }
 
         /// <summary>A copy of this transaction, of its runtime type and with its hash.</summary>

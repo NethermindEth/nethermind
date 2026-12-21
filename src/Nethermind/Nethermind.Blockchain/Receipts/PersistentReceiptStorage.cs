@@ -335,11 +335,11 @@ namespace Nethermind.Blockchain.Receipts
         private bool ShouldIndexTxs(ulong blockNumber, ulong lastBlockNumber)
         {
             if (_receiptConfig.TxLookupLimit == ulong.MaxValue) return false;
-            if (_receiptConfig.TxLookupLimit != 0ul && lastBlockNumber >= _receiptConfig.TxLookupLimit.Value && blockNumber <= lastBlockNumber - _receiptConfig.TxLookupLimit.Value) return false;
+            if (_receiptConfig.TxLookupLimit is > 0ul and ulong txLookupLimit && lastBlockNumber >= txLookupLimit && blockNumber <= lastBlockNumber - txLookupLimit) return false;
             return true;
         }
 
-        public Hash256 FindBlockHash(Hash256 txHash)
+        public Hash256? FindBlockHash(Hash256 txHash)
         {
             if (!_pendingCanonical.IsEmpty && TryFindPendingBlockHash(txHash, out Hash256? pendingHash))
             {
@@ -406,7 +406,7 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         // Find receipt stored with old - obsolete format.
-        private TxReceipt FindReceiptObsolete(Hash256 hash)
+        private TxReceipt? FindReceiptObsolete(Hash256 hash)
         {
             // The legacy column shares its keyspace with these metadata entries; neither key is a transaction hash.
             if (hash == LowestInsertedReceiptBlockKey || hash == MigrationBlockNumberKey) return null;
@@ -422,7 +422,7 @@ namespace Nethermind.Blockchain.Receipts
             }
         }
 
-        private TxReceipt DeserializeReceiptObsolete(Hash256 hash, ReadOnlySpan<byte> receiptData)
+        private TxReceipt? DeserializeReceiptObsolete(Hash256 hash, ReadOnlySpan<byte> receiptData)
         {
             if (!receiptData.IsNullOrEmpty())
             {
@@ -439,7 +439,7 @@ namespace Nethermind.Blockchain.Receipts
                 return [];
             }
 
-            Hash256 blockHash = block.Hash;
+            Hash256 blockHash = block.GetOrCalculateHash();
             if (_receiptsCache.TryGet(blockHash, out TxReceipt[]? receipts))
             {
                 return receipts ?? [];
@@ -1744,7 +1744,7 @@ namespace Nethermind.Blockchain.Receipts
             using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
             foreach (Transaction tx in block.Transactions)
             {
-                writeBatch[tx.Hash.Bytes] = null;
+                writeBatch[(tx.Hash ?? tx.CalculateHash()).Bytes] = null;
             }
         }
 

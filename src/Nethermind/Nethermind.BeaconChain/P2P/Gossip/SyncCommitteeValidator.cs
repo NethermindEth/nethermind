@@ -282,4 +282,12 @@ public readonly record struct SyncCommitteeCheck(MessageValidity Validity, Gossi
     public static SyncCommitteeCheck Accept(ulong subnets) => new(MessageValidity.Accepted, default, null, subnets);
     public static SyncCommitteeCheck Reject(GossipDropReason reason, string refusal) => new(MessageValidity.Rejected, reason, refusal, 0);
     public static SyncCommitteeCheck Ignore(GossipDropReason reason, string refusal) => new(MessageValidity.Ignored, reason, refusal, 0);
+
+    /// <summary>The router's verdict for a gossiped message this check ran every rule on.</summary>
+    public GossipCheck ToGossipCheck() => Validity switch
+    {
+        MessageValidity.Accepted => GossipCheck.Settle(MessageValidity.Accepted),
+        MessageValidity.Rejected => GossipCheck.Reject(Reason),
+        _ => GossipCheck.Ignore(Reason),
+    };
 }

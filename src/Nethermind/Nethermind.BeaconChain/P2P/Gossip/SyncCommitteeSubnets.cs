@@ -65,7 +65,7 @@ public sealed class SyncCommitteeSubnets(IGossipRouter gossip, SyncCommitteeVali
         }
     }
 
-    private void SetJoined<T>(string topicName, bool join, IGossipTopicHandler<T> handler) where T : class
+    private void SetJoined<T>(string topicName, bool join, IGossipMessageHandler<T> handler) where T : class
     {
         if (join) gossip.JoinTopic(topicName, handler);
         else gossip.LeaveTopic(topicName);

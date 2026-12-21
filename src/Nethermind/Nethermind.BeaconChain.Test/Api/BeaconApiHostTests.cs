@@ -92,7 +92,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "POST /eth/v1/validator/duties/sync/{epoch} json body:*/*",
         "POST /eth/v1/validator/sync_committee_subscriptions json body:*/*",
         "POST /eth/v1/validator/{**path} none",
-        "POST /eth/v2/beacon/pool/attestations json body:*/*",
+        "POST /eth/v2/beacon/pool/attestations json body:*/* ssz-body",
         "POST /eth/v2/validator/aggregate_and_proofs json body:*/*",
     ];
 
@@ -110,8 +110,9 @@ public class BeaconApiHostTests : BeaconApiFixture
             from endpoint in ((IEndpointRouteBuilder)app).DataSources.SelectMany(static source => source.Endpoints).Cast<RouteEndpoint>()
             let formats = endpoint.Metadata.GetMetadata<NegotiatedAttribute>() switch { null => "none", { Ssz: true } => "ssz+json", _ => "json" }
             let body = endpoint.Metadata.GetMetadata<IAcceptsMetadata>() is { } accepts ? $" body:{string.Join(',', accepts.ContentTypes)}" : ""
+            let sszBody = endpoint.Metadata.GetMetadata<NegotiatedAttribute>() is { SszBody: true } ? " ssz-body" : ""
             from method in endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? []
-            select $"{method} {endpoint.RoutePattern.RawText} {formats}{body}";
+            select $"{method} {endpoint.RoutePattern.RawText} {formats}{body}{sszBody}";
         Assert.That(mapped, Is.EquivalentTo(Routes));
     }
 
