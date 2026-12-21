@@ -3,7 +3,10 @@
 
 namespace Nethermind.BeaconChain.Test.Api;
 
-/// <summary>The consensus-specs v1.7.0-beta.4 mainnet presets of phase0 to gloas and <c>configs/mainnet.yaml</c>, with upstream commentary omitted, one section per file.</summary>
+/// <summary>
+/// The consensus-specs v1.7.0-beta.4 mainnet presets of phase0 to gloas and <c>configs/mainnet.yaml</c>, with upstream commentary omitted, one section per file.
+/// <c>GLOAS_FORK_EPOCH</c> and <c>GAS_LIMIT_SCHEDULE</c> carry the mainnet Glamsterdam schedule of consensus-specs v1.7.0 (eth-clients/mainnet PR #20).
+/// </summary>
 internal static class PinnedMainnetSpec
 {
     public const string Yaml = """
@@ -117,7 +120,7 @@ ELECTRA_FORK_EPOCH: 364032  # May 7, 2025, 10:05:11am UTC
 FULU_FORK_VERSION: 0x06000000
 FULU_FORK_EPOCH: 411392  # December 3, 2025, 09:49:11pm UTC
 GLOAS_FORK_VERSION: 0x07000000
-GLOAS_FORK_EPOCH: 18446744073709551615
+GLOAS_FORK_EPOCH: 505600  # January 26, 2027, 02:40:23pm UTC
 HEZE_FORK_VERSION: 0x08000000
 HEZE_FORK_EPOCH: 18446744073709551615
 EIP8321_FORK_VERSION: 0xe8321000
@@ -194,7 +197,9 @@ BLOB_SCHEDULE:
     MAX_BLOBS_PER_BLOCK: 15
   - EPOCH: 419072  # January 7, 2026, 01:01:11am UTC
     MAX_BLOBS_PER_BLOCK: 21
-GAS_LIMIT_SCHEDULE: []
+GAS_LIMIT_SCHEDULE:
+  - EPOCH: 505600  # January 26, 2027, 02:40:23pm UTC
+    GAS_LIMIT: 200000000
 CONFIRMATION_BYZANTINE_THRESHOLD: 25
 """;
 }
