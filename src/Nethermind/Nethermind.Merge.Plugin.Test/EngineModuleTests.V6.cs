@@ -448,23 +448,61 @@ public partial class EngineModuleTests
         }
     }
 
+    /// <summary>
+    /// The limit is the parent-bounded gas limit (parent + parent / 1024) over <c>ITEM_COST</c>, plus
+    /// <c>BAL_SYSTEM_ITEMS</c> from EIP-8483: a list one item over it is rejected before decoding, and a list at it is
+    /// decoded and fails later on the payload's own gas limit.
+    /// </summary>
     [Test]
-    public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding([Values] bool posParent)
+    public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding([Values] bool posParent, [Values] bool eip8483, [Values] bool overLimit)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
         if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        ulong parentGasLimit = chain.BlockTree.Head!.GasLimit;
+        ulong maxItems = (parentGasLimit + parentGasLimit / 1024) / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
         payload.GasLimit = 1UL << 50;
-        payload.BlockAccessList = EncodeStorageReadsAccessList((int)(chain.BlockTree.Head!.GasLimit * 2 / Eip7928Constants.ItemCost));
-        payload.BlockHash = payload.TryGetBlock().Data!.CalculateHash();
+        payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
+        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
 
         PayloadStatusV1 status = await HandleDeferredPayload(chain, payload);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(status.LatestValidHash, Is.EqualTo(posParent ? payload.ParentHash : Keccak.Zero));
-            Assert.That(status.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+            if (overLimit)
+            {
+                Assert.That(status.LatestValidHash, Is.EqualTo(posParent ? payload.ParentHash : Keccak.Zero));
+                Assert.That(status.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+            }
+            else
+            {
+                Assert.That(status.ValidationError, Does.Contain("InvalidGasLimit"));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Without a parent the list is checked against the payload's own gas limit over <c>ITEM_COST</c>, plus
+    /// <c>BAL_SYSTEM_ITEMS</c> from EIP-8483, before the block is cached.
+    /// </summary>
+    [Test]
+    public async Task NewPayloadV5_checks_an_access_list_without_parent_against_the_payload_gas_limit([Values] bool eip8483, [Values] bool overLimit)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8483 ? Eip8483Prototype.Instance : Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        payload.ParentHash = TestItem.KeccakF;
+        ulong maxItems = payload.GasLimit / Eip7928Constants.ItemCost + (eip8483 ? Eip8483Constants.BalSystemItems : 0);
+        payload.BlockAccessList = EncodeStorageReadsAccessList((int)maxItems + (overLimit ? 1 : 0));
+        payload.BlockHash = payload.CalculateHashWithoutDecoding()!;
+
+        ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Data.Status, Is.EqualTo(overLimit ? PayloadStatus.Invalid : PayloadStatus.Syncing));
+            Assert.That(response.Data.LatestValidHash, Is.Null);
+            Assert.That(response.Data.ValidationError, overLimit ? Does.StartWith("BlockAccessListGasLimitExceeded") : Is.Null);
         }
     }
 
@@ -598,14 +636,17 @@ public partial class EngineModuleTests
         return response.Data;
     }
 
+    /// <summary>A list of exactly <paramref name="itemCount"/> items: accounts that each read up to 127 slots.</summary>
     private static byte[] EncodeStorageReadsAccessList(int itemCount)
     {
         UInt256[] reads = new UInt256[127];
         for (int i = 0; i < reads.Length; i++) reads[i] = (UInt256)i;
-        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[itemCount / (reads.Length + 1) + 1];
+        int itemsPerAccount = reads.Length + 1;
+        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[(itemCount + itemsPerAccount - 1) / itemsPerAccount];
         for (int i = 0; i < accounts.Length; i++)
         {
-            accounts[i] = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1))).WithStorageReads(reads).TestObject;
+            int accountReads = Math.Min(itemsPerAccount, itemCount - i * itemsPerAccount) - 1;
+            accounts[i] = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1))).WithStorageReads(reads[..accountReads]).TestObject;
         }
 
         return BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList.WithAccountChanges(accounts).TestObject);
