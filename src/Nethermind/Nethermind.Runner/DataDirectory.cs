@@ -20,7 +20,7 @@ internal static class DataDirectory
     /// <param name="configuredKeyStoreDirectory">The configured <c>KeyStore.KeyStoreDirectory</c>.</param>
     /// <param name="executingDirectory">The directory earlier versions resolved the data directory against.</param>
     /// <param name="userDataDirectory">The per-user data directory of the OS, or an empty string if there is none.</param>
-    /// <param name="logger">Receives a message when the executing directory is kept.</param>
+    /// <param name="logger">Receives the data directory chosen.</param>
     /// <exception cref="IOException">The default data directory cannot be created.</exception>
     /// <remarks>
     /// Earlier versions kept the data next to the executable, which a package manager may replace or remove on update.
@@ -51,6 +51,8 @@ internal static class DataDirectory
         {
             throw new IOException("Cannot create the default data directory. Pass --data-dir.", e);
         }
+
+        if (logger.IsInfo) logger.Info($"Using the default data directory {path:hide}. Pass --data-dir to choose another one, such as on a larger disk.");
 
         return path;
     }

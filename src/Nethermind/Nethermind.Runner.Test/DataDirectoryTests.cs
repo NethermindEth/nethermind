@@ -40,7 +40,7 @@ public class DataDirectoryTests
         {
             Assert.That(GetDefault(DbPath, KeyStoreDirectory), Is.EqualTo(DefaultDataDirectory));
             Assert.That(Directory.Exists(DefaultDataDirectory), Is.True);
-            Assert.That(_logger.LogList, Is.Empty);
+            Assert.That(_logger.LogList, Has.One.Contains("Using the default data directory"));
         }
     }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -77,20 +78,40 @@ public partial class RunnerProcessTests
         await AssertStoppedWith(runner, ExitCodes.SigTerm);
     }
 
+    [Test]
+    public async Task Data_directory_is_read_from_the_environment()
+    {
+        // The Docker images set it to keep the data in their volumes
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        using (RunnerProcess runner = StartIsolatedNodeWith(new Dictionary<string, string> { ["NETHERMIND_INITCONFIG_DATADIR"] = dataDirectory.Path }, []))
+        {
+            await runner.WaitForOutputAsync("Initialization Completed");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(Path.Combine(dataDirectory.Path, "nethermind_db", "hoodi")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(dataDirectory.Path, "keystore")), Is.True);
+        }
+    }
+
+    private static RunnerProcess StartIsolatedNode(string dataDirectory, params string[] additionalArguments) =>
+        StartIsolatedNodeWith([], ["--data-dir", dataDirectory, .. additionalArguments]);
+
     /// <summary>Starts a node with no peers, no discovery and every listener on the loopback interface.</summary>
-    private static RunnerProcess StartIsolatedNode(string dataDirectory, params string[] additionalArguments)
+    private static RunnerProcess StartIsolatedNodeWith(Dictionary<string, string> environment, string[] arguments)
     {
         string[] ports = FreePorts(3);
         string p2pPort = ports[0];
 
-        return new RunnerProcess([
-            "--config", "hoodi", "--data-dir", dataDirectory,
+        return new RunnerProcess(environment, [
+            "--config", "hoodi",
             "--Init.DiscoveryEnabled", "false", "--Init.PeerManagerEnabled", "false", "--Network.MaxActivePeers", "0",
             "--Network.LocalIp", "127.0.0.1", "--Network.ExternalIp", "127.0.0.1",
             "--Network.P2PPort", p2pPort, "--Network.DiscoveryPort", p2pPort,
             "--JsonRpc.Enabled", "false", "--JsonRpc.Port", ports[1], "--JsonRpc.EnginePort", ports[2],
             "--HealthChecks.Enabled", "false",
-            .. additionalArguments]);
+            .. arguments]);
     }
 
     private static async Task AssertStoppedWith(RunnerProcess runner, int expectedExitCode)
@@ -136,15 +157,19 @@ public partial class RunnerProcessTests
         private readonly Process _process;
         private readonly StringBuilder _output = new();
 
-        public RunnerProcess(params string[] args)
+        public RunnerProcess(params string[] args) : this([], args)
+        {
+        }
+
+        public RunnerProcess(Dictionary<string, string> environment, string[] args)
         {
             string executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "nethermind.exe" : "nethermind");
             Assert.That(File.Exists(executable), $"The runner was not built next to the tests at {executable}");
 
-            _process = new Process
-            {
-                StartInfo = new ProcessStartInfo(executable, args) { RedirectStandardOutput = true, RedirectStandardError = true }
-            };
+            ProcessStartInfo startInfo = new(executable, args) { RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach ((string name, string value) in environment) startInfo.Environment[name] = value;
+
+            _process = new Process { StartInfo = startInfo };
             _process.OutputDataReceived += OnOutput;
             _process.ErrorDataReceived += OnOutput;
             _process.Start();
@@ -209,7 +234,12 @@ public partial class RunnerProcessTests
 
         public void Dispose()
         {
-            if (!_process.HasExited) _process.Kill(entireProcessTree: true);
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+                // Until it exits, the node holds its files, and Windows refuses to delete them
+                _process.WaitForExit();
+            }
 
             _process.Dispose();
         }
