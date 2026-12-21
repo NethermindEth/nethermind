@@ -64,7 +64,11 @@ public static class TrieCommitMetrics
         /// dedupe filter is approximate.
         /// </summary>
         public long LateAccountHints;
-        /// <summary>Slot warm-ups first asked for by the block-processing thread, also those the warmer's queue rejected.</summary>
+        /// <summary>
+        /// Slot warm-ups the block-processing thread asked for that passed the dedupe filter, also those the warmer's queue
+        /// rejected. A slot the shared queue rejected is not marked in the filter, so a later hint of it counts, even when
+        /// another thread asked for it first.
+        /// </summary>
         public long LateSlotHints;
         /// <summary>The late hints the reading thread made while it applied a transaction replayed from a mempool run.</summary>
         public long LateReplayedMempool;
@@ -188,7 +192,7 @@ public static class TrieCommitMetrics
         _transactionLateHints++;
     }
 
-    /// <summary>Counts a slot warm-up first asked for, when the caller is the block-processing thread.</summary>
+    /// <summary>Counts a slot warm-up that passed the dedupe filter, when the caller is the block-processing thread.</summary>
     public static void IncrementLateSlotHint()
     {
         if (!ProcessingThread.IsBlockProcessingThread) return;

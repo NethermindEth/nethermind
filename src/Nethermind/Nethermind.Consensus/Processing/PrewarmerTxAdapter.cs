@@ -39,7 +39,7 @@ public class PrewarmerTxAdapter(
     {
         if (!prewarmerState.IsPrewarmer)
         {
-            // The trie warm-ups this transaction asks for first, by how it is run.
+            // The late trie warm-up hints this transaction makes, by how it is run.
             bool countsHints = TrieCommitMetrics.IsEnabled;
             long hintMark = countsHints ? TrieCommitMetrics.MarkTransactionStart() : 0;
             preWarmer.OnBeforeTxExecution();
