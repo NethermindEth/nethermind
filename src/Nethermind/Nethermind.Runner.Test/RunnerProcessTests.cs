@@ -96,16 +96,16 @@ public partial class RunnerProcessTests
     }
 
     [Test]
-    public async Task Null_paths_fall_back_to_their_defaults()
+    public async Task Empty_paths_fall_back_to_their_defaults([Values("null", "", "   ")] string value)
     {
-        // Otherwise a null database path resolves to the data directory itself, which --purge-db deletes
+        // Otherwise an empty database path resolves to the data directory itself, which --purge-db deletes
         using TempPath dataDirectory = TempPath.GetTempDirectory();
         string unrelatedFile = Path.Combine(dataDirectory.Path, "unrelated");
         Directory.CreateDirectory(dataDirectory.Path);
         File.WriteAllText(unrelatedFile, string.Empty);
 
         using (RunnerProcess runner = StartIsolatedNode(dataDirectory.Path, "--purge-db",
-            "--Init.BaseDbPath", "null", "--Init.LogDirectory", "null", "--KeyStore.KeyStoreDirectory", "null"))
+            "--Init.BaseDbPath", value, "--Init.LogDirectory", value, "--KeyStore.KeyStoreDirectory", value))
         {
             await runner.WaitForOutputAsync("Initialization Completed");
         }

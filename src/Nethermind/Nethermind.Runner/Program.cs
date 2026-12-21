@@ -232,10 +232,10 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
 
     pluginLoader.OrderPlugins(pluginConfig);
 
-    // A null value from the configuration would otherwise resolve to the data directory itself, which --purge-db deletes
-    initConfig.BaseDbPath ??= "db";
-    initConfig.LogDirectory ??= "logs";
-    keyStoreConfig.KeyStoreDirectory ??= "keystore";
+    // An empty value from the configuration would otherwise resolve to the data directory itself, which --purge-db deletes
+    if (string.IsNullOrWhiteSpace(initConfig.BaseDbPath)) initConfig.BaseDbPath = "db";
+    if (string.IsNullOrWhiteSpace(initConfig.LogDirectory)) initConfig.LogDirectory = "logs";
+    if (string.IsNullOrWhiteSpace(keyStoreConfig.KeyStoreDirectory)) keyStoreConfig.KeyStoreDirectory = "keystore";
 
     string configuredDbPath = initConfig.BaseDbPath;
     string? dataDirectory = parseResult.GetValue(BasicOptions.DataDirectory);
