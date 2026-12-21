@@ -581,11 +581,15 @@ public class TransportTests
     {
         await using ExecutionPeers peers = new(1);
         peers.Ordered[0].InvalidData = wrongHash;
-        if (!wrongHash) peers.Ordered[0].BeforeResponse = static (_, _) => Task.FromException(new IOException("Unavailable header."));
+        peers.Ordered[0].BeforeResponse = (_, _) =>
+        {
+            // Expire the deadline before the retry delay is scheduled: a retry loop woken mid-advance
+            // would otherwise see the 15 s cooldown elapsed before the 30 s deadline cancels it.
+            peers.Clock.BeforeNextTimer = () => peers.Clock.Advance(TimeSpan.FromSeconds(30));
+            return wrongHash ? Task.CompletedTask : Task.FromException(new IOException("Unavailable header."));
+        };
         Hash256 hash = new(peers.Header.Hash!.ValueHash256);
         Task<BlockHeader> failed = peers.Transport.GetHeaderByHashAsync(hash, token);
-        await peers.Started.Reader.ReadAsync(token);
-        peers.Clock.Advance(TimeSpan.FromSeconds(30));
         Assert.That(async () => await failed, Throws.TypeOf<RpcException>());
         peers.Ordered[0].InvalidData = false;
         peers.Ordered[0].BeforeResponse = null;
