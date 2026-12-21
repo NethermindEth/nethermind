@@ -63,6 +63,7 @@ public class SyncCommitteeDutyRunnerTests
             [Message(LastSlot + 1, 3)],
         }), "the last slot of a period is signed by the next period's committee");
         Assert.That(harness.HeadRootAskedAtMs, Is.EqualTo(new[] { LastSlot - 2, LastSlot - 1, LastSlot, LastSlot + 1 }.Select(static slot => SlotStartMs(slot) + SyncMessageDueMs)));
+        Assert.That(harness.SelectionProofsAskedAtMs.Distinct(), Is.EqualTo(harness.HeadRootAskedAtMs), "a slow signer must not delay the contributions by the selection proofs");
         Assert.That(harness.ContributionsAsked, Is.EqualTo(new[] { (LastSlot - 1, 1UL, HeadRoot, SlotStartMs(LastSlot - 1) + ContributionDueMs), (LastSlot, 2UL, HeadRoot, SlotStartMs(LastSlot) + ContributionDueMs) }));
         Assert.That(harness.SubmittedContributions, Is.EqualTo(new[] { new[] { Contribution(LastSlot - 1, 1, 1) }, [Contribution(LastSlot, 3, 2)] }));
         Assert.That(Metrics.BeaconChainValidatorSyncCommitteeMessagesSubmitted - messagesBefore, Is.EqualTo(6UL));
@@ -249,6 +250,7 @@ public class SyncCommitteeDutyRunnerTests
             });
             Signer.SignSyncCommitteeMessage(default, default, default!, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(SignatureOf(call.ArgAt<BlsPublicKey>(0).Bytes[0] - 0xa0UL)));
             Signer.SignSyncCommitteeSelectionProof(default, default, default, default).ReturnsForAnyArgs(new ValueTask<BlsSignature>(SelectionProof(aggregates: false)));
+            Signer.WhenForAnyArgs(static signer => signer.SignSyncCommitteeSelectionProof(default, default, default, default)).Do(_ => SelectionProofsAskedAtMs.Add(Time.UtcNowOffset.ToUnixTimeMilliseconds()));
             Signer.SignContributionAndProof(default, default!, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(ContributionSignatureOf(call.ArgAt<ContributionAndProof>(1).AggregatorIndex)));
         }
 
@@ -259,6 +261,7 @@ public class SyncCommitteeDutyRunnerTests
         public List<ulong> DutiesAsked { get; } = [];
         public List<(ulong Validator, ulong[] Positions, ulong UntilEpoch)[]> Subscriptions { get; } = [];
         public List<long> HeadRootAskedAtMs { get; } = [];
+        public List<long> SelectionProofsAskedAtMs { get; } = [];
         public List<(ulong Slot, ulong Validator, Hash256 BlockRoot, BlsSignature Signature)[]> Submitted { get; } = [];
         public List<(ulong Slot, ulong SubcommitteeIndex, Hash256 BlockRoot, long AtMs)> ContributionsAsked { get; } = [];
         public List<(ulong Aggregator, ulong Slot, ulong Subcommittee, BlsSignature SelectionProof, BlsSignature Signature)[]> SubmittedContributions { get; } = [];

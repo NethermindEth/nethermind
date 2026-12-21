@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections;
 using System.Buffers.Binary;
 using Nethermind.BeaconChain.DataAvailability;
@@ -58,9 +59,9 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
 
     /// <summary>Advertises <paramref name="syncnets"/> under the next sequence number.</summary>
     /// <remarks>As <see cref="SetAttnets"/>.</remarks>
-    internal void SetSyncnets(BitArray syncnets)
+    public void SetSyncnets(Syncnets syncnets)
     {
-        lock (_updateLock) Advertise(Current.Attnets, syncnets);
+        lock (_updateLock) Advertise(Current.Attnets, syncnets.ToBitArray());
     }
 
     // Callers hold _updateLock.

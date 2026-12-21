@@ -13,12 +13,14 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.DataAvailability;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Test.StateTransition;
 using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Types;
@@ -30,6 +32,8 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
+using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest;
@@ -84,7 +88,7 @@ public class BlockProductionTests
         BeaconBlock block = produced.Block;
         BeaconBlockBody body = block.Body!;
         Hash256 root = SszRoots.HashTreeRoot(block);
-        byte[] digest = ForkDigest.Compute(Spec, 0);
+        ForkDigest digest = ForkDigest.Compute(Spec, 0);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((block.Slot, block.ProposerIndex, block.ParentRoot, body.RandaoReveal, body.Graffiti), Is.EqualTo((ProposalSlot, (ulong)Proposer, node.AnchorRoot, node.RandaoReveal(Proposer), Graffiti)));
         Assert.That((body.ExecutionPayload!.BlockHash, body.ExecutionPayload.FeeRecipient, body.ExecutionPayload.Withdrawals),
@@ -257,7 +261,7 @@ public class BlockProductionTests
     /// with real keys, one of them due a partial withdrawal, and an execution layer that builds the payload its attributes describe, with
     /// <c>blobCount</c> blobs and one withdrawal request, and answers every payload VALID.
     /// </summary>
-    private sealed class ProposingNode : IDisposable, IGossipPublisher
+    private sealed class ProposingNode : IDisposable, IBeaconP2P
     {
         private readonly IContainer _container;
         private readonly ManualTimestamper _time = new();
@@ -288,7 +292,7 @@ public class BlockProductionTests
                 NewPayloads.Add((call.ArgAt<ExecutionPayloadV3>(0).BlockHash, call.ArgAt<Hash256?[]>(1).Length, call.ArgAt<byte[][]?>(3)!));
                 return Task.FromResult(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid, LatestValidHash = call.ArgAt<ExecutionPayloadV3>(0).BlockHash }));
             });
-            _container = BeaconChainTestContainer.Builder(engine: engine).AddSingleton(Spec).AddSingleton<ITimestamper>(_time).AddSingleton<IGossipPublisher>(this).Build();
+            _container = BeaconChainTestContainer.Builder(engine: engine).AddSingleton(Spec).AddSingleton<ITimestamper>(_time).AddSingleton<IBeaconP2P>(this).Build();
             _container.Resolve<PubkeyCache>().Build(State.Validators!);
             _container.Resolve<BeaconDiscovery>().CreateDiscv5Services(IPAddress.Loopback);
         }
@@ -307,7 +311,10 @@ public class BlockProductionTests
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
         public List<(string Topic, byte[] Message)> Published { get; } = [];
 
-        void IGossipPublisher.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
+        PeerId? IBeaconP2P.LocalPeerId => null;
+        Task IBeaconP2P.StartAsync(CancellationToken token) => Task.CompletedTask;
+        ITopic IBeaconP2P.GetTopic(string topicId) => new GossipDigestWindowTests.SilentTopic();
+        void IBeaconP2P.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
         public List<(Hash256 BlockHash, int BlobCount, byte[][] Requests)> NewPayloads { get; } = [];
         public int Builds => _builds.Count;
 

@@ -11,10 +11,17 @@ public interface IStateSyncPivot
 {
     BlockHeader? GetPivotHeader();
     void UpdateHeaderForcefully();
+    /// <summary>Checks for and retains a terminally invalid target that requires state sync to stop.</summary>
+    /// <returns>The invalid target, or <c>null</c> if state sync may continue.</returns>
+    BlockHeader? CheckForInvalidTarget() => null;
     ConcurrentHashSet<Hash256> UpdatedStorages { get; }
     ulong Diff { get; }
     /// <summary>Returns <c>true</c> if state sync can be finalized at <paramref name="pivot"/>.</summary>
     /// <param name="pivot">The proposed finalization point.</param>
     /// <returns><c>true</c> if ready to finalize; otherwise <c>false</c>.</returns>
     bool CanFinalize(BlockHeader pivot);
+
+    /// <summary>Consumes a completed intermediate state after healing and any required verification.</summary>
+    /// <param name="pivot">The completed state, available for read-only processing.</param>
+    void OnStateSynced(BlockHeader pivot) { }
 }

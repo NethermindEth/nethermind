@@ -131,7 +131,7 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
 
     /// <summary>Converts each item of a JSON array.</summary>
     /// <returns>The error response naming the first item <paramref name="fromDto"/> refuses.</returns>
-    internal static IResult? ConvertItems<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto, out TItem[] items) where TItem : class
+    public static IResult? ConvertItems<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto, out TItem[] items) where TItem : class
     {
         items = new TItem[dtos.Length];
         for (int i = 0; i < items.Length; i++)
@@ -184,8 +184,8 @@ internal sealed class ValidatorEndpoints(IProposerApi proposerApi, ISyncCommitte
     /// <returns>The contents, or the error response when they cannot be read.</returns>
     private static async Task<(SignedBlockContents? Contents, IResult? Error)> ReadSignedBlockContents(HttpContext c)
     {
-        bool ssz = ContentNegotiation.IsContentType(c, ContentNegotiation.OctetStream);
-        if (!ssz && !ContentNegotiation.IsJsonContentType(c))
+        bool ssz = ContentNegotiation.HasContentType(c, ContentNegotiation.OctetStream);
+        if (!ssz && !ContentNegotiation.HasContentType(c, ContentNegotiation.Json))
         {
             return (null, ApiResults.Error(StatusCodes.Status415UnsupportedMediaType, $"Request Content-Type must be '{ContentNegotiation.Json}' or '{ContentNegotiation.OctetStream}'"));
         }

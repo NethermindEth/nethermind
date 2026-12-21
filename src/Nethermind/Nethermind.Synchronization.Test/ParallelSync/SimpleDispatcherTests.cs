@@ -27,17 +27,19 @@ public class SimpleDispatcherTests
     /// </summary>
     private class BlockingDownloader(int completeImmediately = 0) : ISyncDownloader<TestBatch>
     {
-        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly SemaphoreSlim _gate = new(0);
         private int _started;
 
         public int Started => Volatile.Read(ref _started);
 
-        public void ReleaseAll() => _gate.TrySetResult();
+        public void Release(int count) => _gate.Release(count);
+
+        public void ReleaseAll() => _gate.Release(int.MaxValue / 2);
 
         public async Task Dispatch(PeerInfo peerInfo, TestBatch request, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _started) <= completeImmediately) return;
-            await _gate.Task.WaitAsync(cancellationToken);
+            await _gate.WaitAsync(cancellationToken);
         }
 
         public async Task WaitForStarted(int count, CancellationToken cancellationToken)
@@ -63,6 +65,8 @@ public class SimpleDispatcherTests
         public int MaxConcurrentHandling => Volatile.Read(ref _maxConcurrentHandling);
         public int CurrentlyHandling => Volatile.Read(ref _handling);
 
+        public SyncResponseHandlingResult HandlingResult { get; set; } = SyncResponseHandlingResult.OK;
+
         public void LockHandleResponse() => _handleGate.Reset();
         public void UnlockHandleResponse() => _handleGate.Set();
 
@@ -87,7 +91,7 @@ public class SimpleDispatcherTests
             _handleGate.Wait();
             Interlocked.Increment(ref _handled);
             Interlocked.Decrement(ref _handling);
-            return SyncResponseHandlingResult.OK;
+            return HandlingResult;
         }
     }
 
@@ -142,6 +146,63 @@ public class SimpleDispatcherTests
             Assert.That(feed.HandledCount, Is.EqualTo(PeerCount));
             Assert.That(peerPool.FreedCount, Is.EqualTo(PeerCount));
         }
+    }
+
+    [Test, NonParallelizable, CancelAfter(30_000)]
+    public async Task In_flight_limit_grows_while_processing_is_idle_and_shrinks_when_responses_queue(CancellationToken cancellationToken)
+    {
+        const int addedSlots = InFlightCap;
+        TestFeed feed = new(totalRequests: int.MaxValue);
+        BlockingDownloader downloader = new();
+        await using TestSyncPeerPool peerPool = new(peerCount: 10 * InFlightCap);
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task runTask = CreateDispatcher(feed, downloader, peerPool).Run(cts.Token);
+
+        try
+        {
+            // A timed-out request is replaced by one request only, even though processing is idle.
+            feed.HandlingResult = SyncResponseHandlingResult.LesserQuality;
+            await downloader.WaitForStarted(InFlightCap, cancellationToken);
+            downloader.Release(1);
+            await downloader.WaitForStarted(InFlightCap + 1, cancellationToken);
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started, Is.EqualTo(InFlightCap + 1), "a timeout must not raise the limit");
+
+            // Each useful response finds processing idle and the limit reached, so two requests replace it.
+            feed.HandlingResult = SyncResponseHandlingResult.OK;
+            for (int added = 1; added <= addedSlots; added++)
+            {
+                downloader.Release(1);
+                await downloader.WaitForStarted(InFlightCap + 1 + 2 * added, cancellationToken);
+            }
+
+            // Processing stalls: two responses reach it and the rest queue, so nothing new starts.
+            feed.LockHandleResponse();
+            int startedAtStall = downloader.Started;
+            int handledAfterStall = feed.HandledCount + InFlightCap + addedSlots;
+            downloader.Release(InFlightCap + addedSlots);
+            while (feed.CurrentlyHandling < MaxThreads) await Task.Delay(10, cancellationToken);
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started, Is.EqualTo(startedAtStall), "queued responses must hold back new requests");
+
+            // The two handled responses may still add a slot each, but the queue behind them gives slots up.
+            int limitWithoutShrinking = InFlightCap + addedSlots + MaxThreads;
+            feed.UnlockHandleResponse();
+            while (feed.HandledCount < handledAfterStall || downloader.Started - feed.HandledCount < InFlightCap)
+            {
+                await Task.Delay(10, cancellationToken);
+            }
+            await Task.Delay(200, cancellationToken);
+            Assert.That(downloader.Started - feed.HandledCount, Is.InRange(InFlightCap, limitWithoutShrinking - 1));
+        }
+        finally
+        {
+            cts.Cancel();
+            feed.UnlockHandleResponse();
+            await runTask.WaitAsync(cancellationToken);
+        }
+
+        Assert.That(peerPool.FreedCount, Is.EqualTo(peerPool.AllocatedCount));
     }
 
     [Test, CancelAfter(30_000)]

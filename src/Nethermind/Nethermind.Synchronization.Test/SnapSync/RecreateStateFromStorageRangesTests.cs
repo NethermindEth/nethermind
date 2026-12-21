@@ -102,6 +102,25 @@ namespace Nethermind.Synchronization.Test.SnapSync
         }
 
         [Test]
+        public void AddStorageRange_SlotWithEmptyValue_Rejected([Values(0, 1, 6)] int index, [Values] bool reconstructProofNodes)
+        {
+            Hash256 rootHash = _inputStorageTree!.RootHash;
+            PathWithStorageSlot[] validSlots = TestItem.Tree.SlotsWithPaths;
+            ValueHash256 path = index == 0 ? validSlots[0].Path.DecrementPath() : validSlots[index - 1].Path.IncrementPath();
+            PathWithStorageSlot[] slots = [.. validSlots[..index], new(path, []), .. validSlots[index..]];
+
+            using IContainer container = CreateContainer();
+            SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+            StorageRange storageRange = PrepareStorageRequest(TestItem.Tree.AccountAddress0, rootHash, Keccak.Zero);
+            AddRangeResult result = reconstructProofNodes
+                ? SnapProviderHelper.ReconstructStorageProofNodes(container.Resolve<ISnapTrieFactory>(), storageRange.Accounts[0], slots, Keccak.Zero, Keccak.MaxValue, EmptyByteArrayList.Instance)
+                : snapProvider.AddStorageRangeForAccount(storageRange, 0, slots);
+
+            Assert.That(result, Is.EqualTo(AddRangeResult.InvalidProof));
+        }
+
+        [Test]
         public void RecreateAccountStateFromMultipleRange()
         {
             Hash256 rootHash = _inputStorageTree!.RootHash;   // "..."

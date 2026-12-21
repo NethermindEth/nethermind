@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Collections;
 using System.Net;
 using Autofac;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -117,7 +117,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(1);
+        JoinSyncSubnets(node, 0);
         SyncCommitteeMessage everySubnet = SyncMessage(state, 0, HeadSlot, HeadRoot);
         SyncCommitteeMessage submitted = SyncMessage(state, 2, HeadSlot, HeadRoot);
         switch (flaw)
@@ -135,7 +135,7 @@ public class SyncCommitteeApiTests
         SyncCommitteeContribution first = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 0, HeadRoot, CancellationToken.None);
         SyncCommitteeContribution second = await node.SyncCommittee.ProduceSyncCommitteeContribution(HeadSlot, 1, HeadRoot, CancellationToken.None);
 
-        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
         bool accepted = refusal is null;
         (string, byte[])[] published =
         [
@@ -190,7 +190,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(0b0111);
+        JoinSyncSubnets(node, 0, 1, 2);
         // Validator 2 is in subcommittee 0 only, validator 0 in every one.
         SyncCommitteeMessage message = SyncMessage(state, 2, HeadSlot, HeadRoot);
         ulong subnet = 0;
@@ -237,7 +237,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(flaw == ContributionFlaw.UnjoinedTopic ? 0UL : 1UL);
+        if (flaw != ContributionFlaw.UnjoinedTopic) JoinSyncSubnets(node, 0);
         (int[] aggregators, int nonMemberAggregator, int nonAggregator) = SubcommitteeZeroSelection.Value;
         SyncCommitteeContribution contribution = Contribution(state, 0, 2);
         int aggregator = flaw switch { ContributionFlaw.NotAggregator => nonAggregator, ContributionFlaw.NotInSubcommittee => nonMemberAggregator, _ => aggregators[0] };
@@ -280,7 +280,7 @@ public class SyncCommitteeApiTests
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
-        node.Gossip.SetSyncCommitteeSubnets(1);
+        JoinSyncSubnets(node, 0);
         int[] aggregators = SubcommitteeZeroSelection.Value.Aggregators;
         SignedContributionAndProof accepted = Signed(state, aggregators[0], Contribution(state, 0, 2));
         SignedContributionAndProof sameAggregator = Signed(state, aggregators[0], Contribution(state, 0, 3));
@@ -306,13 +306,37 @@ public class SyncCommitteeApiTests
     }
 
     [Test]
+    public async Task Contribution_accepted_but_not_published_is_published_when_submitted_again()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = SyncCommitteeHeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        int aggregator = SubcommitteeZeroSelection.Value.Aggregators[0];
+        SignedContributionAndProof contribution = Signed(state, aggregator, Contribution(state, 0, 2)), otherOfTheAggregator = Signed(state, aggregator, Contribution(state, 0, 3));
+
+        node.PublishFails = true;
+        IReadOnlyList<SubmissionFailure> failed = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> failedAgain = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+        node.PublishFails = false;
+        IReadOnlyList<SubmissionFailure> retried = await node.SyncCommittee.SubmitContributionAndProofs([otherOfTheAggregator, contribution], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> again = await node.SyncCommittee.SubmitContributionAndProofs([contribution], CancellationToken.None);
+
+        string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), GossipTopics.SyncCommitteeContributionAndProof);
+        SubmissionFailure notPublished = new(0, "The contribution was not published: no peers on the topic");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((failed, failedAgain), Is.EqualTo((new[] { notPublished }, new[] { notPublished })));
+        Assert.That((retried, again), Is.EqualTo((Array.Empty<SubmissionFailure>(), Array.Empty<SubmissionFailure>())));
+        Assert.That(node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution))) }),
+            "only the contribution accepted is published, once; another of its aggregator is seen");
+    }
+
+    [Test]
     public async Task Sync_committee_subscriptions_join_and_advertise_their_subnets_and_the_contribution_topic_until_their_end()
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Store.EnsureSchemaVersion();
-        Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
-        byte[] digest = ForkDigest.Compute(node.Spec, HeadEpoch);
-        node.Gossip.Start(topicId => topics.TryGetValue(topicId, out GossipDigestWindowTests.RecordingTopic? topic) ? topic : topics[topicId] = new GossipDigestWindowTests.RecordingTopic(), digest);
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        node.Gossip.SubscribeDigest(digest);
         node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong sequence = node.Metadata.Current.SeqNumber;
         ulong periodEnd = (SyncPeriod + 1) * Presets.EpochsPerSyncCommitteePeriod;
@@ -340,7 +364,32 @@ public class SyncCommitteeApiTests
         Assert.That(node.Heads.CaptureState, Is.True, "checking a joined subnet's messages needs the head state");
 
         ((ulong[], ulong[], ulong[], ulong), bool) SyncAdvertised() =>
-            (Advertised(node, topics, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(topics, digest, GossipTopics.SyncCommitteeContributionAndProof));
+            (Advertised(node, digest, GossipTopics.SyncCommitteeTopicNames, node.Metadata.Current.Syncnets!, "syncnets"), IsJoined(node, digest, GossipTopics.SyncCommitteeContributionAndProof));
+    }
+
+    [Test]
+    public void A_sync_committee_subnet_change_that_throws_is_completed_by_the_next_call([Values] bool stillWanted)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        node.Store.EnsureSchemaVersion();
+        ForkDigest digest = ForkDigest.Compute(node.Spec, HeadEpoch);
+        string[] names = [GossipTopics.SyncCommitteeTopicNames[0], GossipTopics.SyncCommitteeContributionAndProof];
+        node.Gossip.SubscribeDigest(digest);
+        node.Discovery.CreateDiscv5Services(IPAddress.Loopback);
+
+        node.SyncSubnets.Add(0, HeadEpoch + 1);
+        node.FailingTopic = GossipTopics.Topic(digest, names[1]);
+        Assert.That(() => node.SyncSubnets.Update(HeadEpoch), Throws.InvalidOperationException);
+        node.FailingTopic = null;
+        node.SyncSubnets.Update(stillWanted ? HeadEpoch : HeadEpoch + 1);
+
+        Assert.That(names.Select(name => IsJoined(node, digest, name)), Is.All.EqualTo(stillWanted));
+    }
+
+    private static void JoinSyncSubnets(ValidatorNode node, params ulong[] subnets)
+    {
+        foreach (ulong subnet in subnets) node.SyncSubnets.Add(subnet, HeadEpoch + 1);
+        node.SyncSubnets.Update(HeadEpoch);
     }
 
     private static byte[]? Encoded(SyncCommitteeContribution? contribution) => contribution is null ? null : SyncCommitteeContribution.Encode(contribution);
@@ -353,19 +402,19 @@ public class SyncCommitteeApiTests
     }
 
     /// <summary>The subnets of <paramref name="topicNames"/> joined on <paramref name="digest"/>, set in <paramref name="metadataBits"/> and in the ENR entry <paramref name="enrKey"/>, and the metadata sequence number.</summary>
-    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest,
+    private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, ForkDigest digest,
         string[] topicNames, BitArray metadataBits, string enrKey)
     {
         IEnumerable<ulong> subnets = Enumerable.Range(0, topicNames.Length).Select(static subnet => (ulong)subnet);
-        BitArray? enr = node.Discovery.LocalNodeRecord.GetObj<byte[]>(enrKey) is { } bytes ? new BitArray(bytes) : null;
-        return ([.. subnets.Where(subnet => IsJoined(topics, digest, topicNames[subnet]))],
+        BitArray? enr = node.Discovery.LocalNodeRecord.GetObj<Syncnets>(enrKey)?.ToBitArray();
+        return ([.. subnets.Where(subnet => IsJoined(node, digest, topicNames[subnet]))],
             [.. subnets.Where(subnet => metadataBits[(int)subnet])],
             [.. subnets.Where(subnet => enr?[(int)subnet] == true)],
             node.Metadata.Current.SeqNumber);
     }
 
-    private static bool IsJoined(Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest, string topicName) =>
-        topics.TryGetValue(GossipTopics.Topic(digest, topicName), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed;
+    private static bool IsJoined(ValidatorNode node, ForkDigest digest, string topicName) =>
+        node.Topics.TryGetValue(GossipTopics.Topic(digest, topicName), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed;
 
     /// <summary>
     /// <see cref="HeadState"/> with a current sync committee whose first subcommittee holds validators 0 to 31 at four positions each, and

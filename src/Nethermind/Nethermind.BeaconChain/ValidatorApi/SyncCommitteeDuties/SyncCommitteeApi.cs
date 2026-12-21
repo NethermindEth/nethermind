@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
+using System.Collections.Concurrent;
 using Nethermind.BeaconChain.ForkChoice;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -18,7 +19,8 @@ namespace Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 /// <remarks>
 /// Sync committee messages and contributions go through their gossip checks in <see cref="SyncCommitteeValidator"/> on the calling thread
 /// against the head snapshot, are published, and are pooled in the <see cref="SyncCommitteePool"/> contributions are served from; they never
-/// reach the worker, as fork choice does not count them.
+/// reach the worker, as fork choice does not count them. An accepted contribution whose publication failed is held until the slot after its
+/// own ends, and published when it is submitted again.
 /// </remarks>
 public sealed class SyncCommitteeApi(
     BeaconChainSpec spec,
@@ -29,6 +31,9 @@ public sealed class SyncCommitteeApi(
     SyncCommitteeSubnets syncCommitteeSubnets,
     ValidatorApiHead apiHead) : ISyncCommitteeApi
 {
+    // Accepted contributions whose publication failed, by what gossip marks an aggregator seen by.
+    private readonly ConcurrentDictionary<(ulong Slot, ulong AggregatorIndex, ulong SubcommitteeIndex), byte[]> _unpublished = new();
+
     /// <inheritdoc/>
     public ValueTask<DutiesResult<SyncDuty>> GetSyncDuties(ulong epoch, IReadOnlyList<ulong> validatorIndices, CancellationToken cancellationToken)
     {
@@ -157,6 +162,11 @@ public sealed class SyncCommitteeApi(
         }
 
         apiHead.RequireHeadState();
+        foreach (KeyValuePair<(ulong Slot, ulong AggregatorIndex, ulong SubcommitteeIndex), byte[]> held in _unpublished)
+        {
+            if (held.Key.Slot + 1 < slotClock.CurrentSlot) _unpublished.TryRemove(held.Key, out _);
+        }
+
         List<SubmissionFailure> failures = [];
         for (int i = 0; i < contributions.Count; i++)
         {
@@ -164,9 +174,8 @@ public sealed class SyncCommitteeApi(
             SyncCommitteeCheck check = syncCommitteeValidator.CheckContribution(contribution);
             string? refusal = check switch
             {
-                { Validity: MessageValidity.Accepted } => apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(contribution.Message!.Contribution!.Slot)), GossipTopics.SyncCommitteeContributionAndProof),
-                    Snappy.CompressToArray(SignedContributionAndProof.Encode(contribution)), "contribution"),
-                { Validity: MessageValidity.Ignored, Reason: GossipDropReason.Duplicate } => null,
+                { Validity: MessageValidity.Accepted } => Publish(contribution, seen: false),
+                { Validity: MessageValidity.Ignored, Reason: GossipDropReason.Duplicate } => Publish(contribution, seen: true),
                 _ => check.Refusal,
             };
             if (refusal is not null) failures.Add(new SubmissionFailure(i, refusal));
@@ -175,11 +184,26 @@ public sealed class SyncCommitteeApi(
         return new(failures);
     }
 
+    /// <summary>Publishes <paramref name="signed"/>, or when it was already <paramref name="seen"/>, only if its own earlier publication failed.</summary>
+    /// <returns>Why the contribution was not published, or <c>null</c>.</returns>
+    private string? Publish(SignedContributionAndProof signed, bool seen)
+    {
+        SyncCommitteeContribution contribution = signed.Message!.Contribution!;
+        (ulong, ulong, ulong) held = (contribution.Slot, signed.Message.AggregatorIndex, contribution.SubcommitteeIndex);
+        byte[] compressed = Snappy.CompressToArray(SignedContributionAndProof.Encode(signed));
+        if (seen && !(_unpublished.TryGetValue(held, out byte[]? unpublished) && unpublished.AsSpan().SequenceEqual(compressed))) return null;
+
+        string? refusal = apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(contribution.Slot)), GossipTopics.SyncCommitteeContributionAndProof), compressed, "contribution");
+        if (refusal is null) _unpublished.TryRemove(held, out _);
+        else _unpublished[held] = compressed;
+        return refusal;
+    }
+
     /// <summary>Publishes <paramref name="message"/> on each sync committee subnet set in <paramref name="subnets"/>.</summary>
     /// <returns>Why the message was not published, or <c>null</c>.</returns>
     private string? Publish(SyncCommitteeMessage message, ulong subnets)
     {
-        byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(message.Slot));
+        ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(message.Slot));
         byte[] compressed = Snappy.CompressToArray(SyncCommitteeMessage.Encode(message));
         for (int subnet = 0; subnet < SyncCommitteeContribution.SubnetCount; subnet++)
         {

@@ -25,8 +25,9 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <para>
 /// A committee signs from the last slot before its period until the last slot but one of it (altair/validator.md "Sync Committee"), so the
 /// message of a slot is signed by the committee of the next slot's period. A third into each slot the validators on duty sign the head
-/// block root, and the messages are submitted in one call. Two thirds in, each signs a selection proof for each subcommittee it is in;
-/// each one selected signs the node's contribution of its subcommittee for that root, and the contributions are submitted in one call.
+/// block root, and the messages are submitted in one call. Meanwhile each signs a selection proof for each subcommittee it is in, so that
+/// two thirds in only one signature is left: each one selected signs the node's contribution of its subcommittee for that root, and the
+/// contributions are submitted in one call.
 /// </para>
 /// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless. Gloas slots are not performed.</para>
 /// </remarks>
@@ -95,9 +96,11 @@ public sealed class SyncCommitteeDutyRunner(
                 IReadOnlyList<SyncDuty> duties = DutiesAt(slot);
                 if (duties.Count == 0) continue;
 
-                Hash256? blockRoot = await SignMessagesAsync(slot, duties, cancellationToken);
+                Task<Hash256?> signingMessages = SignMessagesAsync(slot, duties, cancellationToken);
+                Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> selecting = SelectAggregationsAsync(slot, duties, cancellationToken);
+                await Task.WhenAll(signingMessages, selecting);
                 await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _contributionDueMilliseconds, cancellationToken);
-                await ContributeAsync(slot, blockRoot, duties, cancellationToken);
+                await ContributeAsync(slot, await signingMessages, await selecting, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -217,12 +220,9 @@ public sealed class SyncCommitteeDutyRunner(
         }
     }
 
-    /// <summary>
-    /// Has each validator on duty sign a selection proof for each of its subcommittees, and each one selected sign the node's contribution
-    /// of the subcommittee for <paramref name="blockRoot"/>, and submits them in one call (altair/validator.md "Sync committee contributions").
-    /// </summary>
-    /// <param name="blockRoot">The block root the messages of the slot signed, or <c>null</c> when it was not read, which leaves nothing to aggregate.</param>
-    private async Task ContributeAsync(ulong slot, Hash256? blockRoot, IReadOnlyList<SyncDuty> duties, CancellationToken cancellationToken)
+    /// <summary>Has each validator on duty sign a selection proof for each of its subcommittees (altair/validator.md "Aggregation selection").</summary>
+    /// <returns>The subcommittees whose contribution a validator is selected to aggregate, with the proof that selects it.</returns>
+    private async Task<List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)>> SelectAggregationsAsync(ulong slot, IReadOnlyList<SyncDuty> duties, CancellationToken cancellationToken)
     {
         List<(SyncDuty Duty, ulong SubcommitteeIndex)> memberships = [];
         foreach (SyncDuty duty in duties)
@@ -252,6 +252,16 @@ public sealed class SyncCommitteeDutyRunner(
                 aggregations.Add((memberships[i].Duty, memberships[i].SubcommitteeIndex, selectionProof));
         }
 
+        return aggregations;
+    }
+
+    /// <summary>
+    /// Has the validator of each of <paramref name="aggregations"/> sign the node's contribution of the subcommittee for
+    /// <paramref name="blockRoot"/>, and submits them in one call (altair/validator.md "Sync committee contributions").
+    /// </summary>
+    /// <param name="blockRoot">The block root the messages of the slot signed, or <c>null</c> when it was not read, which leaves nothing to aggregate.</param>
+    private async Task ContributeAsync(ulong slot, Hash256? blockRoot, List<(SyncDuty Duty, ulong SubcommitteeIndex, BlsSignature SelectionProof)> aggregations, CancellationToken cancellationToken)
+    {
         if (aggregations.Count == 0) return;
         if (blockRoot is null)
         {

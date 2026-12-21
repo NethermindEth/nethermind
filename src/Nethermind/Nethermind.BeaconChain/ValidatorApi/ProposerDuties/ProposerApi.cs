@@ -28,7 +28,7 @@ public sealed class ProposerApi(
     BeaconChainSpec spec,
     SlotClock slotClock,
     BeaconSyncOrchestrator orchestrator,
-    GossipRouter gossip,
+    IGossipSeen gossipSeen,
     SingleAttestationValidator attestationValidator,
     AttestationPool attestationPool,
     ProposerPreparations proposerPreparations,
@@ -133,10 +133,10 @@ public sealed class ProposerApi(
         if (CheckGossipBlock(head, state, signed) is { } refusal) throw ValidatorApiHead.InvalidRequest(refusal);
         DataColumnSidecar[] columns = DataColumns(signed, contents) ?? throw ValidatorApiHead.InvalidRequest("The blobs or their cell proofs do not match the block's KZG commitments.");
 
-        byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(block.Slot));
+        ForkDigest digest = ForkDigest.Compute(spec, spec.GetEpoch(block.Slot));
         string? failure = apiHead.Publish(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), Snappy.CompressToArray(SignedBeaconBlock.Encode(signed)), "block");
         if (failure is not null) throw ValidatorApiHead.NotReady(failure);
-        gossip.MarkProposalSeen(block.Slot, block.ProposerIndex);
+        gossipSeen.MarkProposalSeen(block.Slot, block.ProposerIndex);
         foreach (DataColumnSidecar column in columns)
         {
             string topic = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(CustodyGroups.ComputeSubnetForDataColumnSidecar(column.Index)));
@@ -158,7 +158,7 @@ public sealed class ProposerApi(
         if (block.Slot > latestSlot) return $"Slot {block.Slot} is in the future.";
         ulong finalizedSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(head.Status.FinalizedEpoch);
         if (block.Slot <= finalizedSlot) return $"Slot {block.Slot} is not after the finalized slot {finalizedSlot}.";
-        if (gossip.IsProposalSeen(block.Slot, block.ProposerIndex)) return $"A block of proposer {block.ProposerIndex} at slot {block.Slot} was already seen.";
+        if (gossipSeen.IsProposalSeen(block.Slot, block.ProposerIndex)) return $"A block of proposer {block.ProposerIndex} at slot {block.Slot} was already seen.";
 
         ForkChoiceSnapshotNode? parent = null;
         foreach (ForkChoiceSnapshotNode node in head.ForkChoice?.Nodes ?? [])

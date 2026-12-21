@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using System.Net;
 using Autofac;
 using Autofac.Core;
@@ -51,7 +52,7 @@ public class BeaconChainPluginTests
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task Started_libp2p_host_runs_the_gossip_validator_on_every_pubsub_message(CancellationToken token)
+    public async Task Started_libp2p_host_registers_its_gossip_validator(CancellationToken token)
     {
         using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
         await using BeaconP2P p2p = container.Resolve<BeaconP2P>();
@@ -67,12 +68,22 @@ public class BeaconChainPluginTests
             Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Deferred));
             Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).OnDeferredMessage, Is.Not.Null, "a deferred message the router cannot dispatch is dropped");
         }
+    }
 
-        ITopic topic = p2p.GetTopic(unknown.Topic);
-        topic.Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = unknown.Topic }), Is.EqualTo(MessageValidity.Throttled));
-        p2p.GetTopic(blockTopic).Unsubscribe();
-        Assert.That(p2p.VerifyMessageForTest?.Invoke(p2p.LocalPeerId!, new Message { Topic = blockTopic }), Is.EqualTo(MessageValidity.Throttled));
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task Plugin_wiring_subscribes_gossip_on_the_libp2p_host_once_it_has_started(CancellationToken token)
+    {
+        await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { P2PPort = 0 }).Build();
+        IGossipRouter router = container.Resolve<IGossipRouter>();
+        BeaconP2P p2p = container.Resolve<BeaconP2P>();
+        ForkDigest digest = ForkDigest.Compute(BeaconChainSpec.Mainnet, 0);
+
+        Assert.That(() => router.SubscribeDigest(digest), Throws.InvalidOperationException);
+        await p2p.StartAsync(token);
+        router.SubscribeDigest(digest);
+
+        Assert.That(((PubsubRouter)p2p.RoutingStateForTest!).GetTopic(GossipTopics.Topic(digest, GossipTopics.BeaconBlock), subscribe: false).IsSubscribed);
     }
 
     [Test]
@@ -103,7 +114,7 @@ public class BeaconChainPluginTests
         List<string> missing = [];
         foreach (ulong epoch in GossipTopics.DigestRotationEpochs(spec, 0).Prepend(0UL))
         {
-            byte[] digest = ForkDigest.Compute(spec, epoch);
+            ForkDigest digest = ForkDigest.Compute(spec, epoch);
             string[] names = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames, .. GossipTopics.BeaconAttestationTopicNames];
             for (ulong subnet = 0; subnet < Eip7594DasConstants.DataColumnSidecarSubnetCount; subnet++)
             {
@@ -157,6 +168,7 @@ public class BeaconChainPluginTests
         PubsubSettings settings = p2p.PubsubSettingsForTest;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(settings.AutoConnect, Is.False);
         Assert.That(settings.MaxRpcBytes, Is.EqualTo(12_234_442));
         Assert.That(settings.MaxIwantResponseBytes, Is.EqualTo(12_234_442));
         // (64 committees * 16 target aggregators + 512 PTC votes + 128 column subnets + 5 single-message topics) per slot, over 64 slots.
@@ -168,7 +180,7 @@ public class BeaconChainPluginTests
     {
         await using IContainer container = BeaconChainTestContainer.Builder(config: new BeaconChainConfig { Discv5Port = 0 }).Build();
         BeaconDiscovery discovery = container.Resolve<BeaconDiscovery>();
-        PeerManager peerManager = container.Resolve<PeerManager>();
+        BeaconPeerManager peerManager = container.Resolve<BeaconPeerManager>();
 
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 
@@ -190,8 +202,8 @@ public class BeaconChainPluginTests
 
         Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, instances[r.Dependency]))), Is.EquivalentTo(new[]
         {
-            (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
-            (typeof(GossipRouter), typeof(SyncCommitteeValidator), true),
+            (typeof(AttestationGossipHandler), typeof(SingleAttestationValidator), true),
+            (typeof(SyncCommitteeSubnets), typeof(SyncCommitteeValidator), true),
             (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
             (typeof(BeaconSyncOrchestrator), typeof(SyncCommitteeSubnets), true),
             (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
