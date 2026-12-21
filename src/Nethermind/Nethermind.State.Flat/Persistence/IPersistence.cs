@@ -133,6 +133,10 @@ public interface IPersistence
         void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp);
         void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp);
 
+        /// <summary>Writes a storage node with the slot code its record carries, which a layout with buckets uses to leave a bucket out.</summary>
+        /// <param name="slotCode">See <see cref="Nethermind.Trie.NodeBuffer.NodeRecordCodec.SlotCodeOf"/>.</param>
+        void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp, byte slotCode) => SetStorageTrieNode(address, path, rlp);
+
         /// <summary>
         /// Writes a slot whose value is already the trie-leaf RLP byte string (<c>RLP(stripped)</c>), as produced
         /// during sync. When slot values are RLP-wrapped the bytes are stored verbatim; in raw mode the value is

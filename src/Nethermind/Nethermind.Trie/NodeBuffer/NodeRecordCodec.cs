@@ -29,7 +29,7 @@ internal enum NodeRecordKind : byte
 /// All fields are little-endian:
 /// <code>
 /// 0   1   kind (<see cref="NodeRecordKind"/>)
-/// 1   1   0
+/// 1   1   slot code of a storage node, see <see cref="SlotCodeOf"/>, else 0
 /// 2   2   hash mask: bit i set when child i is referenced by hash (an extension's child is bit 0)
 /// 4   4   RLP length
 /// 8   32  keccak256 of the RLP
@@ -47,6 +47,7 @@ internal static class NodeRecordCodec
     public const int RootKeyLength = 88;
     public const int RecordAlignment = 8;
 
+    public const int SlotCodeOffset = 1;
     public const int HashMaskOffset = 2;
     public const int RlpLengthOffset = 4;
     public const int HashOffset = 8;
@@ -54,6 +55,34 @@ internal static class NodeRecordCodec
 
     public const uint TransientGenerationMask = 1u << 31;
     public const ulong TransientPointerMask = (ulong)TransientGenerationMask << OffsetBits;
+
+    /// <summary>The slot code of a subtree with no known slot count.</summary>
+    public const byte UnknownSlots = 0;
+
+    /// <summary>The slot code of a subtree with more slots than a code holds exactly, or with a leaf flat storage cannot reproduce.</summary>
+    public const byte ManySlots = byte.MaxValue;
+
+    /// <summary>The slot code of a subtree of <paramref name="count"/> slots: the count plus one, saturating at <see cref="ManySlots"/>.</summary>
+    public static byte SlotCodeOf(int count) => count >= ManySlots - 1 ? ManySlots : (byte)(count + 1);
+
+    /// <returns>Whether <paramref name="code"/> holds an exact slot count.</returns>
+    public static bool TryGetSlots(byte code, out int count)
+    {
+        count = code - 1;
+        return code is not UnknownSlots and not ManySlots;
+    }
+
+    /// <summary>The slot code of a subtree of <paramref name="code"/> once <paramref name="delta"/> slots are added or, when negative, removed.</summary>
+    public static byte AddSlots(byte code, int delta) =>
+        code is UnknownSlots or ManySlots ? code : code - 1 + delta is var count && count >= 0 ? SlotCodeOf(count) : UnknownSlots;
+
+    /// <summary>Whether a storage leaf value, the RLP of the slot, is the minimal one flat storage reproduces.</summary>
+    public static bool IsMinimalSlotValue(ReadOnlySpan<byte> value)
+    {
+        if (value.Length == 1) return value[0] is > 0 and < 0x80;
+        int length = value.Length - 1;
+        return length is >= 1 and <= 32 && value[0] == 0x80 + length && (length == 1 ? value[1] >= 0x80 : value[1] != 0);
+    }
 
     public static bool IsTransient(ulong pointer) => (pointer & TransientPointerMask) != 0;
 

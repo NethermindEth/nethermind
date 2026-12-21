@@ -298,7 +298,8 @@ public class FlatTrieVerifierStreamingTests(bool elideStorageLeaves, bool elideS
                 batch.SetStorage(_addresses[index], (UInt256)slot, slot < slots ? SlotValue(index, slot) : null);
             batch.SetAccount(_addresses[index], accounts[index]);
             foreach ((TreePath path, byte[] rlp) in collector.StateNodes) batch.SetStateTrieNode(path, rlp);
-            foreach ((TreePath path, byte[] rlp) in collector.StorageNodes) batch.SetStorageTrieNode(addressHash, path, rlp);
+            // Each with the slot code a commit that counted every node gives it: the slot count plus one.
+            foreach ((TreePath path, byte[] rlp) in collector.StorageNodes) batch.SetStorageTrieNode(addressHash, path, rlp, (byte)(SlotsUnder(path, slots) + 1));
         }
 
         _slotCounts[index] = slots;

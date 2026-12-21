@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Serialization.Rlp;
@@ -37,6 +40,9 @@ internal static class StorageTrieBuckets
     private static long _nextReaderId;
 
     [ThreadStatic] private static Bucket? _lastBucket;
+
+    /// <summary>The slots under the node this thread last rebuilt, set just before it is handed out, so a caller that resets it can tell a rebuilt node from a stored one.</summary>
+    [ThreadStatic] internal static int LastRebuiltSlots;
 
     /// <summary>A unique id for a reader, which a cached bucket is tied to, as it holds the slots of that reader's snapshot.</summary>
     internal static long NextReaderId() => Interlocked.Increment(ref _nextReaderId);
@@ -81,6 +87,7 @@ internal static class StorageTrieBuckets
         int length = WriteNode(slots[start..end], path.Length, rlp);
         if (ValueKeccak.Compute(rlp[..length]) != hash) return false;
 
+        LastRebuiltSlots = end - start;
         action(rlp[..length], arg);
         return true;
     }
@@ -88,12 +95,14 @@ internal static class StorageTrieBuckets
     /// <summary>Rebuilds the node at <paramref name="path"/> from the flat slots under it when they are a bucket.</summary>
     /// <param name="maxSlots">The most slots of a bucket.</param>
     /// <param name="hash">The expected hash, or null when the caller does not know it.</param>
+    /// <param name="shared">The buckets the reader rebuilt on its other threads, served without a range read; null for none.</param>
     /// <returns>Whether one to <paramref name="maxSlots"/> non-zero slots are under the path and, when <paramref name="hash"/> is given, the rebuilt node hashes to it.</returns>
     [SkipLocalsInit]
-    /// <param name="counts">Receives the slot count of every node of the rebuilt bucket, for block persistence; null for none.</param>
     public static bool TryRebuild<TArg>(IPersistence.IPersistenceReader reader, long readerId, in ValueHash256 address, in TreePath path, int maxSlots,
-        ValueHash256? hash, StorageBucketCounts? counts, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        ValueHash256? hash, ReadOnlySpanAction<byte, TArg> action, TArg arg, SharedBuckets? shared = null) where TArg : allows ref struct
     {
+        if (hash is { } known && shared is not null && shared.TryRebuild(address, path, known, action, arg)) return true;
+
         Bucket bucket = _lastBucket ??= new Bucket();
         bucket.ReaderId = 0;
 
@@ -101,18 +110,90 @@ internal static class StorageTrieBuckets
         if (count == 0 || count > maxSlots) return false;
 
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
-        CountSink sink = new(counts);
-        int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp, ref sink);
+        int length = WriteNode(bucket.Slots.AsSpan(0, count), path.Length, rlp);
         ValueHash256 rebuilt = ValueKeccak.Compute(rlp[..length]);
         if (hash is { } expected && rebuilt != expected) return false;
 
-        counts?.Record(rebuilt, count);
+        shared?.Add(address, path, bucket.Slots.AsSpan(0, count));
         bucket.ReaderId = readerId;
         bucket.Address = address;
         bucket.Root = path;
         bucket.Count = count;
 
+        LastRebuiltSlots = count;
         action(rlp[..length], arg);
+        return true;
+    }
+
+    /// <summary>The buckets one reader rebuilt, shared by its threads; the slots of a reader's snapshot never change.</summary>
+    internal sealed class SharedBuckets
+    {
+        // Bounds the memory a long-lived reader holds; a full set only misses.
+        private const int MaxBuckets = 1 << 17;
+
+        private readonly ConcurrentDictionary<(ValueHash256 Address, TreePath Root), Slot[]> _buckets = new();
+
+        public void Add(in ValueHash256 address, in TreePath root, ReadOnlySpan<Slot> slots)
+        {
+            if (_buckets.Count < MaxBuckets) _buckets.TryAdd((address, root), slots.ToArray());
+        }
+
+        /// <summary>Rebuilds the node at <paramref name="path"/> from a shared bucket whose root is at or above it.</summary>
+        [SkipLocalsInit]
+        public bool TryRebuild<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            if (_buckets.IsEmpty) return false;
+            for (int depth = path.Length; depth >= 0; depth--)
+            {
+                if (!_buckets.TryGetValue((address, path.Truncate(depth)), out Slot[]? slots)) continue;
+
+                int start = 0;
+                while (start < slots.Length && !HasPrefix(slots[start].Key, path)) start++;
+                int end = start;
+                while (end < slots.Length && HasPrefix(slots[end].Key, path)) end++;
+                if (end == start) return false;
+
+                Span<byte> rlp = stackalloc byte[MaxNodeLength];
+                int length = WriteNode(slots.AsSpan(start, end - start), path.Length, rlp);
+                if (ValueKeccak.Compute(rlp[..length]) != hash) return false;
+
+                LastRebuiltSlots = end - start;
+                action(rlp[..length], arg);
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    private static readonly ReadOnlySpanAction<byte, ArrayPoolList<byte>> CopyRlp = static (rlp, scratch) => scratch.AddRange(rlp);
+
+    /// <summary>
+    /// Loads a storage node from persistence for a bulk set, as a record carrying its slot count when it was rebuilt from a
+    /// bucket, so the nodes a commit writes over it are counted as the warm-up's are.
+    /// </summary>
+    [SkipLocalsInit]
+    internal static bool LoadPersisted<TArg>(ReadOnlySnapshotBundle bundle, Hash256? address, in TreePath path, in ValueHash256 hash,
+        ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+    {
+        if (address is null) return bundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, action, arg);
+
+        using ArrayPoolList<byte> scratch = new(MaxNodeLength);
+        LastRebuiltSlots = 0;
+        if (!bundle.TryLoadPersistedRlp(address, path, hash, ReadFlags.None, CopyRlp, scratch)) return false;
+
+        ReadOnlySpan<byte> rlp = scratch.AsSpan();
+        if (LastRebuiltSlots == 0 || LeafRlp.IsLeaf(rlp))
+        {
+            action(rlp, arg);
+            return true;
+        }
+
+        NodeRecordCodec.Decode(rlp, out NodeRecordKind kind, out ushort hashMask);
+        Span<byte> record = stackalloc byte[NodeRecordCodec.Length(BitOperations.PopCount(hashMask), rlp.Length)];
+        NodeRecordCodec.WriteFromRlp(rlp, kind, hashMask, hash, 0, record);
+        record[NodeRecordCodec.SlotCodeOffset] = NodeRecordCodec.SlotCodeOf(LastRebuiltSlots);
+        action(record, arg);
         return true;
     }
 
@@ -159,19 +240,6 @@ internal static class StorageTrieBuckets
     [SkipLocalsInit]
     internal static int WriteNode(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination)
     {
-        CountSink none = default;
-        return WriteNode(slots, depth, destination, ref none);
-    }
-
-    /// <summary>Records the slot count of every node below a rebuilt node that its parent references by hash.</summary>
-    private readonly struct CountSink(StorageBucketCounts? counts)
-    {
-        public void Add(in ValueHash256 hash, int slots) => counts?.Record(hash, slots);
-    }
-
-    [SkipLocalsInit]
-    private static int WriteNode(ReadOnlySpan<Slot> slots, int depth, Span<byte> destination, ref CountSink sink)
-    {
         ref readonly Slot first = ref slots[0];
         if (slots.Length == 1)
         {
@@ -188,7 +256,7 @@ internal static class StorageTrieBuckets
         if (common > 0)
         {
             for (int i = 0; i < common; i++) nibbles[i] = (byte)Nibble(first.Key, depth + i);
-            ChildRef child = ChildOf(slots, depth + common, ref sink);
+            ChildRef child = ChildOf(slots, depth + common);
             return NodeRlp.WriteExtension(nibbles[..common], child, destination);
         }
 
@@ -200,7 +268,7 @@ internal static class StorageTrieBuckets
             int nibble = Nibble(slots[start].Key, depth);
             int end = start + 1;
             while (end < slots.Length && Nibble(slots[end].Key, depth) == nibble) end++;
-            children[nibble] = ChildOf(slots[start..end], depth + 1, ref sink);
+            children[nibble] = ChildOf(slots[start..end], depth + 1);
             start = end;
         }
 
@@ -276,14 +344,12 @@ internal static class StorageTrieBuckets
     }
 
     [SkipLocalsInit]
-    private static ChildRef ChildOf(ReadOnlySpan<Slot> slots, int depth, ref CountSink sink)
+    private static ChildRef ChildOf(ReadOnlySpan<Slot> slots, int depth)
     {
         Span<byte> rlp = stackalloc byte[MaxNodeLength];
-        int length = WriteNode(slots, depth, rlp, ref sink);
+        int length = WriteNode(slots, depth, rlp);
         if (length < ValueHash256.MemorySize) return ChildRef.ForInline(rlp[..length]);
 
-        ValueHash256 hash = ValueKeccak.Compute(rlp[..length]);
-        sink.Add(hash, slots.Length);
-        return ChildRef.ForHash(hash, 0);
+        return ChildRef.ForHash(ValueKeccak.Compute(rlp[..length]), 0);
     }
 }

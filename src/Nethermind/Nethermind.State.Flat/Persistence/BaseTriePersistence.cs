@@ -251,6 +251,14 @@ public static class BaseTriePersistence
             }
         }
 
+        /// <summary>Deletes any storage node at <paramref name="path"/> without checking that one is stored.</summary>
+        [SkipLocalsInit]
+        internal void DeleteStorageTrieNode(in ValueHash256 address, in TreePath path)
+        {
+            if (path.Length <= ShortenedPathThreshold) storageNodes.Set(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, path), null, flags);
+            else fallbackNodes.Set(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), null, flags);
+        }
+
         [SkipLocalsInit]
         internal void DeleteStorageTrieNodeIfStored(in ValueHash256 address, in TreePath path)
         {

@@ -50,33 +50,152 @@ public class StorageTrieBucketsTests
         using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
         {
             WriteSlots(batch, Contract, slots);
-            WriteNodes(batch, Contract, nodes);
+            WriteNodes(batch, nodes, path => SlotCode(SlotsUnder(path, slots)));
         }
 
         Assert.That(StoredNodeCount(db), Is.EqualTo(ExpectedStored(nodes, slots)));
         AssertNodesLoad(persistence, Contract, nodes, slots, storedNonBuckets: true);
     }
 
-    /// <summary>A block changing a storage whose buckets sync left out stores the nodes it writes, and every node of the new trie loads.</summary>
+    /// <summary>
+    /// A block inserting into or deleting from a storage whose buckets sync left out stores every node over a bucket, and every
+    /// node it writes over a node that was stored, whose count it does not know; it leaves out the others; every node loads.
+    /// </summary>
     [TestCase(10, 13)]
     [TestCase(10, 60)]
     [TestCase(60, 10)]
+    [TestCase(60, 13)]
     [TestCase(60, 300)]
     public void Block_batch_over_elided_buckets_keeps_every_node_loadable(int before, int after)
     {
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
-        IPersistence persistence = CreatePersistence(db);
+        RocksDbPersistence persistence = CreatePersistence(db);
+        SnapWholeStorage(persistence, before);
+
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(after);
+        List<(TreePath Path, byte[] Rlp)> written = Changed(BuildStorageTrie(before), nodes);
+        using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
+        {
+            WriteSlotChanges(batch, before, after);
+            WriteNodes(batch, written, path => CommitSlotCode(path, before, after));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((TreePath path, byte[] _) in nodes.Where(static n => !LeafRlp.IsLeaf(n.Rlp)))
+            {
+                bool storedUnknown = written.Any(n => n.Path == path) && SlotsUnder(path, before) > BucketSize;
+                Assert.That(IsStored(db, path), Is.EqualTo(SlotsUnder(path, after) > BucketSize || storedUnknown), $"node at {path}");
+            }
+        }
+
+        AssertNodesLoad(persistence, Contract, nodes, after, storedNonBuckets: true);
+    }
+
+    /// <summary>
+    /// Blocks that grow a storage past a bucket and shrink it back, with every node's count known, store exactly the nodes
+    /// over a bucket: the top of a grown bucket is written, and a node that becomes a bucket is deleted where it was stored;
+    /// every node loads.
+    /// </summary>
+    [TestCase(10, 60)]
+    [TestCase(13, 17)]
+    [TestCase(17, 16)]
+    [TestCase(60, 10)]
+    [TestCase(300, 13)]
+    public void Block_batch_with_known_counts_stores_exactly_the_nodes_over_a_bucket(int before, int after)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        RocksDbPersistence persistence = CreatePersistence(db);
         SnapWholeStorage(persistence, before);
 
         List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(after);
         using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
         {
-            for (int slot = Math.Min(before, after); slot < Math.Max(before, after); slot++)
-                batch.SetStorage(TestItem.AddressA, (UInt256)slot, after > before ? (UInt256)(slot + 1) : null);
-            WriteNodes(batch, Contract, nodes);
+            WriteSlotChanges(batch, before, after);
+            WriteNodes(batch, Changed(BuildStorageTrie(before), nodes), path => SlotCode(SlotsUnder(path, after)));
         }
 
+        AssertStoredExactlyNonBuckets(db, nodes, after);
         AssertNodesLoad(persistence, Contract, nodes, after, storedNonBuckets: true);
+    }
+
+    /// <summary>
+    /// A block batch persisted through the persistence the production module wires, with its reader and carry-forward
+    /// caches over the store, leaves out the bucket nodes, so every decorator passes the slot codes on.
+    /// </summary>
+    [Test]
+    public void Block_batch_through_the_production_persistence_leaves_out_bucket_nodes([Values] bool carryForwardCache)
+    {
+        const int slots = 60;
+        using FlatTestContainer tier = new(new FlatDbConfig { StorageTrieBucketSize = BucketSize, EnableCarryForwardCache = carryForwardCache });
+        IPersistence persistence = tier.Resolve<IPersistence>();
+        RocksDbPersistence store = tier.Resolve<RocksDbPersistence>();
+        Assert.That(persistence, Is.Not.SameAs(store), "the module wraps the store");
+
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots);
+        using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
+        {
+            WriteSlots(batch, Contract, slots);
+            WriteNodes(batch, nodes, path => SlotCode(SlotsUnder(path, slots)));
+        }
+
+        using (IPersistence.IPersistenceReader reader = store.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((TreePath path, byte[] _) in nodes.Where(static n => !LeafRlp.IsLeaf(n.Rlp)))
+            {
+                bool stored = ((IStoredTrieNodeReader)reader).CopyStoredStorageNode(Contract, path, new byte[StorageTrieBuckets.MaxNodeLength]) != IStoredTrieNodeReader.NotStored;
+                Assert.That(stored, Is.EqualTo(SlotsUnder(path, slots) > BucketSize), $"node at {path}");
+            }
+        }
+
+        AssertNodesLoad(store, Contract, nodes, slots, storedNonBuckets: true);
+    }
+
+    /// <summary>
+    /// A bucket a reader rebuilt on one thread serves the nodes in it to the reader's other threads, as early apply and commit
+    /// load them after the warm-up, without another range read.
+    /// </summary>
+    [Test]
+    public void Bucket_a_reader_rebuilt_serves_its_nodes_to_other_threads_without_a_range_read()
+    {
+        const int slots = 60;
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IPersistence persistence = CreatePersistence(db);
+        SnapWholeStorage(persistence, slots);
+        List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots);
+        (TreePath root, byte[] rootRlp) = nodes.First(n => SlotsUnder(n.Path, slots) is > 1 and <= BucketSize
+            && SlotsUnder(n.Path.Truncate(n.Path.Length - 1), slots) > BucketSize);
+        List<(TreePath Path, byte[] Rlp)> inside = [.. nodes.Where(n => n.Path.Length > root.Length && n.Path.Truncate(root.Length) == root)];
+        Assume.That(inside, Is.Not.Empty);
+
+        StorageTrieBuckets.SharedBuckets shared = new();
+        IPersistence.IPersistenceReader noRangeReads = Substitute.For<IPersistence.IPersistenceReader>();
+        noRangeReads.CreateStorageIterator(default, default, default).ReturnsForAnyArgs(_ => throw new InvalidOperationException("range read"));
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+        {
+            Assert.That(Rebuild(reader, root, rootRlp), Is.EqualTo(rootRlp), "the root, with a range read");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((TreePath path, byte[] rlp) in inside)
+                Assert.That(System.Threading.Tasks.Task.Run(() => Rebuild(noRangeReads, path, rlp)).Result, Is.EqualTo(rlp), $"node at {path}");
+        }
+
+        byte[]? Rebuild(IPersistence.IPersistenceReader reader, TreePath path, byte[] rlp)
+        {
+            byte[]? rebuilt = null;
+            StorageTrieBuckets.TryRebuild(reader, StorageTrieBuckets.NextReaderId(), Contract, path, BucketSize, ValueKeccak.Compute(rlp),
+                static (node, result) => result[0] = node.ToArray(), new Span<byte[]?>(ref rebuilt), shared);
+            return rebuilt;
+        }
+    }
+
+    private static void WriteSlotChanges(IPersistence.IWriteBatch batch, int before, int after)
+    {
+        for (int slot = Math.Min(before, after); slot < Math.Max(before, after); slot++)
+            batch.SetStorage(TestItem.AddressA, (UInt256)slot, after > before ? (UInt256)(slot + 1) : null);
     }
 
     [Test]
@@ -175,18 +294,17 @@ public class StorageTrieBucketsTests
     }
 
     /// <summary>
-    /// A block that changes one slot writes only the nodes on its path, and they are left out: from the slot counts of their
-    /// siblings when the reads of the block rebuilt their bucket, and otherwise from one range read; every node loads.
+    /// A block that changes one slot writes only the nodes on its path: the ones in a bucket, which it counted from the rebuilt
+    /// bucket, are left out, and the ones above, read as stored, are stored; every node loads.
     /// </summary>
     [Test]
-    public void Block_batch_leaves_out_the_changed_nodes_of_a_bucket([Values] bool readFirst)
+    public void Block_batch_leaves_out_the_changed_nodes_of_a_bucket()
     {
         const int slots = 60;
         const int changedSlot = 7;
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         IPersistence persistence = CreatePersistence(db);
         SnapWholeStorage(persistence, slots);
-        if (readFirst) AssertNodesLoad(persistence, Contract, BuildStorageTrie(slots), slots, storedNonBuckets: true);
 
         List<(TreePath Path, byte[] Rlp)> nodes = BuildStorageTrie(slots, changedSlot);
         TreePath changed = new(SlotKey(changedSlot), 64);
@@ -194,7 +312,7 @@ public class StorageTrieBucketsTests
         using (IPersistence.IWriteBatch batch = BlockBatch(persistence, 1))
         {
             batch.SetStorage(TestItem.AddressA, (UInt256)changedSlot, ChangedValue);
-            WriteNodes(batch, Contract, written);
+            WriteNodes(batch, written, path => CommitSlotCode(path, slots, slots));
         }
 
         int storedInBuckets = written.Count(n => !LeafRlp.IsLeaf(n.Rlp) && SlotsUnder(n.Path, slots) <= BucketSize && IsStored(db, n.Path));
@@ -227,7 +345,8 @@ public class StorageTrieBucketsTests
         {
             using IPersistence.IWriteBatch batch = BlockBatch(CreatePersistence(db), 1);
             WriteSlots(batch, Contract, slots);
-            WriteNodes(batch, Contract, nodes);
+            TreePath paddedPath = new(SlotKey(paddedSlot), 64);
+            WriteNodes(batch, nodes, path => paddedPath.Truncate(path.Length) == path ? ManySlots : SlotCode(SlotsUnder(path, slots)));
         }
         else
         {
@@ -281,8 +400,18 @@ public class StorageTrieBucketsTests
         Assert.That(tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue), Is.True);
     }
 
-    private static IPersistence CreatePersistence(SnapshotableMemColumnsDb<FlatDbColumns> db) =>
-        new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: BucketLayout);
+    private static RocksDbPersistence CreatePersistence(SnapshotableMemColumnsDb<FlatDbColumns> db) =>
+        new(db, LimboLogs.Instance, NullTrieNodeLog.Instance, trieLayout: BucketLayout);
+
+    /// <summary>Asserts each non-leaf node is stored exactly when its subtree holds more slots than a bucket.</summary>
+    private static void AssertStoredExactlyNonBuckets(SnapshotableMemColumnsDb<FlatDbColumns> db, List<(TreePath Path, byte[] Rlp)> nodes, int slots)
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((TreePath path, byte[] rlp) in nodes.Where(static n => !LeafRlp.IsLeaf(n.Rlp)))
+                Assert.That(IsStored(db, path), Is.EqualTo(SlotsUnder(path, slots) > BucketSize), $"node at {path}");
+        }
+    }
 
     private static IPersistence.IWriteBatch SyncBatch(IPersistence persistence) =>
         persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
@@ -377,10 +506,33 @@ public class StorageTrieBucketsTests
         }
     }
 
+    /// <summary>The nodes of <paramref name="after"/> that <paramref name="before"/> does not hold at the same path, as a block writes them.</summary>
+    private static List<(TreePath Path, byte[] Rlp)> Changed(List<(TreePath Path, byte[] Rlp)> before, List<(TreePath Path, byte[] Rlp)> after)
+    {
+        HashSet<(TreePath, ValueHash256)> old = [.. before.Select(static n => (n.Path, ValueKeccak.Compute(n.Rlp)))];
+        return [.. after.Where(n => !old.Contains((n.Path, ValueKeccak.Compute(n.Rlp))))];
+    }
+
     private static void WriteNodes(IPersistence.IWriteBatch batch, in ValueHash256 address, List<(TreePath Path, byte[] Rlp)> nodes)
     {
         foreach ((TreePath path, byte[] rlp) in nodes) batch.SetStorageTrieNode(address, path, rlp);
     }
+
+    /// <summary>Writes the nodes as block persistence does, each with the slot code its record carries.</summary>
+    private static void WriteNodes(IPersistence.IWriteBatch batch, List<(TreePath Path, byte[] Rlp)> nodes, Func<TreePath, byte> slotCode)
+    {
+        foreach ((TreePath path, byte[] rlp) in nodes) batch.SetStorageTrieNode(Contract, path, rlp, slotCode(path));
+    }
+
+    // The slot codes of node records: 0 unknown, the slot count plus one, and 255 for more or for a leaf flat cannot reproduce.
+    private const byte UnknownSlots = 0;
+    private const byte ManySlots = 255;
+
+    private static byte SlotCode(int slots) => (byte)(slots + 1);
+
+    /// <summary>The slot code a block commit gives the node at <paramref name="path"/>: exact when the node it replaced was rebuilt from a bucket, unknown when it was stored.</summary>
+    private static byte CommitSlotCode(in TreePath path, int before, int after) =>
+        SlotsUnder(path, before) > BucketSize ? UnknownSlots : SlotCode(SlotsUnder(path, after));
 
     private static int StoredNodeCount(SnapshotableMemColumnsDb<FlatDbColumns> db) =>
         db.GetColumnDb(FlatDbColumns.StorageNodes).GetAll().Count() + db.GetColumnDb(FlatDbColumns.FallbackNodes).GetAll().Count();
