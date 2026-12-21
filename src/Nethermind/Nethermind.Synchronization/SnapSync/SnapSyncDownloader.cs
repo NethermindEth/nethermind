@@ -15,7 +15,7 @@ using Nethermind.Synchronization.Peers;
 
 namespace Nethermind.Synchronization.SnapSync
 {
-    public class SnapSyncDownloader(ILogManager? logManager) : ISyncDownloader<SnapSyncBatch>
+    public class SnapSyncDownloader(ILogManager logManager) : ISyncDownloader<SnapSyncBatch>
     {
         private readonly ILogger Logger = logManager.GetClassLogger<SnapSyncDownloader>();
 
@@ -23,7 +23,7 @@ namespace Nethermind.Synchronization.SnapSync
         {
             ISyncPeer peer = peerInfo.SyncPeer;
 
-            if (peer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out ISnapSyncPeer handler))
+            if (peer.TryGetSatelliteProtocol<ISnapSyncPeer>(Protocol.Snap, out ISnapSyncPeer? handler))
             {
                 try
                 {

@@ -485,8 +485,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 ReturnDataBuffer = default;
             }
 
-            Exception? failure = null;
-            string? substateError = null;
+            Exception? failure;
+            string? substateError;
             try
             {
                 bool frameInitialized = TryExecuteFrameInitialization(_currentState, out CallResult callResult);
@@ -2194,6 +2194,11 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         VmState<TGasPolicy> vmState = VmState;
         _isInstructionTraceActive = true;
+        if (instruction == Instruction.SELFDESTRUCT && _txExecutionContext.FrameTxContext is not null)
+        {
+            gasCost = 0;
+            stackInputs = 0;
+        }
         tracer.StartOperation(programCounter, instruction, gasAvailable, vmState.Env);
         if (gasCost is ulong cost && IsTracingOperationStart)
             tracer.ForEach<ITraceOperationStart, (ulong Cost, int Head, int Inputs, int Growth)>(

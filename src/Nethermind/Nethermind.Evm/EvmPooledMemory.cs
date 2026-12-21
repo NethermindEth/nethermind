@@ -134,9 +134,6 @@ public partial struct EvmPooledMemory
         newLength = offset + length;
     }
 
-    public bool TrySave(in UInt256 location, byte[] value)
-        => TrySave(in location, value.AsSpan());
-
     /// <summary>
     /// Variant of <see cref="TrySave"/> requiring the caller to have already invoked
     /// <see cref="IGasPolicy{TSelf}.UpdateMemoryCost"/> for (<paramref name="location"/>,

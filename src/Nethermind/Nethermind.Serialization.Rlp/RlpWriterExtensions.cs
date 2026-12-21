@@ -308,10 +308,6 @@ public static class RlpWriterExtensions
 
     /// <summary>Writes a byte string; <see langword="null"/> writes <c>0x80</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Encode(this ref RlpWriter writer, byte[]? input) => writer.Write(input.AsSpan());
-
-    /// <inheritdoc cref="Encode(ref RlpWriter, byte[])"/>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Encode(this ref RlpWriter writer, Memory<byte>? input) => writer.Write(input.GetValueOrDefault().Span);
 
     /// <summary>Writes a byte string.</summary>

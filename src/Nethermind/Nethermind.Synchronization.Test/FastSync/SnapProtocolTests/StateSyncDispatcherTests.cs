@@ -102,7 +102,7 @@ public class StateSyncDispatcherTests
                 request.AccountAndStoragePaths[3].Group[0]
             ];
         }), Arg.Any<CancellationToken>()).Returns(EmptyByteArrayList.Instance);
-        peer.TryGetSatelliteProtocol("snap", out Arg.Any<ISnapSyncPeer>()).Returns(
+        peer.TryGetSatelliteProtocol("snap", out Arg.Any<ISnapSyncPeer?>()).Returns(
             x =>
             {
                 x[1] = snapPeer;

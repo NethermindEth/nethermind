@@ -32,7 +32,7 @@ namespace Nethermind.Consensus.Ethash
         public Ethash(ILogManager logManager)
         {
             _logger = logManager?.GetClassLogger<Ethash>() ?? throw new ArgumentNullException(nameof(logManager));
-            _hintBasedCache = new HintBasedCache(BuildCache, logManager);
+            _hintBasedCache = new HintBasedCache(BuildCache);
         }
 
         public const int WordBytes = 4; // bytes in word
@@ -166,7 +166,7 @@ namespace Nethermind.Consensus.Ethash
         {
             cancellationToken.ThrowIfCancellationRequested();
             uint epoch = GetEpoch(header.Number);
-            IEthashDataSet dataSet = _hintBasedCache.Get(epoch);
+            IEthashDataSet? dataSet = _hintBasedCache.Get(epoch);
             if (dataSet is null)
             {
                 if (_logger.IsTrace) _logger.Trace($"Ethash cache miss for block {header.ToString(BlockHeader.Format.Short)}");
@@ -268,7 +268,7 @@ namespace Nethermind.Consensus.Ethash
         // sic! Keccak here not Keccak512
         private static Hash256 GetTruncatedHash(BlockHeader header) => _headerDecoder.ComputeHash(header, RlpBehaviors.ForSealing);
 
-        public static (byte[], ValueHash256, bool) Hashimoto(ulong fullSize, IEthashDataSet dataSet, Hash256 headerHash, Hash256 expectedMixHash, ulong nonce)
+        public static (byte[], ValueHash256, bool) Hashimoto(ulong fullSize, IEthashDataSet dataSet, Hash256 headerHash, Hash256? expectedMixHash, ulong nonce)
         {
             uint hashesInFull = (uint)(fullSize / HashBytes); // TODO: at current rate would cover around 200 years... but will the block rate change? what with private chains with shorter block times?
             const uint wordsInMix = MixBytes / WordBytes;
@@ -277,7 +277,7 @@ namespace Nethermind.Consensus.Ethash
             byte[] nonceBytes = new byte[8];
             BinaryPrimitives.WriteUInt64LittleEndian(nonceBytes, nonce);
 
-            byte[] headerAndNonceHashed = Keccak512.Compute(Bytes.Concat(headerHash.BytesToArray(), nonceBytes)).Bytes; // this tests fine
+            byte[] headerAndNonceHashed = KeccakHash.ComputeHashBytes(Bytes.Concat(headerHash.BytesToArray(), nonceBytes), Keccak512.Size); // this tests fine
             uint[] mixInts = new uint[MixBytes / WordBytes];
 
             for (int i = 0; i < hashesInMix; i++)
@@ -310,7 +310,7 @@ namespace Nethermind.Consensus.Ethash
 
             if (expectedMixHash is not null && !Bytes.AreEqual(cmix, expectedMixHash.Bytes))
             {
-                return (null, null, false);
+                return (cmix, default, false);
             }
 
             return (cmix, ValueKeccak.Compute(Bytes.Concat(headerAndNonceHashed, cmix)), true); // this tests fine

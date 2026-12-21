@@ -80,7 +80,7 @@ namespace Nethermind.Synchronization.Peers
             }
         }
 
-        internal string? MakeSummaryReportForPeers(IEnumerable<PeerInfo> peers, string header)
+        internal string MakeSummaryReportForPeers(IEnumerable<PeerInfo> peers, string header)
         {
             lock (_writeLock)
             {
@@ -141,7 +141,7 @@ namespace Nethermind.Synchronization.Peers
             }
         }
 
-        internal string? MakeDiversityReportForPeers(IEnumerable<PeerInfo> peers, string header)
+        internal string MakeDiversityReportForPeers(IEnumerable<PeerInfo> peers, string header)
         {
             lock (_writeLock)
             {

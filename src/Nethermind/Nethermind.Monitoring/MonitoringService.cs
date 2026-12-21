@@ -25,16 +25,16 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     private readonly string _exposeHost;
     private readonly int? _exposePort;
     private readonly string _nodeName;
-    private readonly string _pushGatewayUrl;
-    private readonly string _pushGatewayUsername;
-    private readonly string _pushGatewayPassword;
+    private readonly string? _pushGatewayUrl;
+    private readonly string? _pushGatewayUsername;
+    private readonly string? _pushGatewayPassword;
     private readonly int _intervalSeconds;
     private readonly CancellationTokenSource _timerCancellationSource;
 
     private Task _monitoringTimerTask = Task.CompletedTask;
-    private MetricPusher _metricPusher;
-    private NethermindKestrelMetricServer _metricServer;
-    private HttpClient _pusherHttpClient;
+    private MetricPusher? _metricPusher;
+    private NethermindKestrelMetricServer? _metricServer;
+    private HttpClient? _pusherHttpClient;
     private int _isDisposed = 0;
 
     public MonitoringService(
@@ -49,7 +49,7 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
         string exposeHost = metricsConfig.ExposeHost;
         int? exposePort = metricsConfig.ExposePort;
         string nodeName = metricsConfig.NodeName;
-        string pushGatewayUrl = metricsConfig.PushGatewayUrl;
+        string? pushGatewayUrl = metricsConfig.PushGatewayUrl;
         int intervalSeconds = metricsConfig.IntervalSeconds;
 
         _prometheusEnabled = metricsConfig.Enabled;
@@ -93,20 +93,19 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
                 }
             };
 
-            bool hasUsername = !string.IsNullOrEmpty(_pushGatewayUsername);
-            bool hasPassword = !string.IsNullOrEmpty(_pushGatewayPassword);
-            if (hasUsername && hasPassword)
+            if (!string.IsNullOrEmpty(_pushGatewayUsername) && !string.IsNullOrEmpty(_pushGatewayPassword))
             {
                 if (!_pushGatewayUrl.StartsWith(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 {
                     if (_logger.IsWarn) _logger.Warn("Pushgateway basic authentication credentials are sent over an unencrypted connection: consider using an HTTPS endpoint.");
                 }
 
-                _pusherHttpClient = new HttpClient();
-                _pusherHttpClient.DefaultRequestHeaders.Authorization = CreateBasicAuthHeader(_pushGatewayUsername, _pushGatewayPassword);
-                pusherOptions.HttpClientProvider = () => _pusherHttpClient;
+                HttpClient pusherHttpClient = new();
+                _pusherHttpClient = pusherHttpClient;
+                pusherHttpClient.DefaultRequestHeaders.Authorization = CreateBasicAuthHeader(_pushGatewayUsername, _pushGatewayPassword);
+                pusherOptions.HttpClientProvider = () => pusherHttpClient;
             }
-            else if (hasUsername || hasPassword)
+            else if (!string.IsNullOrEmpty(_pushGatewayUsername) || !string.IsNullOrEmpty(_pushGatewayPassword))
             {
                 if (_logger.IsWarn) _logger.Warn("Pushgateway basic authentication is disabled: both the username and password must be set.");
             }
@@ -141,9 +140,9 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     internal static AuthenticationHeaderValue CreateBasicAuthHeader(string username, string password) =>
         new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
 
-    internal static string GetGroup(string pushGatewayUrl, string defaultGroup)
+    internal static string GetGroup(string? pushGatewayUrl, string defaultGroup)
     {
-        if (!Uri.TryCreate(pushGatewayUrl, UriKind.Absolute, out Uri uri)
+        if (!Uri.TryCreate(pushGatewayUrl, UriKind.Absolute, out Uri? uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             return defaultGroup;

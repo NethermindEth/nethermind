@@ -468,11 +468,13 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
   can build an invalid successor after the gas limit moves towards another target.
   From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
   producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
-- [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
-  enabled, mirroring the reference client.
+- [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a fixed base fee when EIP-1559 is enabled, mirroring
+  the reference client: **12.5 gwei**, or **625 gwei** from `Gas2500xBlock`.
 
 ### Transaction pool
 
+- [`FreeSpecialTransactionFilter`](TxPool/FreeSpecialTransactionFilter.cs) marks the fee-exempt transactions
+  free before hashing, so a full pool admits them instead of rejecting them as underpriced.
 - [`SignTransactionFilter`](TxPool/SignTransactionFilter.cs) accepts fee-exempt transactions only from current
   epoch candidates, and only when the signed block is recent.
 - [`BlackListedAddressFilter`](TxPool/BlackListedAddressFilter.cs) rejects transactions with a blacklisted
@@ -485,6 +487,8 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
   through them.
 - [`XdcTransactionComparerProvider`](TxPool/XdcTransactionComparerProvider.cs) orders the pool with XDC's
   fee semantics.
+- [`XdcTxSender`](XdcTxSender.cs) refuses the fee-exempt transactions sent over JSON-RPC, with the reference
+  client's message. The node's own [`SignTransactionManager`](SignTransactionManager.cs) submits straight to the pool.
 
 ---
 
@@ -595,6 +599,15 @@ on the block number *and* the consensus round.
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
 | `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
+| `Gas50xBlock` | Transaction pool gas price floor raised 50×, from 0.25 to 12.5 gwei |
+| `Gas2500xBlock` | Gas price floor and base fee raised to 2500× the default, 625 gwei |
+| `TIPProportionalReward` | Signers paid in proportion to the sign slots they signed; enables the per-role reward tiers |
+
+Standard Ethereum forks use the usual `eip*Transition` parameters, set to the reference client's gates: the Berlin and
+Shanghai EIPs it ties to EIP-1559 activate at `eip1559Transition`, and Prague (EIP-2028, 2537, 2935, 7623, 7702) at
+its `PragueBlock`, scheduled on Apothem only. Typed transactions follow their own EIP: access-list transactions are
+accepted from `eip2930Transition` and dynamic-fee transactions from `eip1559Transition`; there is no
+`eip2718Transition`.
 
 ### `v2Configs` — round-scoped parameters
 
