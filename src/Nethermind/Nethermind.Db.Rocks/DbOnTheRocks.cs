@@ -962,6 +962,33 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         }
     }
 
+    // Experiment switch, so one build can measure the multi-range scan with and without async IO.
+    private static readonly bool MultiScanAsyncIo = Environment.GetEnvironmentVariable("NETHERMIND_MULTISCAN_ASYNC_IO") != "0";
+
+    /// <inheritdoc/>
+    /// <remarks>One RocksDB multi-range scan: creating it reads the data blocks of every range together.</remarks>
+    public IMultiRangeView GetMultiRangeView(IReadOnlyList<KeyRange> ranges)
+    {
+        ThrowIfDisposing();
+
+        ReadOptions readOptions = CreateReadOptions();
+        readOptions.SetTotalOrderSeek(true);
+
+        ScanRange[] scanRanges = new ScanRange[ranges.Count];
+        for (int i = 0; i < scanRanges.Length; i++) scanRanges[i] = new ScanRange(ranges[i].First, ranges[i].Last);
+
+        try
+        {
+            return new MultiScanRangeView(_db.NewMultiScanIterator(scanRanges, _columnFamily, readOptions, MultiScanAsyncIo), readOptions, ranges);
+        }
+        catch (RocksDbException e)
+        {
+            readOptions.Dispose();
+            HandleFatalDbError(e);
+            throw;
+        }
+    }
+
     public IEnumerable<byte[]> GetAllKeys(bool ordered = false)
     {
         ThrowIfDisposing();
