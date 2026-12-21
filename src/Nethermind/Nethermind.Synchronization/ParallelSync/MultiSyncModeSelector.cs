@@ -584,7 +584,8 @@ namespace Nethermind.Synchronization.ParallelSync
             public bool IsInBeaconHeaders { get; set; }
             public bool IsInBeaconControl { get; }
             public readonly bool IsInAnyBeaconMode => IsInBeaconHeaders || IsInBeaconControl;
-            public readonly bool StateDownloaded => State >= PivotNumber;
+            // A node without a pivot syncs from genesis and never downloads state.
+            public readonly bool StateDownloaded => State != 0 || PivotNumber == 0;
             public readonly bool AnyPostPivotPeerKnown => Peer.Block > PivotNumber;
 
             /// <summary>
