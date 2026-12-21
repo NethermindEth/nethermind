@@ -38,8 +38,6 @@ public class BranchProcessor(
 
     private readonly Lazy<IWorldStateScopeProvider> _inclusionListParentState = new(worldStateManager.CreateResettableWorldState);
 
-    private const int MaxUncommittedBlocks = 64;
-
     public event EventHandler<BlockExecutedEventArgs>? BlockExecuted;
 
     public event EventHandler<BlockProcessedEventArgs>? BlockProcessed;
