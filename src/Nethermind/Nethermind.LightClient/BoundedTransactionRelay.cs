@@ -22,6 +22,7 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
     private readonly Lock _admission = new();
     private readonly ConcurrentDictionary<ValueHash256, Hash256> _hashByFullHash = new();
     private const int FullHashIndexPruneThreshold = 4096;
+    private int _indexCount;
 
     internal bool AddVerified(MempoolTransaction transaction) => AddVerified(transaction, out _);
 
@@ -88,35 +89,38 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
 
     public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
     {
-        if (TryGetIndexedTransaction(in fullHash, out transaction)) return true;
-        if (!_hashByFullHash.ContainsKey(fullHash)) return false;
+        if (TryGetIndexedTransaction(in fullHash, out transaction, out Hash256? hash)) return true;
+        if (hash is null) return false;
         lock (_admission)
         {
-            if (TryGetIndexedTransaction(in fullHash, out transaction)) return true;
-            _hashByFullHash.TryRemove(fullHash, out _);
+            if (TryGetIndexedTransaction(in fullHash, out transaction, out _)) return true;
+            if (_hashByFullHash.TryRemove(fullHash, out _)) _indexCount--;
             return false;
         }
     }
 
-    private bool TryGetIndexedTransaction(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+    private bool TryGetIndexedTransaction(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction, out Hash256? hash)
     {
         transaction = null;
-        return _hashByFullHash.TryGetValue(fullHash, out Hash256? hash) && TryGetTransaction(hash, out transaction)
+        return _hashByFullHash.TryGetValue(fullHash, out hash) && TryGetTransaction(hash, out transaction)
             && transaction.Type == TxType.FrameTx && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash;
     }
 
     private void IndexFullHash(Transaction transaction, Hash256 hash)
     {
-        if (_hashByFullHash.Count >= Math.Max(FullHashIndexPruneThreshold, 2 * _transactions.Count))
+        if (_indexCount >= FullHashIndexPruneThreshold && _indexCount >= 2 * _transactions.Count)
         {
             foreach (KeyValuePair<ValueHash256, Hash256> indexed in _hashByFullHash)
             {
-                if (!TryGetTransaction(indexed.Value, out MempoolTransaction? retained)
+                if ((!TryGetTransaction(indexed.Value, out MempoolTransaction? retained)
                     || FrameTxHash.GetFullHash(retained.Transaction).ValueHash256 != indexed.Key)
-                    _hashByFullHash.TryRemove(indexed.Key, out _);
+                    && _hashByFullHash.TryRemove(indexed.Key, out _))
+                    _indexCount--;
             }
         }
-        _hashByFullHash[FrameTxHash.GetFullHash(transaction).ValueHash256] = hash;
+        ValueHash256 fullHash = FrameTxHash.GetFullHash(transaction).ValueHash256;
+        if (_hashByFullHash.TryAdd(fullHash, hash)) _indexCount++;
+        else _hashByFullHash[fullHash] = hash;
     }
 
     private bool TryGetTransaction(object hash, [NotNullWhen(true)] out MempoolTransaction? transaction)

@@ -3337,9 +3337,10 @@ namespace Nethermind.TxPool
         public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
             transaction = null;
-            return TryGetPoolHashByFullHash(in fullHash, out ValueHash256 poolHash)
-                && TryGetPendingTransactionByHash(in poolHash, out transaction)
-                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash
+            return _transactions.TryGetValueByFullHash(in fullHash, out transaction)
+                || (_blobTransactions.TryGetKeyByFullHash(in fullHash, out ValueHash256 poolHash)
+                    && _blobTransactions.TryGetMempoolTransaction(poolHash, out transaction)
+                    && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash)
                 || _broadcaster.TryGetPersistentTxByFullHash(in fullHash, out transaction);
         }
 
