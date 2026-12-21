@@ -6,7 +6,10 @@ using System.Buffers.Binary;
 using System.IO;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.Environments;
 using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Toolchains.CsProj;
+using BenchmarkDotNet.Toolchains.DotNetCli;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
@@ -63,8 +66,11 @@ public class HistoryMultiScanBenchmarks
     {
         public IoUringJobs()
         {
-            AddJob(Job.ShortRun.WithEnvironmentVariable("ROCKSDB_IO_URING", "0").WithId("uring0"));
-            AddJob(Job.ShortRun.WithEnvironmentVariable("ROCKSDB_IO_URING", "1").WithId("uring1"));
+            // As the runner's job: BenchmarkDotNet does not recognize .NET 11 yet.
+            Job job = Job.ShortRun.WithRuntime(CoreRuntime.Core10_0)
+                .WithToolchain(CsProjCoreToolchain.From(new NetCoreAppSettings("net11.0", null, ".NET 11.0")));
+            AddJob(job.WithEnvironmentVariable("ROCKSDB_IO_URING", "0").WithId("uring0"));
+            AddJob(job.WithEnvironmentVariable("ROCKSDB_IO_URING", "1").WithId("uring1"));
         }
     }
 
