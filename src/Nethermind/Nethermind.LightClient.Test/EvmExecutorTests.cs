@@ -29,7 +29,7 @@ namespace Nethermind.LightClient.Test;
 [TestFixture]
 public class EvmExecutorTests
 {
-    private static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
+    internal static readonly Address Contract = new("0x1234567890123456789012345678901234567890");
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
@@ -216,29 +216,6 @@ public class EvmExecutorTests
     }
 
     [Test]
-    public void Relay_returns_the_retained_variant_for_a_shared_hash()
-    {
-        using BoundedTransactionRelay relay = new();
-        Transaction first = CreateProvedFrameSubmission(1);
-        Transaction second = CreateProvedFrameSubmission(2);
-        relay.AddVerified(new MempoolTransaction(first, null) { PayerAddress = Contract });
-
-        bool added = relay.AddVerified(new MempoolTransaction(second, null) { PayerAddress = Contract }, out MempoolTransaction retained);
-        Hash256 retainedFullHash = FrameTxHash.GetFullHash(retained.Transaction);
-        bool servedRetained = relay.TryGetPendingTransactionByFullHash(retainedFullHash.ValueHash256, out _);
-        bool servedSecond = relay.TryGetPendingTransactionByFullHash(FrameTxHash.ComputeFullHash(second).ValueHash256, out _);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(second.Hash, Is.EqualTo(first.Hash));
-            Assert.That(added, Is.False);
-            Assert.That(retainedFullHash, Is.EqualTo(FrameTxHash.ComputeFullHash(first)));
-            Assert.That(servedRetained, Is.True);
-            Assert.That(servedSecond, Is.False);
-        }
-    }
-
-    [Test]
     public void Reannounced_frame_transaction_refreshes_the_validated_payer([Values] bool sponsoredFirst)
     {
         using BoundedTransactionRelay relay = new();
@@ -382,7 +359,7 @@ public class EvmExecutorTests
         return transaction;
     }
 
-    private static Transaction CreateProvedFrameSubmission(byte signature)
+    internal static Transaction CreateProvedFrameSubmission(byte signature)
     {
         Transaction transaction = CreateFrameSubmission();
         byte[] proof = new byte[TxFrame.MinClaimLength + Eip8141Constants.Secp256k1ProofLength];

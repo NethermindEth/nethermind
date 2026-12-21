@@ -63,8 +63,7 @@ namespace Nethermind.TxPool
 
         private readonly HashCache _hashCache;
         private readonly ConcurrentDictionary<ValueHash256, ValueHash256> _poolHashByFullHash = new();
-        private ClockCache<ValueHash256, ValueHash256>? _frameHashByFullHash;
-        private readonly int _hashCacheSize;
+        private readonly Lazy<ClockCache<ValueHash256, ValueHash256>> _frameHashByFullHash;
         private readonly TxBroadcaster _broadcaster;
 
         private readonly TxDistinctSortedPool _transactions;
@@ -235,7 +234,7 @@ namespace Nethermind.TxPool
             // A pool larger than the sender cache would evict senders recovered on ingress before their block arrives.
             EthereumEcdsaExtensions.EnsureSenderCacheCapacity(txPoolConfig.Size);
             _hashCache = new(txPoolConfig.HashCacheSize);
-            _hashCacheSize = txPoolConfig.HashCacheSize;
+            _frameHashByFullHash = new(() => new(txPoolConfig.HashCacheSize));
             _peerValidationShares = txPoolConfig.FrameTxPeerSimulationFairShare && txPoolConfig.FrameTxSimulationBudgetPerHeadMs > 0
                 ? new PeerValidationShares(txPoolConfig.FrameTxSimulationBudgetPerHeadMs * Stopwatch.Frequency / 1000)
                 : null;
@@ -2064,9 +2063,8 @@ namespace Nethermind.TxPool
             ValueHash256 announcedHash = tx.Hash is null ? default : FrameTxHash.GetFullHash(tx).ValueHash256;
             if (tx.Type == TxType.FrameTx && tx.Hash is not null)
             {
-                ClockCache<ValueHash256, ValueHash256> frameHashByFullHash = LazyInitializer.EnsureInitialized(ref _frameHashByFullHash, () => new(_hashCacheSize));
-                if (forgetFrameFullHash) frameHashByFullHash.Delete(announcedHash);
-                else frameHashByFullHash.Set(announcedHash, tx.Hash.ValueHash256);
+                if (!forgetFrameFullHash) _frameHashByFullHash.Value.Set(announcedHash, tx.Hash.ValueHash256);
+                else if (_frameHashByFullHash.IsValueCreated) _frameHashByFullHash.Value.Delete(announcedHash);
             }
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(in announcedHash))
@@ -3335,7 +3333,7 @@ namespace Nethermind.TxPool
         private bool IsKnownByAnnouncedHash(in ValueHash256 hash)
         {
             if (_hashCache.Get(in hash)) return true;
-            if (!_poolHashByFullHash.TryGetValue(hash, out ValueHash256 mapped) && _frameHashByFullHash?.TryGet(hash, out mapped) != true) return false;
+            if (!_poolHashByFullHash.TryGetValue(hash, out ValueHash256 mapped) && !(_frameHashByFullHash.IsValueCreated && _frameHashByFullHash.Value.TryGet(hash, out mapped))) return false;
             return _hashCache.Get(in mapped);
         }
 

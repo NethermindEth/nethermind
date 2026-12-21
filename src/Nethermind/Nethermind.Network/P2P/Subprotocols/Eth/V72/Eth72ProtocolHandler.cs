@@ -633,6 +633,11 @@ public class Eth72ProtocolHandler(
             return true;
         }
 
+        if (tx.NetworkWrapper is ShardBlobNetworkWrapper full && full.HasFullBlobs())
+        {
+            return true;
+        }
+
         // Deliberately re-reads the row the call above already resolved: a serve answers this node's own
         // announcement, so both reads hit the blob pool's caches unless BlobCacheSize has churned past the hash.
         if ((_txPool.TryGetPendingTransaction(hash, out tx) || _txPool.TryGetPendingTransactionByFullHash(hash, out tx))
