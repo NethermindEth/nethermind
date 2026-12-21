@@ -662,7 +662,12 @@ public class ReadOnlySnapshotBundleFilterTests
                     sources.Add(blocks.InMemory[b]);
                 }
 
-                head.Add(_compactor.CompactSnapshotBundle(sources));
+                Snapshot compacted = _compactor.CompactSnapshotBundle(sources);
+                head.Add(compacted);
+                for (int b = 1; b < 4; b++)
+                {
+                    Assert.That(compacted.BlockIds, Does.Not.Contain(blocks.InMemory[b].BlockIds[0]));
+                }
             }
 
             seed.Build(head).Dispose();
