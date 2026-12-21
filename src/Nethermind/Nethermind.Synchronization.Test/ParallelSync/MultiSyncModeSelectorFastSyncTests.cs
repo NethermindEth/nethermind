@@ -328,8 +328,8 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 .TheSyncModeShouldBe(SyncMode.Full);
 
         [Test]
-        public void When_recently_started_full_sync_on_empty_clique_chain() => Scenario.GoesLikeThis(_needToWaitForHeaders)
-                .IfThisNodeRecentlyStartedFullSyncProcessingOnEmptyCliqueChain()
+        public void When_recently_started_full_sync_on_empty_chain_without_block_rewards() => Scenario.GoesLikeThis(_needToWaitForHeaders)
+                .IfThisNodeRecentlyStartedFullSyncProcessingOnEmptyChainWithoutBlockRewards()
                 .AndGoodPeersAreKnown()
                 .ThenInAnyFastSyncConfiguration()
                 .TheSyncModeShouldBe(SyncMode.Full);
@@ -477,7 +477,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeer peer = Substitute.For<ISyncPeer>();
             peer.HeadHash.Returns(Scenario.ChainHead.Hash);
             peer.HeadNumber.Returns(Scenario.ChainHead.Number);
-            peer.TotalDifficulty.Returns(Scenario.ChainHead.TotalDifficulty);
+            peer.TotalDifficulty.Returns(Scenario.TotalDifficultyOf(Scenario.ChainHead));
             peer.IsInitialized.Returns(true);
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(peer)]);

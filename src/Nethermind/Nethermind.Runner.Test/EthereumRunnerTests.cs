@@ -33,10 +33,9 @@ using Nethermind.CensorshipDetector.Plugin;
 using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.AuRa;
+using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.AuRa.Rewards;
 using Nethermind.Consensus.AuRa.Validators;
-using Nethermind.Consensus.Clique;
-using Nethermind.Consensus.Ethash;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -201,6 +200,7 @@ public class EthereumRunnerTests
     [TestCase("amsterdam", false, false)]
     [TestCase("amsterdam", true, false)]
     [TestCase("bogota", false, false)]
+    [TestCase("eip8483", false, false)]
     [TestCase("foundation", false, false, WarmupSecretChange.None, 10_000_000_000UL)]
     [TestCase("foundation", false, true, WarmupSecretChange.None, 0UL, true)]
     [TestCase("amsterdam", false, true, WarmupSecretChange.None, 0UL, true)]
@@ -796,7 +796,7 @@ public class EthereumRunnerTests
 
     private static ChainSpec LoadWarmupChainSpec(string chain = "foundation", ulong? genesisTimestamp = null)
     {
-        if (chain is "amsterdam" or "bogota")
+        if (chain is "amsterdam" or "bogota" or "eip8483")
         {
             using Stream source = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.hoodi.json")!;
             JsonNode genesis = JsonNode.Parse(source)!;
@@ -806,6 +806,7 @@ public class EthereumRunnerTests
                 config[fork] = 0;
             config["amsterdamTime"] = 0;
             if (chain == "bogota") config["bogotaTime"] = 0;
+            if (chain == "eip8483") config["eip8483PrototypeTime"] = 0;
             if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
             return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), NullLogManager.Instance).Load(modified);
@@ -892,7 +893,7 @@ public class EthereumRunnerTests
     private static ICollection<(string file, ConfigProvider configProvider)> InitOnce()
     {
         // we need this to discover ChainSpecEngineParameters
-        _ = new[] { typeof(CliqueChainSpecEngineParameters), typeof(TaikoChainSpecEngineParameters), typeof(XdcChainSpecEngineParameters) };
+        _ = new[] { typeof(TaikoChainSpecEngineParameters), typeof(XdcChainSpecEngineParameters) };
 
         // by pre-caching configs providers we make the tests do lot less work
         ConcurrentQueue<(string, ConfigProvider)> resultQueue = new();

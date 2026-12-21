@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.EraE.Archive;
+using Nethermind.Int256;
 using AccumulatorCalculator = Nethermind.Era1.AccumulatorCalculator;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
@@ -72,16 +73,6 @@ internal class EraReaderTests
             (Block block, _) = await sut.GetBlockByNumber(i);
             Assert.That(block.Number, Is.EqualTo(i));
         }
-    }
-
-    [Test]
-    public async Task GetBlockByNumber_InPreMergeEpoch_TotalDifficultyIsRestored()
-    {
-        using TestEraFile file = await TestEraFile.Create(preMergeCount: 3, postMergeCount: 0);
-        using EraReader sut = new(file.FilePath);
-
-        (Block block, _) = await sut.GetBlockByNumber(2UL);
-        Assert.That(block.TotalDifficulty, Is.EqualTo(file.Contents[2].Block.TotalDifficulty));
     }
 
     [Test]
@@ -218,8 +209,12 @@ internal class EraReaderTests
     private static ValueHash256 ComputeAccumulatorRoot(IEnumerable<(Block Block, TxReceipt[] Receipts)> contents)
     {
         using AccumulatorCalculator calculator = new();
+        UInt256 totalDifficulty = UInt256.Zero;
         foreach ((Block block, _) in contents)
-            calculator.Add(block.Hash!, block.TotalDifficulty!.Value);
+        {
+            totalDifficulty += BlockHeaderBuilder.DefaultDifficulty;
+            calculator.Add(block.Hash!, totalDifficulty);
+        }
         return calculator.ComputeRoot();
     }
 }

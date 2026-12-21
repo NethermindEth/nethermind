@@ -36,18 +36,15 @@ namespace Nethermind.Network.Rlpx
 
         private readonly IHandshakeService _service = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
         private readonly ISession _session = session ?? throw new ArgumentNullException(nameof(session));
-        private PublicKey RemoteId => _session.RemoteNodeId;
+        private PublicKey? RemoteId => _session.RemoteNodeId;
         private readonly TaskCompletionSource<object> _initCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private IChannel _channel;
         private readonly TimeSpan _sendLatency = sendLatency;
 
         public override void ChannelActive(IChannelHandlerContext context)
         {
-            _channel = context.Channel;
-
             if (_role == HandshakeRole.Initiator)
             {
-                Packet auth = _service.Auth(RemoteId, _handshake);
+                Packet auth = _service.Auth(RemoteId!, _handshake);
 
                 if (_logger.IsTrace) _logger.Trace($"Sending AUTH to {RemoteId:hide} @ {context.Channel.RemoteAddress:hide}");
                 IByteBuffer buffer = context.Allocator.Buffer(auth.Data.Length);
@@ -56,7 +53,7 @@ namespace Nethermind.Network.Rlpx
                 Interlocked.Add(ref Metrics.P2PBytesSent, auth.Data.Length);
             }
 
-            _ = CheckHandshakeInitTimeout();
+            _ = CheckHandshakeInitTimeout(context.Channel);
         }
 
         public override void ChannelInactive(IChannelHandlerContext context)
@@ -85,8 +82,7 @@ namespace Nethermind.Network.Rlpx
 
         public override void ExceptionCaught(IChannelHandlerContext context, Exception exception)
         {
-            string clientId = $"unknown {_session?.RemoteHost}";
-            if (_session.RemoteNodeId is not null) clientId = _session?.Node?.ToString(Node.Format.Console);
+            string clientId = _session.RemoteNodeId is null ? $"unknown {_session.RemoteHost}" : _session.Node.ToString(Node.Format.Console);
 
             //In case of SocketException we log it as debug to avoid noise
             if (exception is SocketException)
@@ -174,7 +170,7 @@ namespace Nethermind.Network.Rlpx
             if (_logger.IsTrace) _logger.Trace($"Handshake with {RemoteId:hide} @ {context.Channel.RemoteAddress:hide} finished. Removing {nameof(NettyHandshakeHandler)} from the pipeline");
         }
 
-        private async Task CheckHandshakeInitTimeout()
+        private async Task CheckHandshakeInitTimeout(IChannel channel)
         {
             try
             {
@@ -189,7 +185,7 @@ namespace Nethermind.Network.Rlpx
                     if (_logger.IsTrace) _logger.Trace($"Disconnecting due to timeout for handshake: {_session.RemoteNodeId:hide}@{_session.RemoteHost:hide}:{_session.RemotePort:hide}");
                     //It will trigger channel.CloseCompletion which will trigger DisconnectAsync on the session
                     _initCompletionSource.TrySetCanceled();
-                    await _channel.DisconnectAsync();
+                    await channel.DisconnectAsync();
                 }
             }
             catch (Exception ex)

@@ -229,7 +229,6 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
                 Block genesis = scope.Resolve<IGenesisBuilder>().Build();
                 if (genesis.Hash != genesisHash)
                     throw new InvalidDataException("Built execution genesis does not match the selected network.");
-                genesis.Header.TotalDifficulty = genesis.Difficulty;
             }
         }
         catch
@@ -1999,7 +1998,6 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         {
             Hash = CopyHash(head.BlockHash),
             StateRoot = CopyHash(head.StateRoot),
-            TotalDifficulty = _chainSpec.Parameters.TerminalTotalDifficulty ?? UInt256.Zero,
         };
 
         public ulong NetworkId => _chainSpec.NetworkId;
@@ -2007,7 +2005,8 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         public BlockHeader Head => Volatile.Read(ref _heads).Current.Header;
         public ulong LowestBlock => Head.Number;
         public void HintBlock(Hash256 hash, ulong number, ISyncPeer receivedFrom) { }
-        public void AddNewBlock(Block block, ISyncPeer node) { }
+        public void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer node) { }
+        public UInt256? GetTotalDifficulty(BlockHeader header) => header.IsGenesis ? header.Difficulty : _chainSpec.Parameters.TerminalTotalDifficulty ?? UInt256.Zero;
         public TxReceipt[]? GetReceipts(Hash256 blockHashes) => null;
         public bool TryAppendReceipts(Hash256 blockHash, IRlpDecoder<TxReceipt> decoder, bool withBloom, ArrayPoolList<byte> destination) => false;
         public System.Buffers.MemoryManager<byte>? GetBlockAccessListRlp(Hash256 blockHash) => null;

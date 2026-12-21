@@ -184,10 +184,9 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
                         Address[] standbyNodes = h.Number > spec.SwitchBlock
                             ? _epochSwitchManager.GetEpochSwitchInfo(h)?.StandbyNodes ?? []
                             : [];
-                        int protectorEnd = Math.Min(spec.MaxProtectorNodes, standbyNodes.Length);
-                        int observerEnd = (int)Math.Min((long)protectorEnd + spec.MaxObserverNodes, standbyNodes.Length);
-                        protectors.UnionWith(standbyNodes[..protectorEnd]);
-                        observers.UnionWith(standbyNodes[protectorEnd..observerEnd]);
+                        StandbyRewardTiers tiers = StandbyRewardTiers.Split(standbyNodes, spec);
+                        protectors.UnionWith(tiers.Protectors);
+                        observers.UnionWith(tiers.Observers);
                     }
                     break;
                 }
