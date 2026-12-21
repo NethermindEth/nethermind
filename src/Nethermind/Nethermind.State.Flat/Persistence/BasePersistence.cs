@@ -1041,9 +1041,9 @@ public static class BasePersistence
             if (!_elideStateLeaves) return _trieReader.TryLoadStateRlp(path, flags, action, arg);
 
             bool isStub = false;
-            ValueHash256 keySuffix = default;
-            return _trieReader.TryLoadStateRlp(path, flags, ForwardNonStub<TArg>.Action, new ForwardNonStub<TArg>(action, arg, ref isStub, ref keySuffix))
-                && (!isStub || StateLeafElision.TryRebuild(this, path, keySuffix.Bytes[..StateLeafElision.KeySuffixLength], hash, action, arg));
+            ValueHash256 key = default;
+            return _trieReader.TryLoadStateRlp(path, flags, ForwardNonStub<TArg>.Action, new ForwardNonStub<TArg>(action, arg, ref isStub, ref key))
+                && (!isStub || StateLeafElision.TryRebuild(this, path, key, hash, action, arg));
         }
 
         /// <summary>Loads a storage node, rebuilding a leaf the layout does not store from the flat slot under its path.</summary>
@@ -1110,14 +1110,14 @@ public static class BasePersistence
             private ref bool _equal = ref equal;
         }
 
-        private ref struct ForwardNonStub<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool isStub, ref ValueHash256 keySuffix) where TArg : allows ref struct
+        private ref struct ForwardNonStub<TArg>(ReadOnlySpanAction<byte, TArg> action, TArg arg, ref bool isStub, ref ValueHash256 key) where TArg : allows ref struct
         {
             public static readonly ReadOnlySpanAction<byte, ForwardNonStub<TArg>> Action = static (rlp, forward) =>
             {
                 if (StateLeafElision.IsStub(rlp))
                 {
                     forward._isStub = true;
-                    rlp[1..].CopyTo(forward._keySuffix.BytesAsSpan);
+                    forward._key = StateLeafElision.Key(rlp);
                 }
                 else forward._action(rlp, forward._arg);
             };
@@ -1125,7 +1125,7 @@ public static class BasePersistence
             private readonly ReadOnlySpanAction<byte, TArg> _action = action;
             private readonly TArg _arg = arg;
             private ref bool _isStub = ref isStub;
-            private ref ValueHash256 _keySuffix = ref keySuffix;
+            private ref ValueHash256 _key = ref key;
         }
 
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) =>
