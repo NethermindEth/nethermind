@@ -40,9 +40,9 @@ public class BlocksRootContextTests
     public void ProcessBlock_InPreMergeContext_SetsPopulated()
     {
         using BlocksRootContext sut = new(0, specProvider: MainnetSpecProvider.Instance);
-        Block block = Build.A.Block.WithNumber(0).WithTotalDifficulty(1L).TestObject;
+        Block block = Build.A.Block.WithNumber(0).TestObject;
 
-        sut.ProcessBlock(block);
+        sut.ProcessBlock(block, 1);
 
         Assert.That(sut.Populated, Is.True);
     }
@@ -85,8 +85,8 @@ public class BlocksRootContextTests
     public void FinalizeContext_InPreMergeContext_SetsAccumulatorRoot()
     {
         using BlocksRootContext sut = new(0, specProvider: MainnetSpecProvider.Instance);
-        Block block = Build.A.Block.WithNumber(0).WithTotalDifficulty(1L).TestObject;
-        sut.ProcessBlock(block);
+        Block block = Build.A.Block.WithNumber(0).TestObject;
+        sut.ProcessBlock(block, 1);
 
         sut.FinalizeContext();
 
@@ -98,7 +98,7 @@ public class BlocksRootContextTests
     {
         using BlocksRootContext sut = CreateHistoricalRootsContext();
         Block block = Build.A.Block.WithNumber(MainnetSpecProvider.ParisBlockNumber + 1).TestObject;
-        sut.ProcessBlock(block,
+        sut.ProcessBlock(block, 0,
             new ValueHash256("0xaabbccdd00000000000000000000000000000000000000000000000000000000"),
             new ValueHash256("0x1122334400000000000000000000000000000000000000000000000000000000"));
 
@@ -112,7 +112,7 @@ public class BlocksRootContextTests
     {
         using BlocksRootContext sut = new(MainnetSpecProvider.ParisBlockNumber + 1, MainnetSpecProvider.ShanghaiBlockTimestamp, MainnetSpecProvider.Instance);
         Block block = Build.A.Block.WithNumber(MainnetSpecProvider.ParisBlockNumber + 1).TestObject;
-        sut.ProcessBlock(block,
+        sut.ProcessBlock(block, 0,
             new ValueHash256("0xaabbccdd00000000000000000000000000000000000000000000000000000000"),
             new ValueHash256("0x1122334400000000000000000000000000000000000000000000000000000000"));
 

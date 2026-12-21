@@ -60,7 +60,7 @@ internal static class PatriciaSnapProof
             (TrieNode node, TreePath path) = sortedBoundaryList[i];
             if (!node.IsPersisted)
             {
-                INodeData nodeData = node.NodeData;
+                INodeData? nodeData = node.NodeData;
                 if (nodeData is ExtensionData extensionData)
                 {
                     if (IsChildPersisted(node, ref path, extensionData._value, ExtensionRlpChildIndex, tree))

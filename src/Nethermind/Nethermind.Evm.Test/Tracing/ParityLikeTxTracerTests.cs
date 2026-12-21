@@ -326,7 +326,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
 
     [Test]
     public void Failed_frame_uses_parity_error_label(
-        [Values("Mutable Call In Static Context", "Out of stack", "Out of bounds", "Invalid code", "Out of gas")] string expectedError)
+        [Values("Mutable Call In Static Context", "Out of stack", "Out of bounds", "Invalid code", "Out of gas", "Built-in failed", "Bad instruction")] string expectedError)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Done, Spec);
@@ -339,6 +339,10 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
             "Out of bounds" => ExecuteAndTraceParityCall(Prepare.EvmCode.PushData(1).PushData(0).PushData(0).Op(Instruction.RETURNDATACOPY).Done),
             // A precompile call with value is kept in the trace; the stipend still leaves it short of gas.
             "Out of gas" => ExecuteAndTraceParityCall(Prepare.EvmCode.CallWithValue(BN254MulPrecompile.Address, 10, 1).Op(Instruction.STOP).Done),
+            // The stipend pays the 375 gas charge, so the precompile runs and rejects its empty input.
+            "Built-in failed" => ExecuteAndTraceParityCall(MainnetSpecProvider.PragueActivation,
+                Prepare.EvmCode.CallWithValue(Bls12381G1AddPrecompile.Address, 10, 1).Op(Instruction.STOP).Done),
+            "Bad instruction" => ExecuteAndTraceParityCall(MainnetSpecProvider.PragueActivation, Prepare.EvmCode.Op(Instruction.INVALID).Done),
             // EIP-3541: returned code must not begin with 0xEF.
             _ => ExecuteAndTraceParityCall(MainnetSpecProvider.ShanghaiActivation,
                 Prepare.EvmCode.Create(Prepare.EvmCode.PushData(0xEF).PushData(0).Op(Instruction.MSTORE8).Return(1, 0).Done, 0).Op(Instruction.STOP).Done),
@@ -349,6 +353,7 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
         {
             Assert.That(action.Error, Is.EqualTo(expectedError));
             Assert.That(action.Result, Is.Null);
+            if (action != trace.Action) Assert.That(trace.Action.Error, Is.Null, "caller error");
         }
     }
 

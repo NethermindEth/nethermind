@@ -445,7 +445,7 @@ public class BalFetcherTests
             });
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
-        syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer>())
+        syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>())
             .Returns(ci => { ci[1] = snap; return true; });
         syncPeer.IsInitialized.Returns(true);
         peer = new PeerInfo(syncPeer);
@@ -478,7 +478,7 @@ public class BalFetcherTests
             });
 
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
-        syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer>())
+        syncPeer.TryGetSatelliteProtocol(Protocol.Snap, out Arg.Any<ISnapSyncPeer?>())
             .Returns(ci => { ci[1] = snap; return true; });
         return new PeerInfo(syncPeer);
     }

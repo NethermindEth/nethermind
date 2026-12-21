@@ -64,7 +64,7 @@ public class BodiesSyncFeedTests
         for (ulong i = 1; i < 100; i++)
         {
             Block block = _syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!;
-            _syncingToBlockTree.Insert(block.Header);
+            _syncingToBlockTree.Insert(block.Header, _syncingFromBlockTree.GetTotalDifficulty(block.Header));
         }
 
         _pivotBlock = _syncingFromBlockTree.FindBlock(99, BlockTreeLookupOptions.None)!;
@@ -184,7 +184,7 @@ public class BodiesSyncFeedTests
         for (ulong i = 1; i < chainLength; i++)
         {
             Block block = syncingFrom.FindBlock(i, BlockTreeLookupOptions.None)!;
-            syncingTo.Insert(block.Header);
+            syncingTo.Insert(block.Header, syncingFrom.GetTotalDifficulty(block.Header));
             if (i > pivot.Number - presentBodies)
             {
                 syncingTo.Insert(block);

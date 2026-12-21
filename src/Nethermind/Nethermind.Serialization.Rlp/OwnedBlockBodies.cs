@@ -173,6 +173,28 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         }
     }
 
+    /// <summary>Whether the decoder rejects a body for its bytes: <c>true</c> for any <see cref="RlpReaderException"/> but an <see cref="RlpLocalLimitException"/>: a limit the node sets for itself, from the block gas limit or its allocation bounds, does not make a body invalid, while a protocol limit such as the frame count does.</summary>
+    public bool IsUndecodableByItsBytes(int index)
+    {
+        try
+        {
+            BlockBodyDecoder.ReturnTransactions(DecodeAlone(index));
+            return false;
+        }
+        catch (RlpLocalLimitException)
+        {
+            return false;
+        }
+        catch (RlpReaderException)
+        {
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private BlockBody? DecodeAlone(int index)
     {
         RlpReader reader = new(GetEncoded(index).Span);

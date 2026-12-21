@@ -26,7 +26,7 @@ namespace Nethermind.Synchronization.StateSync
 
         public async Task Dispatch(PeerInfo peerInfo, StateSyncBatch batch, CancellationToken cancellationToken)
         {
-            if (batch?.RequestedNodes is null || batch.RequestedNodes.Count == 0)
+            if (batch.RequestedNodes.Count == 0)
             {
                 return;
             }
@@ -42,7 +42,7 @@ namespace Nethermind.Synchronization.StateSync
                 task = peer.GetNodeData(hashList, cancellationToken);
             }
             // If GetNodeData is not supported, fall back to the Snap protocol
-            else if (peer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer snapHandler))
+            else if (peer.TryGetSatelliteProtocol(Protocol.Snap, out ISnapSyncPeer? snapHandler))
             {
                 if (batch.NodeDataType == NodeDataType.Code)
                 {
@@ -88,14 +88,14 @@ namespace Nethermind.Synchronization.StateSync
         {
             GetTrieNodesRequest request = new() { RootHash = batch.StateRoot };
 
-            Dictionary<Hash256AsKey?, List<(TreePath path, StateSyncItem syncItem)>> itemsGroupedByAccount = [];
+            Dictionary<Hash256AsKey, List<(TreePath path, StateSyncItem syncItem)>> itemsGroupedByAccount = [];
             List<(TreePath path, StateSyncItem syncItem)> accountTreePaths = [];
 
-            foreach (StateSyncItem? item in batch.RequestedNodes)
+            foreach (StateSyncItem item in batch.RequestedNodes)
             {
                 if (item.Address is not null)
                 {
-                    if (!itemsGroupedByAccount.TryGetValue(item.Address, out List<(TreePath path, StateSyncItem syncItem)> storagePaths))
+                    if (!itemsGroupedByAccount.TryGetValue(item.Address, out List<(TreePath path, StateSyncItem syncItem)>? storagePaths))
                     {
                         storagePaths = [];
                         itemsGroupedByAccount[item.Address] = storagePaths;
@@ -124,10 +124,10 @@ namespace Nethermind.Synchronization.StateSync
                 requestedNodeIndex++;
             }
 
-            foreach (KeyValuePair<Hash256AsKey?, List<(TreePath path, StateSyncItem syncItem)>> kvp in itemsGroupedByAccount)
+            foreach (KeyValuePair<Hash256AsKey, List<(TreePath path, StateSyncItem syncItem)>> kvp in itemsGroupedByAccount)
             {
                 using DeferredRlpItemList.Builder.Writer groupWriter = rootWriter.BeginContainer();
-                groupWriter.WriteValue(kvp.Key is { } key ? key.Value.Bytes : ReadOnlySpan<byte>.Empty);
+                groupWriter.WriteValue(kvp.Key.Value.Bytes);
 
                 for (int groupIndex = 0; groupIndex < kvp.Value.Count; groupIndex++)
                 {
@@ -157,9 +157,9 @@ namespace Nethermind.Synchronization.StateSync
         /// </summary>
         private sealed class HashList : IReadOnlyList<Hash256>
         {
-            private static HashList s_cache;
+            private static HashList? s_cache;
 
-            private IList<StateSyncItem> _items;
+            private IList<StateSyncItem> _items = Array.Empty<StateSyncItem>();
 
             public static HashList Rent(IList<StateSyncItem> items)
             {
@@ -176,7 +176,7 @@ namespace Nethermind.Synchronization.StateSync
 
             public void Initialize(IList<StateSyncItem> items) => _items = items;
 
-            public void Reset() => _items = null;
+            public void Reset() => _items = Array.Empty<StateSyncItem>();
 
             public Hash256 this[int index] => _items[index].Hash;
 

@@ -108,7 +108,7 @@ public class InputData
         for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
             TxFrame frame = frames[i];
-            if (frame.Proof.IsEmpty && frame.Data.Length == TxFrame.ClaimLength
+            if (frame.HasClaim && frame.Data.Length == TxFrame.MinClaimLength
                 && (frame.Target ?? transaction.SenderAddress) == Eip8141Constants.Secp256k1VerifierAddress && frame.ProvesSigHash)
             {
                 ReadOnlySpan<byte> key = frame.GetProofKey();
@@ -138,9 +138,9 @@ public class InputData
 
     private static TxFrame WithProof(TxFrame frame, byte[] proof)
     {
-        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
-        frame.Data.Span[..TxFrame.ClaimLength].CopyTo(data);
-        proof.CopyTo(data, TxFrame.ClaimLength);
+        byte[] data = new byte[frame.ClaimLength + proof.Length];
+        frame.GetClaim().CopyTo(data);
+        proof.CopyTo(data, frame.ClaimLength);
         return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data);
     }
 }

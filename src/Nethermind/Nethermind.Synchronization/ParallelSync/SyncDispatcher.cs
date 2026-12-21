@@ -216,7 +216,7 @@ namespace Nethermind.Synchronization.ParallelSync
             }
         }
 
-        private async Task DoDispatch(CancellationToken cancellationToken, PeerInfo? allocatedPeer, T request,
+        private async Task DoDispatch(CancellationToken cancellationToken, PeerInfo allocatedPeer, T request,
             SyncPeerAllocation allocation)
         {
             long dispatchTimeStart = Stopwatch.GetTimestamp();
@@ -369,7 +369,7 @@ namespace Nethermind.Synchronization.ParallelSync
                         newDormantStateTask = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
                     }
 
-                    TaskCompletionSource<object> previous = Interlocked.Exchange(ref _dormantStateTask, newDormantStateTask);
+                    TaskCompletionSource<object?>? previous = Interlocked.Exchange(ref _dormantStateTask, newDormantStateTask);
                     previous?.TrySetResult(null);
                 }
             }
