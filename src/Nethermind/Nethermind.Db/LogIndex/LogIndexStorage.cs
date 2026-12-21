@@ -243,12 +243,14 @@ namespace Nethermind.Db.LogIndex
 
         private bool _stopped;
         private bool _disposed;
+        private readonly bool _useMultiScan;
 
         public LogIndexStorage(IDbFactory dbFactory, ILogManager logManager, ILogIndexConfig config)
         {
             try
             {
                 Enabled = config.Enabled;
+                _useMultiScan = config.UseMultiScan;
 
                 _maxReorgDepth = (int)config.MaxReorgDepth!.Value;
 

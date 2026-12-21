@@ -93,4 +93,11 @@ public interface ILogIndexConfig : IConfig
         HiddenFromDocs = true
     )]
     bool DetailedLogs { get; set; }
+
+    [ConfigItem(
+        Description = "Whether a query over several addresses, or several topics at one position, reads the postings of all of them in one prepared multi-range scan.",
+        DefaultValue = "false",
+        HiddenFromDocs = true
+    )]
+    bool UseMultiScan { get; set; }
 }

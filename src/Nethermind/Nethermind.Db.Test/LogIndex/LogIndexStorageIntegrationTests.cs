@@ -509,7 +509,8 @@ namespace Nethermind.Db.Test.LogIndex
 
         private ILogIndexStorage CreateLogIndexStorage(
             int compactionDistance = 262_144, int compressionParallelism = 16, ulong maxReorgDepth = 64, IDbFactory? dbFactory = null,
-            string? compressionAlgo = null, int? failOnBlock = null, int? failOnCallN = null, bool failOnMerge = false, bool reset = false
+            string? compressionAlgo = null, int? failOnBlock = null, int? failOnCallN = null, bool failOnMerge = false, bool reset = false,
+            bool multiScan = false
         )
         {
             LogIndexConfig config = new()
@@ -519,7 +520,8 @@ namespace Nethermind.Db.Test.LogIndex
                 CompactionDistance = compactionDistance,
                 MaxCompressionParallelism = compressionParallelism,
                 MaxReorgDepth = maxReorgDepth,
-                CompressionAlgorithm = compressionAlgo ?? testData.Compression
+                CompressionAlgorithm = compressionAlgo ?? testData.Compression,
+                UseMultiScan = multiScan
             };
 
             ILogIndexStorage storage = failOnBlock is null && failOnCallN is null
@@ -639,6 +641,64 @@ namespace Nethermind.Db.Test.LogIndex
                 await CompactAsync(logIndexStorage);
 
             VerifyReceipts(logIndexStorage, testData);
+        }
+
+        [Test]
+        public async Task GetEnumerators_with_multi_scan_match_single_key_enumerators([Values] bool compact)
+        {
+            LogIndexStorage storage = (LogIndexStorage)CreateLogIndexStorage(compactionDistance: 100, multiScan: true);
+
+            BlockReceipts[][] batches = testData.Batches;
+            int half = batches.Length / 2;
+            await AddReceiptsAsync(storage, batches[half..], isBackwardsSync: false);
+            await AddReceiptsAsync(storage, Reverse(batches[..half]), isBackwardsSync: true);
+            if (compact)
+                await CompactAsync(storage);
+
+            List<(int? TopicIndex, byte[][] Keys)> keySets =
+            [
+                (null, [.. testData.Addresses.Select(static a => a.Bytes.ToArray())]),
+                (null, [.. testData.Addresses.Take(3).Select(static a => a.Bytes.ToArray()), testData.Addresses[0].Bytes.ToArray(), TestItem.AddressF.Bytes.ToArray()]),
+                .. testData.Topics.GroupBy(static t => t.Item1).Select(static g => ((int?)g.Key, g.Select(static t => t.Item2.BytesToArray()).ToArray()))
+            ];
+
+            foreach ((int from, int to) in testData.Ranges.Append((int.MaxValue, int.MaxValue)))
+            {
+                foreach ((int? topicIndex, byte[][] keys) in keySets)
+                {
+                    IEnumerator<int>[] enumerators = storage.GetEnumerators(topicIndex, keys, from, to);
+                    for (int i = 0; i < keys.Length; i++)
+                    {
+                        using IEnumerator<int> expected = topicIndex is { } index
+                            ? storage.GetEnumerator(index, new Hash256(keys[i]), from, to)
+                            : storage.GetEnumerator(new Address(keys[i]), from, to);
+                        using IEnumerator<int> actual = enumerators[i];
+                        using (Assert.EnterMultipleScope())
+                        {
+                            Assert.That(actual, Is.Not.TypeOf<LogIndexEnumerator>(), "multi-scan path not taken");
+                            Assert.That(Drain(actual, from, i), Is.EqualTo(Drain(expected, from, i)), $"Key {keys[i].ToHexString()}, from {from} to {to}");
+                        }
+                    }
+                }
+            }
+
+            // Mixes SkipTo and MoveNext the way intersections do, with targets that depend on the key position.
+            static List<int> Drain(IEnumerator<int> enumerator, int from, int seed)
+            {
+                ISeekableIntEnumerator seekable = (ISeekableIntEnumerator)enumerator;
+                List<int> values = [];
+                int target = from + seed % 7;
+                for (int step = 0; ; step++)
+                {
+                    bool moved = step % 3 == 0 ? seekable.SkipTo(target) : seekable.MoveNext();
+                    if (!moved) break;
+                    values.Add(seekable.Current);
+                    target = seekable.Current + 1 + step % 5;
+                }
+
+                values.Add(seekable.MoveNext() ? seekable.Current : -1);
+                return values;
+            }
         }
 
         [Combinatorial]
