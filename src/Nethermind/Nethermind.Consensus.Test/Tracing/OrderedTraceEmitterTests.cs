@@ -423,7 +423,7 @@ public class OrderedTraceEmitterTests
             else stream.Write([new GethLikeTxTrace()]);
         }
 
-        Task? writing = null;
+        Task writing = null;
         try
         {
             if (alreadyCancelled)
