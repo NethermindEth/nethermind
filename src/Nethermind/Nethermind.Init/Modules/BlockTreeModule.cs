@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.IO;
+using System.Linq;
 using Autofac;
 using Autofac.Core;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
+using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -13,13 +16,16 @@ using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.Facade.Find;
 using Nethermind.History;
+using Nethermind.Init.Steps;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Repositories;
@@ -27,7 +33,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Init.Modules;
 
-public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIndexConfig) : Autofac.Module
+public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIndexConfig, IHistoryConfig historyConfig, IInitConfig initConfig) : Autofac.Module
 {
     protected override void Load(ContainerBuilder builder)
     {
@@ -57,9 +63,9 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<BlockAccessListServingWindow>()
             .AddSingleton<BlockTreeMutationLock>()
             .AddSingleton<ISyncPivotStore, SyncPivotStore>()
-            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Blocks, NullHistoricalBlobStore.Instance)
-            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Receipts, NullHistoricalBlobStore.Instance)
-            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.BlockAccessLists, NullHistoricalBlobStore.Instance)
+            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Blocks, ctx => CreateHistoricalStore(ctx, "blocks"))
+            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.Receipts, ctx => CreateHistoricalStore(ctx, "receipts"))
+            .AddKeyedSingleton<IHistoricalBlobStore>(DbNames.BlockAccessLists, ctx => CreateHistoricalStore(ctx, "blockAccessLists"))
             .AddSingleton<IBlockTree, BlockTree>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()
@@ -103,9 +109,39 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
                 .AddSingleton<ILogFinder, LogFinder>();
         }
 
+        if (historyConfig.FlatFiles)
+        {
+            builder
+                .AddSingleton<HistoricalBlobMover>()
+                .AddStep(typeof(StartHistoricalBlobMover));
+        }
+        else
+        {
+            ThrowIfFlatFilesWereDisabled();
+        }
+
         if (!receiptConfig.StoreReceipts)
         {
             builder.AddSingleton<IReceiptMigrationStore>(NullReceiptStorage.Instance);
+        }
+    }
+
+    private string HistoryDirectory => "history".GetApplicationResourcePath(initConfig.BaseDbPath);
+
+    private IHistoricalBlobStore CreateHistoricalStore(IComponentContext ctx, string directoryName)
+    {
+        if (!historyConfig.FlatFiles) return NullHistoricalBlobStore.Instance;
+
+        return new HistoricalBlobStore(Path.Combine(HistoryDirectory, directoryName), historyConfig.FlatFilesCompression, ctx.Resolve<ISyncPivotStore>());
+    }
+
+    private void ThrowIfFlatFilesWereDisabled()
+    {
+        if (Directory.Exists(HistoryDirectory) && Directory.EnumerateFiles(HistoryDirectory, "*" + HistoricalBlobStore.FileExtension, SearchOption.AllDirectories).Any())
+        {
+            throw new InvalidConfigurationException(
+                $"{HistoryDirectory} holds history in flat files, which cannot be read with {nameof(IHistoryConfig.FlatFiles)} disabled. Enable it, or resync with an empty database.",
+                ExitCodes.ConflictingConfigurations);
         }
     }
 

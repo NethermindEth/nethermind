@@ -8,11 +8,13 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.Historical;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -26,6 +28,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Facade.Filters;
@@ -74,6 +77,15 @@ public class HistoryPrunerTests
         FastSync = false,
         SnapSync = false
     };
+
+    private static IEnumerable<TestCaseData> PruningCasesWithFlatFiles()
+    {
+        foreach (TestCaseData testCase in PruningCases())
+        {
+            yield return new TestCaseData([.. testCase.Arguments, false]).SetName(testCase.TestName);
+            yield return new TestCaseData([.. testCase.Arguments, true]).SetName($"{testCase.TestName}_with_flat_files");
+        }
+    }
 
     private static IEnumerable<TestCaseData> PruningCases()
     {
@@ -393,6 +405,26 @@ public class HistoryPrunerTests
         Assert.That(pruner.BalCutoffBlockNumber, Is.EqualTo(expectedCutoff));
     }
 
+    // With pruning off, so that the files also hold what the test prunes.
+    private static async Task MoveEverythingToFiles(BasicTestBlockchain testBlockchain, List<Hash256> blockHashes)
+    {
+        IHistoryPruner disabledPruner = Substitute.For<IHistoryPruner>();
+        disabledPruner.CutoffBlockNumber.Returns((ulong?)null);
+        disabledPruner.BalCutoffBlockNumber.Returns((ulong?)null);
+        await using HistoricalBlobMover mover = testBlockchain.Container.Resolve<Func<IHistoryPruner, HistoricalBlobMover>>()(disabledPruner);
+        mover.MoveToPivot(CancellationToken.None);
+
+        ulong syncPivot = testBlockchain.BlockTree.SyncPivot.BlockNumber;
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts })
+            {
+                IHistoricalBlobStore files = testBlockchain.Container.ResolveKeyed<IHistoricalBlobStore>(name);
+                for (ulong number = 1; number <= syncPivot; number++) Assert.That(files.Contains(number, blockHashes[(int)number]), Is.True, $"{name} {number}");
+            }
+        }
+    }
+
     private static IContainer CreateBalOnlyContainer(
         IBlockTree blockTree,
         IReceiptPruner receiptPruner,
@@ -493,18 +525,22 @@ public class HistoryPrunerTests
                 .With.Message.Contains("Receipt not available"));
     }
 
-    [TestCaseSource(nameof(PruningCases))]
+    [TestCaseSource(nameof(PruningCasesWithFlatFiles))]
     public async Task Prunes_history(
         IHistoryConfig historyConfig,
         ulong syncPivot,
         bool primeWithOldestRead,
         ulong expectedPruneBelow,
-        ulong finalCutoff)
+        ulong finalCutoff,
+        bool flatFiles)
     {
         const int blocks = 100;
 
         List<Hash256> blockHashes = [];
-        using BasicTestBlockchain testBlockchain = await CreateBlockchainWithBlocks(historyConfig, blocks, syncPivot: syncPivot, blockHashes: blockHashes);
+        using TempPath filesDirectory = TempPath.GetTempDirectory();
+        using BasicTestBlockchain testBlockchain = await CreateBlockchainWithBlocks(historyConfig, blocks, syncPivot: syncPivot, blockHashes: blockHashes,
+            flatFilesDirectory: flatFiles ? filesDirectory.Path : null);
+        if (flatFiles) await MoveEverythingToFiles(testBlockchain, blockHashes);
 
         HistoryPruner historyPruner = (HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>();
 
@@ -2700,7 +2736,8 @@ public class HistoryPrunerTests
         IStateBoundary stateBoundary = null,
         ILogManager logManager = null,
         IBlockAccessListStore blockAccessListStore = null,
-        bool enableBlockAccessLists = false)
+        bool enableBlockAccessLists = false,
+        string flatFilesDirectory = null)
     {
         IStateBoundary effectiveStateBoundary = stateBoundary;
         if (effectiveStateBoundary is null && fullSync)
@@ -2713,7 +2750,8 @@ public class HistoryPrunerTests
             effectiveStateBoundary,
             logManager,
             blockAccessListStore,
-            enableBlockAccessLists));
+            enableBlockAccessLists,
+            flatFilesDirectory));
         bc.Container.Resolve<IDbProvider>().MetadataDb.Set(MetadataDbKeys.LowestInsertedBodyNumber, Rlp.Encode(1UL));
         blockHashes?.Add(bc.BlockTree.Head!.Hash!);
         for (int i = 0; i < blocks; i++)
@@ -2838,7 +2876,8 @@ public class HistoryPrunerTests
         IStateBoundary stateBoundary = null,
         ILogManager logManager = null,
         IBlockAccessListStore blockAccessListStore = null,
-        bool enableBlockAccessLists = false)
+        bool enableBlockAccessLists = false,
+        string flatFilesDirectory = null)
     {
         // n.b. in prod MinHistoryRetentionEpochs should be 33024, however not feasible to test this
         ReleaseSpec releaseSpec = enableBlockAccessLists
@@ -2871,6 +2910,20 @@ public class HistoryPrunerTests
 
             if (blockAccessListStore is not null)
                 containerBuilder.AddSingleton(blockAccessListStore);
+
+            if (flatFilesDirectory is not null)
+            {
+                containerBuilder.RegisterType<HistoricalBlobMover>().WithAttributeFiltering().ExternallyOwned();
+                foreach (string name in new[] { DbNames.Blocks, DbNames.Receipts, DbNames.BlockAccessLists })
+                {
+                    containerBuilder.AddKeyedSingleton<IHistoricalBlobStore>(name, ctx =>
+                        new HistoricalBlobStore(Path.Combine(flatFilesDirectory, name), HistoricalBlobCodec.None, ctx.Resolve<ISyncPivotStore>()));
+                }
+
+                // The mover needs databases with sorted views.
+                containerBuilder.AddKeyedSingleton<IDb>(DbNames.Blocks, _ => new TestMemDb());
+                containerBuilder.AddKeyedSingleton<IDb>(DbNames.BlockAccessLists, _ => new TestMemDb());
+            }
         };
     }
 }
