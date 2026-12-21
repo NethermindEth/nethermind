@@ -10,7 +10,7 @@ SRC_DIR := /nethermind/src
 GUEST_LIBC := openvm
 # The order of the moduli and curves in the package is part of the ABI: a guest
 # and a VM that disagree compute in the wrong field and do not fail to load.
-# Package 2.1.0.88 agrees with SdkVmConfig::standard() of the runner and of the
+# Package 2.1.0.92 agrees with SdkVmConfig::standard() of the runner and of the
 # OpenVM that ere-server proves with (ERE_VERSION in release-zkvm-guests.yml);
 # check both again whenever the pin of Nethermind.OpenVM.Runtime or ERE_VERSION
 # moves.
@@ -18,6 +18,7 @@ GUEST_PACKAGE := Nethermind.OpenVM.Runtime
 
 # MUL on the bigint extension without the frame a call from managed code takes.
 GUEST_OBJECTS := mul.o
+GUEST_OBJECTS += merkle.o
 
 # ere-server runs the guest through rvr, which traps on an indirect jump to code it
 # did not find statically; the script lists the code addresses NativeAOT can form,

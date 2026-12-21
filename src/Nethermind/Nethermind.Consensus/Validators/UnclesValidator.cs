@@ -6,6 +6,8 @@ using System.Runtime.CompilerServices;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
+using Nethermind.Crypto;
 using Nethermind.Logging;
 
 namespace Nethermind.Consensus.Validators
@@ -26,8 +28,12 @@ namespace Nethermind.Consensus.Validators
             private BlockHeader _element0;
         }
 
-        public bool Validate(BlockHeader header, BlockHeader[] uncles)
+        public bool Validate(BlockHeader header, BlockHeader[] uncles) =>
+            Validate(header, uncles, out _);
+
+        public bool Validate(BlockHeader header, BlockHeader[] uncles, out string? error)
         {
+            error = null;
             if (uncles.Length > 2)
             {
                 _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - too many uncles");
@@ -66,9 +72,16 @@ namespace Nethermind.Consensus.Validators
             {
                 BlockHeader uncle = uncles[i];
                 BlockHeader? uncleParent = _blockTree.FindParentHeader(uncle, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-                if (!_headerValidator.Validate(uncle, uncleParent, true, out string? err))
+                if (uncleParent is null)
                 {
-                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's header invalid. Error: {err}");
+                    error = BlockErrorMessages.InvalidAncestor;
+                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's parent {uncle.ParentHash} is unknown");
+                    return false;
+                }
+
+                if (!_headerValidator.Validate(uncle, uncleParent, true, out error))
+                {
+                    _logger.Info($"Invalid block ({header.ToString(BlockHeader.Format.Full)}) - uncle's header invalid. Error: {error}");
                     return false;
                 }
 
@@ -81,7 +94,7 @@ namespace Nethermind.Consensus.Validators
                 for (int ancestorLevel = 0; ancestorLevel < ancestorsCount && ancestorLevel < MaxAncestorLevelsToCheckForDuplicates; ancestorLevel++)
                 {
                     BlockHeader includedByAncestorHeader = ancestors[ancestorLevel];
-                    Block? includedByAncestor = _blockTree.FindBlock(includedByAncestorHeader.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+                    Block? includedByAncestor = _blockTree.FindBlock(includedByAncestorHeader.GetOrCalculateHash(), BlockTreeLookupOptions.TotalDifficultyNotNeeded);
                     if (includedByAncestor is null)
                     {
                         break;

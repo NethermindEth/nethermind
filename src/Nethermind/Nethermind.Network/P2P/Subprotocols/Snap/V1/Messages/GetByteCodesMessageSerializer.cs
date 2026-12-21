@@ -16,9 +16,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
             writer.Encode(message.Bytes);
         }
 
-        protected override GetByteCodesMessage Deserialize(ref RlpReader reader)
+        protected override void Deserialize(ref RlpReader reader, GetByteCodesMessage message)
         {
-            GetByteCodesMessage message = new();
             RlpReader ctx = reader.EnterSequence(out int itemLength);
 
             message.RequestId = ctx.DecodeLong();
@@ -26,7 +25,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
             message.Bytes = ctx.DecodeLong();
 
             reader.ExitSequenceIgnoringRest(ctx, itemLength);
-            return message;
         }
 
         protected override int GetContentLength(GetByteCodesMessage message)

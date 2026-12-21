@@ -61,7 +61,7 @@ public partial class BlockProcessor(
     private readonly Lazy<BlockAccessListSystemContractHandler> _balSystemContractHandler = new(() => new(balManager));
     private readonly Lazy<SystemContractHandler> _standardSystemContractHandler = new(() =>
         new(beaconBlockRootHandler, blockHashStore, withdrawalProcessor, executionRequestsProcessor));
-    private ISystemContractHandler _systemContractHandler;
+    private ISystemContractHandler _systemContractHandler = null!;
 
     /// <summary>
     /// We use a single receipt tracer for all blocks. Internally receipt tracer forwards most of the calls
@@ -78,6 +78,9 @@ public partial class BlockProcessor(
     public virtual (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
         if (_logger.IsTrace) _logger.Trace($"Processing block {suggestedBlock.ToString(Block.Format.Short)} ({options})");
+
+        // Per block as well as per transaction, so a block without transactions cannot slip a spec past a folded build.
+        CompiledForkRange.Validate(spec);
 
         _balManager.PrepareForProcessing(suggestedBlock, spec, options);
 
@@ -398,17 +401,6 @@ public partial class BlockProcessor(
     }
 
     private static partial bool ShouldCalculateReceiptsInBackground(TxReceipt[] receipts);
-
-    private static int CountLogs(TxReceipt[] receipts)
-    {
-        int count = 0;
-        foreach (TxReceipt? t in receipts)
-        {
-            count += t.Logs?.Length ?? 0;
-        }
-
-        return count;
-    }
 
     private static Bloom AccumulateBlockBloom(TxReceipt[] receipts)
     {

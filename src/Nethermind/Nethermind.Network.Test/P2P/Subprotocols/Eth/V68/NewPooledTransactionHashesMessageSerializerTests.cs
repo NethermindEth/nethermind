@@ -46,15 +46,6 @@ public class NewPooledTransactionHashesMessageSerializerTests
     }
 
     [Test]
-    public void Empty_hashes_serialization()
-    {
-        TxType[] types = { TxType.EIP1559 };
-        int[] sizes = { 10 };
-        ValueHash256[] hashes = [];
-        Test(types, sizes, hashes, "c402c10ac0");
-    }
-
-    [Test]
     public void Non_empty_serialization()
     {
         TxType[] types = { TxType.AccessList };
@@ -71,6 +62,26 @@ public class NewPooledTransactionHashesMessageSerializerTests
         byte[] bytes = Convert.FromHexString("c502c10ac180");
 
         Assert.That(() => serializer.Deserialize(bytes), Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [TestCase("c301c0c0", TestName = "Deserialize_rejects_a_type_without_size_and_hash")]
+    [TestCase("c402c10ac0", TestName = "Deserialize_rejects_a_type_and_size_without_hash")]
+    [TestCase("e901c584ffffffffe1a00000000000000000000000000000000000000000000000000000000000000000", TestName = "Deserialize_rejects_a_size_above_int_max")]
+    public void Deserialize_rejects_malformed_announcement(string hex)
+    {
+        NewPooledTransactionHashesMessageSerializer serializer = new();
+
+        Assert.That(() => serializer.Deserialize(Convert.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [TestCase("c580c2c0c0c0")]
+    [TestCase("c580c0c2c0c0")]
+    public void Deserialize_rejects_mismatched_counts_before_decoding_entries(string hex)
+    {
+        NewPooledTransactionHashesMessageSerializer serializer = new();
+
+        Assert.That(() => serializer.Deserialize(Convert.FromHexString(hex)),
+            Throws.InstanceOf<RlpReaderException>().With.Message.Contains("Mismatched field counts"));
     }
 
     // One method per case: these read message lists back from the process-wide MessageLists pool, and a
@@ -204,7 +215,7 @@ public class NewPooledTransactionHashesMessageSerializerTests
     public void Concurrent_batches_keep_independent_message_leases()
     {
         NewPooledTransactionHashesMessageSerializer serializer = new();
-        byte[] bytes = Convert.FromHexString("c402c164c0");
+        byte[] bytes = Convert.FromHexString("e502c164e1a0" + TestItem.KeccakA.ToString(false));
         Parallel.For(0, 8, _ =>
         {
             NewPooledTransactionHashesMessage68[] messages = new NewPooledTransactionHashesMessage68[64];
@@ -218,7 +229,7 @@ public class NewPooledTransactionHashesMessageSerializerTests
                     {
                         Assert.That(message.Types, Is.EqualTo(new byte[] { 2 }));
                         Assert.That(message.Sizes, Is.EqualTo(new[] { 100 }));
-                        Assert.That(message.Hashes, Is.Empty);
+                        Assert.That(message.Hashes, Is.EqualTo(new[] { TestItem.KeccakA.ValueHash256 }));
                     }
                 }
             }
@@ -256,15 +267,16 @@ public class NewPooledTransactionHashesMessageSerializerTests
         [Values("types", "sizes", "hashes")] string field, [Range(-1, 1)] int delta)
     {
         int count = NethermindSyncLimits.MaxHashesFetch + delta;
+        int otherCount = Math.Min(count, NethermindSyncLimits.MaxHashesFetch);
         NewPooledTransactionHashesMessageSerializer serializer = new();
         using NewPooledTransactionHashesMessage68 source = new(
-            Enumerable.Repeat((byte)2, field == "types" ? count : 1).ToPooledList(count),
-            Enumerable.Repeat(100, field == "sizes" ? count : 1).ToPooledList(count),
-            Enumerable.Repeat(TestItem.KeccakA.ValueHash256, field == "hashes" ? count : 1).ToPooledList(count));
+            Enumerable.Repeat((byte)2, field == "types" ? count : otherCount).ToPooledList(count),
+            Enumerable.Repeat(100, field == "sizes" ? count : otherCount).ToPooledList(count),
+            Enumerable.Repeat(TestItem.KeccakA.ValueHash256, field == "hashes" ? count : otherCount).ToPooledList(count));
         byte[] bytes = serializer.SerializeToArray(source);
         if (delta > 0)
         {
-            Assert.That(() => serializer.Deserialize(bytes), Throws.InstanceOf<RlpReaderException>());
+            Assert.That(() => serializer.Deserialize(bytes), Throws.TypeOf<RlpLimitException>());
         }
         else
         {

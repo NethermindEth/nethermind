@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -96,6 +97,7 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             _pivotNumber = 0; // First reset in `InitializeFeed`.
+            ResetSyncStatusList();
         }
 
         public override void InitializeFeed()
@@ -115,6 +117,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _syncReport.FastBlocksBodies.Reset(0, _pivotNumber - _barrier);
         }
 
+        [MemberNotNull(nameof(_syncStatusList))]
         private void ResetSyncStatusList() => _syncStatusList = new SyncStatusList(
                 _blockTree,
                 _pivotNumber,
@@ -209,7 +212,7 @@ namespace Nethermind.Synchronization.FastBlocks
             }
         }
 
-        public override SyncResponseHandlingResult HandleResponse(BodiesSyncBatch? batch, PeerInfo peer = null)
+        public override SyncResponseHandlingResult HandleResponse(BodiesSyncBatch? batch, PeerInfo? peer = null)
         {
             batch?.MarkHandlingStart();
             try
@@ -225,7 +228,7 @@ namespace Nethermind.Synchronization.FastBlocks
                     ? SyncResponseHandlingResult.NoProgress
                     : SyncResponseHandlingResult.OK;
             }
-            catch (Exception)
+            catch (Exception) when (batch is not null)
             {
                 foreach (BlockInfo? batchInfo in batch.Infos)
                 {
@@ -298,7 +301,8 @@ namespace Nethermind.Synchronization.FastBlocks
                         continue;
                     }
 
-                    BlockHeader header = _blockTree.FindHeader(blockInfo.BlockHash, blockNumber: blockInfo.BlockNumber);
+                    BlockHeader header = _blockTree.FindHeader(blockInfo.BlockHash, blockNumber: blockInfo.BlockNumber)
+                        ?? throw new InvalidOperationException($"Missing header of block {blockInfo} requested by the bodies sync");
                     if ((rejectedBodyTxRoot is null || rejectedBodyTxRoot == header.TxRoot)
                         && _blockValidator.ValidateBodyAgainstHeader(header, body, out _))
                     {

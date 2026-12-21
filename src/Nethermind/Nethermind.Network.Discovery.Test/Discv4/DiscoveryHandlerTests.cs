@@ -104,6 +104,32 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             Assert.That(pool.Returned, Is.EqualTo(1));
         }
 
+        public enum SendOutcome { Sent, SerializationFails, SocketFails }
+
+        [Test]
+        public async Task SendMsg_returns_whether_message_was_sent([Values] SendOutcome outcome)
+        {
+            IMessageSerializationService? service = null;
+            if (outcome is SendOutcome.SerializationFails)
+            {
+                service = Substitute.For<IMessageSerializationService>();
+                service.Serialize(Arg.Any<PingMsg>()).Returns(_ => throw new InvalidOperationException("serialization failed"));
+            }
+
+            (_, DiscoveryHandler handler, _, _) = CreateHandler(messageSerializationService: service);
+            IDatagramSocket socket = Substitute.For<IDatagramSocket>();
+            socket.SendToAsync(default, null!).ReturnsForAnyArgs(outcome is SendOutcome.SocketFails
+                ? ValueTask.FromException(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.NetworkUnreachable))
+                : ValueTask.CompletedTask);
+            handler.InitializeChannel(socket, static datagram => datagram.Dispose());
+            PingMsg message = new(_privateKey2.PublicKey, Timestamper.Default.UnixTime.SecondsLong + 1200, _address, _address2, new byte[32])
+            {
+                FarAddress = _address2
+            };
+
+            Assert.That(await handler.SendMsg(message), Is.EqualTo(outcome is SendOutcome.Sent));
+        }
+
         [Test]
         public async Task PingSentReceivedTest()
         {

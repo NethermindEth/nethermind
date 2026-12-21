@@ -39,7 +39,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     private readonly ulong _startingBlock = getLatestHead?.Invoke()?.Number ?? 0;
     private static readonly SemaphoreSlim ActiveExecutionData = new(4, 4);
     private readonly ExecutionData? _data = specProvider is null ? null
-        : new(execution, specProvider, chainId, blockForRpcFactory ?? new BlockForRpcFactory(), sendPolicy);
+        : new(execution, specProvider, chainId, blockForRpcFactory ?? throw new ArgumentNullException(nameof(blockForRpcFactory)), sendPolicy);
     private readonly SemaphoreSlim _historicalStateRequests = new(2, 2);
     private readonly SemaphoreSlim _proofRequests = new(2, 2);
     private readonly MemoryCache _logResults = new(new MemoryCacheOptions { SizeLimit = LogResultCacheCapacity });

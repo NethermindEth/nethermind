@@ -40,8 +40,8 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private static readonly Action<ReadOnlySpan<byte>, GetReceiptsMessage70> ValidateReceipts =
         static (content, request) => ReceiptsResponseBudget.ThrowIfExceeded(content, 2, request.RequestedBlocks, request.MaxReceiptsPerBlock.Span, request.FirstBlockReceiptIndex);
 
-    // Before EIP-3529, refunds could reduce gas used by at most half.
-    private const ulong MinimumSupportedTransactionGas = GasCostOf.Transaction / 2;
+    // Before EIP-3529, refunds could reduce gas used by at most half; an EIP-8141 frame transaction can cost less still.
+    private static readonly ulong MinimumSupportedTransactionGas = Math.Min(GasCostOf.Transaction / 2, (ulong)Eip8141Constants.IntrinsicGasCost);
 
     private readonly MessageDictionary<GetReceiptsMessage70, ReceiptsMessage70> _receiptsRequests70;
     private readonly ISpecProvider _specProvider;
@@ -279,7 +279,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             ulong[]? transactionGasLimits;
             using (MemoryManager<byte>? blockRlp = SyncServer.FindBlockRlp(blockHash))
             {
-                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span);
+                transactionGasLimits = blockRlp is null ? null : BlockBodyDecoder.ReadTransactionGasLimits(blockRlp.Memory.Span, spec);
             }
 
             validationContexts.Add(new(header.GasUsed, header.GasLimit, transactionGasLimits,
@@ -310,11 +310,13 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
 
                     if (response.TxReceipts.Count == 0)
                     {
-                        if (response.LastBlockIncomplete || firstBlockReceiptIndex > 0)
+                        if (response.LastBlockIncomplete)
                         {
                             throw new SubprotocolException("Peer returned no progress for partial receipts");
                         }
 
+                        // A peer without the rest of a partially received block ends its response there,
+                        // so keep the complete blocks; callers treat the short tail as pending.
                         break;
                     }
 

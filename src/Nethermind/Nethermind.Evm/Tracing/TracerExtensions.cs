@@ -90,6 +90,12 @@ public static class TracerExtensions
             static tracer => tracer.IsTracingActions, (ulong)Math.Max(0, reservoir),
             static (tracer, value) => tracer.ReportActionStateGasReservoir(value));
 
+    /// <summary>Reports the EIP-8037 state gas of the action that returns or reverts next.</summary>
+    internal static void ReportActionStateGasUsed(this ITxTracer txTracer, long stateGasUsed, long reservoir) =>
+        txTracer.ForEach<ITraceActionStateGas, (long Used, ulong Reservoir)>(
+            static tracer => tracer.IsTracingActions, (stateGasUsed, (ulong)Math.Max(0, reservoir)),
+            static (tracer, state) => tracer.ReportActionStateGasUsed(state.Used, state.Reservoir));
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void TraceBytes(this ITxTracer tracer, in byte value, int length) => tracer.ReportStackPush(MemoryMarshal.CreateReadOnlySpan(in value, length));
 }

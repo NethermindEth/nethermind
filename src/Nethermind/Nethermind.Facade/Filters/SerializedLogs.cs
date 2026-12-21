@@ -77,6 +77,7 @@ public sealed class SerializedLogs : IBufferWriter<byte>, IDisposable
         long logIndex,
         ulong blockNumber,
         ulong blockTimestamp,
+        ulong? blockTimestampMs,
         Hash256 blockHash,
         long transactionIndex,
         ReadOnlySpan<byte> transactionHash,
@@ -100,6 +101,11 @@ public sealed class SerializedLogs : IBufferWriter<byte>, IDisposable
             NumericConverterHelper.Write(writer, blockNumber);
             writer.WritePropertyName("blockTimestamp"u8);
             NumericConverterHelper.Write(writer, blockTimestamp);
+            if (blockTimestampMs is { } timestampMs)
+            {
+                writer.WritePropertyName("blockTimestampMs"u8);
+                NumericConverterHelper.Write(writer, timestampMs);
+            }
             writer.WritePropertyName("data"u8);
             WriteData(writer, log);
             writer.WritePropertyName("logIndex"u8);

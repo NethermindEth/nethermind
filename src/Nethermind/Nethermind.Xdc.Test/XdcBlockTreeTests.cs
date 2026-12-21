@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm;
+using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Xdc.RLP;
+using Nethermind.Xdc.Test.Helpers;
 using Nethermind.Xdc.Types;
 using NSubstitute;
 using NUnit.Framework;
@@ -143,11 +149,9 @@ internal class XdcBlockTreeTests
     public void IsSameTdButPreferred_BreaksEqualTdTieByRoundThenSelfMined(ulong candidateRound, bool candidateSelfMined, bool expectedOverride)
     {
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: true);
-        head.TotalDifficulty = 2;
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: candidateRound, selfMined: candidateSelfMined, nonce: 1UL);
-        candidate.TotalDifficulty = head.TotalDifficulty;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, head), Is.EqualTo(expectedOverride));
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.EqualTo(expectedOverride));
     }
 
     [Test]
@@ -155,21 +159,17 @@ internal class XdcBlockTreeTests
     {
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: 5, selfMined: true, nonce: 1UL);
-        head.TotalDifficulty = 2;
-        candidate.TotalDifficulty = 3;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, head), Is.False);
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 3, head, 2), Is.False);
     }
 
     [Test]
     public void IsSameTdButPreferred_MissingConsensusData_NeverOverrides()
     {
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
-        head.TotalDifficulty = 2;
         XdcBlockHeader candidate = Build.A.XdcBlockHeader().WithNumber(1UL).TestObject;
-        candidate.TotalDifficulty = head.TotalDifficulty;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, head), Is.False);
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.False);
     }
 
     private static XdcBlockHeader XdcHeaderWithRound(ulong number, Hash256 parentHash, ulong round, bool selfMined, ulong nonce = 0)
@@ -203,17 +203,41 @@ internal class XdcBlockTreeTests
         return Build.A.Block.WithHeader(header).TestObject;
     }
 
-    private static (XdcBlockTree, IXdcConsensusContext) BuildBlockTree()
+    [Test]
+    public async Task Block_processing_blockhash_lookups_keep_the_stack_slab()
+    {
+        using XdcTestBlockchain blockchain = await XdcTestBlockchain.Create();
+        IBlockhashProvider provider = ((MainProcessingContext)blockchain.MainProcessingContext).LifetimeScope.Resolve<IBlockhashProvider>();
+        (XdcBlockTree blockTree, _) = BuildBlockTree();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IStackIndependentBlockhashLookup.Declares(provider), Is.True, "untraced Xdc block processing must run on the stack slab");
+            Assert.That(IStackIndependentBlockhashLookup.Declares(blockTree), Is.True);
+            // A subclass can re-implement header lookups, so only the exact store and tree types declare.
+            Assert.That(IStackIndependentBlockhashLookup.Declares(new XdcHeaderStoreSubclass()), Is.False);
+            Assert.That(IStackIndependentBlockhashLookup.Declares(BuildBlockTree(new XdcHeaderStoreSubclass()).Item1), Is.False);
+            Assert.That(IStackIndependentBlockhashLookup.Declares(BuildBlockTree(subclassTree: true).Item1), Is.False);
+        }
+    }
+
+    private sealed class XdcHeaderStoreSubclass() : XdcHeaderStore(new TestMemDb(), new TestMemDb(), new XdcHeaderDecoder());
+
+    private sealed class XdcBlockTreeSubclass(IXdcConsensusContext consensus, BlockTreeBuilder builder, IHeaderStore headerStore) : XdcBlockTree(
+        consensus, builder.BlockStore, headerStore, builder.BlockInfoDb, builder.MetadataDb, builder.BadBlockStore, builder.BlockAccessListStore,
+        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock());
+
+    private static (XdcBlockTree, IXdcConsensusContext) BuildBlockTree(XdcHeaderStore? headerStore = null, bool subclassTree = false)
     {
         IXdcConsensusContext consensus = Substitute.For<IXdcConsensusContext>();
         consensus.HighestCommitBlock.Returns((BlockRoundInfo)null!);
 
-        XdcHeaderStore xdcHeaderStore = new(new TestMemDb(), new TestMemDb(), new XdcHeaderDecoder());
+        XdcHeaderStore xdcHeaderStore = headerStore ?? new(new TestMemDb(), new TestMemDb(), new XdcHeaderDecoder());
         BlockTreeBuilder builder = Build.A.BlockTree(MainnetSpecProvider.Instance)
             .WithHeaderStore(xdcHeaderStore)
             .WithoutSettingHead;
 
-        XdcBlockTree blockTree = new(
+        XdcBlockTree blockTree = subclassTree ? new XdcBlockTreeSubclass(consensus, builder, xdcHeaderStore) : new XdcBlockTree(
             consensus,
             builder.BlockStore,
             xdcHeaderStore,

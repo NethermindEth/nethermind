@@ -114,10 +114,10 @@ internal static partial class IndexedTrieRoot
                 {
                     for (int pos = start; pos < end; pos++)
                     {
-                        Key childKey = GetKeyFromZeroPosition(pos, zeroPosition);
-                        NodeReference child = typeof(TProof) == typeof(OnFlag) && pos == proofPosition
-                            ? ProofLeaf(childKey, depth + 1, pos, precomputed: false, ref proof)
-                            : Leaf(childKey, depth + 1, pos);
+                        // The branch consumed the last nibble, so every child has the same empty leaf path.
+                        Debug.Assert(GetKeyFromZeroPosition(pos, zeroPosition).Length == depth + 1);
+                        NodeReference child = EncodeLeaf([0x20], isRoot: false, pos, precomputed: false,
+                            collectProof: typeof(TProof) == typeof(OnFlag) && pos == proofPosition, ref proof);
                         offset += child.WriteTo(encoded[offset..]);
                     }
                 }
@@ -191,9 +191,15 @@ internal static partial class IndexedTrieRoot
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private NodeReference EncodeLeaf(Key key, int depth, int position, bool precomputed, bool collectProof, ref ProofState proof)
         {
-            T item = _items[GetIndex(position, _items.Length)];
             Span<byte> path = stackalloc byte[MaxEncodedPathLength];
             int pathLength = EncodePath(key, depth, key.Length - depth, isLeaf: true, path);
+            return EncodeLeaf(path[..pathLength], depth == 0, position, precomputed, collectProof, ref proof);
+        }
+
+        [SkipLocalsInit]
+        private NodeReference EncodeLeaf(scoped ReadOnlySpan<byte> path, bool isRoot, int position, bool precomputed, bool collectProof, ref ProofState proof)
+        {
+            T item = _items[GetIndex(position, _items.Length)];
             ReadOnlySpan<byte> encodedValue = _encoder.GetEncodedValue(item);
             int valueLength = encodedValue.IsEmpty ? GetLength(position) : encodedValue.Length;
             Debug.Assert(valueLength > 0, "Empty encodings require trie deletion semantics.");
@@ -207,7 +213,7 @@ internal static partial class IndexedTrieRoot
 
             bool unprefixedByte = valueLength == 1 && shortValue[0] < 128;
             int encodedValueLength = Rlp.LengthOfByteString(valueLength, unprefixedByte ? (byte)0 : (byte)128);
-            int contentLength = Rlp.LengthOf(path[..pathLength]) + encodedValueLength;
+            int contentLength = Rlp.LengthOf(path) + encodedValueLength;
             int totalLength = Rlp.LengthOfSequence(contentLength);
             byte[]? rented = null;
             Span<byte> buffer = totalLength <= StackLeafLength
@@ -215,7 +221,7 @@ internal static partial class IndexedTrieRoot
                 : rented = SafeArrayPool<byte>.Shared.Rent(totalLength);
             RlpWriter writer = RlpWriter.ContentWriter(buffer[..totalLength]);
             RlpSequence sequence = writer.StartSequence(contentLength);
-            writer.Encode(path[..pathLength]);
+            writer.Encode(path);
             if (valueLength <= 1)
             {
                 writer.Encode(shortValue[..valueLength]);
@@ -231,7 +237,7 @@ internal static partial class IndexedTrieRoot
             }
             writer.EndSequence(sequence);
             Debug.Assert(writer.Length == totalLength);
-            if (collectProof && (depth == 0 || writer.Length >= Keccak.Size))
+            if (collectProof && (isRoot || writer.Length >= Keccak.Size))
                 proof.Record(buffer[..writer.Length]);
             NodeReference reference = precomputed ? Leaves[position] : NodeReference.FromRlp(buffer[..writer.Length]);
             Debug.Assert(!precomputed || reference == NodeReference.FromRlp(buffer[..writer.Length]));

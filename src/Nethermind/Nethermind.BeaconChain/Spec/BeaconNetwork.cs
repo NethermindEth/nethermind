@@ -18,6 +18,8 @@ internal sealed partial record BeaconNetwork
 {
     public required ulong ChainId { get; init; }
     public required string? CheckpointSyncUrl { get; init; }
+    /// <summary>The network config's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> if it has none.</summary>
+    public required string? DepositContractAddress { get; init; }
     public required string[] Bootnodes { get; init; }
     public required ulong SecondsPerSlot { get; init; }
     public required ulong SlotsPerEpoch { get; init; }
@@ -39,6 +41,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Mainnet,
         CheckpointSyncUrl = "https://mainnet.checkpoint.sigp.io",
+        DepositContractAddress = "0x00000000219ab540356cBB839Cbe05303d7705Fa",
         Bootnodes = MainnetBootnodes.Enrs,
         SecondsPerSlot = 12,
         SlotsPerEpoch = 32,
@@ -54,6 +57,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Hoodi,
         CheckpointSyncUrl = "https://checkpoint-sync.hoodi.ethpandaops.io",
+        DepositContractAddress = "0x00000000219ab540356cBB839Cbe05303d7705Fa",
         Bootnodes = HoodiBootnodes.Enrs,
         SecondsPerSlot = 12,
         SlotsPerEpoch = 32,
@@ -74,6 +78,7 @@ internal sealed partial record BeaconNetwork
     {
         ChainId = BlockchainIds.Sepolia,
         CheckpointSyncUrl = "https://checkpoint-sync.sepolia.ethpandaops.io",
+        DepositContractAddress = "0x7f02C3E3c98b133055B8B348B2Ac625669Ed295D",
         Bootnodes = SepoliaBootnodes.Enrs,
         SecondsPerSlot = 12,
         SlotsPerEpoch = 32,

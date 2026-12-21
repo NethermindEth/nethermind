@@ -56,7 +56,7 @@ public class BaseSyncPeerMock : ISyncPeer, ISnapSyncPeer
     public virtual Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
         throw new System.NotImplementedException();
 
-    public virtual void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
+    public virtual void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
         throw new System.NotImplementedException();
 
     public Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token) =>
@@ -65,10 +65,10 @@ public class BaseSyncPeerMock : ISyncPeer, ISnapSyncPeer
     public virtual Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) =>
         throw new System.NotImplementedException();
 
-    public Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token) =>
+    public virtual Task<AccountsAndProofs> GetAccountRange(AccountRange range, CancellationToken token) =>
         throw new System.NotImplementedException();
 
-    public Task<SlotsAndProofs> GetStorageRange(StorageRange range, CancellationToken token) =>
+    public virtual Task<SlotsAndProofs> GetStorageRange(StorageRange range, CancellationToken token) =>
         throw new System.NotImplementedException();
 
     public virtual Task<IByteArrayList> GetByteCodes(IReadOnlyList<ValueHash256> codeHashes, CancellationToken token) =>

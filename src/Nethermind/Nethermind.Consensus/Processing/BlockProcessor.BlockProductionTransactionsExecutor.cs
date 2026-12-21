@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -84,6 +85,9 @@ namespace Nethermind.Consensus.Processing
                 // Don't use blockToProduce.Transactions.Count() as that would fully enumerate which is expensive
                 int txCount = blockToProduce is not null ? defaultTxCount : block.Transactions.Length;
                 IEnumerable<MempoolTransaction> transactions = block.GetMempoolTransactions();
+                CompositeTxSource.InclusionListSelection? selection = null;
+                if (transactions is CompositeTxSource.InclusionListCandidates candidates)
+                    transactions = candidates.Enumerate(selection = new());
 
                 using ArrayPoolListRef<Transaction> includedTx = new(txCount);
                 using ArrayPoolListRef<MempoolTransaction> includedMempoolTx = new(blockToProduce is not null ? txCount : 0);
@@ -119,6 +123,7 @@ namespace Nethermind.Consensus.Processing
                     consideredTx.Add(currentTx);
                     if (action == TxAction.Add)
                     {
+                        selection?.Record(currentTx);
                         includedTx.Add(currentTx);
                         if (blockToProduce is not null)
                         {
@@ -365,7 +370,7 @@ namespace Nethermind.Consensus.Processing
                 {
                     executed = true;
                     ITransactionProcessorAdapter processor = balManager.Enabled ? balManager.GetTxProcessor() : transactionProcessor;
-                    Snapshot snapshot = capacity > 0 ? beforeAdmission : itemBudget.Enabled ? stateProvider.TakeSnapshot() : Snapshot.Empty;
+                    Snapshot snapshot = capacity > 0 ? beforeAdmission : stateProvider.TakeSnapshot();
                     int receiptsSnapshot = receiptsTracer.TakeSnapshot();
                     TransactionResult result = processor.ProcessTransaction(currentTx, receiptsTracer, processingOptions, stateProvider);
 
@@ -418,6 +423,7 @@ namespace Nethermind.Consensus.Processing
                     {
                         // Drop any receipt/header gas the failed tx left behind. The processor's own running block
                         // gas is not reset here, but the next receipt rewrites the header's gas used from receipts kept.
+                        stateProvider.Restore(snapshot);
                         receiptsTracer.Restore(receiptsSnapshot);
                         balManager.Rollback();
                         args?.Set(TxAction.Skip, result.ErrorDescription!);

@@ -7,6 +7,7 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.Spec;
 
@@ -38,4 +39,6 @@ public class XdcSubnetModule : XdcModule
 
     protected override void RegisterRewardCalculator(ContainerBuilder builder) =>
         builder.AddScoped<IRewardCalculator, XdcSubnetRewardCalculator>();
+
+    protected override ulong VotingContractCandidatesSlot => MasternodeVotingContract.SubnetCandidatesSlot;
 }

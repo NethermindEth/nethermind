@@ -50,7 +50,9 @@ namespace Nethermind.Synchronization.SnapSync
         {
             AddRangeResult result;
 
-            if (response.PathAndAccounts.Count == 0)
+            // A peer without the state replies with no account and no proof. No account with a proof proves that
+            // no account exists from the starting hash on, and completes the range.
+            if (response.PathAndAccounts.Count == 0 && response.Proofs.Count == 0)
             {
                 _logger.Trace($"SNAP - GetAccountRange - requested expired RootHash:{request.RootHash}");
 
@@ -59,7 +61,7 @@ namespace Nethermind.Synchronization.SnapSync
             else
             {
                 result = AddAccountRange(
-                    request.BlockNumber.Value,
+                    request.BlockNumber ?? throw new ArgumentException("An account range request requires a block number.", nameof(request)),
                     request.RootHash,
                     request.StartingHash,
                     response.PathAndAccounts,
@@ -81,14 +83,14 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256 expectedRootHash,
             in ValueHash256 startingHash,
             IReadOnlyList<PathWithAccount> accounts,
-            IByteArrayList proofs = null,
+            IByteArrayList? proofs = null,
             in ValueHash256? hashLimit = null!)
         {
-            if (accounts.Count == 0)
-                throw new ArgumentException("Cannot be empty.", nameof(accounts));
+            if (accounts.Count == 0 && proofs is not { Count: > 0 })
+                throw new ArgumentException("Cannot be empty without a proof.", nameof(accounts));
             ValueHash256 effectiveHashLimit = hashLimit ?? ValueKeccak.MaxValue;
 
-            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount> accountsWithStorage, List<ValueHash256> codeHashes, Hash256 actualRootHash) =
+            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? accountsWithStorage, List<ValueHash256>? codeHashes, Hash256 actualRootHash) =
                 SnapProviderHelper.AddAccountRange(_trieFactory, blockNumber, expectedRootHash, startingHash, effectiveHashLimit, accounts, proofs);
 
             if (result == AddRangeResult.OK)
@@ -111,12 +113,12 @@ namespace Nethermind.Synchronization.SnapSync
                     _progressTracker.EnqueueCodeHash(code);
                 }
 
-                ValueHash256 nextPath = accounts[^1].Path.IncrementPath();
+                ValueHash256 nextPath = accounts.Count == 0 ? effectiveHashLimit : accounts[^1].Path.IncrementPath();
                 _progressTracker.UpdateAccountRangePartitionProgress(effectiveHashLimit, nextPath, moreChildrenToRight);
             }
             if (_logger.IsTrace)
             {
-                string message = result switch
+                string? message = result switch
                 {
                     AddRangeResult.MissingRootHashInProofs => $"SNAP - AddAccountRange failed, missing root hash {actualRootHash} in the proofs, startingHash:{startingHash}",
                     AddRangeResult.DifferentRootHash => $"SNAP - AddAccountRange failed, expected {blockNumber}:{expectedRootHash} but was {actualRootHash}, startingHash:{startingHash}",
@@ -182,7 +184,7 @@ namespace Nethermind.Synchronization.SnapSync
             for (int i = 0; i < responses.Length; i++)
             {
                 // only the last can have proofs
-                IByteArrayList proofs = null;
+                IByteArrayList? proofs = null;
                 if (i == responses.Length - 1)
                 {
                     proofs = response.Proofs;
@@ -325,7 +327,7 @@ namespace Nethermind.Synchronization.SnapSync
 
                 if (_logger.IsTrace)
                 {
-                    string message = result switch
+                    string? message = result switch
                     {
                         AddRangeResult.MissingRootHashInProofs => $"SNAP - AddStorageRange failed, missing root hash {actualRootHash} in the proofs, startingHash:{request.StartingHash}",
                         AddRangeResult.DifferentRootHash => $"SNAP - AddStorageRange failed, expected storage root hash:{pathWithAccount.Account.StorageRoot} but was {actualRootHash}, startingHash:{request.StartingHash}",
@@ -356,24 +358,26 @@ namespace Nethermind.Synchronization.SnapSync
         public AddRangeResult RefreshAccounts(AccountsToRefreshRequest request, AccountsAndProofs response)
         {
             AccountWithStorageStartingHash requestedPath = request.Paths[0];
-            ValueHash256 path = requestedPath.PathAndAccount.Path;
+            PathWithAccount pathAndAccount = requestedPath.PathAndAccount
+                ?? throw new InvalidOperationException("An account refresh request requires an account path.");
+            ValueHash256 path = pathAndAccount.Path;
 
             AddRangeResult result;
             switch (VerifyRefreshedAccount(response, request.RootHash, path, out AccountStruct account))
             {
                 case RefreshVerifyResult.Verified:
                     result = AddRangeResult.OK;
-                    AccountStruct oldAccount = requestedPath.PathAndAccount.Account;
-                    requestedPath.PathAndAccount.Account = new AccountStruct(oldAccount.Nonce, oldAccount.Balance, account.StorageRoot, oldAccount.CodeHash);
+                    AccountStruct oldAccount = pathAndAccount.Account;
+                    pathAndAccount.Account = new AccountStruct(oldAccount.Nonce, oldAccount.Balance, account.StorageRoot, oldAccount.CodeHash);
                     // Read and reset in one step, for the same reason as above.
-                    int emptyResponses = Interlocked.Exchange(ref requestedPath.PathAndAccount.EmptyStorageResponses, 0);
+                    int emptyResponses = Interlocked.Exchange(ref pathAndAccount.EmptyStorageResponses, 0);
 
                     if (!account.HasStorage)
                     {
                         // The storage was emptied after the account was discovered. There is nothing left to fetch, and
                         // asking for it would only draw more empty responses; the account stays tracked for healing.
                         if (_logger.IsInfo) _logger.Info($"Snap - account {path} has no storage at the current pivot anymore (empty responses: {emptyResponses}, start: {requestedPath.StorageStartingHash}), dropping its storage range.");
-                        _progressTracker.DropLargeStorageProgress(requestedPath.PathAndAccount);
+                        _progressTracker.DropLargeStorageProgress(pathAndAccount);
                         break;
                     }
 
@@ -381,7 +385,7 @@ namespace Nethermind.Synchronization.SnapSync
                     {
                         _progressTracker.EnqueueNextSlot(new StorageRange
                         {
-                            Accounts = new ArrayPoolList<PathWithAccount>(1) { requestedPath.PathAndAccount },
+                            Accounts = new ArrayPoolList<PathWithAccount>(1) { pathAndAccount },
                             StartingHash = requestedPath.StorageStartingHash,
                             LimitHash = requestedPath.StorageHashLimit
                         });
@@ -390,8 +394,8 @@ namespace Nethermind.Synchronization.SnapSync
                     {
                         // Back to the batching queue at origin 0, so whatever large-storage progress this account had
                         // is obsolete and nothing on that queue will ever retire it.
-                        _progressTracker.DropLargeStorageProgress(requestedPath.PathAndAccount);
-                        _progressTracker.EnqueueAccountStorage(requestedPath.PathAndAccount);
+                        _progressTracker.DropLargeStorageProgress(pathAndAccount);
+                        _progressTracker.EnqueueAccountStorage(pathAndAccount);
                     }
                     break;
 
@@ -400,18 +404,18 @@ namespace Nethermind.Synchronization.SnapSync
                     // tracked for healing. Terminal success - must not retry or the refresh would loop forever.
                     result = AddRangeResult.OK;
                     // Terminal like the !HasStorage branch above, so it owes the same bookkeeping.
-                    _progressTracker.DropLargeStorageProgress(requestedPath.PathAndAccount);
+                    _progressTracker.DropLargeStorageProgress(pathAndAccount);
                     break;
 
                 case RefreshVerifyResult.Expired:
                     // The peer does not have the state for this root (stale pivot).
                     result = AddRangeResult.ExpiredRootHash;
-                    RetryAccountRefresh(requestedPath);
+                    RetryAccountRefresh(pathAndAccount, requestedPath);
                     break;
 
                 default: // InvalidProof - the proof does not reconstruct the state root.
                     result = AddRangeResult.DifferentRootHash;
-                    RetryAccountRefresh(requestedPath);
+                    RetryAccountRefresh(pathAndAccount, requestedPath);
                     break;
             }
 
@@ -466,7 +470,7 @@ namespace Nethermind.Synchronization.SnapSync
             return RefreshVerifyResult.NotFound;
         }
 
-        private void RetryAccountRefresh(AccountWithStorageStartingHash requestedPath) => _progressTracker.EnqueueAccountRefresh(requestedPath.PathAndAccount, requestedPath.StorageStartingHash, requestedPath.StorageHashLimit);
+        private void RetryAccountRefresh(PathWithAccount pathAndAccount, AccountWithStorageStartingHash requestedPath) => _progressTracker.EnqueueAccountRefresh(pathAndAccount, requestedPath.StorageStartingHash, requestedPath.StorageHashLimit);
 
         public void AddCodes(IReadOnlyList<ValueHash256> requestedHashes, IByteArrayList codes)
         {
@@ -506,7 +510,8 @@ namespace Nethermind.Synchronization.SnapSync
             if (batch.AccountRangeRequest is not null)
             {
                 // Re-offered from the progress it recorded, so the flag makes no difference here.
-                _progressTracker.ReportAccountRangePartitionFinished(batch.AccountRangeRequest.LimitHash.Value);
+                _progressTracker.ReportAccountRangePartitionFinished(batch.AccountRangeRequest.LimitHash
+                    ?? throw new ArgumentException("An account range request requires a limit hash.", nameof(batch)));
             }
             else if (batch.StorageRangeRequest is not null)
             {

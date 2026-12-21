@@ -23,16 +23,16 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <summary>The context bytes of a sidecar chunk: the fork digest of the sidecar's block's slot epoch.</summary>
     /// <remarks>Callers must ensure <paramref name="sidecar"/> has a non-null <c>SignedBlockHeader.Message</c> first (see <see cref="ReadSidecarChunksAsync"/>); this indexes into it unconditionally.</remarks>
     protected byte[] ContextBytesFor(DataColumnSidecar sidecar) =>
-        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot));
+        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.SignedBlockHeader!.Message!.Slot)).ToArray();
 
     /// <param name="overallTimeout">Overrides <see cref="MaxSidecarsResponseDuration"/>; the by-range dial scales it by the chunks it expects.</param>
     /// <param name="onSidecar">Called with each chunk that passed every check, before the next is read; may throw to refuse the chunk.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<DataColumnSidecar>> ReadSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, Action<DataColumnSidecar>? onSidecar = null, RequestTiming? timing = null)
+    protected async Task<IReadOnlyList<DataColumnSidecar>> ReadSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, Action<DataColumnSidecar>? onSidecar = null, RequestTiming? timing = null, CancellationToken invocation = default)
     {
         List<DataColumnSidecar> sidecars = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         bool failureRecorded = false;
         try
@@ -90,7 +90,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
                 }
 
                 // gloas/p2p-interface.md: a Gloas-epoch sidecar has the Gloas shape, so a Fulu-shaped one claiming a Gloas slot is invalid.
-                if (Spec.GetEpoch(sidecar.SignedBlockHeader.Message.Slot) >= Spec.GloasForkEpoch)
+                if (Spec.IsGloasSlot(sidecar.SignedBlockHeader.Message.Slot))
                 {
                     failureRecorded = true;
                     RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
@@ -115,7 +115,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
             RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
             throw;
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(sidecars.Count, e);
@@ -133,7 +133,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <summary>The context bytes of a Gloas sidecar chunk: the fork digest of the sidecar's slot epoch.</summary>
     /// <remarks>gloas/p2p-interface.md gives no context table for the Gloas sidecar, which has no block header, so the epoch comes from its own <c>slot</c>.</remarks>
     protected byte[] ContextBytesFor(DataColumnSidecarGloas sidecar) =>
-        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.Slot));
+        ForkDigest.Compute(Spec, Spec.GetEpoch(sidecar.Slot)).ToArray();
 
     /// <summary>Reads Gloas-shaped sidecar chunks until the stream ends, refusing any chunk that fails a check that needs no bid.</summary>
     /// <remarks>
@@ -144,11 +144,11 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
     /// <param name="overallTimeout">Overrides <see cref="MaxSidecarsResponseDuration"/>; test-only seam, production call sites omit it.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<DataColumnSidecarGloas>> ReadGloasSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null)
+    protected async Task<IReadOnlyList<DataColumnSidecarGloas>> ReadGloasSidecarChunksAsync(Stream stream, int maxSidecars, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null, CancellationToken invocation = default)
     {
         int maxChunkSize = (int)Math.Min(DataColumnSidecarGloasSize.ComputeMax(Spec), (ulong)ReqRespFraming.MaxPayloadSize);
         List<DataColumnSidecarGloas> sidecars = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxSidecarsResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         bool failureRecorded = false;
         try
@@ -188,7 +188,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
                     throw new Eth2ReqRespException("Gloas data column sidecar chunk failed structural validation");
                 }
 
-                if (Spec.GetEpoch(sidecar.Slot) < Spec.GloasForkEpoch)
+                if (!Spec.IsGloasSlot(sidecar.Slot))
                 {
                     failureRecorded = true;
                     RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
@@ -212,7 +212,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
             RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
             throw;
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(sidecars.Count, e);

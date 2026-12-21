@@ -171,6 +171,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
             Assert.Throws<RlpLimitException>(() => serializer.Deserialize(serialized));
         }
 
+        [TestCase("f84701a00000000000000000000000000000000000000000000000000000000000000000e1a00000000000000000000000000000000000000000000000000000000000000000c08001", TestName = "Deserialize_returns_pooled_list_when_starting_hash_is_a_list")]
+        [TestCase("f84701a00000000000000000000000000000000000000000000000000000000000000000e1a0000000000000000000000000000000000000000000000000000000000000000080800100", TestName = "Deserialize_returns_pooled_list_when_bytes_follow_the_message")]
+        public void Deserialize_returns_pooled_list_on_throw(string hex) =>
+            SerializerTester.TestReturnsPooledListOnThrow<GetStorageRangeMessage, PathWithAccount>(new GetStorageRangesMessageSerializer(), hex);
+
         private static byte[] EncodeMessageWithNullHash(string fieldName)
         {
             Hash256? rootHash = fieldName == "root" ? null : TestItem.KeccakB;

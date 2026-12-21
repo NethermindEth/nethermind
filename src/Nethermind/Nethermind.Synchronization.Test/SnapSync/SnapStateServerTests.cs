@@ -493,6 +493,157 @@ public class SnapStateServerTests
         Assert.That(result.Count, Is.EqualTo(1));
     }
 
+    private sealed class CountingNodeStorage(INodeStorage inner) : INodeStorage
+    {
+        public int StateReads { get; private set; }
+        public int StorageReads { get; private set; }
+
+        public void ResetCounts()
+        {
+            StateReads = 0;
+            StorageReads = 0;
+        }
+
+        public INodeStorage.KeyScheme Scheme { get => inner.Scheme; set => inner.Scheme = value; }
+        public bool RequirePath => inner.RequirePath;
+
+        public byte[]? Get(Hash256? address, in TreePath path, in ValueHash256 keccak, ReadFlags readFlags = ReadFlags.None)
+        {
+            if (address is null) StateReads++;
+            else StorageReads++;
+            return inner.Get(address, in path, in keccak, readFlags);
+        }
+
+        public void Set(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data, WriteFlags writeFlags = WriteFlags.None) =>
+            inner.Set(address, in path, in hash, data, writeFlags);
+
+        public INodeStorage.IWriteBatch StartWriteBatch() => inner.StartWriteBatch();
+        public bool KeyExists(in ValueHash256? address, in TreePath path, in ValueHash256 hash) => inner.KeyExists(in address, in path, in hash);
+        public void Flush(bool onlyWal) => inner.Flush(onlyWal);
+        public void Compact() => inner.Compact();
+    }
+
+    [Test]
+    public void TestGetTrieNodes_MalformedCompactPaths_ReturnEmptyWithoutThrowing()
+    {
+        // Two accounts and two storage slots with distinct leading nibbles (0 and 1) so both
+        // the state root and the storage root are branch nodes, exercising branch-nibble bounds
+        // and distinguishing skipped overlong lookups from ordinary trie misses.
+        Hash256 account0 = new("0000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 account1 = new("1000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 slot0 = new("0000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 slot1 = new("1000000000000000000000000000000000000000000000000000000000000001");
+
+        using MemDb db = new();
+        CountingNodeStorage nodeStorage = new(new NodeStorage(db));
+        TestRawTrieStore store = new(nodeStorage);
+
+        StorageTree storageTree = new(store.GetTrieStore(account0), LimboLogs.Instance);
+        storageTree.Set(slot0, Rlp.Encode((UInt256)1), rlpEncode: false);
+        storageTree.Set(slot1, Rlp.Encode((UInt256)2), rlpEncode: false);
+        storageTree.Commit();
+
+        StateTree stateTree = new(store, LimboLogs.Instance);
+        stateTree.Set(account0, Build.An.Account.WithBalance(1).WithStorageRoot(storageTree.RootHash).TestObject);
+        stateTree.Set(account1, Build.An.Account.WithBalance(2).TestObject);
+        stateTree.Commit();
+
+        ISnapStateServer server = new SnapStateServer(store.AsReadOnly(), LimboLogs.Instance);
+        Hash256 rootHash = stateTree.RootHash;
+        byte[] account0Bytes = account0.BytesToArray();
+        byte[] overlongBoundaryPath = new byte[Hash256.Size + 2];
+        byte[] overlongPath = new byte[128];
+        byte[] validMaxLengthMissPath = new byte[Hash256.Size + 1];
+        validMaxLengthMissPath[1] = 0xFF; // Leading nibble 0xF is absent on both branch roots.
+        byte[] leafTerminatorPath = [0x20];
+
+        // 1. Account loop: overlong paths skip trie traversal altogether (0 state reads).
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [overlongBoundaryPath] },
+            new PathGroup { Group = [overlongPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(nodeStorage.StateReads, Is.Zero, "overlong account paths must skip state trie lookups");
+            Assert.That(nodeStorage.StorageReads, Is.Zero);
+        }
+
+        // 2. Account loop: max-length (33-byte) absent path performs a real lookup and misses.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [validMaxLengthMissPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(nodeStorage.StateReads, Is.GreaterThan(0), "valid-length absent account path must traverse the state trie");
+        }
+
+        // 3. Account loop: leaf-terminator nibble (16) on a branch root returns empty without throwing or aborting.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [leafTerminatorPath] },
+            new PathGroup { Group = [[]] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.GreaterThan(0), "subsequent valid account path must still be served");
+            Assert.That(nodeStorage.StateReads, Is.GreaterThan(0));
+        }
+
+        // 4. Storage loop: overlong storage paths resolve the account but skip storage trie lookups.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, overlongBoundaryPath, overlongPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            Assert.That(nodeStorage.StateReads, Is.GreaterThan(0), "account storage root must be resolved before entering the storage loop");
+            Assert.That(nodeStorage.StorageReads, Is.Zero, "overlong storage paths must skip storage trie lookups");
+        }
+
+        // 5. Storage loop: max-length (33-byte) absent storage path performs a real storage lookup and misses.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, validMaxLengthMissPath] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(nodeStorage.StorageReads, Is.GreaterThan(0), "valid-length absent storage path must traverse the storage trie");
+        }
+
+        // 6. Storage loop: leaf-terminator nibble (16) on a storage branch root returns empty without throwing or aborting.
+        nodeStorage.ResetCounts();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, leafTerminatorPath, []] }
+        ]))
+        using (IByteArrayList result = server.GetTrieNodes(pathSet, rootHash, default)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.GreaterThan(0), "subsequent valid storage path must still be served");
+            Assert.That(nodeStorage.StorageReads, Is.GreaterThan(0));
+        }
+    }
+
     [Test]
     public void TestNoState([Values] bool withLastNStateTracker)
     {

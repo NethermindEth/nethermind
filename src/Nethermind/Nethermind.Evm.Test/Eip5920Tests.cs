@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using Autofac;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
@@ -273,6 +274,29 @@ public class Eip5920Tests : VirtualMachineTestsBase
             Assert.That((pay.CallType, pay.From, pay.To, pay.Value), Is.EqualTo(("call", Recipient, Existing, value)));
             Assert.That(pay.Result?.GasUsed, Is.EqualTo(withinBalance ? (ulong?)0 : null));
             Assert.That(pay.Error, Is.EqualTo(withinBalance ? null : "Insufficient balance for transfer"));
+        }
+    }
+
+    /// <remarks>As for CALL, the frame's reservoir is taken after the NEW_ACCOUNT charge, and the step keeps that charge
+    /// when the balance check fails and refills it.</remarks>
+    [Test]
+    public void Geth_traces_report_pay_state_gas([Values] bool withinBalance)
+    {
+        const ulong reservoirLeft = 1000;
+        (Block block, Transaction transaction) = PrepareTx(Activation, Eip7825Constants.DefaultTxGasLimitCap + NewAccountCost + reservoirLeft,
+            Pay(Prepare.EvmCode, Missing, withinBalance ? 7 : UInt256.MaxValue).STOP().Done, blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer callTracer = new(transaction, Spec, GethTraceOptions.Default);
+        GethLikeTxMemoryTracer structLogger = new(transaction, GethTraceOptions.Default);
+
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, Spec), new CompositeTxTracer(callTracer, structLogger));
+
+        using GethLikeTxTrace callTrace = callTracer.BuildResult();
+        using GethLikeTxTrace structLogs = structLogger.BuildResult();
+        NativeCallTracerCallFrame pay = ((NativeCallTracerCallFrame)callTrace.CustomTracerResult!.Value).Calls.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pay.StateGasReservoir, Is.EqualTo(reservoirLeft));
+            Assert.That(structLogs.Entries.Single(static e => e.Opcode == nameof(Instruction.PAY)).StateGasCost, Is.EqualTo(GasCostOf.NewAccountState));
         }
     }
 

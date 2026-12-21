@@ -36,9 +36,9 @@ public class FullStateFinder(
         // to be important
         // we want to avoid a scenario where state is not found even as it is just near head or best suggested
 
-        Block head = _blockTree.Head;
-        BlockHeader initialBestSuggested = _blockTree.BestSuggestedHeader; // just storing here for debugging sake
-        BlockHeader bestSuggested = initialBestSuggested;
+        Block? head = _blockTree.Head;
+        BlockHeader? initialBestSuggested = _blockTree.BestSuggestedHeader; // just storing here for debugging sake
+        BlockHeader? bestSuggested = initialBestSuggested;
 
         ulong bestFullState = 0;
         if (head is not null)
@@ -63,6 +63,9 @@ public class FullStateFinder(
         return bestFullState;
     }
 
+    // The search from the best suggested header then looks back as far as the synced block.
+    public void OnStateSynced(ulong blockNumber) => _lastKnownState = blockNumber;
+
     private ulong SearchForFullState(BlockHeader startHeader)
     {
         ulong bestFullState = 0;
@@ -75,18 +78,18 @@ public class FullStateFinder(
 
         for (ulong i = 0; i < maxLookupBack; i++)
         {
-            if (startHeader is null)
-            {
-                break;
-            }
-
             if (IsFullySynced(startHeader))
             {
                 bestFullState = startHeader.Number;
                 break;
             }
 
-            startHeader = _blockTree.FindParentHeader(startHeader!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            if (_blockTree.FindParentHeader(startHeader, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } parentHeader)
+            {
+                break;
+            }
+
+            startHeader = parentHeader;
         }
 
         return bestFullState;

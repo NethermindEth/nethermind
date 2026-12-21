@@ -52,6 +52,7 @@ public class BlockInvalidTxExecutor(ITransactionProcessorAdapter txProcessor, IW
                             && zkGasMeterHolder is not null
                             && spec is ITaikoReleaseSpec { IsUnzenEnabled: true };
 
+        ulong anchorGas = 0;
         using ArrayPoolListRef<Transaction> correctTransactions = new(block.Transactions.Length);
 
         for (int i = 0; i < block.Transactions.Length; i++)
@@ -156,12 +157,9 @@ public class BlockInvalidTxExecutor(ITransactionProcessorAdapter txProcessor, IW
                 receiptsTracer.Restore(receiptsSnap);
                 // Clear IsLimitExceeded so the flag does not leak into the block-level
                 // check in TaikoBlockProcessor after production finishes.
-                zkGasMeterHolder!.Meter!.CancelTransaction();
-                // Remove the offending transaction from the tx pool so that the
-                // proposer does not keep re-including it in future batches.
-                // Without this, a tx that individually exceeds the ZK gas budget
-                // causes infinite empty block production.
-                if (txPool.RemoveTransaction(tx.Hash))
+                bool evict = zkGasMeterHolder.Meter.ExceedsBudgetAfterAnchor(anchorGas);
+                zkGasMeterHolder.Meter.CancelTransaction();
+                if (evict && txPool.RemoveTransaction(tx.Hash))
                 {
                     if (_logger.IsInfo) _logger.Info($"Removed tx {tx.Hash} from pool: exceeded ZK gas limit");
                 }
@@ -171,6 +169,7 @@ public class BlockInvalidTxExecutor(ITransactionProcessorAdapter txProcessor, IW
             // only end the trace if the transaction was successful
             // so that we don't increment the receipt index for failed transactions
             receiptsTracer.EndTxTrace();
+            if (isAnchor && enforceZkGas) anchorGas = zkGasMeterHolder!.Meter?.BlockZkGasUsed ?? 0;
             TransactionProcessed?.Invoke(this, new TxProcessedEventArgs(i, tx, block.Header, receiptsTracer.LastReceipt));
             correctTransactions.Add(tx);
         }

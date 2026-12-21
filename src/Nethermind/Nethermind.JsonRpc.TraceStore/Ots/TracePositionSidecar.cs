@@ -193,7 +193,7 @@ internal sealed class TracePositionSidecar(
         "OTP1"u8.CopyTo(value);
         BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(4), TracePositionRecord.Version);
         BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(8), SerializerFormatVersion);
-        blocks.GenesisHash.Bytes.CopyTo(value.AsSpan(12, 32));
+        (blocks.GenesisHash ?? throw new InvalidOperationException("Genesis unavailable")).Bytes.CopyTo(value.AsSpan(12, 32));
         BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(44), config.AddressIndexFromBlock);
         BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(48), config.MaxDepth);
         return value;

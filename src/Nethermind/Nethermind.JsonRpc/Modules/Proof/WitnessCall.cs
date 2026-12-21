@@ -88,13 +88,18 @@ internal sealed class WitnessCall(
             }
         }
 
-        tx.Hash = tx.CalculateHash();
+        Transaction PrepareCall(IAccountStateProvider state)
+        {
+            FrameTransactionForRpc.ResolveCallNonce(tx, state, releaseSpec, callRequest as FrameTransactionForRpc);
+            tx.Hash = tx.CalculateHash();
+            return tx;
+        }
 
         // Bound the EVM run by the RPC timeout so a heavy call can't pin a thread past the deadline; the
         // EVM then throws OperationCanceledException, which JsonRpcService maps to a Timeout error. A
         // MissingTrieNodeException from a reorg/prune between header lookup and witness execution is
         // likewise mapped (to ResourceNotFound) by JsonRpcService, so no local catch is needed here.
-        SingleCallWitnessResult result = blockchainBridge.GenerateExecutionWitness(callHeader, tx, cancellationToken);
+        SingleCallWitnessResult result = blockchainBridge.GenerateExecutionWitness(callHeader, PrepareCall, cancellationToken);
         return CallResultWithProof.FromWitnessResult(result, tx.GasLimit);
     }
 }

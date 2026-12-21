@@ -203,7 +203,6 @@ public class LightTxDecoder : TxDecoder<Transaction>
         }
 
         LightTransaction transaction = new(
-            timestamp,
             sender,
             nonce,
             hash,
@@ -226,6 +225,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
 
         return new MempoolTransaction(transaction, null)
         {
+            Timestamp = timestamp,
             PoolIndex = poolIndex,
             PayerAddress = payerAddress,
             PayerExposure = payerExposure

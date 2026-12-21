@@ -11,7 +11,7 @@ using Nethermind.JsonRpc;
 namespace Nethermind.Merge.Plugin.Data;
 
 public sealed class GetPayloadV6DirectResponse(Block block, UInt256 blockFees, BlobsBundleV2 blobsBundle, byte[][] executionRequests, bool shouldOverrideBuilder)
-    : GetPayloadV6Result(block, blockFees, blobsBundle, executionRequests, shouldOverrideBuilder), IStreamableResult
+    : GetPayloadV6Result(block, blockFees, blobsBundle, executionRequests, shouldOverrideBuilder), IBoundedStreamableResult
 {
     public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken) =>
         GetPayloadDirectResponseWriter.WriteV6Async(writer, Block, BlockValue, BlobsBundle, ExecutionRequests, ShouldOverrideBuilder, cancellationToken);

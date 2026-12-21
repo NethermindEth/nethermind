@@ -278,8 +278,16 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
             Answer(branch, static _ => true);
             branchHandled = Task.Run(() => ctx.Feed.HandleResponse(branch, peer), cancellationToken);
 
-            using StateSyncBatch leaves = await PrepareWhileWriteHeld(ctx.Feed, cancellationToken);
-            Assert.That(leaves.RequestedNodes, Has.Count.EqualTo(2), "the branch children were checked and queued while the write was in progress");
+            // The branch response queues its children one at a time, so a request taken meanwhile may hold only one.
+            List<TreePath> leafPaths = [];
+            while (leafPaths.Count < 2)
+            {
+                using StateSyncBatch leaves = await PrepareWhileWriteHeld(ctx.Feed, cancellationToken);
+                leafPaths.AddRange(leaves.RequestedNodes!.Select(static item => item.Path));
+            }
+
+            Assert.That(leafPaths, Is.EquivalentTo(new[] { TreePath.FromNibble([1, 0]), TreePath.FromNibble([1, 1]) }),
+                "the branch children were checked and queued while the write was in progress");
         }
         finally
         {

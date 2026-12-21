@@ -5,14 +5,15 @@ using System;
 using NonBlocking;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
+using Nethermind.Int256;
 using ITimer = Nethermind.Core.Timers.ITimer;
 
 namespace Nethermind.Facade.Filters
@@ -20,15 +21,14 @@ namespace Nethermind.Facade.Filters
     public sealed class FilterStore : IDisposable
     {
         private readonly TimeSpan _timeout;
-        private int _currentFilterId = -1;
-        private readonly ConcurrentDictionary<int, FilterBase> _filters = new();
+        private readonly ConcurrentDictionary<UInt256, FilterBase> _filters = new();
         private readonly ITimer _timer;
         private readonly int _maxFiltersPerOwner;
         private readonly ConcurrentDictionary<UInt128, int> _ownerFilterCounts = new();
 
-        public bool FilterExists(int filterId) => _filters.ContainsKey(filterId);
+        public bool FilterExists(UInt256 filterId) => _filters.ContainsKey(filterId);
 
-        public void RefreshFilter(int filterId)
+        public void RefreshFilter(UInt256 filterId)
         {
             if (_filters.TryGetValue(filterId, out FilterBase filter))
             {
@@ -36,7 +36,7 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        public FilterType GetFilterType(int filterId)
+        public FilterType GetFilterType(UInt256 filterId)
         {
             /* so far ok to use block filter if none */
             if (!_filters.TryGetValue(filterId, out FilterBase filter))
@@ -55,7 +55,7 @@ namespace Nethermind.Facade.Filters
 
         // Stop gap method to reduce allocations from non-struct enumerator
         // https://github.com/dotnet/runtime/pull/38296
-        private IEnumerator<KeyValuePair<int, FilterBase>>? _enumerator;
+        private IEnumerator<KeyValuePair<UInt256, FilterBase>>? _enumerator;
 
         /// <param name="maxFiltersPerOwner">The max number of filters one owner can have saved at once, <c>0</c> for no limit.</param>
         public FilterStore(ITimerFactory timerFactory, int timeout = 15 * 60 * 1000, int cleanupInterval = 5 * 60 * 1000, int maxFiltersPerOwner = 0)
@@ -82,7 +82,7 @@ namespace Nethermind.Facade.Filters
 
         private void CleanupStaleFilters()
         {
-            foreach (KeyValuePair<int, FilterBase> filter in _filters)
+            foreach (KeyValuePair<UInt256, FilterBase> filter in _filters)
             {
                 DateTimeOffset filterTimeout = filter.Value.LastUsed + _timeout;
                 if (filterTimeout < DateTimeOffset.UtcNow)
@@ -105,7 +105,7 @@ namespace Nethermind.Facade.Filters
         private IEnumerable<T> GetFiltersEnumerate<T>() where T : FilterBase
         {
             // Reuse the enumerator
-            IEnumerator<KeyValuePair<int, FilterBase>> enumerator = Interlocked.Exchange(ref _enumerator, null) ?? _filters.GetEnumerator();
+            IEnumerator<KeyValuePair<UInt256, FilterBase>> enumerator = Interlocked.Exchange(ref _enumerator, null) ?? _filters.GetEnumerator();
 
             while (enumerator.MoveNext())
             {
@@ -122,7 +122,7 @@ namespace Nethermind.Facade.Filters
             _enumerator = enumerator;
         }
 
-        public T? GetFilter<T>(int filterId) where T : FilterBase => _filters.TryGetValue(filterId, out FilterBase filter)
+        public T? GetFilter<T>(UInt256 filterId) where T : FilterBase => _filters.TryGetValue(filterId, out FilterBase filter)
                 ? filter as T
                 : null;
 
@@ -139,7 +139,7 @@ namespace Nethermind.Facade.Filters
                 GetAddress(addresses),
                 GetTopicsFilter(topics));
 
-        public bool RemoveFilter(int filterId)
+        public bool RemoveFilter(UInt256 filterId)
         {
             if (!_filters.TryRemove(filterId, out FilterBase? filter))
             {
@@ -188,7 +188,6 @@ namespace Nethermind.Facade.Filters
                 return false;
             }
 
-            InterlockedEx.Max(ref _currentFilterId, filter.Id);
             FilterSaved?.Invoke(this, new FilterEventArgs(filter.Id));
             return true;
         }
@@ -202,14 +201,20 @@ namespace Nethermind.Facade.Filters
             }
         }
 
-        private int GetFilterId(bool generateId)
+        /// <remarks>
+        /// The id is all a caller needs to read or remove a filter, so it is 128 random bits, like a subscription id,
+        /// and cannot be derived from the ids of other filters.
+        /// </remarks>
+        private static UInt256 GetFilterId(bool generateId)
         {
-            if (generateId)
+            if (!generateId)
             {
-                return Interlocked.Increment(ref _currentFilterId);
+                return UInt256.Zero;
             }
 
-            return 0;
+            Span<byte> id = stackalloc byte[16];
+            RandomNumberGenerator.Fill(id);
+            return new UInt256(id, isBigEndian: true);
         }
 
         private static TopicsFilter GetTopicsFilter(IEnumerable<Hash256[]?>? topics = null)

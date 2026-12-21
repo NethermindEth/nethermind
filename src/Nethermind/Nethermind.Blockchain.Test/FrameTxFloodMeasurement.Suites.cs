@@ -248,7 +248,7 @@ public partial class FrameTxFloodMeasurement
         // The scheduled path returns before the pool sees the transaction, so rejections come from the pool's own
         // counters on both paths.
         Func<long> rejectionCounter = shape == "signature-stuffed"
-            ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid
+            ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid
             : () => Volatile.Read(ref Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSimulationFailed);
 
         LevelPoint Level(int rate, TimeSpan levelWindow)
@@ -490,8 +490,8 @@ public partial class FrameTxFloodMeasurement
 
     /// <summary>Pool refusals a flood caused: the shape's rejection counter plus admission sheds.</summary>
     private static Func<long> RefusalCounterFor(string shape) => shape == "signature-stuffed"
-        ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSignatureInvalid
-                + Volatile.Read(ref Nethermind.TxPool.Metrics.FrameTxSignatureVerificationsPreempted) + ShedCount()
+        ? () => Nethermind.TxPool.Metrics.PendingTransactionsFrameTxProofInvalid
+                + Volatile.Read(ref Nethermind.TxPool.Metrics.FrameTxProofVerificationsPreempted) + ShedCount()
         : () => Volatile.Read(ref Nethermind.TxPool.Metrics.PendingTransactionsFrameTxSimulationFailed) + ShedCount();
 
     /// <summary>Runs one level and checks, over the whole level, that the pool refused or shed every submission.</summary>
@@ -756,7 +756,6 @@ public partial class FrameTxFloodMeasurement
             Nonce = 0,
             SenderAddress = sender,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: HonestVerifyGas, UInt256.Zero, default)],
-            FrameSignatures = [],
             GasLimit = (long)HonestVerifyGas,
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,

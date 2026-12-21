@@ -89,6 +89,24 @@ namespace Nethermind.EthStats.Test
             logger.Received(expectedSends).Error(Arg.Any<string>(), Arg.Any<InvalidOperationException>());
         }
 
+        [Test]
+        public async Task SendPongAsync_WhilePreviousPongIsUnsent_SkipsPong()
+        {
+            IWebsocketClient client = Substitute.For<IWebsocketClient>();
+            TaskCompletionSource socketAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.SendInstant(Arg.Any<string>()).Returns(socketAccepted.Task, Task.CompletedTask);
+            using EthStatsClient ethClient = new("ws://localhost/api", 5000, Substitute.For<IMessageSender>(), LimboLogs.Instance);
+
+            Task first = ethClient.SendPongAsync(client, "pong-1");
+            await ethClient.SendPongAsync(client, "pong-2");
+
+            _ = client.Received(1).SendInstant(Arg.Any<string>());
+            socketAccepted.SetResult();
+            await first;
+            await ethClient.SendPongAsync(client, "pong-3");
+            _ = client.Received(1).SendInstant("pong-3");
+        }
+
         [TestCase("primus::ping::", TestName = "Ping_with_empty_timestamp_tail_fails_to_parse")]
         [TestCase("primus::ping::not-a-number", TestName = "Ping_with_non_numeric_timestamp_tail_fails_to_parse")]
         [TestCase("primus::ping::   ", TestName = "Ping_with_whitespace_only_timestamp_tail_fails_to_parse")]

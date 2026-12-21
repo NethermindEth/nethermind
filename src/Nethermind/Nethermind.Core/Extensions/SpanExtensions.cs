@@ -34,8 +34,9 @@ namespace Nethermind.Core.Extensions
         /// reseeding invalidates stored hashes, including those an <see cref="Address"/> keeps for itself
         /// once hashed without AES. Not synchronised against concurrent hashing.
         /// In release guests, unseeded scalar hashing of 32-byte and other inputs longer than 16 bytes
-        /// (except 20-byte addresses) silently uses a zero seed; address and short-input hashing access
-        /// uninitialised seed arrays. Missing seeding is not guaranteed to fail immediately.
+        /// (except 20-byte addresses) silently uses a zero seed; address, storage-cell and slot-index hashes
+        /// silently come out as 0; short-input hashing accesses an uninitialised seed array. Missing seeding
+        /// is not guaranteed to fail immediately.
         /// </para>
         /// <para>
         /// A no-op on the host, which seeds its hashes per process. The guest installs its seed at run
@@ -549,8 +550,6 @@ namespace Nethermind.Core.Extensions
                 throw new OverflowException($"Value 0x{bytes.ToHexString()} exceeds maximum allowed value");
         }
 
-        public static ulong ToULong(this byte[] bytes) => ToULong((ReadOnlySpan<byte>)bytes);
-
         // Folds two 64-bit words to one with a multiply (mum/wymix): the product is non-linear in both
         // words and spreads each word's high bits into the low output bits. The XOR constants move each
         // factor's zeroing input off the common all-zero word; a factor still degenerates when a word
@@ -676,7 +675,7 @@ namespace Nethermind.Core.Extensions
 
         [Conditional("DEBUG")]
         private static void AssertSeeded() =>
-            Debug.Assert(AddressSeeds is not null, $"{nameof(SeedHashes)} must run before the guest hashes a key.");
+            Debug.Assert(ShortHashSeeds is not null, $"{nameof(SeedHashes)} must run before the guest hashes a key.");
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int FastHashFallback(ReadOnlySpan<byte> input)

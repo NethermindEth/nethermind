@@ -126,6 +126,10 @@ public class TimeoutCertificateManagerTests
         yield return new TestCaseData(BuildTimeoutCertificate([.. notEnoughKeys, .. notEnoughKeys]), masterNodes, false)
             .SetName("DuplicatedSignaturesNotEnough");
 
+        PrivateKey[] quorumKeys = [.. keys.Take(quorumCount)];
+        yield return new TestCaseData(BuildTimeoutCertificate([.. quorumKeys, quorumKeys[0]]), masterNodes, true)
+            .SetName("RepeatedSignerWithQuorum");
+
         // Sufficient signature count
         yield return new TestCaseData(BuildTimeoutCertificate([.. keys.Take(quorumCount)]), masterNodes, true)
             .SetName("SufficientSignatureCount");
@@ -145,15 +149,41 @@ public class TimeoutCertificateManagerTests
         Signature[] highOnlySigs = sigs.Select(XdcTestHelper.CreateMalleableSignature).ToArray();
         yield return new TestCaseData(new TimeoutCertificate(1, highOnlySigs, 0), masterNodes, false)
             .SetName("MalleableHighSOnly");
+
+        Signature[] quorumSigs = [.. keys.Take(quorumCount).Select(k => ecdsa.Sign(k, msgHash))];
+        Signature[] foldedRecoveryIdSigs = [XdcTestHelper.CreateFoldedRecoveryIdSignature(quorumSigs[0]), .. quorumSigs[1..]];
+        yield return new TestCaseData(new TimeoutCertificate(1, foldedRecoveryIdSigs, 0), masterNodes, false)
+            .SetName("RecoveryIdAboveOne");
     }
 
     [TestCaseSource(nameof(TcCases))]
     public void VerifyTCWithDifferentParameters_ReturnsExpected(TimeoutCertificate timeoutCertificate, IEnumerable<Address> masternodesList, bool expected)
     {
         Address[] masternodes = masternodesList.ToArray();
+        TimeoutCertificateManager tcManager = BuildVerifyingManager(masternodes, masternodes);
+        Assert.That(tcManager.VerifyTimeoutCertificate(timeoutCertificate, out _), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void VerifyTC_SignerIsCandidateButNotMasternode_ReturnsFalse()
+    {
+        PrivateKey[] keys = new PrivateKeyGenerator().Generate(20).ToArray();
+        Address[] candidates = keys.Select(k => k.Address).ToArray();
+        TimeoutCertificateManager tcManager = BuildVerifyingManager(candidates, candidates[1..]);
+
+        bool ok = tcManager.VerifyTimeoutCertificate(BuildTimeoutCertificate(keys), out string? err);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(err, Does.Contain("invalid signature"));
+        }
+    }
+
+    private static TimeoutCertificateManager BuildVerifyingManager(Address[] candidates, Address[] masternodes)
+    {
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
         snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>())
-            .Returns(new Snapshot(0, Hash256.Zero, masternodes));
+            .Returns(new Snapshot(0, Hash256.Zero, candidates));
 
         IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         EpochSwitchInfo epochSwitchInfo = new(masternodes, [], [], new BlockRoundInfo(Hash256.Zero, 1, 10));
@@ -180,11 +210,9 @@ public class TimeoutCertificateManagerTests
         XdcConsensusContext context = new();
         ISigner signer = Substitute.For<ISigner>();
 
-        TimeoutCertificateManager tcManager = new(context, Substitute.For<ITimeoutTimer>(),
+        return new(context, Substitute.For<ITimeoutTimer>(),
             Substitute.For<ISyncPeerPool>(), snapshotManager, epochSwitchManager, specProvider,
             blockTree, signer, NullLogManager.Instance);
-
-        Assert.That(tcManager.VerifyTimeoutCertificate(timeoutCertificate, out _), Is.EqualTo(expected));
     }
 
     [Test]
@@ -207,29 +235,7 @@ public class TimeoutCertificateManagerTests
         const ulong gap = 0;
 
         XdcConsensusContext context = new() { CurrentRound = round };
-        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
-        IBlockTree blockTree = Substitute.For<IBlockTree>();
-        blockTree.Head.Returns(new Block(header, new BlockBody()));
-
-        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
-        epochSwitchManager.GetEpochSwitchInfo(header)
-            .Returns(new EpochSwitchInfo(masternodes, [], [], new BlockRoundInfo(header.Hash!, round, header.Number)));
-
-        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
-        xdcReleaseSpec.CertificateThreshold.Returns(0.667);
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
-
-        TimeoutCertificateManager manager = new(
-            context,
-            Substitute.For<ITimeoutTimer>(),
-            Substitute.For<ISyncPeerPool>(),
-            Substitute.For<ISnapshotManager>(),
-            epochSwitchManager,
-            specProvider,
-            blockTree,
-            Substitute.For<ISigner>(),
-            NullLogManager.Instance);
+        TimeoutCertificateManager manager = BuildPoolingManager(context, masternodes, masternodes);
 
         foreach (PrivateKey key in keys)
             await manager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(key, round, gap));
@@ -241,6 +247,63 @@ public class TimeoutCertificateManagerTests
             Assert.That(retainedTimeouts, Has.Count.EqualTo(1));
             Assert.That(retainedTimeouts.Single().Value, Has.Count.EqualTo(keys.Length));
         }
+    }
+
+    [Test]
+    public async Task HandleTimeoutVote_PoolHasNonMasternodeSigners_BuildsTcOnlyFromMasternodes()
+    {
+        PrivateKey[] keys = new PrivateKeyGenerator().Generate(6).ToArray();
+        Address[] currentEpochMasternodes = keys[..3].Select(key => key.Address).ToArray();
+        Address[] tcEpochMasternodes = keys[3..].Select(key => key.Address).ToArray();
+        const ulong round = 1;
+        const ulong gap = 0;
+
+        XdcConsensusContext context = new() { CurrentRound = round };
+        TimeoutCertificateManager manager = BuildPoolingManager(context, currentEpochMasternodes, tcEpochMasternodes);
+
+        foreach (PrivateKey key in keys[..3])
+            await manager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(key, round, gap));
+        Assert.That(context.CurrentRound, Is.EqualTo(round), "TC must not be built from non-masternode signers");
+
+        foreach (PrivateKey key in keys[3..])
+            await manager.HandleTimeoutVote(XdcTestHelper.BuildSignedTimeout(key, round, gap));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.CurrentRound, Is.EqualTo(round + 1));
+            ValueHash256 msgHash = TimeoutCertificateManager.ComputeTimeoutMsgHash(round, gap);
+            EthereumEcdsa ecdsa = new(0);
+            Assert.That(context.HighestTC.Signatures.Select(sig => ecdsa.RecoverAddress(sig, msgHash)), Is.SubsetOf(tcEpochMasternodes));
+        }
+    }
+
+    private static TimeoutCertificateManager BuildPoolingManager(XdcConsensusContext context, Address[] currentEpochMasternodes, Address[] tcEpochMasternodes)
+    {
+        XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.Head.Returns(new Block(header, new BlockBody()));
+
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.GetEpochSwitchInfo(header)
+            .Returns(new EpochSwitchInfo(currentEpochMasternodes, [], [], new BlockRoundInfo(header.Hash!, context.CurrentRound, header.Number)));
+        epochSwitchManager.GetEpochSwitchInfo(context.CurrentRound)
+            .Returns(new EpochSwitchInfo(tcEpochMasternodes, [], [], new BlockRoundInfo(header.Hash!, context.CurrentRound, header.Number)));
+
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
+        xdcReleaseSpec.CertificateThreshold.Returns(0.667);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
+
+        return new(
+            context,
+            Substitute.For<ITimeoutTimer>(),
+            Substitute.For<ISyncPeerPool>(),
+            Substitute.For<ISnapshotManager>(),
+            epochSwitchManager,
+            specProvider,
+            blockTree,
+            Substitute.For<ISigner>(),
+            NullLogManager.Instance);
     }
 
     [TestCase(99UL, 0UL, true, false)]     // Round smaller than current round

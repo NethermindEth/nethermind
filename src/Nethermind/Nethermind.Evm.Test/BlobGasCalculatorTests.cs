@@ -59,6 +59,23 @@ public class BlobGasCalculatorTests
         }
     }
 
+    [TestCase(726237415UL, 5007716UL, "961579142937789811928190354833461152738079180509453667782178017")]
+    [TestCase(791887424UL, 5007716UL, "474773152999308731349776216010296122492945786420854344166680467195540")]
+    [TestCase(888597561UL, 5007716UL, "115792066809685612546282733040189215367557975895581884671338705043003322009923")]
+    [TestCase(177UL, 1UL, "74149706136313717636432824801193834870097785191721245871950585387062543475577")]
+    [TestCase(888597562UL, 5007716UL, null)]
+    [TestCase(178UL, 1UL, null)]
+    public void Fee_per_blob_gas_overflows_only_when_the_fee_exceeds_256_bits(ulong excessBlobGas, ulong updateFraction, string? expectedFee)
+    {
+        bool success = BlobGasCalculator.TryCalculateFeePerBlobGas(excessBlobGas, updateFraction, out UInt256 feePerBlobGas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(success, Is.EqualTo(expectedFee is not null));
+            Assert.That(feePerBlobGas, Is.EqualTo(expectedFee is null ? UInt256.MaxValue : UInt256.Parse(expectedFee)));
+        }
+    }
+
     [Test]
     public void CalculateBlobGas_counts_blob_carrying_frame_txs_alongside_type3()
     {

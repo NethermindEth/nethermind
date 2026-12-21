@@ -141,9 +141,9 @@ public class McpPromptsTests
         {
             Assert.That(client.ServerInstructions, Does.Contain("node_status").And.Contain($"chain id {node.Chain.SpecProvider.ChainId}").And.Contain("ETH"));
             Assert.That(client.ServerInstructions, Does.Contain("nethermind://guide"));
-            Assert.That(client.ServerInfo.Name, Is.EqualTo("Nethermind"));
-            Assert.That(client.ServerInfo.Version, Is.EqualTo(ProductInfo.Version));
-            Assert.That(client.ServerInfo.Title, Is.Not.Null.And.Not.Empty);
+            Assert.That(client.ServerInfo?.Name, Is.EqualTo("Nethermind"));
+            Assert.That(client.ServerInfo?.Version, Is.EqualTo(ProductInfo.Version));
+            Assert.That(client.ServerInfo?.Title, Is.Not.Null.And.Not.Empty);
         }
     }
 

@@ -1102,10 +1102,20 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
                         return true;
                     }
 
-                    return false;
+                    break;
                 }
 
                 IteratorNextWithErrorHandling(iterator);
+            }
+
+            try
+            {
+                iterator.ThrowIfError();
+            }
+            catch (RocksDbException e)
+            {
+                HandleFatalDbError(e);
+                throw;
             }
 
             return false;
@@ -1164,6 +1174,16 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
         /// It does not work as well as just turning on unordered_write, but Snapshot and Iterator can still work.
         /// </summary>
         private const int MaxWritesOnNoWal = 256;
+
+        /// <summary>
+        /// The split for <see cref="WriteFlags.Bulk"/> batches: large enough to keep a whole snap response in one write.
+        /// </summary>
+        /// <remarks>
+        /// At 256, each snap response made about 150 writes, and the processing threads spent most of their time queued
+        /// in the RocksDB write thread. Other no-WAL writers, such as trie node flushes during block processing, keep the
+        /// small split so they do not hold the write queue.
+        /// </remarks>
+        private const int MaxWritesOnBulkNoWal = 65536;
         private int _writeCount;
 
         public RocksDbWriteBatch(DbOnTheRocks dbOnTheRocks)
@@ -1247,7 +1267,7 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             }
             _writeFlags = flags;
 
-            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites();
+            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
         }
 
         public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) =>
@@ -1266,12 +1286,13 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
             _rocksBatch.Merge(key, value, cf);
             _writeFlags = flags;
 
-            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites();
+            if ((flags & WriteFlags.DisableWAL) != 0) FlushOnTooManyWrites(flags);
         }
 
-        private void FlushOnTooManyWrites()
+        private void FlushOnTooManyWrites(WriteFlags flags)
         {
-            if (Interlocked.Increment(ref _writeCount) % MaxWritesOnNoWal != 0) return;
+            int maxWrites = (flags & WriteFlags.Bulk) != 0 ? MaxWritesOnBulkNoWal : MaxWritesOnNoWal;
+            if (Interlocked.Increment(ref _writeCount) % maxWrites != 0) return;
 
             WriteBatch currentBatch = Interlocked.Exchange(ref _rocksBatch, CreateWriteBatch());
 

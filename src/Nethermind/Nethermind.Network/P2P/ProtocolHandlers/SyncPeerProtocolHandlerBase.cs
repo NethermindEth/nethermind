@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -85,12 +86,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             _timestamper = Timestamper.Default;
             _headersRequests = new MessageQueue<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>>(this);
             _bodiesRequests = new MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
-        }
-
-        public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-        {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
         }
 
         public void Disconnect(DisconnectReason reason, string details)
@@ -225,7 +220,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public virtual Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) => throw new NotSupportedException("Fast sync not supported by eth62 protocol");
 
-        public abstract void NotifyOfNewBlock(Block block, SendBlockMode mode);
+        public abstract void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode);
 
         private bool ShouldNotifyTransaction(Transaction tx, bool sendFullTx)
             => sendFullTx || (tx.Hash is not null && ShouldNotifyTransactionCore(tx));
@@ -566,7 +561,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public void RegisterSatelliteProtocol<T>(string protocol, T protocolHandler) where T : class => ProtocolHandlers[protocol] = protocolHandler;
 
-        public bool TryGetSatelliteProtocol<T>(string protocol, out T? protocolHandler) where T : class
+        public bool TryGetSatelliteProtocol<T>(string protocol, [NotNullWhen(true)] out T? protocolHandler) where T : class
         {
             if (ProtocolHandlers.TryGetValue(protocol, out object handler))
             {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 
@@ -22,7 +23,11 @@ public static partial class SlotProcessing
             // Process the epoch on the start slot of the next epoch.
             onlySlotChanges = (state.Slot + 1) % Presets.SlotsPerEpoch != 0;
             if (!onlySlotChanges)
+            {
+                long epochStarted = Stopwatch.GetTimestamp();
                 ForkEpochProcessing.ProcessEpoch(state, cache);
+                Metrics.ObserveMicros(Metrics.BeaconChainEpochProcessingMicros, epochStarted);
+            }
             state.Slot++;
         }
     }

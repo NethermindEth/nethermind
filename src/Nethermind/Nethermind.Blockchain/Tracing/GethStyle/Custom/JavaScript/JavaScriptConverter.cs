@@ -48,7 +48,7 @@ public static class JavaScriptConverter
 
     public static Address ToAddress(this object address) => address switch
     {
-        string hexString => Address.TryParseVariableLength(hexString, out Address parsedAddress, true)
+        string hexString => Address.TryParseVariableLength(hexString, out Address? parsedAddress, true)
             ? parsedAddress
             : throw new ArgumentException("Not correct address", nameof(address)),
         _ => BytesToAddress(address.ToBytes())
@@ -66,8 +66,6 @@ public static class JavaScriptConverter
     }
 
     private static Engine CurrentEngine => Engine.CurrentEngine ?? throw new InvalidOperationException("No engine set");
-
-    public static ITypedArray<byte> ToTypedScriptArray(this byte[] array) => CurrentEngine.CreateUint8Array(array);
 
     public static ITypedArray<byte> ToTypedScriptArray(this ReadOnlySpan<byte> span) => CurrentEngine.CreateUint8Array(span);
 

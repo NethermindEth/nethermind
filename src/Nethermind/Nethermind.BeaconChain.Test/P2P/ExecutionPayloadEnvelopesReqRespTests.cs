@@ -2,20 +2,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
-using Nethermind.Logging;
 using Snappier;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -40,7 +36,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
 
     private static Task WriteEnvelopeChunkAsync(Stream stream, SignedExecutionPayloadEnvelope envelope)
     {
-        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber));
+        byte[] contextBytes = ForkDigest.Compute(Spec, Spec.GetEpoch(envelope.Message!.Payload!.SlotNumber)).ToArray();
         return ReqRespFraming.WriteResponseChunkAsync(stream, ReqRespFraming.ResponseCode.Success, contextBytes, SignedExecutionPayloadEnvelope.Encode(envelope), default);
     }
 
@@ -64,7 +60,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
     [Test]
     public async Task DialAsync_rejects_more_roots_than_MaxRequestPayloads_before_writing_to_the_wire()
     {
-        ExecutionPayloadEnvelopesByRootProtocol protocol = new(Spec, new ExecutionPayloadEnvelopePool());
+        ExecutionPayloadEnvelopesByRootProtocol protocol = new(Spec, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool());
         Hash256[] roots = Enumerable.Repeat(Hash256.Zero, (int)ExecutionPayloadEnvelopesProtocolBase.MaxRequestPayloads + 1).ToArray();
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => protocol.DialAsync(null!, null!, roots));
     }
@@ -82,9 +78,9 @@ public class ExecutionPayloadEnvelopesReqRespTests
     {
         Func<IChannel, ISessionContext, Task> listen = kind switch
         {
-            ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())).ListenAsync,
-            ByRootProtocol.DataColumnSidecars => new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).ListenAsync,
-            ByRootProtocol.ExecutionPayloadEnvelopes => new ExecutionPayloadEnvelopesByRootProtocol(Spec, new ExecutionPayloadEnvelopePool()).ListenAsync,
+            ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, BeaconTestServices.CreateBeaconChainStore()).ListenAsync,
+            ByRootProtocol.DataColumnSidecars => new DataColumnSidecarsByRootProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool()).ListenAsync,
+            ByRootProtocol.ExecutionPayloadEnvelopes => new ExecutionPayloadEnvelopesByRootProtocol(Spec, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool()).ListenAsync,
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         byte[] emptyRoots = ExecutionPayloadEnvelopeRoots.Encode(new ExecutionPayloadEnvelopeRoots { Roots = [] });
@@ -100,7 +96,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
         ulong slot = FirstGloasSlot + 1;
         (Hash256 root, _) = chain.Put(slot, Hash256.Zero, Hash256.Zero);
         SlotClock clock = new(EnvelopeChain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(EnvelopeChain.Spec.GenesisTime + slot * EnvelopeChain.Spec.SecondsPerSlot + 6)));
-        GossipRouter router = new(EnvelopeChain.Spec, clock, LimboLogs.Instance, chain.Store, chain.Status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(EnvelopeChain.Spec, clock, chain.Store, chain.Status);
         int raised = 0;
         router.ExecutionPayloadEnvelopeReceived += (_, _) => raised++;
         ExecutionPayloadEnvelopesByRootProtocol protocol = new(EnvelopeChain.Spec, chain.Pool);
@@ -114,7 +110,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That((validity, raised), Is.EqualTo((MessageValidity.Ignored, 1)), "the gossip envelope passes every check but its signature and is consumed");
         Assert.That(beforeVerified, Is.Empty, "an envelope whose signature is unchecked is not served");
-        Assert.That(afterVerified.Select(static c => c.ContextBytes), Is.EqualTo(new[] { ForkDigest.Compute(EnvelopeChain.Spec, EnvelopeChain.Spec.GetEpoch(slot)) }), "served once verified");
+        Assert.That(afterVerified.Select(static c => c.ContextBytes), Is.EqualTo(new[] { ForkDigest.Compute(EnvelopeChain.Spec, EnvelopeChain.Spec.GetEpoch(slot)).ToArray() }), "served once verified");
     }
 
     [Test]

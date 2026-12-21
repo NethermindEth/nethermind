@@ -26,9 +26,9 @@ public class GossipMessageValidatorTests
     private static readonly ulong WallSlot = FirstGloasSlot + 1;
     private static readonly ulong FuluSlot = FirstGloasSlot - 1;
     private static readonly ulong FinalizedEpoch = Sepolia.GloasForkEpoch - 2;
-    private static readonly byte[] GloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
+    private static readonly ForkDigest GloasDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch);
     private const long MaximumGossipClockDisparityMs = GossipRouter.MaximumGossipClockDisparityMs;
-    private static readonly byte[] FuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
+    private static readonly ForkDigest FuluDigest = ForkDigest.Compute(Sepolia, Sepolia.GloasForkEpoch - 1);
 
     private static IEnumerable<TestCaseData> Cases()
     {
@@ -79,8 +79,8 @@ public class GossipMessageValidatorTests
         yield return Case("Gloas aggregate naming two committees", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(committees: 2)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
         yield return Case("Gloas aggregate naming no committee", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(committees: 0)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
         yield return Case("aggregate from two epochs ago", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(slot: FirstGloasSlot - 2 * Sepolia.SlotsPerEpoch)), MessageValidity.Ignored, null, GossipDropReason.StaleSlot);
-        yield return Case("aggregate target epoch mismatch waits for its voted block", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(targetEpoch: 1)), MessageValidity.Ignored, typeof(SignedAggregateAndProofGloas), null);
-        yield return Case("aggregate without participants waits for its voted block", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(participants: 0)), MessageValidity.Ignored, typeof(SignedAggregateAndProofGloas), null);
+        yield return Case("aggregate target epoch mismatch", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(targetEpoch: 1)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
+        yield return Case("aggregate without participants", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(participants: 0)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
         yield return Case("Fulu aggregate is consumed", Topic(FuluDigest, GossipTopics.BeaconAggregateAndProof), Encode(FuluAggregate(index: 0)), MessageValidity.Ignored, typeof(SignedAggregateAndProof), null);
         yield return Case("Fulu aggregate with data index 1", Topic(FuluDigest, GossipTopics.BeaconAggregateAndProof), Encode(FuluAggregate(index: 1)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
 
@@ -101,6 +101,10 @@ public class GossipMessageValidatorTests
         yield return Case("payload attestation message is consumed", Topic(GloasDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(WallSlot)), MessageValidity.Ignored, typeof(PayloadAttestationMessage), null);
         yield return Case("payload attestation message on a Fulu digest", Topic(FuluDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(FuluSlot)), MessageValidity.Ignored, null, GossipDropReason.UnknownTopic);
         yield return Case("payload attestation message for a pre-Gloas slot", Topic(GloasDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(FuluSlot)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
+
+        yield return Case("attestation subnet past the last one", Topic(FuluDigest, "beacon_attestation_64"), validBlock, MessageValidity.Rejected, null, GossipDropReason.UnknownTopic);
+        yield return Case("attestation on a subnet this node has not joined", Topic(FuluDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
+        yield return Case("attestation on a Gloas digest", Topic(GloasDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
     }
 
     /// <summary>
@@ -136,7 +140,8 @@ public class GossipMessageValidatorTests
         (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
 
         string label = GossipTopics.TryParse(topic, out _, out string? name)
-            && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0) ? name! : "unhandled";
+            && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.BeaconAttestationTopicNames, name) >= 0)
+            ? name! : "unhandled";
         StringLabel key = new(label);
         long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(key);
         MessageValidity validity = validator.Validate(Message(topic, data), GossipVerdict.None);
@@ -150,6 +155,30 @@ public class GossipMessageValidatorTests
         {
             Assert.That(router.GetDropCount(expectedReason), Is.EqualTo(1), "drop reason");
         }
+    }
+
+    [Test]
+    public void Metrics_attestation_topic_labels_use_the_canonical_subnet([Values(5, 63)] int subnet, [Values("0", "000000")] string zeros, [Values] bool digestInEffect)
+    {
+        (GossipMessageValidator validator, _, _) = Create();
+        string name = "beacon_attestation_" + zeros + subnet;
+        StringLabel canonical = new(GossipTopics.BeaconAttestationTopicNames[subnet]);
+        StringLabel supplied = new(name);
+        GossipRejectKey canonicalDrop = new(GossipTopics.BeaconAttestationTopicNames[subnet], GossipDropReason.UnknownTopic);
+        GossipRejectKey suppliedDrop = new(name, GossipDropReason.UnknownTopic);
+        long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical);
+        long suppliedBefore = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied);
+        long dropsBefore = Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(canonicalDrop);
+        long suppliedDropsBefore = Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(suppliedDrop);
+
+        // A digest outside the transition window is dropped by the validator itself, under the label it counted the message with.
+        validator.Validate(Message(Topic(digestInEffect ? FuluDigest : ForkDigest.Compute(Sepolia, 0), name), []), GossipVerdict.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical), Is.EqualTo(before + 1));
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied), Is.EqualTo(suppliedBefore));
+        Assert.That(Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(canonicalDrop), Is.EqualTo(dropsBefore + (digestInEffect ? 0 : 1)));
+        Assert.That(Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(suppliedDrop), Is.EqualTo(suppliedDropsBefore));
     }
 
     // altair p2p "Transitioning the gossip": a digest is handled from one epoch before it takes effect until two epochs after its last epoch.
@@ -275,9 +304,9 @@ public class GossipMessageValidatorTests
         SlotClock clock = new(Sepolia, timestamper);
         BeaconChainStatusHolder status = new(Sepolia, timestamper)
         {
-            CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
+            CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest.ToArray(), FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, status: status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, BeaconTestServices.CreateStoreHolding(Sepolia, Hash256.Zero, WallSlot), status);
         List<object> raised = [];
         router.BeaconBlockReceived += (message, _) => raised.Add(message);
         router.AggregateAndProofReceived += (message, _) => raised.Add(message);
@@ -295,7 +324,7 @@ public class GossipMessageValidatorTests
         new TestCaseData(topic, data, expected, consumedAs, reason).SetName(name);
 
     private static Message Message(string topic, byte[] data) => new() { Topic = topic, Data = ByteString.CopyFrom(data) };
-    private static string Topic(byte[] digest, string name) => GossipTopics.Topic(digest, name);
+    private static string Topic(ForkDigest digest, string name) => GossipTopics.Topic(digest, name);
     private static byte[] Compress(byte[] ssz) => Snappy.CompressToArray(ssz);
     private static byte[] Encode(SignedBeaconBlockGloas block) => Compress(SignedBeaconBlockGloas.Encode(block));
     internal static byte[] Encode(SignedAggregateAndProofGloas aggregate) => Compress(SignedAggregateAndProofGloas.Encode(aggregate));
@@ -307,7 +336,7 @@ public class GossipMessageValidatorTests
     private static byte[] Encode(PayloadAttestationMessage message) => Compress(PayloadAttestationMessage.Encode(message));
 
     private static PayloadAttestationMessage PtcVote(ulong slot) =>
-        new() { ValidatorIndex = 1, Data = new PayloadAttestationData { BeaconBlockRoot = Keccak.OfAnEmptyString, Slot = slot }, Signature = default };
+        new() { ValidatorIndex = 1, Data = new PayloadAttestationData { BeaconBlockRoot = Hash256.Zero, Slot = slot }, Signature = default };
 
     private static SignedBeaconBlockGloas GloasBlock(ulong? slot = null, Action<SignedBeaconBlockGloas>? mutate = null)
     {
@@ -412,7 +441,7 @@ public class GossipMessageValidatorTests
                 Withdrawals = [.. Enumerable.Range(0, withdrawals).Select(static i => new Nethermind.Merge.Plugin.SszRest.SszWithdrawal { Index = (ulong)i, Address = Address.Zero })],
             },
             ExecutionRequests = requests ?? new ExecutionRequestsGloas(),
-            BeaconBlockRoot = Hash256.Zero,
+            BeaconBlockRoot = Keccak.OfAnEmptyString,
             ParentBeaconBlockRoot = Hash256.Zero,
         },
     };

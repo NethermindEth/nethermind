@@ -136,15 +136,11 @@ internal class XdcSealValidator(
             return true;
         if (header.Author is null)
         {
-            if (xdcHeader.Validator is null
-                || xdcHeader.Validator.Length != 65
-                 //Passing an illegal y parity to syscall will cause a fatal error and program can crash
-                 || xdcHeader.Validator[64] >= 4)
+            // XDPoSChain recovers the seal with plain Ecrecover: no low-S rule, and no signer from a recovery byte above 1.
+            if (xdcHeader.Validator is null || xdcHeader.Validator.Length != 65 || xdcHeader.Validator[64] > 1)
                 return false;
 
             Signature signature = new(xdcHeader.Validator.AsSpan(0, 64), xdcHeader.Validator[64]);
-            if (!signature.HasLowS())
-                return false;
 
             ValueHash256 hash = HeaderDecoder.ComputeValueHash(xdcHeader, RlpBehaviors.ForSealing);
             Address signer = _ethereumEcdsa.RecoverAddress(signature, in hash);

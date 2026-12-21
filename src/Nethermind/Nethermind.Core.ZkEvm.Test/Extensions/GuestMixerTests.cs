@@ -83,6 +83,9 @@ public class GuestMixerTests
     private static readonly UInt256 SecondSeed = new(0x219B4AD604915E33UL, 0x28811B0595AE539EUL,
         0x5D38E6AFF0752500UL, 0xC8AEAC7F08A75C3DUL);
 
+    private static readonly UInt256 VectorSeed = new(0x243F6A8885A308D3UL, 0x13198A2E03707344UL,
+        0xA4093822299F31D0UL, 0x082EFA98EC4E6C89UL);
+
     /// <summary>Restores the assembly seed after tests that change process-wide state.</summary>
     [TearDown]
     public void RestoreSeed() => SpanExtensions.SeedHashes(SeedGuestHashes.Seed);
@@ -265,6 +268,7 @@ public class GuestMixerTests
     [TestCase(15, 1376555104)]
     [TestCase(16, 703589929)]
     [TestCase(17, -381711026)]
+    [TestCase(20, 1373945996)]
     [TestCase(31, 686656626)]
     [TestCase(33, -174859442)]
     [TestCase(63, 2140830044)]
@@ -272,12 +276,19 @@ public class GuestMixerTests
     [TestCase(65, -499937045)]
     public void Scalar_hash_preserves_tail_and_block_boundary_vectors(int length, int expected)
     {
-        SpanExtensions.SeedHashes(new UInt256(0x243F6A8885A308D3UL, 0x13198A2E03707344UL,
-            0xA4093822299F31D0UL, 0x082EFA98EC4E6C89UL));
+        SpanExtensions.SeedHashes(VectorSeed);
         byte[] input = new byte[length];
         for (int i = 0; i < input.Length; i++) input[i] = (byte)(i * 37 + 11);
 
         Assert.That(SpanExtensions.FastHashFallback(input), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Slot_index_hash_preserves_vector()
+    {
+        SpanExtensions.SeedHashes(VectorSeed);
+
+        Assert.That(SpanExtensions.MixSlotIndex(0xAB, 0xCD, 0xEF, 0x01), Is.EqualTo(10079234066663824007UL));
     }
 
     [Test]

@@ -9,7 +9,6 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.Core;
-using Nethermind.Db;
 using Nethermind.Logging;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
@@ -21,7 +20,7 @@ public partial class RangeSyncTests
     public async Task Batch_crossing_the_fork_fetches_fulu_columns_only_for_its_fulu_blocks(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 
@@ -37,7 +36,7 @@ public partial class RangeSyncTests
                 columnWindows.Add((startSlot, count));
                 return [.. columns.Select(c => chain.Columns[(int)c])];
             });
-        DataColumnSidecarPool sidecarPool = new();
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool();
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, sidecarPool, chain.Spec, chain.ClockAtEpoch(0), discovery);
 
         List<ForkedSignedBeaconBlock> yielded = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => gloasChild.Slot, token));

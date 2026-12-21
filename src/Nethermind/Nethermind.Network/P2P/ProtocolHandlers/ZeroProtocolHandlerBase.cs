@@ -21,13 +21,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         IMessageSerializationService serializer,
         IBackgroundTaskScheduler backgroundTaskScheduler,
         ILogManager logManager)
-        : ProtocolHandlerBase(session, nodeStats, serializer, backgroundTaskScheduler, logManager), IZeroProtocolHandler
+        : ProtocolHandlerBase(session, nodeStats, serializer, backgroundTaskScheduler, logManager)
     {
         protected readonly INodeStats _nodeStats = nodeStats.GetOrAdd(session.Node);
 
-        public override void HandleMessage(Packet message) => HandleMessage((ZeroPacket)message);
-
-        public void HandleMessage(ZeroPacket message)
+        public override void HandleMessage(ZeroPacket message)
         {
             BeforeHandleMessage(message);
             if (!HandleMessageCore(message))

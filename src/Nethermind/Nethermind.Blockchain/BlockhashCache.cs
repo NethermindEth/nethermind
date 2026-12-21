@@ -13,11 +13,12 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
+using Nethermind.Evm;
 using Nethermind.Logging;
 
 namespace Nethermind.Blockchain;
 
-public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) : IDisposable, IBlockhashCache
+public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) : IDisposable, IBlockhashCache, IStackIndependentBlockhashLookup
 {
     private readonly ILogger _logger = logManager.GetClassLogger<BlockhashCache>();
     private readonly ConcurrentDictionary<Hash256AsKey, CacheNode> _blocks = new();
@@ -27,11 +28,13 @@ public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) 
     private ulong _minBlock = ulong.MaxValue;
     private Task _pruningTask = Task.CompletedTask;
 
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockhashCache) && IStackIndependentBlockhashLookup.Declares(headerFinder);
+
     public Hash256? GetHash(BlockHeader headBlock, ulong depth) =>
         depth == 0 ? headBlock.Hash
         : depth == 1 ? headBlock.ParentHash
         : depth > MaxDepth ? null
-        : _flatCache.TryGet(headBlock.ParentHash!, out Hash256[] array) ? array[(int)depth - 2]
+        : _flatCache.TryGet(headBlock.ParentHash!, out Hash256[]? array) ? array[(int)depth - 2]
         : Load(headBlock, depth, out _)?.Hash;
 
     private CacheNode? Load(BlockHeader blockHeader, ulong depth, out Hash256[]? hashes, CancellationToken cancellationToken = default)
@@ -41,7 +44,7 @@ public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) 
         bool alwaysAdd = depth == MaxDepth;
         using ArrayPoolListRef<(CacheNode Node, bool NeedToAdd)> blocks = new((int)depth + 1);
         Hash256 currentHash = blockHeader.Hash!;
-        CacheNode currentNode = null;
+        CacheNode? currentNode = null;
         bool needToAddAny = false;
         ulong skipped = 0;
         for (ulong i = 0; i <= depth && !cancellationToken.IsCancellationRequested; i++)
@@ -131,19 +134,19 @@ public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) 
         {
             if (!cancellationToken.IsCancellationRequested)
             {
-                bool emptyHash = blockHeader.Hash is null;
+                Hash256? blockHash = blockHeader.Hash;
 
-                if (emptyHash || !_flatCache.TryGet(blockHeader.Hash, out hashes))
+                if (blockHash is null || !_flatCache.TryGet(blockHash, out hashes))
                 {
-                    if (_flatCache.TryGet(blockHeader.ParentHash, out Hash256[] parentHashes))
+                    if (blockHeader.ParentHash is { } parentHash && _flatCache.TryGet(parentHash, out Hash256[]? parentHashes))
                     {
                         int length = FlatCacheLength(blockHeader);
                         hashes = new Hash256[length];
-                        hashes[0] = blockHeader.ParentHash;
+                        hashes[0] = parentHash;
                         Array.Copy(parentHashes, 0, hashes, 1, length - 1);
-                        if (!emptyHash)
+                        if (blockHash is not null)
                         {
-                            _flatCache.Set(blockHeader.Hash, hashes);
+                            _flatCache.Set(blockHash, hashes);
                         }
                     }
                     else
@@ -205,7 +208,7 @@ public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) 
 
             if (kvp.Value.Number < blockNumber)
             {
-                if (_blocks.TryRemove(kvp.Key, out CacheNode node))
+                if (_blocks.TryRemove(kvp.Key, out CacheNode? node))
                 {
                     _flatCache.Delete(node.Hash);
                     removed++;

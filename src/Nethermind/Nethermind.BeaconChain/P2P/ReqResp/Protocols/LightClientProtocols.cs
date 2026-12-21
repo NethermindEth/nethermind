@@ -27,45 +27,54 @@ public abstract class LightClientProtocol<TRequest, TResponse>(BeaconChainSpec s
     {
         using RequestTiming.Exchange exchange = RequestTiming.Open(request);
         using ChannelStreamAdapter stream = new(downChannel);
-        using CancellationTokenSource timeout = StartTimeout(TtfbTimeout + RespTimeout);
-        if (HasRequestBody)
-        {
-            await WriteRequestAndEofAsync(downChannel, stream, EncodeRequest(request), timeout.Token);
-        }
-        else
-        {
-            await WriteEofAsync(downChannel, timeout.Token);
-        }
-
-        ResponseChunk chunk = await ReqRespFraming.ReadResponseChunkAsync(stream, ReqRespFraming.ForkContextLength, MaxResponseSize, timeout.Token)
-            ?? throw new Eth2ReqRespException("Peer closed without a light-client response",
-                AllowsEmptyResponse ? ReqRespFraming.ResponseCode.ResourceUnavailable : ReqRespFraming.ResponseCode.InvalidRequest);
-        exchange.Timing?.ChunkRead();
-        if (chunk.Result != ReqRespFraming.ResponseCode.Success) throw ErrorChunkToException(chunk);
-
-        TResponse response;
+        CancellationToken invocation = InvocationCancellation(context);
+        TimeSpan bound = TtfbTimeout + RespTimeout;
+        using CancellationTokenSource timeout = StartTimeout(bound, invocation);
         try
         {
-            response = DecodeResponse(chunk.Payload);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            throw new Eth2ReqRespException($"Invalid light-client SSZ response: {e.Message}");
-        }
+            if (HasRequestBody)
+            {
+                await WriteRequestAndEofAsync(downChannel, stream, EncodeRequest(request), timeout.Token);
+            }
+            else
+            {
+                await WriteEofAsync(downChannel, timeout.Token);
+            }
 
-        ulong slot = ResponseSlot(response);
-        byte[] expectedDigest = ForkDigest.Compute(spec, spec.GetEpoch(slot));
-        if (!chunk.ContextBytes.AsSpan().SequenceEqual(expectedDigest))
-        {
-            throw new Eth2ReqRespException("Light-client response fork digest does not match its slot");
-        }
+            ResponseChunk chunk = await ReqRespFraming.ReadResponseChunkAsync(stream, ReqRespFraming.ForkContextLength, MaxResponseSize, timeout.Token)
+                ?? throw new Eth2ReqRespException("Peer closed without a light-client response",
+                    AllowsEmptyResponse ? ReqRespFraming.ResponseCode.ResourceUnavailable : ReqRespFraming.ResponseCode.InvalidRequest);
+            exchange.Timing?.ChunkRead();
+            if (chunk.Result != ReqRespFraming.ResponseCode.Success) throw ErrorChunkToException(chunk);
 
-        if (await ReqRespFraming.ReadResponseChunkAsync(stream, ReqRespFraming.ForkContextLength, MaxResponseSize, timeout.Token) is not null)
-        {
-            throw new Eth2ReqRespException("Expected one light-client response chunk");
-        }
+            TResponse response;
+            try
+            {
+                response = DecodeResponse(chunk.Payload);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                throw new Eth2ReqRespException($"Invalid light-client SSZ response: {e.Message}");
+            }
 
-        return response;
+            ulong slot = ResponseSlot(response);
+            byte[] expectedDigest = ForkDigest.Compute(spec, spec.GetEpoch(slot)).ToArray();
+            if (!chunk.ContextBytes.AsSpan().SequenceEqual(expectedDigest))
+            {
+                throw new Eth2ReqRespException("Light-client response fork digest does not match its slot");
+            }
+
+            if (await ReqRespFraming.ReadResponseChunkAsync(stream, ReqRespFraming.ForkContextLength, MaxResponseSize, timeout.Token) is not null)
+            {
+                throw new Eth2ReqRespException("Expected one light-client response chunk");
+            }
+
+            return response;
+        }
+        catch (Exception e) when (IsResponseTimeout(e, timeout, invocation))
+        {
+            throw new ReqRespTimeoutException($"timed out after {Seconds(bound)} waiting for the light-client response", e);
+        }
     }
 
     public async Task ListenAsync(IChannel downChannel, ISessionContext context)
@@ -73,7 +82,7 @@ public abstract class LightClientProtocol<TRequest, TResponse>(BeaconChainSpec s
         using ChannelStreamAdapter stream = new(downChannel);
         await using InboundRequest? inbound = TryEnterInbound(context, Id);
         if (inbound is null) return;
-        using CancellationTokenSource timeout = StartTimeout(RespTimeout);
+        using CancellationTokenSource timeout = StartTimeout(RespTimeout, InvocationCancellation(context));
         try
         {
             if (HasRequestBody)

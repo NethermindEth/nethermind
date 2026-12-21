@@ -14,7 +14,6 @@ using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Network;
 
@@ -44,7 +43,7 @@ public partial class RangeSyncTests
             _ => [new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(startSlot, parentRoot: Hash256.Zero)), .. ServeRange(chain, startSlot + 1, count - 1)],
         });
         StubPeer goodPeer = new("good", headSlot: TargetSlot, (startSlot, count) => ServeRange(chain, startSlot, count));
-        RangeSync sync = new(new StubPool(badPeer, goodPeer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(badPeer, goodPeer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => TargetSlot, token));
 
@@ -56,10 +55,37 @@ public partial class RangeSyncTests
     }
 
     [Test]
+    public async Task A_request_refused_by_the_rate_limit_inside_an_empty_gap_is_retried_where_it_stopped(CancellationToken token)
+    {
+        const ulong target = 60;
+        (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 11, target);
+        int requests = 0;
+        StubPeer peer = new("peer", headSlot: target, (startSlot, count) =>
+            // The third request is the second into the gap, after an empty reply.
+            ++requests == 3 ? throw new PeerRequestBudgetExhaustedException("over limit") : ServeRange(chain, startSlot, count));
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+
+        int flushes = 0;
+
+        List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => target, token, beforeRetry: _ =>
+        {
+            flushes++;
+            return Task.CompletedTask;
+        }));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(imported.Select(b => b.Slot), Is.EqualTo(new ulong[] { 11, target }));
+        // Neither rewound to slot 12, after the last block, nor shrunk: the refused batch is asked again as it was.
+        Assert.That(peer.RequestedRanges, Is.EqualTo(new (ulong, ulong)[] { (11, 16), (12, 16), (28, 16), (28, 16), (44, 16), (60, 1) }));
+        Assert.That(peer.Failures, Is.Zero);
+        Assert.That(flushes, Is.EqualTo(1), "yielded blocks are flushed before waiting out the refusal");
+    }
+
+    [Test]
     public async Task Range_synced_blob_block_gets_its_sampled_columns_fetched_and_verified(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         NodeColumnCustody custody = new DiscoveryNodeCustodySource(discovery).Current!;
@@ -69,7 +95,7 @@ public partial class RangeSyncTests
             headSlot: chain.Block.Message!.Slot,
             (startSlot, count) => [new ForkedSignedBeaconBlock.OfFulu(chain.Block)],
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
-        DataColumnSidecarPool sidecarPool = new();
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool();
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, sidecarPool, chain.Spec, chain.ClockAtEpoch(0), discovery);
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => chain.Block.Message!.Slot, token));
@@ -95,7 +121,7 @@ public partial class RangeSyncTests
     public async Task Fulu_blob_blocks_before_the_data_availability_window_get_no_column_request(ulong currentEpoch, int expectedRequests, CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         StubPeer peer = new(
@@ -103,7 +129,7 @@ public partial class RangeSyncTests
             headSlot: chain.Block.Message!.Slot,
             (startSlot, count) => [new ForkedSignedBeaconBlock.OfFulu(chain.Block)],
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
-        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), chain.Spec, chain.ClockAtEpoch(currentEpoch), discovery);
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, chain.ClockAtEpoch(currentEpoch), discovery);
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => chain.Block.Message!.Slot, token));
 
@@ -116,11 +142,11 @@ public partial class RangeSyncTests
     public async Task A_range_synced_blob_block_imports_while_the_pool_is_full_of_higher_slot_columns(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         int sampled = new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns.Count;
-        DataColumnSidecarPool sidecarPool = new(sampled);
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool(sampled);
         const ulong headSlot = 100;
         Hash256 headRoot = Keccak.Compute("head");
         for (int column = 0; column < sampled; column++)
@@ -253,9 +279,9 @@ public partial class RangeSyncTests
             new(new IIPResolver.NethermindIp(ip, ip));
     }
 
-    internal sealed class StubPool(params IBeaconSyncPeer[] peers) : IBeaconSyncPeerPool
+    internal sealed class StubPool(params IBeaconSyncPeer[] peers) : StubPeerManager
     {
-        public IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) =>
+        public override IReadOnlyList<IBeaconSyncPeer> GetBestPeers(ulong minHeadSlot) =>
             [.. peers.Where(p => p.HeadSlot >= minHeadSlot)];
     }
 }

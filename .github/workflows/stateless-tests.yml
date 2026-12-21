@@ -4,6 +4,7 @@ on:
   merge_group:
     types: [checks_requested]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_call:
@@ -19,6 +20,8 @@ permissions:
 jobs:
   blocks:
     name: Read the pinned block set
+    # Draft pull requests run only the light checks; ready_for_review starts this workflow.
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       blocks: ${{ steps.blocks.outputs.json }}
@@ -47,6 +50,7 @@ jobs:
 
   unit:
     name: zkVM unit tests
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -65,6 +69,7 @@ jobs:
   build:
     # The Ssz build keeps the name master's required checks expect.
     name: Build ${{ matrix.vm }}${{ matrix.input == 'Trusted' && ' Trusted' || '' }} guest
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -130,6 +135,11 @@ jobs:
         working-directory: src/Nethermind/Nethermind.Stateless.AirbenderGuest
         run: make -o dotnet-build build-scope-guests
 
+      - name: Build the ZisK guest that decodes as where its tries have no memory
+        if: matrix.vm == 'zisk' && matrix.input == 'Ssz'
+        working-directory: src/Nethermind/${{ matrix.project }}
+        run: make -o dotnet-build build-no-memory-guest
+
       - name: Upload guest binary
         uses: actions/upload-artifact@v7
         with:
@@ -163,7 +173,8 @@ jobs:
           # proven value untested, so the OpenVM leg checks both.
           - vm: zisk
             project: Nethermind.Stateless.ZiskGuest
-            minutes: 8
+            # The first block also runs the malformed-witness cases, on two guests.
+            minutes: 15
           - vm: sp1
             project: Nethermind.Stateless.Sp1Guest
             # SP1 is the slowest of the three guests, a GitHub runner is slower
@@ -195,7 +206,7 @@ jobs:
             { echo "::error::Checksum failed"; exit 1; }
 
       - name: Set up .NET
-        if: matrix.input == 'Trusted'
+        if: matrix.input == 'Trusted' || matrix.vm == 'zisk'
         uses: actions/setup-dotnet@v6
 
       # A trusted input carries the block and witness of the pinned stateless input, and its guest reports the
@@ -259,6 +270,36 @@ jobs:
               { echo "::error::Public values mismatch"; exit 1; }
           fi
 
+      # The ZisK guest decodes the witness by hand onto libziskos's tries, and through the generated SSZ code onto
+      # the managed tries only where those have no memory: both must give every input the same result.
+      - name: Compare the ZisK witness decoders on malformed witnesses
+        if: matrix.vm == 'zisk' && matrix.input == 'Ssz' && matrix.block.input == fromJSON(needs.blocks.outputs.blocks)[0].input
+        working-directory: src/Nethermind/${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/nethermind-no-memory
+          dotnet run --file "$GITHUB_WORKSPACE/scripts/ci/zisk-witness-cases.cs" -- "bin/${{ matrix.block.input }}" > "$RUNNER_TEMP/cases.txt"
+          zeros=$(printf '0%.0s' {1..86}) failed=0
+          result() { make --no-print-directory run GUEST_NAME="$1" INPUT="$2" > "$RUNNER_TEMP/case.log" 2>&1 || true; grep -E '^[0-9a-f]{86}$' "$RUNNER_TEMP/case.log" | tail -1 || true; }
+          while read -r input expected; do
+            native=$(result nethermind "$input") managed=$(result nethermind-no-memory "$input")
+            case $expected in
+              same) want="${{ matrix.block.output }}" ;;
+              zeros) want=$zeros ;;
+              decodes) want=$native ;;
+              *) echo "::error::$input: unknown expectation $expected"; exit 1 ;;
+            esac
+            if [[ -z $native || $native != "$managed" || $native != "$want" || ( $expected == decodes && $native == "$zeros" ) ]]; then
+              echo "::error::$input: native '$native', managed '$managed', expected $expected"; failed=1
+            else
+              echo "$input: $native"
+            fi
+            if [[ $expected == same ]] && ! grep -q "SCOPE: managed" "$RUNNER_TEMP/case.log"; then
+              echo "::error::nethermind-no-memory did not run on the managed tries"; failed=1
+            fi
+          done < "$RUNNER_TEMP/cases.txt"
+          exit $failed
+
       - name: Verify the block on each trie provider
         if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
         working-directory: src/Nethermind/${{ matrix.project }}
@@ -285,9 +326,10 @@ jobs:
           done < "$RUNNER_TEMP/hint-cases.txt"
 
   status:
-    name: Status
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Status` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Status (draft)' || 'Status' }}
     needs: [blocks, unit, build, test]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check result

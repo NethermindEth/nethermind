@@ -124,6 +124,133 @@ public class SnapFlatStateServerTests
     }
 
     [Test]
+    public void GetTrieNodes_MalformedCompactPaths_ReturnEmptyWithoutThrowing()
+    {
+        // Two accounts and two storage slots with distinct leading nibbles (0 and 1) so both
+        // the state root and the storage root are branch nodes, exercising branch-nibble bounds
+        // and distinguishing skipped overlong lookups from ordinary trie misses in both loops.
+        Hash256 account0 = new("0000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 account1 = new("1000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 slot0 = new("0000000000000000000000000000000000000000000000000000000000000001");
+        Hash256 slot1 = new("1000000000000000000000000000000000000000000000000000000000000001");
+
+        using MemDb trieDb = new();
+        TestRawTrieStore trieStore = new(trieDb);
+        StorageTree storageTree = new(trieStore.GetTrieStore(account0), LimboLogs.Instance);
+        storageTree.Set(slot0, Rlp.Encode((UInt256)1), rlpEncode: false);
+        storageTree.Set(slot1, Rlp.Encode((UInt256)2), rlpEncode: false);
+        storageTree.Commit();
+
+        StateTree stateTree = new(trieStore, LimboLogs.Instance);
+        stateTree.Set(account0, Build.An.Account.WithBalance(1).WithStorageRoot(storageTree.RootHash).TestObject);
+        stateTree.Set(account1, Build.An.Account.WithBalance(2).TestObject);
+        stateTree.Commit();
+
+        _rootHash = stateTree.RootHash;
+        _stateId = new StateId(0, _rootHash.ValueHash256);
+        SubstitutablePersistenceReader reader = Substitute.For<SubstitutablePersistenceReader>();
+        reader.TryLoadStateRlp(Arg.Any<TreePath>(), Arg.Any<ReadFlags>())
+            .Returns(ci => stateTree.GetNodeByPath(((TreePath)ci[0]).ToNibble()));
+        reader.TryLoadStorageRlp(Arg.Any<Hash256>(), Arg.Any<TreePath>(), Arg.Any<ReadFlags>())
+            .Returns(ci => account0.Equals(ci[0]) ? storageTree.GetNodeByPath(((TreePath)ci[1]).ToNibble()) : null);
+        _flatDbManager.GatherReadOnlySnapshotBundle(_stateId, Arg.Any<ReaderFlags>())
+            .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), reader, recordDetailedMetrics: false, PersistedSnapshotStack.Empty(), bufferPin: null));
+
+        byte[] account0Bytes = account0.BytesToArray();
+        byte[] overlongBoundaryPath = new byte[Hash256.Size + 2];
+        byte[] overlongPath = new byte[128];
+        byte[] validMaxLengthMissPath = new byte[Hash256.Size + 1];
+        validMaxLengthMissPath[1] = 0xFF; // Leading nibble 0xF is absent on both branch roots.
+        byte[] leafTerminatorPath = [0x20];
+
+        // 1. Account loop: overlong paths skip state trie lookups altogether.
+        reader.ClearReceivedCalls();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [overlongBoundaryPath] },
+            new PathGroup { Group = [overlongPath] }
+        ]))
+        using (IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            reader.DidNotReceive().TryLoadStateRlp(Arg.Any<TreePath>(), Arg.Any<ReadFlags>());
+            reader.DidNotReceive().TryLoadStorageRlp(Arg.Any<Hash256>(), Arg.Any<TreePath>(), Arg.Any<ReadFlags>());
+        }
+
+        // 2. Account loop: max-length (33-byte) absent path performs a real state trie lookup and misses.
+        reader.ClearReceivedCalls();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [validMaxLengthMissPath] }
+        ]))
+        using (IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+            reader.Received().TryLoadStateRlp(TreePath.Empty, Arg.Any<ReadFlags>());
+        }
+
+        // 3. Account loop: leaf-terminator nibble (16) on a branch root returns empty without throwing or aborting.
+        reader.ClearReceivedCalls();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [leafTerminatorPath] },
+            new PathGroup { Group = [[]] }
+        ]))
+        using (IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.GreaterThan(0));
+            reader.Received().TryLoadStateRlp(TreePath.Empty, Arg.Any<ReadFlags>());
+        }
+
+        // 4. Storage loop: overlong storage paths resolve the account but skip storage trie lookups.
+        reader.ClearReceivedCalls();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, overlongBoundaryPath, overlongPath] }
+        ]))
+        using (IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+            reader.Received().TryLoadStateRlp(TreePath.Empty, Arg.Any<ReadFlags>());
+            reader.DidNotReceive().TryLoadStorageRlp(Arg.Any<Hash256>(), Arg.Any<TreePath>(), Arg.Any<ReadFlags>());
+        }
+
+        // 5. Storage loop: max-length (33-byte) absent storage path performs a real storage lookup and misses.
+        reader.ClearReceivedCalls();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, validMaxLengthMissPath] }
+        ]))
+        using (IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result[0].Length, Is.Zero);
+            reader.Received().TryLoadStorageRlp(account0, TreePath.Empty, Arg.Any<ReadFlags>());
+        }
+
+        // 6. Storage loop: leaf-terminator nibble (16) on a storage branch root returns empty without throwing or aborting.
+        reader.ClearReceivedCalls();
+        using (RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [account0Bytes, leafTerminatorPath, []] }
+        ]))
+        using (IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.GreaterThan(0));
+            reader.Received().TryLoadStorageRlp(account0, TreePath.Empty, Arg.Any<ReadFlags>());
+        }
+    }
+
+    [Test]
     public void GetStorageRanges_ReturnsEmpty_WhenIndexedStateIsConcurrentlyRemoved()
     {
         _flatDbManager.GatherReadOnlySnapshotBundle(_stateId, Arg.Any<ReaderFlags>())

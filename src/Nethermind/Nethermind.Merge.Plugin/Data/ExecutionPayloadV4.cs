@@ -10,7 +10,6 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
@@ -40,9 +39,9 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     /// <inheritdoc/>
     private protected override PayloadFields RequiredFields => PayloadFields.V4;
 
-    public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public override Result<Block> TryGetBlock()
     {
-        Result<Block> baseResult = base.TryGetBlock(totalDifficulty);
+        Result<Block> baseResult = base.TryGetBlock();
         if (baseResult.IsError)
         {
             return baseResult;
@@ -71,9 +70,15 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
 
         block.EncodedBlockAccessList = encodedBlockAccessList;
         block.Header.BlockAccessListHash = blockAccessListHash;
-        block.Header.SlotNumber = SlotNumber;
 
         return baseResult;
+    }
+
+    private protected override BlockHeader BuildHeader()
+    {
+        BlockHeader header = base.BuildHeader();
+        header.SlotNumber = SlotNumber;
+        return header;
     }
 
     internal bool TryDecodeBlockAccessList(
@@ -106,7 +111,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             startTransactionWork?.Invoke();
             try
             {
-                blockAccessList = BlockAccessListDecoder.DecodeCommitted(prepared.Encoded, new Hash256(prepared.Hash));
+                blockAccessList = prepared.TakeDecoded() ?? BlockAccessListDecoder.DecodeCommitted(prepared.Encoded, new Hash256(prepared.Hash));
                 if (!IsWithinItemLimit(blockAccessList.ItemCount, gasLimit, out error))
                 {
                     isOverItemLimit = true;
@@ -171,19 +176,30 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     private static bool IsValidWithinItemLimit(byte[] encodedBlockAccessList, ulong gasLimit, [NotNullWhen(false)] out string? error, out bool isOverItemLimit)
     {
         isOverItemLimit = false;
-        int itemCount;
-        try
+        if (!IsWellFormed(encodedBlockAccessList, out int itemCount, out error))
         {
-            itemCount = BlockAccessListDecoder.Validate(encodedBlockAccessList);
-        }
-        catch (RlpReaderException e)
-        {
-            error = $"Error decoding block access list: {e.Message}";
             return false;
         }
 
         isOverItemLimit = !IsWithinItemLimit(itemCount, gasLimit, out error);
         return !isOverItemLimit;
+    }
+
+    /// <summary>Checks the encoding of a block access list without decoding it.</summary>
+    internal static bool IsWellFormed(byte[] encodedBlockAccessList, out int itemCount, [NotNullWhen(false)] out string? error)
+    {
+        try
+        {
+            itemCount = BlockAccessListDecoder.Validate(encodedBlockAccessList);
+            error = null;
+            return true;
+        }
+        catch (RlpReaderException e)
+        {
+            itemCount = 0;
+            error = $"Error decoding block access list: {e.Message}";
+            return false;
+        }
     }
 
     private static bool IsWithinItemLimit(byte[] encodedBlockAccessList, ulong gasLimit, [NotNullWhen(false)] out string? error, out bool isOverItemLimit)

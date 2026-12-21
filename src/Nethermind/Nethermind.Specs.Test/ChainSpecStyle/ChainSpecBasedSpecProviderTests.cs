@@ -695,8 +695,9 @@ public class ChainSpecBasedSpecProviderTests
         bool checkDifficultyBomb = (compareSpecsOptions & CompareSpecsOptions.CheckDifficultyBomb) != 0;
         bool isGnosis = (compareSpecsOptions & CompareSpecsOptions.IsGnosis) != 0;
 
-        PropertyInfo[] propertyInfos =
-            typeof(IReleaseSpec).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        IEnumerable<PropertyInfo> propertyInfos = typeof(IReleaseSpec).GetInterfaces()
+            .Prepend(typeof(IReleaseSpec))
+            .SelectMany(static type => type.GetProperties(BindingFlags.Public | BindingFlags.Instance));
         foreach (PropertyInfo propertyInfo in propertyInfos
                      .Where(p => p.Name != nameof(IReleaseSpec.Name))
 
@@ -718,8 +719,15 @@ public class ChainSpecBasedSpecProviderTests
                      .Where(p => !isGnosis || p.Name != nameof(IReleaseSpec.IsEip170Enabled))
                      .Where(p => !isGnosis || p.Name != nameof(IReleaseSpec.IsEip1283Enabled)))
         {
-            Assert.That(propertyInfo.GetValue(actualSpec), Is.EqualTo(propertyInfo.GetValue(expectedSpec)),
-                activation + "." + propertyInfo.Name);
+            object? actual = propertyInfo.GetValue(actualSpec);
+            object? expected = propertyInfo.GetValue(expectedSpec);
+            if (propertyInfo.Name == nameof(IReleaseSpec.BaseFeeCalculator))
+            {
+                actual = actual?.GetType();
+                expected = expected?.GetType();
+            }
+
+            Assert.That(actual, Is.EqualTo(expected), activation + "." + propertyInfo.Name);
         }
     }
 
@@ -1112,6 +1120,26 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip4758Timestamp - 1)).IsEip4758Enabled, Is.False);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip4758Timestamp)).IsEip4758Enabled, Is.True);
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip4758Timestamp)).GasCosts.DestroyRefund, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Eip8483_activates_only_at_its_transition_timestamp()
+    {
+        const ulong eip8483Timestamp = 70;
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { Eip8483TransitionTimestamp = eip8483Timestamp },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp - 1)).IsEip8483Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).IsEip8483Enabled, Is.True);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).RequestsEnabled, Is.True);
         }
     }
 

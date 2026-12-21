@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -46,6 +47,35 @@ public class InvalidBlockInterceptorTest
 
     [TearDown]
     public void TearDown() => (_invalidBlockInterceptor as IDisposable)?.Dispose();
+
+    [Test]
+    public void Future_suggested_block_is_not_marked_invalid()
+    {
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        Block block = Build.A.Block.WithParent(parent).TestObject;
+        _baseValidator.ValidateSuggestedBlock(block, parent, out Arg.Any<string?>())
+            .Returns(call => { call[2] = BlockErrorMessages.FutureSealParameters; return false; });
+
+        Assert.That(_invalidBlockInterceptor.ValidateSuggestedBlock(block, parent, out _), Is.False);
+        _tracker.DidNotReceive().OnInvalidBlock(block.GetOrCalculateHash(), block.ParentHash);
+    }
+
+    [Test]
+    public void Future_header_is_not_marked_invalid([Values] bool explicitHashCheck)
+    {
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
+        _baseValidator.Validate(header, parent, false, out Arg.Any<string?>())
+            .Returns(call => { call[3] = BlockErrorMessages.FutureSealParameters; return false; });
+        _baseValidator.Validate(header, parent, false, out Arg.Any<string?>(), true)
+            .Returns(call => { call[3] = BlockErrorMessages.FutureSealParameters; return false; });
+
+        bool valid = explicitHashCheck
+            ? _invalidBlockInterceptor.Validate(header, parent, false, out _, true)
+            : _invalidBlockInterceptor.Validate(header, parent, false, out _);
+        Assert.That(valid, Is.False);
+        _tracker.DidNotReceive().OnInvalidBlock(header.GetOrCalculateHash(), header.ParentHash);
+    }
 
     [TestCase(true, false)]
     [TestCase(false, true)]

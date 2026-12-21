@@ -19,11 +19,12 @@ namespace Nethermind.JsonRpc.Data
         {
         }
 
-        public ReceiptForRpc(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart = 0) =>
-            Populate(txHash, receipt, blockTimestamp, gasInfo, logIndexStart);
+        /// <param name="blockTimestampMs">The <see cref="LogEntryForRpc.BlockTimestampMs"/> of the receipt's logs.</param>
+        public ReceiptForRpc(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart = 0, ulong? blockTimestampMs = null) =>
+            Populate(txHash, receipt, blockTimestamp, gasInfo, logIndexStart, blockTimestampMs);
 
         /// <summary>Sets the fields the constructor sets, so a writer can refill one instance per receipt.</summary>
-        protected internal void Populate(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart)
+        protected internal void Populate(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart, ulong? blockTimestampMs)
         {
             TransactionHash = txHash;
             TransactionIndex = receipt.Index;
@@ -37,8 +38,8 @@ namespace Nethermind.JsonRpc.Data
             From = receipt.Sender;
             To = receipt.Recipient;
             ContractAddress = receipt.ContractAddress;
-            if (Logs is ReceiptLogsForRpc logs) logs.Reset(receipt, blockTimestamp, logIndexStart);
-            else Logs = logs = new(receipt, blockTimestamp, logIndexStart);
+            if (Logs is ReceiptLogsForRpc logs) logs.Reset(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
+            else Logs = logs = new(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
             LogsBloom = receipt.Bloom;
             Root = receipt.PostTransactionState;
             Status = receipt.PostTransactionState is null ? receipt.StatusCode : null;

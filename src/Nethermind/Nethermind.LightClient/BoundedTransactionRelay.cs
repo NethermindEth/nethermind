@@ -250,7 +250,6 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
         AnnounceResult.RequestRequired;
     AcceptTxResult ITxPool.ValidateTxForBlobSampling(MempoolTransaction tx) => AcceptTxResult.Invalid;
     void ITxPool.ForgetRejectedBlobTransaction(Hash256 hash) { }
-    bool ITxPool.ForgetInvalidBlobProofs(Hash256 hash) => false;
     BlobCellMergeResult ITxPool.MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells) =>
         BlobCellMergeResult.TransactionUnavailable;
     MempoolTransaction? ITxPool.GetBestTx() => null;

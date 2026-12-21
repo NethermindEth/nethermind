@@ -63,7 +63,7 @@ public class ProtocolHandlerBaseTests
             BackgroundTaskScheduler.TryScheduleSyncServe<TestProtocolHandler, TestRequestMessage, TestResponseMessage, TestSyncServeRequestHandler>(this, request);
         public void ScheduleTransactionServe(GetPooledTransactionsMessage request) =>
             BackgroundTaskScheduler.TryScheduleSyncServe(request, static (_, _) => ValueTask.FromResult(new TestResponseMessage()));
-        public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(data);
+        public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(new Packet(data));
         public void HandleProjectionFailure(MessageDictionary<ProjectionRequestMessage, int> requests, IByteBuffer content) =>
             HandleCorrelatedResponse<ProjectionRequestMessage, ProjectionResponseMessage, int>(
                 requests,
@@ -73,7 +73,7 @@ public class ProtocolHandlerBaseTests
         public override void Init() { }
         public override void Dispose() { }
         public override void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public override void HandleMessage(Packet msg) { }
+        public override void HandleMessage(ZeroPacket msg) { }
     }
 
     private class ImmediateBackgroundTaskScheduler(CancellationToken cancellationToken) : IBackgroundTaskScheduler
@@ -441,7 +441,7 @@ public class ProtocolHandlerBaseTests
     {
         Exception exception = limitExceeded ? new RlpLimitException("limit") : new RlpReaderException("invalid");
         IMessageSerializationService serializationService = Substitute.For<IMessageSerializationService>();
-        serializationService.Deserialize<TestRequestMessage>(Arg.Any<ArraySegment<byte>>()).Returns(_ => throw exception);
+        serializationService.Deserialize<TestRequestMessage>(Arg.Any<ZeroPacket>()).Returns(_ => throw exception);
         TestLogger logger = new() { IsTrace = false };
         TestProtocolHandler handler = new(
             Substitute.For<ISession>(),

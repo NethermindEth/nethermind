@@ -170,7 +170,7 @@ public sealed class FlatStateActivationPolicy(
             && syncConfig.FastSync
             && !syncConfig.SnapSync
             && !migrating
-            && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ??= HasAnyKey(patriciaStateDb.Value))))
+            && !(flatDbConfig.ImportFromPruningTrieState && (patriciaHasData ?? HasAnyKey(patriciaStateDb.Value))))
         {
             // TreeSync holes only form during state sync. An already-synced flat node can keep serving.
             if (existingFlat)
@@ -279,7 +279,9 @@ public sealed class FlatStateActivationPolicy(
 
     private static bool HasAnyKey(IDb db)
     {
-        foreach (byte[] _ in db.GetAllKeys()) return true;
+        // Ordered, so not tailing: a wipe leaves a range tombstone in each data column, which a tailing iterator fails on
+        // once compaction moves it below L0.
+        foreach (byte[] _ in db.GetAllKeys(ordered: true)) return true;
         return false;
     }
 }

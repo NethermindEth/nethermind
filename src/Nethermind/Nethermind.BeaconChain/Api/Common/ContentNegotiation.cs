@@ -92,15 +92,15 @@ internal static class ContentNegotiation
         ApiErrors.Write(ctx, StatusCodes.Status406NotAcceptable,
             "No representation acceptable to the request's Accept header is available", ctx.RequestAborted);
 
-    /// <summary>Whether a request's <c>Content-Type</c> is <see cref="Json"/>, whatever its parameters.</summary>
-    public static bool IsJsonContentType(HttpContext ctx)
+    /// <summary>Whether a request's <c>Content-Type</c> is <paramref name="mediaType"/>, whatever its parameters.</summary>
+    public static bool HasContentType(HttpContext ctx, string mediaType)
     {
         ReadOnlySpan<char> contentType = ctx.Request.ContentType;
         int semicolon = contentType.IndexOf(';');
-        return (semicolon < 0 ? contentType : contentType[..semicolon]).Trim().Equals(Json, StringComparison.OrdinalIgnoreCase);
+        return (semicolon < 0 ? contentType : contentType[..semicolon]).Trim().Equals(mediaType, StringComparison.OrdinalIgnoreCase);
     }
 
-    public static Task WriteUnsupportedMediaType(HttpContext ctx) =>
+    public static Task WriteUnsupportedMediaType(HttpContext ctx, bool sszSupported) =>
         ApiErrors.Write(ctx, StatusCodes.Status415UnsupportedMediaType,
-            $"Request Content-Type must be '{Json}'", ctx.RequestAborted);
+            sszSupported ? $"Request Content-Type must be '{Json}' or '{OctetStream}'" : $"Request Content-Type must be '{Json}'", ctx.RequestAborted);
 }

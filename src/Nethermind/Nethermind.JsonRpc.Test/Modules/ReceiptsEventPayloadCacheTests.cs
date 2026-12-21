@@ -16,6 +16,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
 using Nethermind.Evm;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.Eth;
@@ -636,8 +637,8 @@ public class ReceiptsEventPayloadCacheTests
 
         public Fixture()
         {
-            _logs = new(Monitor);
-            _receipts = new(Monitor, MainnetSpecProvider.Instance);
+            _logs = new(Monitor, NullBlockTimestampMsProvider.Instance);
+            _receipts = new(Monitor, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
         }
 
         public ReceiptsEventPayloadCache<LogsFilter> LogPayloads { get; } = LogsSubscription.CreatePayloadCache();
@@ -662,7 +663,7 @@ public class ReceiptsEventPayloadCacheTests
         {
             CollectingClient client = new(expectedMessages);
             TransactionHashesFilter? filter = hashes is null ? null : new() { TransactionHashes = [.. hashes.Select(static h => h.ValueHash256)] };
-            return Track(client, new TransactionReceiptsSubscription(client, Monitor, _blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance, ReceiptPayloads, filter, _receipts));
+            return Track(client, new TransactionReceiptsSubscription(client, Monitor, MainnetSpecProvider.Instance, NullLogManager.Instance, ReceiptPayloads, filter, _receipts));
         }
 
         private (CollectingClient, Subscription) Track(CollectingClient client, Subscription subscription)

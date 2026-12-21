@@ -166,7 +166,7 @@ public class TxPoolSenderTests
             txPool.SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.Accepted);
         }
 
-        TxSealer sealer = new(signer ?? Substitute.For<ITxSigner>(), Timestamper.Default);
+        TxSealer sealer = new(signer ?? Substitute.For<ITxSigner>());
 
         // NonceLocker is a ref struct, so INonceManager cannot be substituted; use the real one.
         IChainHeadInfoProvider chainHeadInfoProvider = Substitute.For<IChainHeadInfoProvider>();
@@ -176,7 +176,7 @@ public class TxPoolSenderTests
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(spec ?? Prague.Instance);
 
-        return new TxPoolSender(txPool, sealer, nonceManager, ecdsa ?? Substitute.For<IEthereumEcdsa>(), specProvider);
+        return new TxPoolSender(txPool, sealer, nonceManager, ecdsa ?? Substitute.For<IEthereumEcdsa>(), specProvider, Timestamper.Default);
     }
 
     private static Transaction FrameTx(ulong nonce, UInt256[] nonceKeys = null) => new()
@@ -192,7 +192,6 @@ public class TxPoolSenderTests
         [
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
         ],
-        FrameSignatures = [],
         NonceKeys = nonceKeys,
     };
 }

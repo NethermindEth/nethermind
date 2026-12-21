@@ -12,7 +12,7 @@ namespace Nethermind.Blockchain.Tracing.ParityStyle;
 /// that spilled into the execution budget is taken out of it, as it is out of an operation's <c>cost</c>. A
 /// <c>vmTrace</c> operation reports the state gas it charged and the reservoir it left.
 /// </remarks>
-public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceActionStateGasUsed, ITraceOperationStateGas, ITraceOperationRemainingStateGas
+public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceOperationStateGas, ITraceOperationRemainingStateGas
 {
     private ulong? _nextActionStateGasReservoir;
     private ulong _operationStateGasReservoir;
@@ -20,7 +20,7 @@ public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceActionStat
 
     void ITraceActionStateGas.ReportActionStateGasReservoir(ulong reservoir) => _nextActionStateGasReservoir = reservoir;
 
-    void ITraceActionStateGasUsed.ReportActionStateGasUsed(long stateGasUsed, ulong stateGasReservoir) =>
+    void ITraceActionStateGas.ReportActionStateGasUsed(long stateGasUsed, ulong stateGasReservoir) =>
         _endingActionStateGas = (stateGasUsed, stateGasReservoir);
 
     void ITraceOperationStateGas.ReportOperationStateGasReservoir(ulong reservoir) => _operationStateGasReservoir = reservoir;

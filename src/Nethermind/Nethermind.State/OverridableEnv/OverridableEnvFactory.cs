@@ -52,6 +52,8 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
     ) : Module, IOverridableEnv, IDisposable
     {
         private IDisposable? _worldScopeCloser;
+        // Set by a completed Reset, so TryOpen skips resetting an env its last scope already reset.
+        private bool _isClean = true;
         private readonly IOverridableCodeInfoRepository _codeInfoRepository = childLifetimeScope.Resolve<IOverridableCodeInfoRepository>();
         private readonly CodeOverrideStore _codeOverrides = childLifetimeScope.Resolve<CodeOverrideStore>();
         private readonly IWorldState _worldState = childLifetimeScope.Resolve<IWorldState>();
@@ -120,7 +122,8 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
         {
             if (_worldScopeCloser is not null) throw new InvalidOperationException("Previous overridable world scope was not closed");
 
-            Reset();
+            if (!_isClean) Reset();
+            _isClean = false;
 
             if (specOverride is not null)
                 overridableSpecProvider.SetOverride(specOverride);
@@ -145,6 +148,7 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
             _worldScopeCloser?.Dispose();
             _worldScopeCloser = null;
             overridableScope.ResetOverrides();
+            _isClean = true;
         }
 
         protected override void Load(ContainerBuilder builder)

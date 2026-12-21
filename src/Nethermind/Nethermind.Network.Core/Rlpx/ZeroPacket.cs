@@ -19,10 +19,9 @@ namespace Nethermind.Network.Rlpx
         /// Valid only while the packet is being handled: the transport may reuse the memory afterwards. A consumer
         /// that keeps the bytes takes <see cref="LeaseContent"/>.
         /// </remarks>
-        public abstract Memory<byte> Content { get; }
+        public abstract ReadOnlySpan<byte> Content { get; }
 
-        /// <summary>Returns an owner that keeps <see cref="Content"/> valid until it is disposed.</summary>
-        /// <remarks>The owner's memory need not start at <see cref="Content"/>, so read the bytes from <see cref="Content"/>.</remarks>
+        /// <summary>Returns an owner whose memory is <see cref="Content"/>, kept valid until the owner is disposed.</summary>
         public abstract IMemoryOwner<byte> LeaseContent();
     }
 }

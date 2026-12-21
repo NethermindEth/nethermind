@@ -41,8 +41,12 @@ public class BlockForRpc
 
     public BlockForRpc() { }
 
+    /// <summary>The block's encoded length, as <see cref="Size"/> reports it.</summary>
+    // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
+    internal static long GetSize(Block block) => block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+
     [SkipLocalsInit]
-    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
+    public BlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
     {
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
@@ -76,27 +80,21 @@ public class BlockForRpc
             SlotNumber = block.SlotNumber;
         }
 
-        // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded. A chain that
-        // merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
-        // chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
-        if (specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null)
-        {
-            TotalDifficulty = block.TotalDifficulty;
-        }
+        TotalDifficulty = totalDifficulty;
 
         Number = block.Number;
         ParentHash = block.ParentHash;
         ReceiptsRoot = block.ReceiptsRoot;
         Sha3Uncles = block.UnclesHash;
-        // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
-        Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
+        Size = GetSize(block);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
+        TimestampMs = timestampMs;
 
         if (!skipTxs)
         {
             Transactions = includeFullTransactionData
-                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec)
+                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec, timestampMs)
                     : GetTransactionHashes(block.Transactions);
         }
         TransactionsRoot = block.TxRoot;
@@ -141,6 +139,8 @@ public class BlockForRpc
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UInt256? TotalDifficulty { get; set; }
     public UInt256 Timestamp { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? TimestampMs { get; set; }
 
     public UInt256? BaseFeePerGas { get; set; }
     public BlockTransactions? Transactions { get; set; }
@@ -183,7 +183,7 @@ public class BlockForRpc
         return hashes;
     }
 
-    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec) => BlockTransactions.FromBlock(block, chainId, spec);
+    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec, ulong? timestampMs) => BlockTransactions.FromBlock(block, chainId, spec, timestampMs);
 
     private static Hash256[] GetUnclesHashes(BlockHeader[] headers)
     {

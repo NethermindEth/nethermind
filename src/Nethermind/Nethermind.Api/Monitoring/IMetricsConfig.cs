@@ -44,7 +44,7 @@ public interface IMetricsConfig : IConfig
     [ConfigItem(Description = "Whether to publish database size metrics.", DefaultValue = "true")]
     bool EnableDbSizeMetrics { get; }
 
-    [ConfigItem(Description = "The Prometheus metrics group name.", DefaultValue = "nethermind")]
+    [ConfigItem(Description = "The Prometheus metrics group name. If the last segment of the `PushGatewayUrl` path has the form `<group>-<key>`, `<group>` is used instead. Only a literal hyphen separates the group from the key. Percent escapes stay in the label path.", DefaultValue = "nethermind")]
     string MonitoringGroup { get; }
 
     [ConfigItem(Description = "The Prometheus metrics job name.", DefaultValue = "nethermind")]

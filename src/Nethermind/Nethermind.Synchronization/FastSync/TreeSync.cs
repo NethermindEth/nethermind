@@ -96,7 +96,7 @@ namespace Nethermind.Synchronization.FastSync
 
             _logger = logManager?.GetClassLogger<TreeSync>() ?? throw new ArgumentNullException(nameof(logManager));
 
-            byte[] progress = _codeDb.Get(_fastSyncProgressKey);
+            byte[]? progress = _codeDb.Get(_fastSyncProgressKey);
             _data = new DetailedProgress(_blockTree.NetworkId, progress, syncConfig.SnapSync);
             _pendingItems = new PendingSyncItems(syncConfig.SnapSync);
             _branchProgress = new BranchProgress(0, _logger);
@@ -331,6 +331,8 @@ namespace Nethermind.Synchronization.FastSync
 
         public bool IsSyncRoundFinished()
         {
+            if (_stateSyncPivot.CheckForInvalidTarget() is not null) return true;
+
             if (_rootSaved == 1)
             {
                 if (_logger.IsInfo) _logger.Info("StateNode sync: falling asleep - root saved");
@@ -378,13 +380,22 @@ namespace Nethermind.Synchronization.FastSync
 
         public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
 
+        public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
+
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => _store.PublishVerifiedRoot(pivotHeader);
+
+        public void ReleaseVerifiedRoot() => _store.ReleaseVerifiedRoot();
+
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            _store.VerifyState(pivotHeader, cancellationToken);
+
         public void ResetStateRoot() => ResetStateRoot(_blockNumber, _rootNode);
 
         public BlockHeader? ResetStateRootToBestSuggested()
         {
             _stateSyncPivot.UpdateHeaderForcefully();
 
-            BlockHeader headerForState = _stateSyncPivot.GetPivotHeader();
+            BlockHeader? headerForState = _stateSyncPivot.GetPivotHeader();
 
             if (headerForState is null)
             {
@@ -568,7 +579,7 @@ namespace Nethermind.Synchronization.FastSync
                 }
             }
 
-            if (_previouslyPendingItems.TryRemove(syncItem.Key, out byte[] responseBytes))
+            if (_previouslyPendingItems.TryRemove(syncItem.Key, out byte[]? responseBytes))
             {
                 if (_logger.IsTrace) _logger.Trace($"Using cache for key {syncItem.Key}");
                 int invalidNodes = 0;
@@ -587,7 +598,7 @@ namespace Nethermind.Synchronization.FastSync
             List<DependentItem> nodesToSave = [];
             lock (_dependencies)
             {
-                if (_dependencies.TryGetValue(key, out HashSet<DependentItem> value))
+                if (_dependencies.TryGetValue(key, out HashSet<DependentItem>? value))
                 {
                     HashSet<DependentItem> dependentItems = value;
 
@@ -622,7 +633,7 @@ namespace Nethermind.Synchronization.FastSync
 
         private void SaveNode(StateSyncItem syncItem, byte[] data)
         {
-            _newPendingItems.TryRemove(syncItem.Key, out byte[] _);
+            _newPendingItems.TryRemove(syncItem.Key, out _);
             if (syncItem.IsRoot)
             {
                 if (!VerifyStorageUpdated(syncItem, data))
@@ -1040,12 +1051,8 @@ namespace Nethermind.Synchronization.FastSync
         {
             lock (_dependencies)
             {
-                ref HashSet<DependentItem>? value = ref CollectionsMarshal.GetValueRefOrAddDefault(_dependencies, dependency, out bool exists);
-                if (!exists)
-                {
-                    value = [with(DependentItemComparer.Instance)];
-                }
-
+                ref HashSet<DependentItem>? value = ref CollectionsMarshal.GetValueRefOrAddDefault(_dependencies, dependency, out _);
+                value ??= [with(DependentItemComparer.Instance)];
                 value.Add(dependentItem);
             }
         }

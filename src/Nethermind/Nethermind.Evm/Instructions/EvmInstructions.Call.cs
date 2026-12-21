@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
@@ -139,6 +140,14 @@ public static partial class EvmInstructions
         ref readonly UInt256 gasLimit = ref Operand(ref deepest, operands, 0);
         Address codeSource = vm.AddressCache.GetOrCreate(in Operand(ref deepest, operands, 1));
 
+        // EIP-8141 pure context: a proof frame's verifier may call nothing but an active precompile, and not ecRecover
+        // under EIP-8151, whose output then depends on the recovered account's state.
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureContext
+            && (!vm.Spec.IsPrecompile(codeSource) || (vm.Spec.IsEip8151Enabled && codeSource == PrecompiledAddresses.ECRecover)))
+        {
+            return EvmExceptionType.BadInstruction;
+        }
+
         ExecutionEnvironment env = vm.VmState.Env;
         // Static calls cannot transfer value; delegate calls use the value from the current execution context.
         ref readonly UInt256 callValue = ref TOpCall.ExecutionType == ExecutionType.STATICCALL
@@ -207,7 +216,9 @@ public static partial class EvmInstructions
         // EIP-8279: the account enters the block access list on the transaction's first touch.
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(codeSource)) goto OutOfGas;
 
-        CodeInfo codeInfo = vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+        CodeInfo codeInfo = ProtocolVerifiers.IsActive(codeSource, spec)
+            ? ProtocolVerifiers.GetHaltingCode(codeSource, state, out Address? delegated)
+            : vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, spec, out delegated);
 
         if (TSpec.UseHotAndColdStorage && delegated is not null)
         {
@@ -426,6 +437,9 @@ public static partial class EvmInstructions
         state.AddAccountRead(target);
         bool chargesNewAccount = ChargesNewAccount<TSpec>(state, target, hasValueTransfer);
         if (chargesNewAccount && !TGasPolicy.TryConsumeNewAccountCreation<TEip8037>(ref gas)) goto OutOfGas;
+        // A later halt drops the step's state gas cost, and a refill on low balance does not lower it, as for CALL.
+        long traceStateGasCost = TTracingInst.IsActive && TEip8037.IsActive && chargesNewAccount ? TGasPolicy.GetNewAccountStateCost() : 0;
+        if (traceStateGasCost != 0) vm.TraceOperationStateGasCost(traceStateGasCost);
 
         // EIP-8279: both post balances, as for a value CALL.
         Address executingAccount = vmState.Env.ExecutingAccount;
@@ -434,13 +448,13 @@ public static partial class EvmInstructions
             goto OutOfGas;
         if (hasValueTransfer && state.GetBalance(executingAccount) < value)
         {
-            if (chargesNewAccount)
-                vm.CreditStateGasRefund<TEip8037>(ref gas, TGasPolicy.GetNewAccountStateCost());
             if (vm.IsTracingActions)
             {
                 vm.TraceActionStateGasReservoir(in gas);
                 vm.TxTracer.ReportRejectedAction(0, 0, value, executingAccount, target, default, ExecutionType.CALL, EvmExceptionType.NotEnoughBalance);
             }
+            if (chargesNewAccount)
+                vm.CreditStateGasRefund<TEip8037>(ref gas, TGasPolicy.GetNewAccountStateCost());
             return stack.PushZero<TTracingInst, OnFlag>();
         }
 
@@ -453,6 +467,8 @@ public static partial class EvmInstructions
                 UInt256 executingBalance = state.GetBalance(executingAccount);
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in executingBalance, executingBalance - value))
                     goto OutOfGas;
+                if (TTracingInst.IsActive && TEip8037.IsActive)
+                    traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in executingBalance, executingBalance - value);
             }
 
             if (vmState.AccessTracker.IsTransientCreate(state, target, out original))
@@ -460,7 +476,11 @@ public static partial class EvmInstructions
                 UInt256 targetBalance = state.GetBalance(target);
                 if (!vm.TryChargeTransientCreateBalanceChange(vmState, ref gas, in original, in targetBalance, targetBalance + value))
                     goto OutOfGas;
+                if (TTracingInst.IsActive && TEip8037.IsActive)
+                    traceStateGasCost += TransientCreateBalanceStateCost<TGasPolicy>(in original, in targetBalance, targetBalance + value);
             }
+
+            if (TTracingInst.IsActive && TEip8037.IsActive) vm.TraceOperationStateGasCost(traceStateGasCost);
         }
 
         // Traced as a zero-gas CALL that runs no code.

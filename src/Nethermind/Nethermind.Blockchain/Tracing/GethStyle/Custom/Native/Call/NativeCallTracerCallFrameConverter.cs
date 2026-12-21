@@ -99,6 +99,17 @@ public class NativeCallTracerCallFrameConverter : JsonConverter<NativeCallTracer
             writer.WritePropertyName("gasRefund"u8);
             WriteValue(writer, eip8037Gas.GasRefund, options);
         }
+        else if (isEip8037Enabled)
+        {
+            ulong spill = value.GasUsedIsRegular ? 0 : (ulong)Math.Max(0, value.StateGasUsed - (long)value.StateGasReservoir);
+            writer.WritePropertyName("regularGasUsed"u8);
+            WriteValue(writer, value.GasUsed - spill, options);
+            writer.WritePropertyName("stateGasUsed"u8);
+            if (value.StateGasUsed < 0)
+                writer.WriteStringValue($"-0x{-value.StateGasUsed:x}");
+            else
+                WriteValue(writer, (ulong)value.StateGasUsed, options);
+        }
 
         if (isEip8037Enabled)
         {

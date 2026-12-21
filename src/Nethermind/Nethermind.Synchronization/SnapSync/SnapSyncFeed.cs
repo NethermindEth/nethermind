@@ -19,13 +19,16 @@ namespace Nethermind.Synchronization.SnapSync
 
         internal const int AllowedInvalidResponses = 5;
         private readonly LinkedList<(PeerInfo peer, AddRangeResult result)> _resultLog = new();
-        // Guards the single-peer stale-pivot heuristic below: a pivot update wipes the result log, so a peer
+        // Guards the stale-pivot heuristic below: a pivot update wipes the result log, so a peer
         // that keeps failing while staying the allocator's favorite would re-trip the same path forever without
-        // ever being punished. Holds the node the heuristic last fired for, cleared by the first useful range
-        // response from anyone; only that same node failing through a second streak is treated as the offender.
+        // ever being punished. Holds the nodes the heuristic fired for, cleared by the first useful range
+        // response from anyone; only a node in it failing through a second streak is treated as the offender.
+        // Several nodes, not the last one only, so two failing peers that take turns cannot clear each other's mark.
+        // Bounded, oldest evicted first, so peers that leave during a long stall do not pile up until a range succeeds.
         // Keyed on the node id rather than the PeerInfo instance, which the pool replaces on every reconnect -
         // a peer that drops and comes back between two streaks would otherwise start over as a first offender.
-        private PublicKey? _stalePivotUpdateTrigger;
+        private readonly List<PublicKey> _stalePivotUpdateTriggers = [];
+        internal const int MaxStalePivotUpdateTriggers = 16;
 
         // A snap request that produced nothing usable is otherwise recorded only at Trace (a timeout) or in a
         // detailed-only metric (a bad range), while ProgressTracker keeps reporting the same percentage - so a
@@ -50,7 +53,7 @@ namespace Nethermind.Synchronization.SnapSync
 
         private readonly TimeSpan _stallWarningThreshold = stallWarningThreshold ?? DefaultStallWarningThreshold;
 
-        private const SnapSyncBatch EmptyBatch = null;
+        private const SnapSyncBatch? EmptyBatch = null;
 
         private readonly ISnapProvider _snapProvider = snapProvider;
 
@@ -64,7 +67,7 @@ namespace Nethermind.Synchronization.SnapSync
                 {
                     WarnIfStalled();
 
-                    bool finished = _snapProvider.IsFinished(out SnapSyncBatch request);
+                    bool finished = _snapProvider.IsFinished(out SnapSyncBatch? request);
 
                     if (request is not null)
                     {
@@ -142,22 +145,22 @@ namespace Nethermind.Synchronization.SnapSync
             using IDisposable? responseScope = _snapProvider.BeginResponse();
             try
             {
-                if (batch.AccountRangeResponse is not null)
+                if (batch is { AccountRangeRequest: { } accountRangeRequest, AccountRangeResponse: { } accountRangeResponse })
                 {
-                    result = _snapProvider.AddAccountRange(batch.AccountRangeRequest, batch.AccountRangeResponse);
+                    result = _snapProvider.AddAccountRange(accountRangeRequest, accountRangeResponse);
                 }
-                else if (batch.StorageRangeResponse is not null)
+                else if (batch is { StorageRangeRequest: { } storageRangeRequest, StorageRangeResponse: { } storageRangeResponse })
                 {
-                    result = _snapProvider.AddStorageRange(batch.StorageRangeRequest, batch.StorageRangeResponse);
+                    result = _snapProvider.AddStorageRange(storageRangeRequest, storageRangeResponse);
                 }
-                else if (batch.CodesResponse is not null)
+                else if (batch is { CodesRequest: { } codesRequest, CodesResponse: { } codesResponse })
                 {
                     isRangeResult = false;
-                    _snapProvider.AddCodes(batch.CodesRequest, batch.CodesResponse);
+                    _snapProvider.AddCodes(codesRequest, codesResponse);
                 }
-                else if (batch.AccountsToRefreshResponse is not null)
+                else if (batch is { AccountsToRefreshRequest: { } refreshRequest, AccountsToRefreshResponse: { } refreshResponse })
                 {
-                    result = _snapProvider.RefreshAccounts(batch.AccountsToRefreshRequest, batch.AccountsToRefreshResponse);
+                    result = _snapProvider.RefreshAccounts(refreshRequest, refreshResponse);
                 }
                 else
                 {
@@ -223,7 +226,7 @@ namespace Nethermind.Synchronization.SnapSync
                 {
                     lock (_syncLock)
                     {
-                        _stalePivotUpdateTrigger = null;
+                        _stalePivotUpdateTriggers.Clear();
                         _consecutiveUnproductiveResponses = 0;
                         _lastUnproductiveReason = NoUnproductiveReason;
                         Metrics.SnapConsecutiveUnproductiveResponses = 0;
@@ -289,14 +292,14 @@ namespace Nethermind.Synchronization.SnapSync
                                     // the pivot was already updated for this exact reason and nothing has
                                     // succeeded since, the peer itself is the problem: without a punishment
                                     // the allocator keeps picking the same fastest-but-useless peer and the
-                                    // heuristic loops forever on a wiped log.
-                                    if (!seenOtherPeer && allLastSuccess == 0)
+                                    // heuristic loops forever on a wiped log. Other peers failing alongside
+                                    // read the same way and get the same guard.
+                                    if (allLastSuccess == 0 && (!seenOtherPeer || allLastFailures > peerLastFailures))
                                     {
                                         PublicKey? peerNodeId = peer.SyncPeer?.Node?.Id;
-                                        bool repeatOffender = peerNodeId is not null && peerNodeId.Equals(_stalePivotUpdateTrigger);
                                         // Armed on the request, not on the move: a pivot that declines to move is the
                                         // case this guard is for, and the peer still has to be punished for it.
-                                        _stalePivotUpdateTrigger = peerNodeId;
+                                        bool repeatOffender = peerNodeId is not null && !TryMarkStalePivotUpdateTrigger(peerNodeId);
                                         _snapProvider.UpdatePivot();
 
                                         _resultLog.Clear();
@@ -315,15 +318,6 @@ namespace Nethermind.Synchronization.SnapSync
                                         _logger.Trace($"SNAP - peer to be punished:{peer:hide}");
                                         return SyncResponseHandlingResult.LesserQuality;
                                     }
-
-                                    if (allLastSuccess == 0 && allLastFailures > peerLastFailures)
-                                    {
-                                        _snapProvider.UpdatePivot();
-
-                                        _resultLog.Clear();
-
-                                        break;
-                                    }
                                 }
                             }
                         }
@@ -337,6 +331,25 @@ namespace Nethermind.Synchronization.SnapSync
 
                 return SyncResponseHandlingResult.OK;
             }
+        }
+
+        /// <summary>Marks the node as having triggered a stale-pivot update.</summary>
+        /// <returns><see langword="false"/> if the node was already marked.</returns>
+        /// <remarks>Must be called under <see cref="_syncLock"/>.</remarks>
+        private bool TryMarkStalePivotUpdateTrigger(PublicKey nodeId)
+        {
+            if (_stalePivotUpdateTriggers.Contains(nodeId))
+            {
+                return false;
+            }
+
+            if (_stalePivotUpdateTriggers.Count == MaxStalePivotUpdateTriggers)
+            {
+                _stalePivotUpdateTriggers.RemoveAt(0);
+            }
+
+            _stalePivotUpdateTriggers.Add(nodeId);
+            return true;
         }
 
         /// <summary>Records a snap request that yielded no usable range.</summary>

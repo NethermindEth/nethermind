@@ -195,6 +195,8 @@ namespace Nethermind.Trie.PruningTrieStore
             cloningDb?.Flush(onlyWal);
         }
 
+        public void Compact() => _currentDb.Compact();
+
         // we need to clear both DB's
         public void Clear()
         {

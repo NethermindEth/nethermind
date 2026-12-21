@@ -26,6 +26,11 @@ public class NativeCallTracerCallFrame : IDisposable
 
     public ulong GasUsed { get; set; }
 
+    public long StateGasUsed { get; set; }
+
+    // An EIP-8141 frame's GasUsed is its receipt's regular gas; other frames' GasUsed includes the state gas spilled into it.
+    internal bool GasUsedIsRegular { get; set; }
+
     // EIP-8037 two-dimensional gas; set on the top frame for Amsterdam+, null (omitted) otherwise.
     public TwoDimensionalGas? Eip8037Gas { get; set; }
 

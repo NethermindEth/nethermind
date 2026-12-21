@@ -40,9 +40,20 @@ namespace Nethermind.Network.P2P
         DateTime LastPingUtc { get; set; }
         DateTime LastPongUtc { get; set; }
         void ReceiveMessage(ZeroPacket zeroPacket);
+
+        /// <summary>
+        /// Rejects an inbound message whose ID and size alone make it unacceptable, so that a transport can skip decoding its payload.
+        /// </summary>
+        /// <param name="packetType">The adaptive message ID.</param>
+        /// <param name="size">The size of the uncompressed payload in bytes.</param>
+        /// <returns>
+        /// <see langword="true"/> when the message must be dropped: no protocol handles its ID, the session is closing,
+        /// or its handler rejected it and started a disconnect.
+        /// </returns>
+        bool TryRejectMessage(int packetType, int size);
+
         int DeliverMessage<T>(T message) where T : P2PMessage;
         void EnableSnappy();
-        void AddSupportedCapability(Capability capability);
 
         IPingSender PingSender { get; set; }
 

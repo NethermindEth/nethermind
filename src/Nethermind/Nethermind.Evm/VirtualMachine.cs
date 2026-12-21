@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -13,6 +12,7 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Precompiles;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -78,10 +78,14 @@ public static class VirtualMachineStatics
     public const int MaxRetainedPrecompileScratch = 64 * 1024;
 
     /// <summary>Deepest child call frame a VM keeps for reuse; deeper frames and the top-level frame use the pools.</summary>
-    /// <remarks>A kept frame holds its data stack (32 KiB, pinned), its 1 KiB inline memory and its environment, about
-    /// 34 KiB in all, so a VM that has reached this depth retains about 550 KiB until it is disposed, which hands the
-    /// data stacks back to the pool. Like the ID scratch above, that is multiplied by the pooled VMs, so the depth is
-    /// kept to where most calls end.</remarks>
+    /// <remarks>On host builds, stock-VM transactions without mid-dispatch tracing or hooks (including untraced,
+    /// receipt-only, and <see cref="Tracing.CancellationTxTracer"/> runs) keep operand stacks on the executing
+    /// thread's lazily committed <c>StackSlab</c>, so a kept frame holds only its 1 KiB inline memory and its
+    /// environment. On <see cref="StackPool"/> fallback paths (mid-dispatch tracing, custom cancelable tracers, opcode
+    /// hooks, frame code runners, custom-<c>IGasPolicy</c>, or non-stock-VM transactions, and when the slab is
+    /// unavailable or re-entered), a kept frame still retains its pinned 32 KiB data stack (about 34 KiB in all, or
+    /// ~550 KiB across 16 frames) until a subsequent slab attach or VM disposal returns those stacks to the shared
+    /// pool.</remarks>
     internal const int MaxCachedFrameDepth = 16;
 
     public static readonly UInt256 P255Int = new(0, 0, 0, 9223372036854775808); // 2^255
@@ -264,22 +268,23 @@ public partial class VirtualMachine<TGasPolicy>(
     private byte[] _tracedStackWords = [];
     private bool _isInstructionTraceActive;
 
-    /// <summary>Scratch holding the output of the ID precompile on the inline call path and for nested ID frames.</summary>
-    /// <remarks>Only guaranteed until the next ID call served this way. That is safe because
+    /// <summary>Scratch for ID and storage-read call output, and for precompile inputs converted from swizzled
+    /// guest memory.</summary>
+    /// <remarks>Only guaranteed until the next call that uses the scratch. That is safe because
     /// <see cref="ReturnDataBuffer"/> is replaced by every call, and both paths refuse to run when an action or
     /// instruction tracer is attached, so nothing can retain the previous contents.</remarks>
     private byte[] _precompileScratch = [];
 
-    /// <summary>Pooled scratch for an ID output too large to hold on the VM between transactions.</summary>
+    /// <summary>Pooled scratch for a precompile buffer too large to hold on the VM between transactions.</summary>
     /// <remarks>Rented on first use and handed back when the transaction ends, so the buffer a single outsized
     /// call needs is borrowed for that transaction rather than kept for the life of this instance.</remarks>
     private byte[]? _pooledPrecompileScratch;
 
-    /// <summary>Whether a pooled ID scratch is currently borrowed. Always false between transactions.</summary>
+    /// <summary>Whether a pooled precompile scratch is currently borrowed. Always false between transactions.</summary>
     internal bool HoldsPooledPrecompileScratch => _pooledPrecompileScratch is not null;
 
-    /// <summary>The retained (per-instance) ID scratch length, which the inline ID fast path grows. Zero until
-    /// that path runs, so a test can assert it to pin that the fast path was actually taken.</summary>
+    /// <summary>The retained (per-instance) precompile scratch length: the capacity that every caller of
+    /// <see cref="RentPrecompileScratch"/> shares.</summary>
     internal int RetainedPrecompileScratchLength => _precompileScratch.Length;
 
     /// <summary>The retained nested RETURN/REVERT scratch length. Zero until that path runs.</summary>
@@ -323,8 +328,8 @@ public partial class VirtualMachine<TGasPolicy>(
     // Tracer capabilities are fixed for one execution. IsCancelable also selects both the dispatch table
     // and its matching loop specialization; IsTracingImplicitStop avoids walking the tracer graph at frame exit,
     // and IsTracingOperationGasCost, IsTracingOperationStart and IsTracingOperationStateGas avoid walking it per traced
-    // opcode, as IsTracingOperationRemainingStateGas does per traced opcode end and IsTracingActionStateGas and
-    // IsTracingActionStateGasUsed do per traced action. _stackPushTracer,
+    // opcode, as IsTracingOperationRemainingStateGas does per traced opcode end and IsTracingActionStateGas does per
+    // traced action. _stackPushTracer,
     // null when no tracer observes stack pushes, saves resolving that for each frame's stack.
     private VmTracerFlags _tracerFlags;
     internal bool IsTracingActions => _tracerFlags.IsTracingActions;
@@ -337,7 +342,6 @@ public partial class VirtualMachine<TGasPolicy>(
     private bool IsTracingOperationStateGas { get => DispatchFlags.Tracing(field); set; }
     private bool IsTracingActionStateGas { get => DispatchFlags.Tracing(field); set; }
     private bool IsTracingOperationRemainingStateGas { get => DispatchFlags.Tracing(field); set; }
-    private bool IsTracingActionStateGasUsed { get => DispatchFlags.Tracing(field); set; }
     // Traced only: state gas the transaction charged its top-level frame before entering it, such as a creation's,
     // which the frame's InitialStateGasUsed precedes because it is also the frame's refund floor.
     private long _topLevelPreFrameStateGas;
@@ -437,9 +441,8 @@ public partial class VirtualMachine<TGasPolicy>(
         IsTracingOperationGasCost = TTracingInst.IsActive && txTracer.Any<ITraceOperationGasCost>(static tracer => tracer.IsTracingInstructions);
         IsTracingOperationStart = TTracingInst.IsActive && txTracer.Any<ITraceOperationStart>(static tracer => tracer.IsTracingInstructions);
         IsTracingOperationStateGas = TTracingInst.IsActive && Spec.IsEip8037Enabled && txTracer.Any<ITraceOperationStateGas>(static tracer => tracer.IsTracingInstructions);
-        IsTracingActionStateGas = Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGas>(static tracer => tracer.IsTracingActions);
+        IsTracingActionStateGas = _tracerFlags.IsTracingActions && Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGas>(static tracer => tracer.IsTracingActions);
         IsTracingOperationRemainingStateGas = TTracingInst.IsActive && Spec.IsEip8037Enabled && txTracer.Any<ITraceOperationRemainingStateGas>(static tracer => tracer.IsTracingInstructions);
-        IsTracingActionStateGasUsed = Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGasUsed>(static tracer => tracer.IsTracingActions);
         _topLevelPreFrameStateGas = 0;
         _stackPushTracer = txTracer.IsTracingStackPushes ? txTracer : null;
         DispatchFlags.Validate(txTracer);
@@ -455,6 +458,7 @@ public partial class VirtualMachine<TGasPolicy>(
         _codeInfoRepository = TxExecutionContext.CodeInfoRepository;
         _currentState = vmState;
         using FrameCleanupScope _ = new(this, vmState);
+        AcquireStackSlab<TTracingInst>(vmState);
         _previousCallResult = default;
         _previousCallOutputDestination = UInt256.Zero;
         _previousCallOutputWindowLength = 0;
@@ -493,8 +497,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 ReturnDataBuffer = default;
             }
 
-            Exception? failure = null;
-            string? substateError = null;
+            Exception? failure;
+            string? substateError;
             try
             {
                 bool frameInitialized = TryExecuteFrameInitialization(_currentState, out CallResult callResult);
@@ -561,9 +565,15 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    bool isCreateSuccess = !callResult.ShouldRevert && _currentState.ExecutionType.IsAnyCreate();
+                    bool hasAdoptedCode = isCreateSuccess
+                        && CodeDepositHandler.HasAdoptedCode(BlockExecutionContext.Spec, _worldState, _currentState.Env.ExecutingAccount);
+                    byte[]? creationIndicator = SpecFlags.Eip7851(BlockExecutionContext.Spec) && !callResult.ShouldRevert
+                        ? WritePendingDelegations(_currentState, isCreateSuccess ? _currentState.Env.ExecutingAccount : null)
+                        : null;
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
-                    substate = PrepareTopLevelSubstate(in callResult);
-                    if (IsTracingActions)
+                    substate = PrepareTopLevelSubstate(in callResult, hasAdoptedCode, creationIndicator);
+                    if (IsTracingActions && !(_currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert))
                     {
                         TraceTransactionActionEnd(_currentState, callResult);
                     }
@@ -831,12 +841,13 @@ public partial class VirtualMachine<TGasPolicy>(
 
     private void DisposeActiveFrames(VmState<TGasPolicy> topLevel)
     {
-        if (!ReferenceEquals(_currentState, topLevel))
+        VmState<TGasPolicy>? current = _currentState;
+        _currentState = null!;
+        if (!ReferenceEquals(current, topLevel))
         {
-            _currentState?.Dispose();
+            current?.Dispose();
         }
 
-        _currentState = null!;
         while (_stateStack.Count != 0)
         {
             VmState<TGasPolicy> parent = _stateStack.Pop();
@@ -859,6 +870,10 @@ public partial class VirtualMachine<TGasPolicy>(
             {
                 vm.UnwindActiveFrames(topLevel);
             }
+            else
+            {
+                vm.ReleaseStackSlab(topLevel);
+            }
         }
     }
 
@@ -873,8 +888,21 @@ public partial class VirtualMachine<TGasPolicy>(
         finally
         {
             ForgetOrphanedFrames();
+            FinishUnwindStackSlab(topLevel);
         }
     }
+
+    partial void AcquireStackSlab<TTracingInst>(VmState<TGasPolicy> topLevel) where TTracingInst : struct, IFlag;
+
+    partial void AttachChildStackSlab(VmState<TGasPolicy> parent, VmState<TGasPolicy> child);
+
+    partial void FinishUnwindStackSlab(VmState<TGasPolicy> topLevel);
+
+    partial void ReleaseStackSlab(VmState<TGasPolicy> topLevel);
+
+    partial void OnFrameExecutionCompleted(VmState<TGasPolicy> state);
+
+    partial void OnFrameExecutionFailed(ref EvmStack stack);
 
     /// <summary>
     /// Drops what an exceptional unwind leaves claimed: the cache slots, so the next transaction gets fresh frames
@@ -998,7 +1026,12 @@ public partial class VirtualMachine<TGasPolicy>(
             return;
         }
 
-        if (!CodeDepositHandler.CalculateCost(spec, callResult.Output.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
+        byte[]? pendingIndicator = SpecFlags.Eip7851(spec) && previousState.AccessTracker.PendingDelegations?.TryGetLatest(previousState.Env.ExecutingAccount, out PendingDelegation? pending) == true
+            ? pending.Code
+            : null;
+        ReadOnlyMemory<byte> code = CodeDepositHandler.SelectDepositCode(spec, callResult.Output, pendingIndicator, out bool invalidCode);
+
+        if (!CodeDepositHandler.CalculateCost(spec, code.Length, in previousState.Gas, out ulong executionDepositCost, out long stateDepositCost))
         {
             executionDepositCost = ulong.MaxValue;
             stateDepositCost = long.MaxValue;
@@ -1010,13 +1043,44 @@ public partial class VirtualMachine<TGasPolicy>(
             stateDepositCost = 0;
         }
 
-        bool invalidCode = CodeDepositHandler.CodeIsInvalid(spec, callResult.Output);
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
-            executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
+            executionDepositCost, stateDepositCost, invalidCode, code);
+    }
+
+    /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>
+    /// <remarks>
+    /// The account a top-level creation creates is skipped: its creation consumes its indicator and deposits it once the
+    /// deposit is paid for, so the indicator is returned instead of written.
+    /// </remarks>
+    /// <param name="topLevelState">The top-level frame that ended.</param>
+    /// <param name="created">The account the top-level frame created, if it is a successful creation.</param>
+    /// <returns>The indicator pending for <paramref name="created"/>, if any.</returns>
+    private byte[]? WritePendingDelegations(VmState<TGasPolicy> topLevelState, Address? created)
+    {
+        PendingDelegationJournal? recorded = topLevelState.AccessTracker.PendingDelegations;
+        if (recorded is null || recorded.Count == 0) return null;
+
+        IReleaseSpec spec = BlockExecutionContext.Spec;
+        byte[]? creationIndicator = null;
+        foreach (int index in recorded.LatestIndices)
+        {
+            PendingDelegation pending = recorded[index];
+            if (pending.Address == created)
+            {
+                creationIndicator = pending.Code;
+            }
+            else if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+            {
+                _codeInfoRepository.InsertCode(_worldState, pending.Code, pending.Address, spec);
+            }
+        }
+
+        recorded.Clear();
+        return creationIndicator;
     }
 
     [SkipLocalsInit]
-    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult)
+    protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult, bool hasAdoptedCode, byte[]? creationIndicator)
     {
         if (callResult.ShouldRevert)
         {
@@ -1034,6 +1098,8 @@ public partial class VirtualMachine<TGasPolicy>(
             _logger)
         {
             ShouldRestoreRipemdTouch = _shouldRestoreRipemdTouch,
+            HasAdoptedCode = hasAdoptedCode,
+            CreationIndicator = creationIndicator,
         };
     }
 
@@ -1049,10 +1115,8 @@ public partial class VirtualMachine<TGasPolicy>(
         IReleaseSpec spec = BlockExecutionContext.Spec;
         Address callCodeOwner = previousState.Env.ExecutingAccount;
 
-        ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in previousState.Gas, stateDepositCost);
+        bool hasEnoughGas = CodeDepositHandler.HasGasForDeposit(in previousState.Gas, gasAvailableForCodeDeposit, executionDepositCost, stateDepositCost, out ulong stateSpill);
         ulong codeDepositGasCost = executionDepositCost + stateSpill;
-        bool hasEnoughGas = gasAvailableForCodeDeposit >= executionDepositCost
-            && gasAvailableForCodeDeposit - executionDepositCost >= stateSpill;
         bool chargedCodeDeposit = false;
 
         if (hasEnoughGas && !invalidCode)
@@ -1115,7 +1179,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 _txTracer.ReportActionRemainingGas(0);
                 if (!invalidCode)
                 {
-                    TraceCodeDepositError(spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
+                    CodeDepositHandler.TraceCodeDepositError(_txTracer, spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
                 }
                 _txTracer.ReportActionError(invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas);
             }
@@ -1378,6 +1442,8 @@ public partial class VirtualMachine<TGasPolicy>(
     protected void PrepareNextCallFrame(in CallResult callResult, ref nuint previousCallOutputLength)
     {
         Debug.Assert(callResult.StateToExecute is not null, "A non-returning call result must carry its next frame.");
+        AttachChildStackSlab(_currentState, callResult.StateToExecute);
+
         // Push the current execution state onto the state stack so it can be restored later.
         _stateStack.Push(_currentState);
 
@@ -1532,7 +1598,7 @@ public partial class VirtualMachine<TGasPolicy>(
     protected internal virtual bool CanExecutePrecompileCallDirectly(IPrecompile precompile, Address codeSource) =>
         !codeSource.Equals(Ripemd160Address) && !IsEip8151EcRecover(precompile, Spec);
 
-    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the ID precompile to copy its input into.</summary>
+    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the current precompile call.</summary>
     /// <remarks>Buffers up to <see cref="VirtualMachineStatics.MaxRetainedPrecompileScratch"/> live on this
     /// instance and are reused for the rest of its life. A larger one is borrowed from the pool and handed back
     /// when the transaction ends, so what an outsized call needs is bounded by the transaction that asked for it
@@ -1569,7 +1635,7 @@ public partial class VirtualMachine<TGasPolicy>(
         return scratch;
     }
 
-    /// <summary>Hands the pooled ID scratch back, if this instance is holding one.</summary>
+    /// <summary>Hands the pooled precompile scratch back, if this instance is holding one.</summary>
     /// <remarks>Clears <see cref="ReturnDataBuffer"/> first: it is the only field that can still point into the
     /// buffer, and the pool may hand the array to another thread the instant it is returned. The field is cleared
     /// before the return so an exception cannot leave a rental that is returned a second time.</remarks>
@@ -1611,7 +1677,7 @@ public partial class VirtualMachine<TGasPolicy>(
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void TraceTransactionActionStart(VmState<TGasPolicy> currentState)
     {
-        if (currentState.IsTopLevel && IsTracingActionStateGasUsed)
+        if (currentState.IsTopLevel && IsTracingActionStateGas)
             _topLevelPreFrameStateGas = TGasPolicy.GetStateGasUsed(in currentState.Gas) - currentState.InitialStateGasUsed;
         TraceActionStateGasReservoir(in currentState.Gas);
         _txTracer.ReportAction(TGasPolicy.GetRemainingGas(currentState.Gas),
@@ -1627,51 +1693,15 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     /// <summary>
-    /// Reports the final outcome of a transaction action to the transaction tracer, taking into account
-    /// various conditions such as exceptions, reverts, and contract creation flows. For successful contract
-    /// creation, the method adjusts the available gas by the code deposit cost and validates the deployed code.
+    /// Reports the final outcome of the top-level action to the transaction tracer: its exception, its revert, or its
+    /// successful end. A successful top-level creation is ended by the transaction processor once its code deposit
+    /// settles, since the deposit can still fail it.
     /// </summary>
-    /// <param name="currentState">
-    /// The current EVM state, which contains the available gas, execution type, and target address.
-    /// </param>
-    /// <param name="spec">
-    /// The release specification that provides rules and parameters such as code deposit cost and code validation.
-    /// </param>
-    /// <param name="callResult">
-    /// The result of the executed call, including output bytes, exception and revert flags, and additional metadata.
-    /// </param>
+    /// <param name="currentState">The top-level EVM state, which holds the gas left.</param>
+    /// <param name="callResult">The result of the executed call, including output bytes and exception and revert flags.</param>
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void TraceTransactionActionEnd(VmState<TGasPolicy> currentState, in CallResult callResult)
     {
-        IReleaseSpec spec = BlockExecutionContext.Spec;
-        bool isCreateSuccess = currentState.ExecutionType.IsAnyCreate() && !callResult.IsException && !callResult.ShouldRevert;
-        // Adopted code (EIP-8298) has no return data to deposit, but is reported as the created code.
-        bool hasAdoptedCode = isCreateSuccess && CodeDepositHandler.HasAdoptedCode(spec, _worldState, currentState.Env.ExecutingAccount);
-        ReadOnlyMemory<byte> outputBytes = hasAdoptedCode ? ReadOnlyMemory<byte>.Empty : callResult.Output;
-
-        // Calculate the gas cost required for depositing the contract code based on the length of the output.
-        ulong codeDepositGasCost = 0;
-        long codeDepositStateGas = 0;
-        bool hasEnoughGasForCodeDeposit = true;
-        if (isCreateSuccess)
-        {
-            if (CodeDepositHandler.CalculateCost(spec, outputBytes.Length, in currentState.Gas, out ulong executionDepositCost, out long stateDepositCost))
-            {
-                codeDepositStateGas = stateDepositCost;
-                ulong remainingGas = TGasPolicy.GetRemainingGas(currentState.Gas);
-                ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in currentState.Gas, stateDepositCost);
-                codeDepositGasCost = executionDepositCost + stateSpill;
-                hasEnoughGasForCodeDeposit = remainingGas >= executionDepositCost
-                    && remainingGas - executionDepositCost >= stateSpill;
-            }
-            else
-            {
-                codeDepositGasCost = ulong.MaxValue;
-                hasEnoughGasForCodeDeposit = false;
-            }
-        }
-
-        // If an exception occurred during execution, report the error immediately.
         if (callResult.IsException)
         {
             _txTracer.ReportActionError(callResult.ExceptionType);
@@ -1679,69 +1709,12 @@ public partial class VirtualMachine<TGasPolicy>(
         else if (callResult.ShouldRevert)
         {
             TraceActionStateGasUsed(currentState);
-            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
-        }
-        // Process contract creation flows.
-        else if (currentState.ExecutionType.IsAnyCreate())
-        {
-            ulong gasAvailable = TGasPolicy.GetRemainingGas(currentState.Gas);
-            // EIP-3541 prefix validation precedes the EIP-170 size limit and deposit gas.
-            if (CodeDepositHandler.CodeIsInvalid(spec, outputBytes))
-            {
-                _txTracer.ReportActionRemainingGas(0);
-                _txTracer.ReportActionError(EvmExceptionType.InvalidCode);
-            }
-            // If available gas is insufficient to cover the code deposit cost...
-            else if (!hasEnoughGasForCodeDeposit)
-            {
-                // When the spec mandates charging for top-level creation, report an out-of-gas error,
-                // which consumes all the frame's gas.
-                if (spec.ChargeForTopLevelCreate)
-                {
-                    _txTracer.ReportActionRemainingGas(0);
-                    TraceCodeDepositError(spec, outputBytes.Length, gasAvailable, hasEnoughGas: false);
-                    _txTracer.ReportActionError(EvmExceptionType.OutOfGas);
-                }
-                // Otherwise, report a successful action end with the remaining gas.
-                else
-                {
-                    _txTracer.ReportActionEnd(gasAvailable, currentState.To, outputBytes);
-                }
-            }
-            // In the successful contract creation case, deduct the code deposit gas cost and report a normal action end.
-            else
-            {
-                ReadOnlyMemory<byte> createdCode = hasAdoptedCode ? _worldState.GetCode(currentState.Env.ExecutingAccount) : outputBytes;
-                TraceActionStateGasUsed(currentState, codeDepositStateGas);
-                _txTracer.ReportActionEnd(gasAvailable - codeDepositGasCost, currentState.To, createdCode);
-            }
+            _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
         }
         else
         {
             TraceActionStateGasUsed(currentState);
-            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
-        }
-    }
-
-    /// <summary>Reports Geth's error for a code deposit that fails its size limit or its deposit gas.</summary>
-    /// <remarks>
-    /// Before EIP-8037, Geth charges the deposit before it checks the EIP-170 size (go-ethereum #33601), so oversized
-    /// code the frame cannot pay for runs out of code storage gas; from EIP-8037 the size is checked first. Every order
-    /// fails the frame alike, so it changes only the reported error. The pre-EIP-8037 price repeats
-    /// <see cref="CodeDepositHandler.CalculateCost(IReleaseSpec, int)"/>, which prices no oversized code.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TraceCodeDepositError(IReleaseSpec spec, int codeLength, ulong gasAvailable, bool hasEnoughGas)
-    {
-        if (spec.LimitCodeSize && codeLength > spec.MaxCodeSize
-            && (spec.IsEip8037Enabled || gasAvailable >= GasCostOf.CodeDeposit * (ulong)codeLength))
-        {
-            _txTracer.ReportCodeDepositError(string.Create(CultureInfo.InvariantCulture,
-                $"max code size exceeded: code size {codeLength} limit {spec.MaxCodeSize}"));
-        }
-        else if (!hasEnoughGas)
-        {
-            _txTracer.ReportCodeDepositError("contract creation code storage out of gas");
+            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), callResult.Output);
         }
     }
 
@@ -1833,8 +1806,10 @@ public partial class VirtualMachine<TGasPolicy>(
             Result<byte[]> output = precompile.Run(callData, spec);
             bool success = output;
             byte[] data = success ? output.Data! : [];
-            if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, ref data))
+            if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, callData.Span, ref data))
             {
+                // The access cost depends on whether the recovered account is warm, which the block's coinbase is (EIP-3651).
+                BlockContextReads |= BlockContextReads.OutOfGas;
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
 
@@ -1882,14 +1857,15 @@ public partial class VirtualMachine<TGasPolicy>(
     private static bool IsEip8151EcRecover(IPrecompile precompile, IReleaseSpec spec) =>
         spec.IsEip8151Enabled && precompile.Name == EcRecoverPrecompileName;
 
-    /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation.</summary>
+    /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation,
+    /// or the account vouches for this exact input in its transient storage.</summary>
     /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent answer. A
     /// recovered address pays the account access plus a warm code read, whatever its code, and the EIP-8279 address
     /// bytes, all before the account is read so running out of gas leaves it cold and out of the BAL. A failed recovery
     /// pays neither. Withheld and failed recoveries both return empty output, so <c>RETURNDATASIZE</c> cannot tell them
-    /// apart.</remarks>
+    /// apart. The vouch read costs no gas and records nothing, as the EIP specifies.</remarks>
     /// <returns><c>false</c> when the frame cannot pay the access and code read or the floor cannot take the address bytes.</returns>
-    private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ref byte[] output)
+    private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ReadOnlySpan<byte> input, ref byte[] output)
     {
         if (output.Length == 0)
         {
@@ -1907,12 +1883,32 @@ public partial class VirtualMachine<TGasPolicy>(
         _worldState.AddAccountRead(recovered);
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
-        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code))
+        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
+            && !IsEcRecoverVouched(recovered, input))
         {
             output = [];
         }
 
         return true;
+    }
+
+    /// <remarks>The slot hashes the vouch prefix and the four 32-byte words recovery used: a short input is zero-padded and a
+    /// long one cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    [SkipLocalsInit]
+    private bool IsEcRecoverVouched(Address recovered, ReadOnlySpan<byte> input)
+    {
+        Span<byte> preimage = stackalloc byte[Eip8151Constants.VouchPrefix.Length + Eip8151Constants.InputLength];
+        Eip8151Constants.VouchPrefix.CopyTo(preimage);
+        int copied = Math.Min(input.Length, Eip8151Constants.InputLength);
+        input[..copied].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
+        if (copied < Eip8151Constants.InputLength)
+        {
+            preimage[(Eip8151Constants.VouchPrefix.Length + copied)..].Clear();
+        }
+
+        UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+        _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
+        return !value.IsZero;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1929,9 +1925,11 @@ public partial class VirtualMachine<TGasPolicy>(
 
     /// <summary>Finds the native load failure, if any, that must end the process instead of failing the call.</summary>
     /// <remarks>A node fault keeps the narrower rule it had before: a missing library, directly or one level down.
-    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>.</remarks>
+    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>. A missing native Lean backend is the
+    /// exception: it escapes as a node fault, so the block reaches no verdict and the node keeps running.</remarks>
     protected static Exception? GetFatalLoadFailure(Exception exception) =>
-        IsNodeFault(exception)
+        exception is LeanBackendException ? null
+        : IsNodeFault(exception)
             ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
             : FindNativeLoadFailure(exception);
 
@@ -1947,7 +1945,7 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     private static bool IsNodeFault(Exception exception) =>
-        exception is KzgSetupUnavailableException or OutOfMemoryException or { InnerException: OutOfMemoryException };
+        exception is KzgSetupUnavailableException or LeanBackendException or OutOfMemoryException or { InnerException: OutOfMemoryException };
 
     /// <summary>The error of a call whose precompile rejected its input: the precompile's own reason, as go-ethereum reports it.</summary>
     protected static string GetErrorString(string? error)
@@ -2019,16 +2017,12 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             vmState.RestoreStack<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
-        else if (TTracingInst.IsActive)
-        {
-            vmState.InitializeStacks(_stackPushTracer, codeSpan, out stack);
-        }
         else
         {
-            vmState.InitializeStacks(codeSpan, out stack);
+            vmState.InitializeExecutionStacks<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
 
-        if (_useCallDestinations)
+        if (SpecFlags.UsesCallDestinations(_useCallDestinations))
         {
             stack.UseCallDestinations();
         }
@@ -2110,8 +2104,21 @@ public partial class VirtualMachine<TGasPolicy>(
 
         // May not be zero when resuming after a call.
         nint programCounter = VmState.ProgramCounter;
-        EvmExceptionType exceptionType =
-            RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+        EvmExceptionType exceptionType;
+#if !ZK_EVM
+        // A catch, not a filter: it runs only once dispatch has unwound, so callers' filters see the frame's operands.
+        try
+        {
+#endif
+            exceptionType = RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+#if !ZK_EVM
+        }
+        catch
+        {
+            OnFrameExecutionFailed(ref stack);
+            throw;
+        }
+#endif
 
         if (TTracingInst.IsActive
             && exceptionType == EvmExceptionType.None
@@ -2144,9 +2151,11 @@ public partial class VirtualMachine<TGasPolicy>(
             VmState<TGasPolicy> state = VmState;
             state.ProgramCounter = (int)programCounter;
             state.DataStackHead = stackHead;
+            OnFrameExecutionCompleted(state);
         }
         else
         {
+            OnFrameExecutionFailed(ref stack);
             goto ReturnFailure;
         }
 
@@ -2211,6 +2220,11 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         VmState<TGasPolicy> vmState = VmState;
         _isInstructionTraceActive = true;
+        if (instruction == Instruction.SELFDESTRUCT && _txExecutionContext.FrameTxContext is not null)
+        {
+            gasCost = 0;
+            stackInputs = 0;
+        }
         tracer.StartOperation(programCounter, instruction, gasAvailable, vmState.Env);
         if (IsTracingOperationStateGas)
             tracer.ForEach<ITraceOperationStateGas, ulong>(
@@ -2230,7 +2244,7 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             // Slots hold words in limb layout; TraceStack reverses the ones the tracer reads into the
             // big-endian words the EVM shows.
-            Memory<byte> slots = vmState.MemoryStacks(stackHead);
+            Memory<byte> slots = vmState.GetTracingStackMemory(stackHead);
             if (_tracedStackWords.Length < slots.Length)
             {
                 _tracedStackWords = new byte[EvmStack.MaxStackSize * EvmStack.WordSize];
@@ -2324,18 +2338,16 @@ public partial class VirtualMachine<TGasPolicy>(
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void TraceActionStateGasUsed(VmState<TGasPolicy> frame, long depositStateGas = 0)
     {
-        if (DispatchFlags.ConstTracing && IsTracingActionStateGasUsed)
-            TraceActionStateGasUsedCore(
-                TGasPolicy.GetStateGasUsed(in frame.Gas) - frame.InitialStateGasUsed - (frame.IsTopLevel ? _topLevelPreFrameStateGas : 0)
-                - frame.StateGasRefundAdvanced + depositStateGas,
-                TGasPolicy.GetStateReservoir(in frame.Gas) - depositStateGas);
+        if (DispatchFlags.ConstTracing && IsTracingActionStateGas)
+            TraceActionStateGasUsedCore(frame, depositStateGas);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TraceActionStateGasUsedCore(long stateGasUsed, long stateGasReservoir) =>
-        _txTracer.ForEach<ITraceActionStateGasUsed, (long Used, ulong Reservoir)>(
-            static tracer => tracer.IsTracingActions, (stateGasUsed, (ulong)Math.Max(0, stateGasReservoir)),
-            static (tracer, state) => tracer.ReportActionStateGasUsed(state.Used, state.Reservoir));
+    private void TraceActionStateGasUsedCore(VmState<TGasPolicy> frame, long depositStateGas) =>
+        _txTracer.ReportActionStateGasUsed(
+            TGasPolicy.GetStateGasUsed(in frame.Gas) - frame.InitialStateGasUsed - (frame.IsTopLevel ? _topLevelPreFrameStateGas : 0)
+            - frame.StateGasRefundAdvanced + depositStateGas,
+            TGasPolicy.GetStateReservoir(in frame.Gas) - depositStateGas);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void TraceMemoryOperationGasCost(in UInt256 position, in UInt256 length, ulong additionalGas = 0)
