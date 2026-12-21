@@ -28,6 +28,7 @@ public class BeaconJsonBodiesTests : BeaconApiFixture
     public void ResetSharedState()
     {
         _host.StatusHolder.ExecutionInSync = false;
+        _host.StatusHolder.JustifiedRoot = Hash256.Zero;
         _host.SetStatus(Hash256.Zero, Hash256.Zero, 0);
     }
 
@@ -368,7 +369,7 @@ public class BeaconJsonBodiesTests : BeaconApiFixture
     private static readonly Hash256 StoredHeaderRoot = BeaconApiTestHost.TestRoot(0x71);
 
     private static IEnumerable<string> NonSlotHeaderQueries() =>
-        ["head", "finalized", "justified", "genesis", StoredHeaderRoot.ToString(), BeaconApiTestHost.TestRoot(0x72).ToString(), "-1", "bad"];
+        ["head", "finalized", "justified", "genesis", StoredHeaderRoot.ToString(), BeaconApiTestHost.TestRoot(0x72).ToString(), "-1", "bad", ""];
 
     [TestCaseSource(nameof(NonSlotHeaderQueries))]
     public async Task Headers_slot_query_rejects_a_value_that_is_not_a_slot(string slot)
@@ -376,6 +377,7 @@ public class BeaconJsonBodiesTests : BeaconApiFixture
         _host.Store.PutBlock(StoredHeaderRoot, BeaconApiTestHost.RichBlock(Slot + 21, BeaconApiTestHost.FilledHash(0x00)));
         _host.Store.SetCanonicalRoot(Slot + 21, StoredHeaderRoot);
         _host.SetStatus(StoredHeaderRoot, StoredHeaderRoot, 1);
+        _host.StatusHolder.JustifiedRoot = StoredHeaderRoot;
 
         HttpResponseMessage response = await _host.GetAsync($"/eth/v1/beacon/headers?slot={slot}", Json);
 
@@ -383,9 +385,9 @@ public class BeaconJsonBodiesTests : BeaconApiFixture
     }
 
     [Test]
-    public async Task Headers_slot_query_without_a_canonical_block_answers_an_empty_list()
+    public async Task Headers_slot_query_without_a_canonical_block_answers_an_empty_list([Values(Slot + 22, ulong.MaxValue)] ulong slot)
     {
-        JsonElement body = (await BeaconApiTestHost.ReadJsonAsync(await _host.GetAsync($"/eth/v1/beacon/headers?slot={Slot + 22}", Json))).RootElement;
+        JsonElement body = (await BeaconApiTestHost.ReadJsonAsync(await _host.GetAsync($"/eth/v1/beacon/headers?slot={slot}", Json))).RootElement;
 
         Assert.That(body.GetProperty("data").GetArrayLength(), Is.Zero);
     }

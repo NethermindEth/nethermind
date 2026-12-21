@@ -122,7 +122,7 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
 
         if (!TryResolveHeader(id, out Hash256? root, out SignedBeaconBlockHeader? header, out int errorStatus, out string? errorMessage))
         {
-            // A slot with no canonical block is an empty list, not an error; an unset head still is.
+            // A slot with no canonical block is an empty list, not an error; a head block this node does not retain still is.
             if (errorStatus == StatusCodes.Status404NotFound && slotRaw is not null)
             {
                 return ApiResults.Envelope(Array.Empty<HeaderEntryDto>(), false, false);
