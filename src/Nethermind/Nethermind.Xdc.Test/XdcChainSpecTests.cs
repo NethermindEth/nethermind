@@ -141,6 +141,29 @@ public class XdcChainSpecTests
         }
     }
 
+    // The reference client gates EIP-2565 modexp pricing, the London signer (typed transactions) and coinbase warming
+    // on its EIP1559Block, not on Berlin, London or Shanghai, so these must flip together with EIP-1559.
+    [TestCase("xdc.json", 98_800_200UL)]
+    [TestCase("xdc-testnet.json", 71_550_000UL)]
+    public void Berlin_and_Shanghai_eips_activate_with_eip1559(string chainSpecFile, ulong eip1559Block)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((ulong block, bool active) in new[] { (eip1559Block - 1, false), (eip1559Block, true) })
+            {
+                IReleaseSpec spec = specProvider.GetXdcSpec(block);
+                Assert.That(spec.IsEip1559Enabled, Is.EqualTo(active), $"EIP-1559 at {block}");
+                Assert.That(spec.IsEip2565Enabled, Is.EqualTo(active), $"EIP-2565 at {block}");
+                Assert.That(spec.IsEip2930Enabled, Is.EqualTo(active), $"EIP-2930 at {block}");
+                Assert.That(spec.IsEip3541Enabled, Is.EqualTo(active), $"EIP-3541 at {block}");
+                Assert.That(spec.IsEip3651Enabled, Is.EqualTo(active), $"EIP-3651 at {block}");
+            }
+        }
+    }
+
     // The reference client's TestnetChainConfig.TIPProportionalRewardBlock; mainnet has not scheduled it.
     [TestCase("xdc-testnet.json", 84_732_999UL, false)]
     [TestCase("xdc-testnet.json", 84_733_000UL, true)]

@@ -129,7 +129,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             {
                 throw new JavaScriptTraceFailure(exception);
             }
-            if (_ownsDeadline) _deadline!.Start(timeout);
+            if (_ownsDeadline && !options.DeferTimeoutValidation) _deadline!.Start(timeout);
         }
         catch (Exception exception)
         {
