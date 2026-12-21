@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Security.Cryptography;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
