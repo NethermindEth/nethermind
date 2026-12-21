@@ -187,7 +187,7 @@ public sealed class FrameTxValidationTracer(
         {
             Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
         }
-        else if (HasMutableCode(delegateAddress, delegateCodeHash))
+        else if (GetCodeMutability(delegateAddress, delegateCodeHash) == CodeMutability.Direct)
         {
             Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
         }
@@ -445,7 +445,16 @@ public sealed class FrameTxValidationTracer(
     /// <param name="codeHash">The code hash of <paramref name="target"/>, already read by the caller; <paramref name="target"/> must not be a precompile.</param>
     private bool HasMutableCode(Address target, in ValueHash256 codeHash)
     {
-        if (!spec.IsEip8298Enabled || target == sender) return false;
+        CodeMutability mutability = GetCodeMutability(target, codeHash);
+        if (mutability == CodeMutability.ViaDelegation) AddCodeDependency(target, codeHash);
+        return mutability == CodeMutability.Direct;
+    }
+
+    /// <summary>Classifies how <paramref name="target"/> can rewrite its own code under EIP-8298, without recording it.</summary>
+    /// <param name="codeHash">The code hash of <paramref name="target"/>; <paramref name="target"/> must not be a precompile.</param>
+    private CodeMutability GetCodeMutability(Address target, in ValueHash256 codeHash)
+    {
+        if (!spec.IsEip8298Enabled || target == sender) return CodeMutability.None;
 
         (ValueHash256, bool) key = (codeHash, spec.IsEip8024Enabled);
         if (!MutableCodeCache.TryGet(key, out CodeMutability mutability))
@@ -454,8 +463,7 @@ public sealed class FrameTxValidationTracer(
             MutableCodeCache.Set(key, mutability);
         }
 
-        if (mutability == CodeMutability.ViaDelegation) AddCodeDependency(target, codeHash);
-        return mutability == CodeMutability.Direct;
+        return mutability;
     }
 
     /// <summary>Records <paramref name="target"/> once, or violates the prefix when <c>maxCodeDependencies</c> other

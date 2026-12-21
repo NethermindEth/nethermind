@@ -53,8 +53,9 @@ public static class FrameTxProofVerifier
         preempted = false;
         error = null;
         TxFrame[] frames = tx.Frames ?? [];
-        Span<byte> sigHash40 = stackalloc byte[FrameTxSigHash.WideLength];
-        bool sigHashComputed = false;
+        Span<byte> sigHash = stackalloc byte[FrameTxSigHash.WideLength];
+        int sigHashLength = 0;
+        Span<byte> resolved = stackalloc byte[TxFrame.MaxClaimLength];
         int evaluated = 0;
         for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
@@ -62,16 +63,26 @@ public static class FrameTxProofVerifier
             Address verifier = frame.Target ?? tx.SenderAddress!;
             if ((protocolVerifiers ?? GetProtocolVerifier)(verifier) is not { } protocolVerifier) continue;
 
-            bool provesSigHash = frame.ProvesSigHash;
-            if (provesSigHash && !sigHashComputed)
+            ReadOnlySpan<byte> claim = frame.GetClaim();
+            int keyEnd = TxFrame.ClaimHeaderLength + claim[0];
+            if (frame.ProvesSigHash && sigHashLength < claim[1])
             {
-                FrameTxSigHash.Compute(tx, sigHash40);
-                sigHashComputed = true;
+                if (claim[1] == Hash256.Size)
+                {
+                    ValueHash256 hash = FrameTxSigHash.GetValue(tx);
+                    hash.Bytes.CopyTo(sigHash);
+                }
+                else
+                {
+                    FrameTxSigHash.Compute(tx, sigHash);
+                }
+
+                sigHashLength = claim[1];
             }
 
-            ReadOnlySpan<byte> key = frame.GetProofKey();
-            scoped ReadOnlySpan<byte> msg = frame.GetProofMsg();
-            if (provesSigHash) msg = sigHash40[..msg.Length];
+            TxFrame.ResolveClaim(claim, sigHash, resolved);
+            ReadOnlySpan<byte> key = resolved[TxFrame.ClaimHeaderLength..keyEnd];
+            ReadOnlySpan<byte> msg = resolved[keyEnd..claim.Length];
             ref readonly ValueHash256 proofDigest = ref frame.ProofDigest.ValueHash256;
             bool coversGas = frame.ExecutionGasLimit >= RequiredGas(frame, protocolVerifier, spec);
             ValueHash256 claimKey = default;

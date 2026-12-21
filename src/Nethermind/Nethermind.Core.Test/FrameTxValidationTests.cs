@@ -85,7 +85,7 @@ public class FrameTxValidationTests
         TxFrame frame = FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressB.Bytes, new byte[40], [0xde, 0xad], 50_000);
         byte[] resolved = new byte[frame.ClaimLength];
 
-        frame.ResolveClaim(sigHash40, resolved);
+        TxFrame.ResolveClaim(frame.GetClaim(), sigHash40, resolved);
 
         Assert.That(resolved, Is.EqualTo([.. frame.GetClaim()[..34].ToArray(), .. sigHash40]));
     }

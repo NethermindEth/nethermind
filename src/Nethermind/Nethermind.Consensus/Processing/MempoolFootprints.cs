@@ -6,9 +6,11 @@ using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Evm.State;
 using Nethermind.Logging;
 
 namespace Nethermind.Consensus.Processing;
@@ -52,7 +54,8 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// stored yet, alongside the block's warm runs: a footprint a warm run stored first is kept.
     /// </summary>
     /// <param name="progress">Skip transactions already reached unless the current sender is still being recovered.</param>
-    /// <param name="cancellationToken">Ends the takeover at the next transaction once the warm pass is over.</param>
+    /// <param name="cancellationToken">Stops the takeover and any remaining write hints when the warm pass ends.</param>
+    /// <param name="mainScope">Receives the write hints of the footprints stored, once all of them are stored.</param>
     /// <returns>How many were stored.</returns>
     /// <remarks>
     /// Stopping early only stores fewer runs. Each store writes and indexes its footprint at once, and moves
@@ -60,13 +63,13 @@ internal sealed class MempoolFootprints(BlockHeader head)
     /// left out had never been recorded. The current transaction may still be recovering its sender before the lookup.
     /// </remarks>
     public int SeedWhereEmpty(Block block, IReleaseSpec spec, BlockFootprints footprints, IBlockProcessingProgress progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IWorldStateScopeProvider.IScope? mainScope = null)
     {
         BlockHeader header = block.Header;
         if (!HoldsFor(header, out Address? coinbase)) return 0;
 
-        int stored = 0;
         Transaction[] transactions = block.Transactions;
+        using ArrayPoolList<TransactionFootprint> stored = new(transactions.Length);
         for (int i = 0; i < transactions.Length; i++)
         {
             if (cancellationToken.IsCancellationRequested) break;
@@ -85,10 +88,40 @@ internal sealed class MempoolFootprints(BlockHeader head)
             // transaction content; the recorded sender is checked when the footprint is replayed.
             if (tx.Hash is not { } hash || !_entries.TryGetValue(hash, out Entry entry)) continue;
             if (ForBlock(in entry, tx, header, spec, coinbase, forBal: false, out _) is not { } footprint) continue;
-            if (footprints.TryStoreIfEmpty(i, footprint)) stored++;
+            if (footprints.TryStoreIfEmpty(i, footprint)) stored.Add(footprint);
         }
 
-        return stored;
+        // Hints can read state, and block processing takes only the runs stored when it reaches them, so no store waits for them.
+        if (mainScope is not null)
+        {
+            foreach (TransactionFootprint footprint in stored)
+            {
+                if (cancellationToken.IsCancellationRequested) break;
+                HintWrites(mainScope, footprint, cancellationToken);
+            }
+        }
+
+        return stored.Count;
+    }
+
+    /// <summary>Hints the trie paths of the accounts and slots <paramref name="footprint"/> writes to <paramref name="scope"/>.</summary>
+    private static void HintWrites(IWorldStateScopeProvider.IScope scope, TransactionFootprint footprint, CancellationToken cancellationToken)
+    {
+        Address? lastAccount = null;
+        foreach (ref readonly StateEffect effect in footprint.Effects)
+        {
+            if (cancellationToken.IsCancellationRequested) return;
+            if (effect.Kind is EffectKind.ClearStorage or EffectKind.MarkStorageDestroyed) continue;
+            if (effect.Kind == EffectKind.SetStorage)
+            {
+                scope.HintWarmSlot(effect.Address, in effect.Cell.Index);
+                if (cancellationToken.IsCancellationRequested) return;
+            }
+
+            if (effect.Address == lastAccount) continue;
+            scope.HintWarmAccount(effect.Address);
+            lastAccount = effect.Address;
+        }
     }
 
     /// <summary>The footprints that hold in <paramref name="block"/>, at their transactions' positions.</summary>
