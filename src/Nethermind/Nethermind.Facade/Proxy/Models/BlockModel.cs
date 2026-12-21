@@ -16,7 +16,7 @@ namespace Nethermind.Facade.Proxy.Models
         public ulong GasUsed { get; set; }
         public required Hash256 Hash { get; set; }
         public required Address Miner { get; set; }
-        public required Hash256 MixHash { get; set; }
+        public Hash256? MixHash { get; set; }
         public ulong Nonce { get; set; }
         public ulong Number { get; set; }
         public required Hash256 ParentHash { get; set; }
