@@ -88,15 +88,21 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
 
     public bool TryGetPendingTransactionByFullHash(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
     {
-        if (_hashByFullHash.TryGetValue(fullHash, out Hash256? hash))
+        if (TryGetIndexedTransaction(in fullHash, out transaction)) return true;
+        if (!_hashByFullHash.ContainsKey(fullHash)) return false;
+        lock (_admission)
         {
-            if (TryGetTransaction(hash, out transaction) && transaction.Type == TxType.FrameTx
-                && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash)
-                return true;
+            if (TryGetIndexedTransaction(in fullHash, out transaction)) return true;
             _hashByFullHash.TryRemove(fullHash, out _);
+            return false;
         }
+    }
+
+    private bool TryGetIndexedTransaction(in ValueHash256 fullHash, [NotNullWhen(true)] out MempoolTransaction? transaction)
+    {
         transaction = null;
-        return false;
+        return _hashByFullHash.TryGetValue(fullHash, out Hash256? hash) && TryGetTransaction(hash, out transaction)
+            && transaction.Type == TxType.FrameTx && FrameTxHash.GetFullHash(transaction.Transaction).ValueHash256 == fullHash;
     }
 
     private void IndexFullHash(Transaction transaction, Hash256 hash)
