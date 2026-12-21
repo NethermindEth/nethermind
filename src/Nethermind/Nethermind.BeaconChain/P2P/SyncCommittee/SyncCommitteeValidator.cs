@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.Gossip;
 using System.Collections;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Crypto;
@@ -14,7 +15,7 @@ using Nethermind.Crypto;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 
-namespace Nethermind.BeaconChain.P2P.Gossip;
+namespace Nethermind.BeaconChain.P2P.SyncCommittee;
 
 /// <summary>
 /// The altair/p2p-interface.md <c>sync_committee_{subnet_id}</c> and <c>sync_committee_contribution_and_proof</c> rules, checked against the
@@ -53,7 +54,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
     private readonly Lock _seenContributionBitsLock = new();
     private readonly LruCache<(ulong Slot, Hash256 BlockRoot, ulong SubcommitteeIndex), SeenParticipants> _seenContributionBits =
         new(SyncCommitteePool.MaxContributions, "beacon gossip seen sync committee contribution bits");
-    private readonly ConditionalWeakTable<SyncCommittee, CommitteeKeys> _committees = [];
+    private readonly ConditionalWeakTable<Types.SyncCommittee, CommitteeKeys> _committees = [];
 
     /// <summary>Checks <paramref name="message"/> and, when it passes, marks it seen and adds it to the pool.</summary>
     /// <param name="subnet">
@@ -183,7 +184,7 @@ public sealed class SyncCommitteeValidator(BeaconChainSpec spec, SlotClock slotC
     {
         ulong period = spec.GetEpoch(slot + 1) / Presets.EpochsPerSyncCommitteePeriod;
         ulong headPeriod = state.GetCurrentEpoch() / Presets.EpochsPerSyncCommitteePeriod;
-        SyncCommittee? committee = period == headPeriod ? state.CurrentSyncCommittee : period == headPeriod + 1 ? state.NextSyncCommittee : null;
+        Types.SyncCommittee? committee = period == headPeriod ? state.CurrentSyncCommittee : period == headPeriod + 1 ? state.NextSyncCommittee : null;
         return committee is null ? null : _committees.GetValue(committee, static added => new CommitteeKeys(added.Pubkeys!));
     }
 

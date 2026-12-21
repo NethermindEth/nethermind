@@ -11,6 +11,7 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Diagnostics;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P.SyncCommittee;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;

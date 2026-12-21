@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.BeaconChain.P2P.Discovery;
+using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Logging;
 
-namespace Nethermind.BeaconChain.P2P.Gossip;
+namespace Nethermind.BeaconChain.P2P.SyncCommittee;
 
 /// <summary>Joins the <c>sync_committee_{subnet_id}</c> topics of the local validators in a sync committee, until their subscriptions end, and advertises them.</summary>
 /// <remarks>

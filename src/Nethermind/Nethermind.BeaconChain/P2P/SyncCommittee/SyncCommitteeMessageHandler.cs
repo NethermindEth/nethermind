@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Libp2p.Core;
 
-namespace Nethermind.BeaconChain.P2P.Gossip;
+namespace Nethermind.BeaconChain.P2P.SyncCommittee;
 
 /// <summary>The <c>sync_committee_{subnet_id}</c> topic of <paramref name="subnet"/>, whose rules <see cref="SyncCommitteeValidator"/> checks.</summary>
 public sealed class SyncCommitteeMessageHandler(SyncCommitteeValidator validator, ulong subnet) : IGossipMessageHandler<SyncCommitteeMessage>
