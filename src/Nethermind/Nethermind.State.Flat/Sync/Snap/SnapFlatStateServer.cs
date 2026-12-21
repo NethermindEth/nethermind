@@ -5,6 +5,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -20,9 +21,13 @@ namespace Nethermind.State.Flat.Sync.Snap;
 public class SnapFlatStateServer(
     IFlatDbManager flatDbManager,
     IFlatStateRootIndex stateRootIndex,
-    ILogManager logManager) : ISnapStateServer
+    ILogManager logManager,
+    IFlatDbConfig? flatDbConfig = null) : ISnapStateServer
 {
     public bool CanServe => true;
+
+    private readonly int _multiScanBatch = flatDbConfig?.SnapServeMultiScanBatch ?? 0;
+    private readonly ReadFlags _multiScanFlags = ReadFlags.HintCacheMiss | (flatDbConfig?.SnapServeMultiScanAsyncIo == true ? ReadFlags.HintAsyncIo : ReadFlags.None);
 
     private readonly ILogger _logger = logManager.GetClassLogger<SnapFlatStateServer>();
 
@@ -203,6 +208,8 @@ public class SnapFlatStateServer(
                 ? new StateTree(new CachedTrieStore(trieStore), logManager)
                 : new StateTree(trieStore, logManager);
 
+            // Only a request of whole tries walks several accounts; one from a starting hash returns after its first.
+            bool preload = _multiScanBatch > 0 && startingHash1 == ValueKeccak.Zero && accounts.Count > 1;
             EncodedStorageRanges responseNodes = new(accounts.Count);
             try
             {
@@ -216,6 +223,11 @@ public class SnapFlatStateServer(
                     if (responseSize > 1 && (byteLimit - responseSize) < 10000)
                     {
                         break;
+                    }
+
+                    if (preload && i % _multiScanBatch == 0)
+                    {
+                        PreloadStorageTries(bundle, accounts, i, byteLimit - responseSize);
                     }
 
                     Hash256? storageRoot = GetStorageRootByPath(tree, stateRoot, accounts[i].Path.Bytes);
@@ -260,6 +272,16 @@ public class SnapFlatStateServer(
 
             return (responseNodes, EmptyByteArrayList.Instance);
         }
+    }
+
+    /// <summary>Reads the storage trie nodes of the next batch of accounts in one multi-range read.</summary>
+    /// <param name="byteLimit">The bytes the response may still take; the read stops at twice that, as the inner nodes
+    /// of the tries are read as well as their leaves.</param>
+    private void PreloadStorageTries(ReadOnlySnapshotBundle bundle, IReadOnlyList<PathWithAccount> accounts, int start, long byteLimit)
+    {
+        ValueHash256[] addresses = new ValueHash256[Math.Min(_multiScanBatch, accounts.Count - start)];
+        for (int i = 0; i < addresses.Length; i++) addresses[i] = accounts[start + i].Path;
+        bundle.PreloadStorageTries(addresses, 2 * byteLimit, _multiScanFlags);
     }
 
     private static (long bytesSize, IByteArrayList proofs, bool stoppedEarly) GetNodesFromTrieVisitor(

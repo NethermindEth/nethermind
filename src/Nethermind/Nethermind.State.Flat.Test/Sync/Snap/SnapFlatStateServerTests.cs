@@ -4,6 +4,7 @@
 using System;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -411,6 +412,65 @@ public class SnapFlatStateServerTests
                 Assert.That(ToArrays(flatProofs), Is.EqualTo(ToArrays(trieProofs)).And.Not.Empty);
             }
         }
+
+        static byte[][] ToArrays(IByteArrayList list) => Enumerable.Range(0, list.Count).Select(i => list[i].ToArray()).ToArray();
+    }
+
+    [Test]
+    public async Task GetStorageRanges_PreloadingBatches_ServesWhatTheWalkServes([Values(3000, 30_000, 1_000_000)] long byteLimit)
+    {
+        // Slot counts from none to over a hundred; the empty account ends a whole-tries response, so it comes late.
+        int[] slotCounts = [1, 3, 120, 2, 7, 0, 16, 40, 5, 1, 9, 33, 64, 2, 2, 11, 0, 8, 1, 17];
+        MemDb trieDb = new();
+        StateTree stateTree = new(new RawScopedTrieStore(trieDb), LimboLogs.Instance);
+        PathWithAccount[] accounts = new PathWithAccount[slotCounts.Length];
+        for (int i = 0; i < slotCounts.Length; i++)
+        {
+            Hash256 addressHash = Keccak.Compute(i.ToBigEndianByteArray());
+            StorageTree storageTree = new(new RawScopedTrieStore(trieDb, addressHash), Keccak.EmptyTreeHash, LimboLogs.Instance);
+            for (int slot = 0; slot < slotCounts[i]; slot++)
+            {
+                storageTree.Set(Keccak.Compute((i * 1000 + slot).ToBigEndianByteArray()).Bytes, Rlp.Encode((UInt256)slot + 1));
+            }
+
+            storageTree.Commit();
+            Account account = Build.An.Account.WithBalance(1).WithStorageRoot(storageTree.RootHash).TestObject;
+            stateTree.Set(addressHash, account);
+            accounts[i] = new PathWithAccount(addressHash, account.ToStruct());
+        }
+
+        stateTree.Commit();
+        Array.Sort(accounts, static (a, b) => a.Path.CompareTo(b.Path));
+        _rootHash = stateTree.RootHash;
+        _stateId = new StateId(1, _rootHash.ValueHash256);
+        await new Importer(new NodeStorage(trieDb), _persistence, LimboLogs.Instance).Copy(_stateId);
+        _flatDbManager.GatherReadOnlySnapshotBundle(_stateId, Arg.Any<ReaderFlags>())
+            .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), _persistence.CreateReader(ReaderFlags.FullScan), recordDetailedMetrics: false, PersistedSnapshotStack.Empty(), bufferPin: null));
+
+        using (IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.FullScan))
+        {
+            ValueHash256[] addresses = accounts.Select(static a => a.Path).ToArray();
+            Assert.That(((IPersistence.IStorageTriePreloadingReader)reader).PreloadStorageTries(addresses, long.MaxValue, ReadFlags.None), Is.GreaterThan(slotCounts.Sum()));
+        }
+
+        SnapFlatStateServer batched = new(_flatDbManager, _stateRootIndex, LimboLogs.Instance, new FlatDbConfig { SnapServeMultiScanBatch = 6 });
+        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> expectedSlots, IByteArrayList? expectedProofs) =
+            _server.GetStorageRanges(_rootHash, accounts, null, null, byteLimit, CancellationToken.None);
+        (IOwnedReadOnlyList<IOwnedReadOnlyList<PathWithStorageSlot>> slots, IByteArrayList? proofs) =
+            batched.GetStorageRanges(_rootHash, accounts, null, null, byteLimit, CancellationToken.None);
+        using (expectedProofs)
+        using (proofs)
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slots.Select(static s => s.Select(static slot => (slot.Path, slot.SlotRlpValue.ToArray())).ToArray()),
+                Is.EqualTo(expectedSlots.Select(static s => s.Select(static slot => (slot.Path, slot.SlotRlpValue.ToArray())).ToArray())));
+            Assert.That(ToArrays(proofs!), Is.EqualTo(ToArrays(expectedProofs!)));
+            Assert.That(expectedSlots, Is.Not.Empty);
+        }
+
+        expectedSlots.DisposeRecursive();
+        slots.DisposeRecursive();
+        trieDb.Dispose();
 
         static byte[][] ToArrays(IByteArrayList list) => Enumerable.Range(0, list.Count).Select(i => list[i].ToArray()).ToArray();
     }

@@ -250,7 +250,7 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
     }
 
     internal sealed class CachingReader(CarryForwardCachingPersistence parent, IPersistence.IPersistenceReader inner, long generation)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, IPersistence.IStorageTriePreloadingReader
     {
         internal IPersistence.IPersistenceReader InnerReader => inner;
         // A reader is shared by every thread reading its state, so enabled counters must support concurrent updates.
@@ -309,6 +309,9 @@ public sealed class CarryForwardCachingPersistence : IPersistence, IAsyncDisposa
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStorageRlp(address, path, flags, action, arg);
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStateRlp(path, hash, flags, action, arg);
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => inner.TryLoadStorageRlp(address, path, hash, flags, action, arg);
+
+        public int PreloadStorageTries(ReadOnlySpan<ValueHash256> addresses, long maxBytes, ReadFlags flags) =>
+            inner is IPersistence.IStorageTriePreloadingReader preloader ? preloader.PreloadStorageTries(addresses, maxBytes, flags) : -1;
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) => inner.GetAccountRaw(addrHash);
         public bool TryGetStorageRaw(in ValueHash256 addrHash, in ValueHash256 slotHash, ref UInt256 value) => inner.TryGetStorageRaw(addrHash, slotHash, ref value);
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey) => inner.CreateAccountIterator(startKey, endKey);

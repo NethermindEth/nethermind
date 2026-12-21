@@ -954,12 +954,13 @@ public static class BasePersistence
         TTrieReader trieReader,
         StateId currentState,
         IDisposable disposer)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, IPersistence.IStorageTriePreloadingReader, BasePersistence.IOwnedTrieRlpReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
     {
         private TTrieReader _trieReader = trieReader;
         private TFlatReader _flatReader = flatReader;
+        private BaseTriePersistence.PreloadedStorageNodes? _preloadedStorageNodes;
 
         public StateId CurrentState { get; } = currentState;
 
@@ -995,13 +996,23 @@ public static class BasePersistence
             _trieReader.TryLoadStateRlp(path, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address.ValueHash256, path, flags, action, arg);
+            (_preloadedStorageNodes is { } preloaded && preloaded.TryLoad(address.ValueHash256, path, action, arg))
+            || _trieReader.TryLoadStorageRlp(address.ValueHash256, path, flags, action, arg);
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _trieReader.TryLoadStateRlp(path, flags, action, arg);
 
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
-            _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+            (_preloadedStorageNodes is { } preloaded && preloaded.TryLoad(address, path, action, arg))
+            || _trieReader.TryLoadStorageRlp(address, path, flags, action, arg);
+
+        public int PreloadStorageTries(ReadOnlySpan<ValueHash256> addresses, long maxBytes, ReadFlags flags)
+        {
+            _preloadedStorageNodes = _trieReader is BaseTriePersistence.Reader trieNodes
+                ? trieNodes.ReadStorageTries(addresses, maxBytes, flags)
+                : null;
+            return _preloadedStorageNodes?.Count ?? -1;
+        }
 
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) =>
             _flatReader.GetAccountRaw(addrHash);

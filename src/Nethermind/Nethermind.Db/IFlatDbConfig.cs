@@ -229,4 +229,10 @@ public interface IFlatDbConfig : IConfig
 
     [ConfigItem(Description = "TrieNodeLogMergeLag of the second-level trie node log, or -1 to disable it. Each merged trie node log generation is copied, deduplicated, into the second-level log instead of RocksDB; it has the same size and backlog settings as the first, an in-memory index of 1/16 of its size for both partitions, and merges its own generations into RocksDB once this many newer ones are sealed. The surviving nodes are less likely to be rewritten, and the log's index answers their reads faster than RocksDB.", DefaultValue = "1")]
     int TrieNodeLogSecondLevelMergeLag { get; set; }
+
+    [ConfigItem(Description = "Experimental: the number of accounts of a snap storage-ranges request whose storage trie nodes are read together in one RocksDB multi-range scan before they are served. 0 reads each account's nodes as its walk needs them.", DefaultValue = "0", HiddenFromDocs = true)]
+    int SnapServeMultiScanBatch { get; set; }
+
+    [ConfigItem(Description = "Experimental: read the blocks of the snap storage-ranges multi-range scan with async IO.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool SnapServeMultiScanAsyncIo { get; set; }
 }

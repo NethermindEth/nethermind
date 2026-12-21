@@ -13,7 +13,7 @@ using Nethermind.Trie;
 
 namespace Nethermind.State.Flat.Persistence;
 
-public class RefCountingPersistenceReader : RefCountingDisposable, IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
+public class RefCountingPersistenceReader : RefCountingDisposable, IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, IPersistence.IStorageTriePreloadingReader
 {
     private const int NoAccessors = 0; // Same as parent's constant
     private const int Disposing = -1; // Same as parent's constant
@@ -75,6 +75,9 @@ public class RefCountingPersistenceReader : RefCountingDisposable, IPersistence.
     }
 
     public bool SupportsPrefetch => _innerReader is IPersistence.IPrefetchingReader { SupportsPrefetch: true };
+
+    public int PreloadStorageTries(ReadOnlySpan<ValueHash256> addresses, long maxBytes, ReadFlags flags) =>
+        _innerReader is IPersistence.IStorageTriePreloadingReader preloader ? preloader.PreloadStorageTries(addresses, maxBytes, flags) : -1;
 
     public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples) =>
         _innerReader is IPersistence.IPrefetchingReader prefetcher ? prefetcher.PlanPrefetch(accountSamples, slotSamples) : IPersistence.PrefetchColumns.None;

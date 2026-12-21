@@ -110,6 +110,20 @@ public interface IPersistence
         bool SupportsPrefetch { get; }
     }
 
+    /// <summary>A persistence reader that can read the storage tries of several accounts together ahead of range walks over them.</summary>
+    public interface IStorageTriePreloadingReader
+    {
+        /// <summary>
+        /// Reads the stored nodes of the storage tries of <paramref name="addresses"/> in one batch, and serves later storage
+        /// trie node loads of this reader from them; replaces the nodes of an earlier call.
+        /// </summary>
+        /// <param name="maxBytes">Stops reading once the node values read exceed this; the rest are read when loaded.</param>
+        /// <param name="flags">Flags for the batched read.</param>
+        /// <returns>The number of nodes read, or -1 when the reader cannot read ahead.</returns>
+        /// <remarks>Not thread safe: the reader must be used by one thread while it serves the preloaded nodes.</remarks>
+        int PreloadStorageTries(ReadOnlySpan<ValueHash256> addresses, long maxBytes, ReadFlags flags);
+    }
+
     /// <summary>The columns of one block that <see cref="IPrefetchingReader.PlanPrefetch"/> decided to prefetch.</summary>
     [Flags]
     public enum PrefetchColumns

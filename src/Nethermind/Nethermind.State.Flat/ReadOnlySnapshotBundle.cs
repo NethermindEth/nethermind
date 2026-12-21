@@ -337,6 +337,14 @@ public sealed class ReadOnlySnapshotBundle(
         return value;
     }
 
+    /// <inheritdoc cref="IPersistence.IStorageTriePreloadingReader.PreloadStorageTries"/>
+    /// <remarks>Only the persistence tier is read ahead: the snapshots of the bundle still take precedence over it.</remarks>
+    public int PreloadStorageTries(ReadOnlySpan<ValueHash256> addresses, long maxBytes, ReadFlags flags)
+    {
+        GuardDispose();
+        return persistenceReader is IPersistence.IStorageTriePreloadingReader preloader ? preloader.PreloadStorageTries(addresses, maxBytes, flags) : -1;
+    }
+
     public byte[]? TryLoadStorageRlp(Hash256 address, in TreePath path, Hash256 hash, ReadFlags flags)
     {
         GuardDispose();

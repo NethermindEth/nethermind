@@ -99,4 +99,6 @@ public class FlatDbConfig : IFlatDbConfig
     public int TrieNodeLogMaxConcurrentMerges { get; set; } = 2;
     public int TrieNodeLogMergeBacklogMargin { get; set; } = 2;
     public int TrieNodeLogSecondLevelMergeLag { get; set; } = 1;
+    public int SnapServeMultiScanBatch { get; set; }
+    public bool SnapServeMultiScanAsyncIo { get; set; }
 }

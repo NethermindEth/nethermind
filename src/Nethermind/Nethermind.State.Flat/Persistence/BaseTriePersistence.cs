@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Trie;
 
 namespace Nethermind.State.Flat.Persistence;
@@ -360,5 +362,82 @@ public static class BaseTriePersistence
             path.Length <= ShortenedPathThreshold
                 ? storageNodes.TryGet(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, in path), flags, action, arg)
                 : fallbackNodes.TryGet(EncodeFullStorageNodeKey(stackalloc byte[FullStorageNodesKeyLength], address, in path), flags, action, arg);
+
+        /// <summary>Reads the short-path nodes of the storage tries of <paramref name="addresses"/> in one multi-range read.</summary>
+        /// <param name="addresses">The account hashes; their order does not matter.</param>
+        /// <param name="maxBytes">Stops reading once the node values read exceed this; later loads of the rest read the store.</param>
+        /// <param name="flags">Flags for the multi-range read.</param>
+        /// <returns>The nodes read, or null when the storage node column cannot read ranges.</returns>
+        /// <remarks>
+        /// A range covers every key with the account's 4-byte prefix, so it also holds the nodes of other accounts that
+        /// share the prefix; those are kept as well, as a lookup matches the whole key.
+        /// </remarks>
+        internal PreloadedStorageNodes? ReadStorageTries(ReadOnlySpan<ValueHash256> addresses, long maxBytes, ReadFlags flags)
+        {
+            if (addresses.IsEmpty || storageNodes is not ISortedKeyValueStore sorted) return null;
+
+            uint[] prefixes = new uint[addresses.Length];
+            for (int i = 0; i < addresses.Length; i++) prefixes[i] = BinaryPrimitives.ReadUInt32BigEndian(addresses[i].Bytes);
+            Array.Sort(prefixes);
+
+            List<KeyRange> ranges = [with(prefixes.Length)];
+            for (int i = 0; i < prefixes.Length; i++)
+            {
+                if (i > 0 && prefixes[i] == prefixes[i - 1]) continue;
+                byte[] first = new byte[StoragePrefixPortion];
+                BinaryPrimitives.WriteUInt32BigEndian(first, prefixes[i]);
+                // Above every key of the prefix, as the keys are shorter than this bound and share its leading bytes.
+                byte[] last = new byte[ShortenedStorageNodesKeyLength + 1];
+                first.CopyTo(last, 0);
+                last.AsSpan(StoragePrefixPortion).Fill(0xff);
+                ranges.Add(new KeyRange(first, last));
+            }
+
+            PreloadedStorageNodes nodes = new();
+            using IMultiRangeView view = sorted.GetMultiRangeView(ranges, flags);
+            long bytes = 0;
+            while (bytes <= maxBytes && view.MoveNextRange())
+            {
+                while (bytes <= maxBytes && view.MoveNext())
+                {
+                    ReadOnlySpan<byte> key = view.CurrentKey;
+                    if (key.Length != ShortenedStorageNodesKeyLength) continue;
+                    ReadOnlySpan<byte> value = view.CurrentValue;
+                    nodes.Add(key, value);
+                    bytes += value.Length;
+                }
+            }
+
+            return nodes;
+        }
+    }
+
+    /// <summary>Short-path storage trie nodes read ahead of a walk, keyed as the storage node column keys them.</summary>
+    public sealed class PreloadedStorageNodes
+    {
+        private readonly Dictionary<byte[], byte[]> _nodes = [with(Bytes.EqualityComparer)];
+        private readonly Dictionary<byte[], byte[]>.AlternateLookup<ReadOnlySpan<byte>> _lookup;
+
+        internal PreloadedStorageNodes() => _lookup = _nodes.GetAlternateLookup<ReadOnlySpan<byte>>();
+
+        public int Count => _nodes.Count;
+
+        internal void Add(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value) => _nodes[key.ToArray()] = value.ToArray();
+
+        /// <summary>Passes the node at <paramref name="path"/> of the storage trie of <paramref name="address"/> to <paramref name="action"/> when it was read.</summary>
+        /// <returns>False when the node was not read, so the caller must read the store.</returns>
+        [SkipLocalsInit]
+        public bool TryLoad<TArg>(in ValueHash256 address, in TreePath path, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            if (path.Length > ShortenedPathThreshold
+                || !_lookup.TryGetValue(EncodeShortenedStorageNodeKey(stackalloc byte[ShortenedStorageNodesKeyLength], address, in path), out byte[]? value)
+                || value.Length == 0)
+            {
+                return false;
+            }
+
+            action(value, arg);
+            return true;
+        }
     }
 }
