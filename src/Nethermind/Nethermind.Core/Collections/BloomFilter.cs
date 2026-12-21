@@ -52,8 +52,15 @@ public sealed unsafe partial class BloomFilter : IDisposable
     private nuint _dataSize;
     private int _disposed;
 
-    public BloomFilter(long capacity, double bitsPerKey, long initialCount = 0)
+    /// <summary>A copy of <paramref name="source"/>: its size, bits per key, count and bits.</summary>
+    /// <remarks>The source must remain unchanged and undisposed during the copy.</remarks>
+    public BloomFilter(BloomFilter source) : this(source.Capacity, source.BitsPerKey, source.Count, source) { }
+
+    public BloomFilter(long capacity, double bitsPerKey, long initialCount = 0) : this(capacity, bitsPerKey, initialCount, null) { }
+
+    private BloomFilter(long capacity, double bitsPerKey, long initialCount, BloomFilter? source)
     {
+        if (source is not null) ObjectDisposedException.ThrowIf(Volatile.Read(ref source._disposed) != 0, source);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         if (bitsPerKey <= 0.0 || double.IsNaN(bitsPerKey) || double.IsInfinity(bitsPerKey))
             throw new ArgumentOutOfRangeException(nameof(bitsPerKey), "BitsPerKey must be a finite value > 0.");
@@ -92,28 +99,14 @@ public sealed unsafe partial class BloomFilter : IDisposable
 
         try
         {
-            // Hint the kernel to use huge pages BEFORE we touch the memory (Clear).
-            // This ensures that when Clear() triggers page faults, the kernel allocates 2MB physical pages immediately.
+            // Request huge pages before the first write faults the allocation in.
             if (useHugePages)
             {
                 Madvise(_data, _dataSize, MADV_HUGEPAGE);
             }
 
-            // zero init
-            // Note: For huge allocations, this loop will trigger the actual physical memory allocation.
-            new Span<byte>(_data, checked((int)Math.Min(totalBytes, int.MaxValue))).Clear();
-            if (totalBytes > int.MaxValue)
-            {
-                // chunk clear for huge allocations
-                long off = 0;
-                const int Chunk = 8 * MemorySizes.MiB;
-                while (off < totalBytes)
-                {
-                    int len = (int)Math.Min(Chunk, totalBytes - off);
-                    new Span<byte>(_data + off, len).Clear();
-                    off += len;
-                }
-            }
+            if (source is null) NativeMemory.Clear(_data, _dataSize);
+            else Buffer.MemoryCopy(source._data, _data, totalBytes, totalBytes);
         }
         catch
         {

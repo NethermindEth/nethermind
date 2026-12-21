@@ -35,14 +35,19 @@ public static class FrameTxTestFrames
         Frames = frames,
     };
 
-    /// <summary>A proof frame's data: <paramref name="key"/> left-padded to a word, <paramref name="msg"/> (zero for the
-    /// canonical signature hash) and <paramref name="proof"/>.</summary>
+    /// <summary>A proof frame's data <c>k || m || key || msg || proof</c>: <paramref name="key"/> left-padded and
+    /// <paramref name="msg"/> (zero for the canonical signature hash) right-padded to at least a word.</summary>
     public static byte[] ProofData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof)
     {
-        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
-        key.CopyTo(data.AsSpan(32 - key.Length, key.Length));
-        msg.CopyTo(data.AsSpan(32, msg.Length));
-        proof.CopyTo(data.AsSpan(TxFrame.ClaimLength));
+        int keyLength = Math.Max(TxFrame.MinClaimFieldLength, key.Length);
+        int msgLength = Math.Max(TxFrame.MinClaimFieldLength, msg.Length);
+        int claimLength = TxFrame.ClaimHeaderLength + keyLength + msgLength;
+        byte[] data = new byte[claimLength + proof.Length];
+        data[0] = (byte)keyLength;
+        data[1] = (byte)msgLength;
+        key.CopyTo(data.AsSpan(TxFrame.ClaimHeaderLength + keyLength - key.Length, key.Length));
+        msg.CopyTo(data.AsSpan(TxFrame.ClaimHeaderLength + keyLength, msg.Length));
+        proof.CopyTo(data.AsSpan(claimLength));
         return data;
     }
 
@@ -50,12 +55,13 @@ public static class FrameTxTestFrames
     public static TxFrame Proof(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit, FrameFlags flags = FrameFlags.None) =>
         new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
 
-    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: the key of an all-zero public key, then that
-    /// key and an all-zero signature, which only a fake verifier accepts.</summary>
+    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: an all-one public key and an all-zero
+    /// signature, which only a fake verifier accepts.</summary>
     public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg)
     {
-        byte[] proof = new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize];
-        return ProofData(ValueKeccak.Compute(proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize)).Bytes, msg, proof);
+        byte[] publicKey = new byte[Eip8141Constants.LeanSphincsPublicKeySize];
+        publicKey.AsSpan().Fill(1);
+        return ProofData(publicKey, msg, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
     }
 
     /// <summary>A leanSPHINCS proof frame carrying <see cref="LeanSphincsProofData"/>, with the gas its verification needs.</summary>
@@ -109,7 +115,7 @@ public static class FrameTxTestFrames
         byte[] signature = key.Sign([.. digest, 0, 0, 0, 0]);
         if (!valid) signature[^1] ^= 1;
         byte[] publicKey = key.GetPublicKey();
-        return Proof(Eip8141Constants.LeanSphincsVerifierAddress, ValueKeccak.Compute(publicKey).Bytes, digest, [.. publicKey, .. signature], gasLimit);
+        return Proof(Eip8141Constants.LeanSphincsVerifierAddress, publicKey, digest, signature, gasLimit);
     }
 
     /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one

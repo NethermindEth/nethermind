@@ -37,8 +37,8 @@ public class GasEstimatorTests
     }
 
     [TestCase(0ul, false)]
-    [TestCase(50_000ul, true)]
-    [TestCase(100_000ul, false)]
+    [TestCase(49_949ul, true)]
+    [TestCase(49_950ul, false)]
     public void Estimate_frame_transaction_caps_the_complete_budget(ulong gasCap, bool expectFailure)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.SelfVerify(25_000), FrameTxTestFrames.Execution(15_000));
@@ -48,7 +48,7 @@ public class GasEstimatorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(budget, Is.GreaterThan(50_000ul));
+            Assert.That(budget, Is.EqualTo(49_950ul));
             Assert.That(estimation.Error, expectFailure ? Is.EqualTo($"{GasEstimator.GasExceedsAllowanceMsgPrefix} ({gasCap})") : Is.Null);
             Assert.That(estimation.Gas, Is.EqualTo(expectFailure ? 0ul : budget));
         }

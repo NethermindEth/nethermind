@@ -77,7 +77,6 @@ namespace Nethermind.JsonRpc.Benchmark
                 _container.Resolve<FilterStore>(),
                 _container.Resolve<FilterManager>(),
                 blockTree,
-                blockTree,
                 _container.Resolve<IReceiptFinder>(),
                 _container.Resolve<IStateReader>(),
                 NullTxPool.Instance,
@@ -99,7 +98,7 @@ namespace Nethermind.JsonRpc.Benchmark
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
                 NullBlockTimestampMsProvider.Instance);
         }
 

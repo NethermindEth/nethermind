@@ -2179,6 +2179,37 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void SubmitTx_FreeRemoteTxIntoFullPool_PassesTheFeeCheck()
+        {
+            _txPool = CreatePool(new TxPoolConfig() { Size = 30 });
+            Transaction[] transactions = GetTransactions(GetPeers(3), true, false);
+
+            foreach (Address address in transactions.Select(static t => t.SenderAddress).Distinct())
+            {
+                EnsureSenderBalance(address, UInt256.MaxValue);
+            }
+
+            foreach (Transaction transaction in transactions)
+            {
+                transaction.GasPrice = 10;
+                _txPool.SubmitTx(transaction, TxHandlingOptions.None);
+            }
+
+            Transaction tx = Build.A.Transaction
+                .WithGasPrice(UInt256.Zero)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA)
+                .TestObject;
+            tx.IsServiceTransaction = true;
+            EnsureSenderBalance(tx.SenderAddress, UInt256.MaxValue);
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(30));
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            // The fee check lets a free transaction through; the default ordering then ranks it last and evicts it.
+            Assert.That(result, Is.EqualTo(AcceptTxResult.FeeTooLowToCompete));
+        }
+
+        [Test]
         public void should_not_add_tx_if_already_pending_lower_nonces_are_exhausting_balance([Values(0, 1, 2, 10)] int numberOfTxsPossibleToExecuteBeforeGasExhaustion)
         {
             const int gasPrice = 10;
@@ -4556,7 +4587,7 @@ namespace Nethermind.TxPool.Test
             ]);
 
         [TestCase(100_000UL, 0UL, 0, true)]
-        [TestCase(118_000UL, 0UL, 0, false)]
+        [TestCase(121_000UL, 0UL, 0, false)]
         [TestCase(10_000UL, 0UL, 4000, false)]
         [TestCase(70_000UL, 70_000UL, 0, true)]
         public void SubmitTx_FrameTransaction_IsGatedOnBlockDimensions(
@@ -6033,9 +6064,9 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task Revalidation_is_triggered_by_a_change_at_a_delegating_code_dependency([Values] bool inPaymasterFrame)
+        public async Task Revalidation_is_triggered_by_a_change_at_a_delegating_code_dependency()
         {
-            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, [new FrameTxCodeDependency(TestItem.AddressE, TestItem.KeccakA, inPaymasterFrame)]));
+            IFrameTxPrefixSimulator simulator = CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, DelegatingCodeDependency));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None),
@@ -6101,57 +6132,14 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        private static readonly FrameTxCodeDependency[] PayFrameCodeDependency = [new(TestItem.AddressE, TestItem.KeccakA, InPaymasterFrame: true)];
         private static readonly PrivateKey[] Paymasters = [TestItem.PrivateKeys[20], TestItem.PrivateKeys[21], TestItem.PrivateKeys[22]];
 
-        // A dependency of a paymaster's pay frame takes one slot per paymaster, which that paymaster's transactions
-        // share, while one account can sit in at most FrameTxMaxPendingPerDelegatingCode paymasters' pay frames. The
-        // paymaster's pending limit (1 with width off) is what bounds the sharers.
-        [Test]
-        public void Pay_frame_code_dependencies_take_one_slot_per_paymaster()
-        {
-            CreatePoolPaidByPayFrameTargets(maxPendingPerCode: 2, PayFrameCodeDependency);
-            PrivateKey[] senders = [TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC, TestItem.PrivateKeyD];
-            PrivateKey[] paymasters = [Paymasters[0], Paymasters[1], Paymasters[2], Paymasters[0]];
-            foreach (PrivateKey sender in senders) EnsureSenderBalance(sender.Address, UInt256.MaxValue);
-
-            AcceptTxResult[] results = new AcceptTxResult[senders.Length];
-            for (int i = 0; i < senders.Length; i++) results[i] = _txPool.SubmitTx(SponsoredFrameTx(senders[i], paymasters[i]), TxHandlingOptions.None);
-            AcceptTxResult sharing = _txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, Paymasters[0], feePerGas: 2.GWei), TxHandlingOptions.None);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(results, Is.EqualTo(new[] { AcceptTxResult.Accepted, AcceptTxResult.Accepted, AcceptTxResult.FrameTxCodeDependencyLimitReached, AcceptTxResult.NonCanonicalPaymasterLimitReached }));
-                Assert.That(sharing, Is.EqualTo(AcceptTxResult.Accepted), "a replacement through the same paymaster shares its slot");
-            }
-        }
-
-        // Only a paymaster with code is under the pending limit, so the pay-frame dependencies of one without code (or of
-        // a future exempt canonical paymaster) take per-transaction slots instead of one shared slot.
-        [Test]
-        public void Pay_frame_code_dependency_of_a_paymaster_without_code_takes_a_per_transaction_slot()
-        {
-            CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD, PayFrameCodeDependency),
-                config: new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxPendingPerDelegatingCode = 1 });
-            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
-            EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
-            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-                Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, TestItem.PrivateKeyD), TxHandlingOptions.None),
-                    Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
-            }
-        }
-
         // A full set must not stop a transaction from replacing itself, e.g. to raise its fee: the slots of the replaced
-        // transaction count as free. The replacement goes through another paymaster, so a pay-frame dependency needs
-        // the paymaster set to free the replaced transaction's slot.
+        // transaction count as free.
         [Test]
-        public void Frame_transaction_holding_a_full_code_dependency_slot_can_be_replaced([Values] bool inPaymasterFrame)
+        public void Frame_transaction_holding_a_full_code_dependency_slot_can_be_replaced()
         {
-            CreatePoolPaidByPayFrameTargets(maxPendingPerCode: 1, new FrameTxCodeDependency(TestItem.AddressE, TestItem.KeccakA, inPaymasterFrame));
+            CreatePoolPaidByPayFrameTargets(maxPendingPerCode: 1, DelegatingCodeDependency);
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
             Transaction replaced = SponsoredFrameTx(TestItem.PrivateKeyA, Paymasters[0]);
@@ -6179,11 +6167,11 @@ namespace Nethermind.TxPool.Test
             Replaced,
         }
 
-        // A leaked paymaster slot would block the account's other paymasters for good.
+        // A leaked slot would block the account for good.
         [Test]
-        public async Task Paymaster_slot_is_released_when_its_last_transaction_leaves_the_pool([Values] Departure departure)
+        public async Task Code_dependency_slot_is_released_when_its_transaction_leaves_the_pool([Values] Departure departure)
         {
-            IFrameTxPrefixSimulator simulator = CreatePoolPaidByPayFrameTargets(maxPendingPerCode: 1, PayFrameCodeDependency);
+            IFrameTxPrefixSimulator simulator = CreatePoolPaidByPayFrameTargets(maxPendingPerCode: 1, DelegatingCodeDependency);
             PrivateKey[] senders = [TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC];
             foreach (PrivateKey sender in senders) EnsureSenderBalance(sender.Address, UInt256.MaxValue);
             Transaction holder = SponsoredFrameTx(TestItem.PrivateKeyA, Paymasters[0]);
@@ -6191,7 +6179,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.SubmitTx(holder, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, Paymasters[1]), TxHandlingOptions.None),
-                Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached), "the only paymaster slot must be taken");
+                Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached), "the only slot must be taken");
 
             switch (departure)
             {
@@ -6210,34 +6198,9 @@ namespace Nethermind.TxPool.Test
             }
 
             Assert.That(_txPool.TryGetPendingTransaction(holder.Hash!, out _), Is.False);
-            SimulatesAsPaidByPayFrameTarget(simulator, PayFrameCodeDependency);
+            SimulatesAsPaidByPayFrameTarget(simulator, DelegatingCodeDependency);
             Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyC, Paymasters[1]), TxHandlingOptions.None),
-                Is.EqualTo(AcceptTxResult.Accepted), "the departed transaction must have released its paymaster slot");
-        }
-
-        // Revalidation that finds a new pay-frame dependency evicts the transaction when the account's paymaster slots
-        // are all held by others.
-        [Test]
-        public async Task Revalidation_judges_a_new_pay_frame_dependency_against_the_paymaster_slots([Values] bool setFull)
-        {
-            IFrameTxPrefixSimulator simulator = CreatePoolPaidByPayFrameTargets(maxPendingPerCode: 1);
-            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
-            EnsureSenderBalance(TestItem.PrivateKeyB.Address, UInt256.MaxValue);
-            Transaction untracked = SponsoredFrameTx(TestItem.PrivateKeyA, Paymasters[0]);
-            Assert.That(_txPool.SubmitTx(untracked, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-            SimulatesAsPaidByPayFrameTarget(simulator, PayFrameCodeDependency);
-            if (setFull)
-            {
-                Assert.That(_txPool.SubmitTx(SponsoredFrameTx(TestItem.PrivateKeyB, Paymasters[1]), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-            }
-
-            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
-                Assert.That(_txPool.TryGetPendingTransaction(untracked.Hash!, out _), Is.EqualTo(!setFull));
-            }
+                Is.EqualTo(AcceptTxResult.Accepted), "the departed transaction must have released its slot");
         }
 
         /// <summary>A pool whose simulator accepts every prefix as paid by its pay frame's target, relying on <paramref name="dependencies"/>.</summary>
@@ -6316,15 +6279,15 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        // Transactions recovering a paymaster's signer in their verify frames, which anyone holding one signature of the
-        // key can send, are capped among themselves but cannot take the slot the paymaster's pay frame needs for it.
+        // EIP-8151 has one pending limit per recovered address, so a paymaster's pay frame recovering a signer takes one
+        // of the slots that verify frames recovering the same signer take.
         [Test]
-        public void Verify_frame_recoveries_of_a_paymaster_signer_do_not_block_the_paymaster()
+        public void Pay_frame_recovery_of_a_signer_counts_against_the_same_pending_limit()
         {
             int cap = new TxPoolConfig().FrameTxMaxPendingPerDelegatingCode;
             PrivateKey signer = TestItem.PrivateKeys[9];
             Address paymaster = TestItem.AddressE;
-            Address[] fillers = TestItem.Addresses[20..(21 + cap)];
+            Address[] fillers = TestItem.Addresses[20..(20 + cap)];
             List<(Address, byte[])> accounts =
             [
                 (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
@@ -6333,34 +6296,13 @@ namespace Nethermind.TxPool.Test
             ];
             using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts);
 
-            AcceptTxResult[] fillerResults = Array.ConvertAll(fillers[..cap], filler => _txPool.SubmitTx(OpaqueFrameTx(filler), TxHandlingOptions.None));
+            AcceptTxResult[] fillerResults = Array.ConvertAll(fillers[..^1], filler => _txPool.SubmitTx(OpaqueFrameTx(filler), TxHandlingOptions.None));
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(fillerResults, Is.All.EqualTo(AcceptTxResult.Accepted));
                 Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(fillers[cap]), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
-            }
-        }
-
-        // A key the sender's verify frame relies on takes a per-transaction slot even when the pay frame relies on it too.
-        [Test]
-        public void Signer_recovered_in_the_verify_and_the_pay_frame_takes_a_per_transaction_slot()
-        {
-            PrivateKey signer = TestItem.PrivateKeys[9];
-            Address paymaster = TestItem.AddressE;
-            List<(Address, byte[])> accounts =
-            [
-                (TestItem.AddressA, OwnerCheckCode(signer, FrameFlags.ApproveExecution)),
-                (paymaster, OwnerCheckCode(signer, FrameFlags.ApprovePayment)),
-                (TestItem.AddressB, OwnerCheckCode(signer)),
-            ];
-            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
-                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
+                Assert.That(_txPool.SubmitTx(OpaqueFrameTx(fillers[^1]), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
             }
         }
 
@@ -6402,6 +6344,90 @@ namespace Nethermind.TxPool.Test
                 Assert.That(result, Is.EqualTo(overTheLimit ? AcceptTxResult.FrameSimulationFailed : AcceptTxResult.Accepted));
                 Assert.That(result.ToString(), overTheLimit ? Does.Contain($"relies on the code of more than {limit} accounts") : Does.Not.Contain("relies on the code"));
             }
+        }
+
+        // A delegated paymaster stays capped under EIP-8141 as a non-canonical paymaster (1 pending tx), and its
+        // delegate takes a slot in the code dependency cache to bound shared-delegate revalidation.
+        [Test]
+        public void Delegated_paymaster_preserves_non_canonical_cap_and_tracks_delegate_code()
+        {
+            Address delegateAddress = TestItem.AddressE;
+            Address paymaster1 = Paymasters[0].Address;
+            Address paymaster2 = Paymasters[1].Address;
+            byte[] delegateCode = ApproveCode(FrameFlags.ApprovePayment);
+            byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes];
+            List<(Address, byte[])> accounts =
+            [
+                (TestItem.AddressA, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressB, ApproveCode(FrameFlags.ApproveExecution)),
+                (TestItem.AddressC, ApproveCode(FrameFlags.ApproveExecution)),
+                (delegateAddress, delegateCode),
+                (paymaster1, delegation),
+                (paymaster2, delegation),
+            ];
+            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
+
+            AcceptTxResult first = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster1), TxHandlingOptions.None);
+            AcceptTxResult samePaymaster = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressB, paymaster1), TxHandlingOptions.None);
+            AcceptTxResult secondPaymasterSameDelegate = _txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressC, paymaster2), TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(samePaymaster, Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached));
+                Assert.That(secondPaymasterSameDelegate, Is.EqualTo(AcceptTxResult.FrameTxCodeDependencyLimitReached));
+            }
+        }
+
+        [Test]
+        public async Task Revalidation_tracks_delegated_paymaster_delegate_code([Values] bool delegatedAfterAdmission)
+        {
+            ISpecProvider specProvider = new TestSpecProvider(Eip8141Prototype.Instance);
+            IReleaseSpec spec = specProvider.GenesisSpec;
+            IWorldState state = TestWorldStateFactory.CreateForTest();
+            Address delegateAddress = TestItem.AddressE;
+            Address paymaster = TestItem.AddressD;
+            byte[] senderCode = ApproveCode(FrameFlags.ApproveExecution);
+            byte[] delegateCode = ApproveCode(FrameFlags.ApprovePayment);
+            byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes];
+            byte[] initialPaymasterCode = delegatedAfterAdmission ? delegateCode : delegation;
+
+            BlockHeader stateHead = WithCode(state, spec, IWorldState.PreGenesis, TestItem.AddressA, senderCode, 1.Ether);
+            stateHead = WithCode(state, spec, stateHead, delegateAddress, delegateCode);
+            stateHead = WithCode(state, spec, stateHead, paymaster, initialPaymasterCode, 1.Ether);
+
+            using FrameTxPrefixSimulator simulator = EvmFrameTxPrefixSimulator(state, specProvider, () => stateHead);
+            _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0 }, specProvider, frameTxPrefixSimulator: simulator);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(paymaster, UInt256.MaxValue);
+            _stateProvider.InsertCode(senderCode, TestItem.AddressA);
+            _stateProvider.InsertCode(delegateCode, delegateAddress);
+            _stateProvider.InsertCode(initialPaymasterCode, paymaster);
+
+            Assert.That(_txPool.SubmitTx(OpaqueFrameTx(TestItem.AddressA, paymaster), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            // Baseline head so the subsequent change list is trusted as complete; when delegatedAfterAdmission is true,
+            // the paymaster installs its delegation here so revalidation must record the new delegate dependency.
+            if (delegatedAfterAdmission)
+            {
+                stateHead = WithCode(state, spec, stateHead, paymaster, delegation, 1.Ether);
+                _stateProvider.InsertCode(delegation, paymaster);
+            }
+
+            Block first = Build.A.Block.WithNumber(1).TestObject;
+            if (delegatedAfterAdmission) first.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { paymaster };
+            await RaiseBlockAddedToMainAndWaitForNewHead(first);
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
+
+            // Only the delegate changes now: without tracking the paymaster's delegate, the tx would not revalidate.
+            byte[] revertingCode = [(byte)Instruction.INVALID];
+            stateHead = WithCode(state, spec, stateHead, delegateAddress, revertingCode);
+            _stateProvider.InsertCode(revertingCode, delegateAddress);
+            Block second = Build.A.Block.WithNumber(2).WithParent(first).TestObject;
+            second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { delegateAddress };
+            await RaiseBlockAddedToMainAndWaitForNewHead(second);
+
+            Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
         }
 
         private static ISpecProvider Eip8151And8298SpecProvider() =>

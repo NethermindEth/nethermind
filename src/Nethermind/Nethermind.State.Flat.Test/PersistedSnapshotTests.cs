@@ -956,6 +956,23 @@ public class PersistedSnapshotTests
     }
 
     [Test]
+    public void PersistedSnapshotList_releases_later_leases_after_a_failure()
+    {
+        StateId from = new(0, Keccak.EmptyTreeHash);
+        StateId to = new(1, Keccak.Compute("release"));
+        using Snapshot snapshot = new(from, to, new SnapshotContent(), _resourcePool, ResourcePool.Usage.MainBlockProcessing, null);
+        byte[] data = PersistedSnapshotBuilderTestExtensions.Build(snapshot, _blobs);
+        PersistedSnapshot released = CreatePersistedSnapshot(from, to, data);
+        PersistedSnapshot next = CreatePersistedSnapshot(from, to, data);
+        released.Dispose();
+        PersistedSnapshotList leases = new(2) { released, next };
+
+        Assert.That(leases.Dispose, Throws.TypeOf<AggregateException>().With.InnerException.TypeOf<ObjectDisposedException>());
+        Assert.That(next.TryAcquire(), Is.False);
+        Assert.That(leases.Dispose, Throws.Nothing);
+    }
+
+    [Test]
     public void PersistedSnapshotList_Queries_NewestFirst()
     {
         StateId s0 = new(0, Keccak.EmptyTreeHash);
