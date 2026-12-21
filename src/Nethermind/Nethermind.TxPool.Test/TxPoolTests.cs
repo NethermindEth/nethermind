@@ -5702,6 +5702,20 @@ namespace Nethermind.TxPool.Test
                 Is.EqualTo(sponsored ? AcceptTxResult.FrameTxSponsored : AcceptTxResult.Accepted));
         }
 
+        // With no execution approval ahead of it, a lone pay frame for another account can never be valid, so it is
+        // named an unrecognized prefix rather than a sponsored one.
+        [Test]
+        public void SubmitTx_LonePayFrameForAnotherAccount_IsUnrecognizedWhilePaymastersAreOff()
+        {
+            _paymastersAdmitted = false;
+            CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD));
+            Transaction tx = SignedFrameTx([
+                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, TestItem.AddressD, gasLimit: 0, UInt256.Zero, Array.Empty<byte>())
+            ]);
+
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameTxUnrecognizedPrefix));
+        }
+
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
         [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]
