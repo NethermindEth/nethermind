@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Logging;
 
@@ -18,7 +19,7 @@ internal sealed class FrameTxSponsoredFilter(ILogger logger) : IIncomingTxFilter
             return AcceptTxResult.Accepted;
         }
 
-        Metrics.PendingTransactionsFrameTxSponsored++;
+        Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxSponsored);
         if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, paymaster {paymaster} pays for it.");
         return AcceptTxResult.FrameTxSponsored;
     }
