@@ -49,12 +49,9 @@ public class FastSyncRunner(
         bool[] succeeded = await Task.WhenAll(
             RunAndLog("State", stateSyncRunner.Run, token),
             RunAndLog("Old headers", RunHeaders, token));
+        // No wait for the state to reach the pivot: state sync downloads above it, and a node that already has state only
+        // moves its pivot up to its persisted state.
         if (!Array.TrueForAll(succeeded, static success => success)) return;
-
-        while (syncProgressResolver.FindBestFullState() < syncProgressResolver.SyncPivot.BlockNumber)
-        {
-            await Task.Delay(_pollInterval, token);
-        }
 
         await Task.WhenAll(
             RunAndLog("Old bodies and receipts", RunBodiesThenReceipts, token),

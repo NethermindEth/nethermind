@@ -52,7 +52,6 @@ public class FastSyncRunnerTests
 
         _progress = Substitute.For<ISyncProgressResolver>();
         _progress.SyncPivot.Returns((Pivot, Keccak.Zero));
-        _progress.FindBestFullState().Returns(Pivot);
         _progress.IsFastBlocksHeadersFinished().Returns(true);
         _progress.IsFastBlocksBodiesFinished().Returns(_ => _bodies.IsFinished);
         _progress.IsFastBlocksReceiptsFinished().Returns(_ => _receipts.IsFinished);
@@ -134,21 +133,6 @@ public class FastSyncRunnerTests
         }
 
         _progress.SyncPivot.Returns((Pivot, Keccak.Zero));
-        await run.WaitAsync(token);
-        Assert.That(_receipts.IsFinished, Is.True);
-    }
-
-    [Test]
-    public async Task Waits_for_the_state_to_reach_the_pivot(CancellationToken token)
-    {
-        _progress.FindBestFullState().Returns(Pivot - 1);
-        CompleteAll();
-
-        Task run = CreateRunner().Run(token);
-        await Task.Delay(10 * PollIntervalMs, token);
-        Assert.That(_bodies.Started.IsCompleted || _blockAccessLists.Started.IsCompleted, Is.False);
-
-        _progress.FindBestFullState().Returns(Pivot);
         await run.WaitAsync(token);
         Assert.That(_receipts.IsFinished, Is.True);
     }
