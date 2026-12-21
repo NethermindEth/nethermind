@@ -2155,7 +2155,7 @@ namespace Nethermind.TxPool
             return AcceptTxResult.Accepted;
         }
 
-        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx, bool isPersistentBroadcast)
+        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx, bool isPersistentBroadcast, IReleaseSpec spec)
         {
             LightTransaction lightTx = new(fullBlobTx) { PendingInsert = fullBlobTx };
             // The in-memory pool keeps the full body anyway, so its light record shares the recipient and calldata
@@ -2171,6 +2171,12 @@ namespace Nethermind.TxPool
                 // Share the pool's live priority while keeping the inputs needed to reprice local frame announcements.
                 lightTx.Frames = fullBlobTx.Transaction.Frames;
                 lightTx.FrameCalldataStats = fullBlobTx.Transaction.FrameCalldataStats;
+            }
+
+            if (fullBlobTx.Transaction.SupportsFrames && FrameTxValidation.TryCalculateGasBudget(fullBlobTx.Transaction, spec, out _, out _, out ulong maxGas))
+            {
+                // A record without frames cannot price max_gas on later head updates, so it keeps the capped per-gas view.
+                lightTx.DecodedMaxFeePerGas = UInt256.Min(lightTx.DecodedMaxFeePerGas, FrameTxValidation.ImpliedMaxFeePerGas(lightTx.MaxFee, maxGas));
             }
 
             return lightTx;
@@ -2206,7 +2212,7 @@ namespace Nethermind.TxPool
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
                 MempoolTransaction pooledTx = fullBlobTx is null
                     ? tx
-                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx, isPersistentBroadcast), NetworkWrapper = null };
+                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx, isPersistentBroadcast, headSpec), NetworkWrapper = null };
                 bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed, out MempoolTransaction? previousTail);
                 // The reservation is now the pool's, or was already released by a self-eviction Removed.
                 reservationSettled = true;
