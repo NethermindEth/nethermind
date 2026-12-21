@@ -66,9 +66,9 @@ public class FlatDbConfig : IFlatDbConfig
     public bool? ElideStorageLeaves { get; set; }
     public bool? ElideStateLeaves { get; set; }
     public bool ConvertTrieLayout { get; set; }
-    public bool SnapIngestLeaves { get; set; }
-    public bool SnapIngestTrieNodes { get; set; }
-    public bool SnapIngestSplitFiles { get; set; }
+    public bool SnapIngestLeaves { get; set; } = true;
+    public bool SnapIngestTrieNodes { get; set; } = true;
+    public bool SnapIngestSplitFiles { get; set; } = true;
     public ulong CompactSize { get; set; } = 32;
     public int MaxInFlightCompactJob { get; set; } = 32;
     public ulong MaxInMemorySnapshotBytes { get; set; } = 0;
